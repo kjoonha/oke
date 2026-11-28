@@ -654,9 +654,12 @@ export function todoLine(jobs: { pending: string | null, phase: string, auto_pen
  * `-c k=v` and `--git-dir <dir>` may come first, and a wrapper word (`time`, `command`, ...) or a path. */
 // only where git starts a command: not inside a commit message or a grep pattern
 // a wrapper word or VAR=x counts only right where a command starts
-const GIT_START = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:(?:then|do|else|time|command|env|exec|nohup|xargs)\s+|\w+=\S*\s+)*`
+// (`timeout` takes its duration, `sudo -u <user>` its user; an option may take a number: `nice -n 5`)
+const GIT_PRE = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:(?:then|do|else|elif|if|while|until|time|command|env|exec|nohup|xargs|nice|sudo)`
+  + String.raw`(?:\s+-[ugCDhpRrT]\s+[^\s-]\S*|\s+-\S+(?:\s+\d+)?)*\s+|timeout(?:\s+-\S+(?:\s+\w+)?)*\s+\S+\s+|[!{]\s*|\w+=\S*\s+)*`
   + String.raw`(?:\S*[\\/])?git(?:\.exe)?`
-  + String.raw`(?:\s+(?:-C\s+\S+|-c\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--[\w-]+(?:=\S+)?))*\s+`
+const GIT_OPTS = String.raw`(?:\s+(?:-C\s+\S+|-c\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--[\w-]+(?:=\S+)?))*`
+const GIT_START = GIT_PRE + GIT_OPTS + String.raw`\s+`
 // a push that forces (`--force`, `-f`, `+ref`), deletes (`--delete`, `-d`, `:ref`), mirrors or prunes
 const PUSH = String.raw`push\b(?=[^;&|\n]*(?:\s--(?:force|delete|mirror|prune)\b|\s-[a-zA-Z0-9]*[fd][a-zA-Z0-9]*(?![\w-])|\s[+:]\S))`
 const PUSH_DENIED = new RegExp(GIT_START + `(${PUSH})`)
@@ -716,33 +719,136 @@ export function reviewJob(e: any): string | null {
 // git a PM's read-only subagent runs: commands that read and change no file, index, ref or remote
 const READ_GIT = ['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'rev-list',
   'describe', 'shortlog', 'cat-file', 'merge-base', 'name-rev', 'for-each-ref', 'show-ref', 'ls-remote',
-  'whatchanged', 'count-objects', 'check-ignore', 'check-attr', 'var', 'version', 'help', 'annotate', 'range-diff']
-// read only with these words only: a list, never a create, delete or move
-const READ_GIT_IF: Record<string, RegExp> = {
-  branch: /^(?:\s+(?:-a|-r|-v|-vv|-l|--all|--remotes|--list|--verbose|--show-current|--no-color|--color|--column|--no-column|--(?:contains|no-contains|merged|no-merged|points-at|sort|format)(?:=\S+|\s+\S+)?|--abbrev=\d+|"[^"]*"))*\s*$/,
-  tag: /^(?:\s+(?:-l|--list|-n\d*|--(?:contains|no-contains|merged|no-merged|points-at|sort|format)(?:=\S+|\s+\S+)?|"[^"]*"))*\s*$/,
-  remote: /^(?:\s+-v|\s+--verbose)?(?:\s+(?:show|get-url)\b.*)?\s*$/,
-  config: /^\s+(?:--(?:global|local|system|show-origin|null|name-only)\s+)*(?:--get|--get-all|--get-regexp|--list|-l)\b/,
-  worktree: /^\s+list\b/,
-  reflog: /^(?:\s+show\b.*|\s+-\S.*|\s*)$/,
-  notes: /^\s+(?:list|show)\b/,
+  'whatchanged', 'count-objects', 'check-ignore', 'check-attr', 'var', 'version', 'help', 'annotate', 'range-diff',
+  'diff-tree', 'diff-index', 'show-branch', 'cherry']
+
+/** Whether `words` only list: each a flag of `flags` (short ones combined too: `-av`; one ending in `=`
+ * takes its value only so: `--color=always`), an option of `takes` with its value (`--sort=x`,
+ * `--sort x`; a value never starts with `-`), or a pattern, plain or quoted, once a flag of `listing`
+ * came first. Any other plain word names a branch or tag to make. */
+function listsOnly(words: string[], flags: string[], takes: string[], listing: string[]): boolean {
+  const short = (c: string) => flags.includes('-' + c) || listing.includes('-' + c)
+  let list = false
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!
+    if (listing.includes(w) || (listing.includes('-n') && /^-n\d+$/.test(w))) {
+      list = true
+    } else if (flags.includes(w) || flags.some(f => f.endsWith('=') && w.startsWith(f))) {
+      continue
+    } else if (takes.some(t => w.startsWith(t + '='))) {
+      continue
+    } else if (takes.includes(w)) {
+      if (i + 1 < words.length && !words[i + 1]!.startsWith('-')) i++
+    } else if (/^-\w+$/.test(w) && [...w.slice(1)].every(short)) {
+      if ([...w.slice(1)].some(c => listing.includes('-' + c))) list = true
+    } else if (w.startsWith('-') || !list) {
+      return false
+    }
+  }
+  return true
 }
-// a git command: where it starts, its subcommand, and its words up to the end of that command
-const GIT_ANY = new RegExp(GIT_START + String.raw`([\w-]+)([^;&|\n)\x60]*)`, 'g')
+
+const FILTERS = ['--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format']
+const CONFIG_OPTS = ['--global', '--local', '--system', '--worktree', '--show-origin', '--show-scope', '--null', '-z',
+  '--name-only', '--includes', '--no-includes', '--bool', '--int', '--bool-or-int', '--path', '--expiry-date']
+const CONFIG_TAKES = ['--file', '-f', '--blob', '--type', '--default']
+const CONFIG_WRITE = /^(?:--(?:add|unset|unset-all|replace-all|rename-section|remove-section|edit|comment)|-e|set|unset|rename-section|remove-section|edit)$/
+
+/** Whether a `git config` reads only: `config get|list ...`, `--get*`, `--list`, or one key alone. */
+function configReads(words: string[]): boolean {
+  let i = 0
+  while (i < words.length) {
+    const w = words[i]!
+    if (CONFIG_OPTS.includes(w) || CONFIG_TAKES.some(t => w.startsWith(t + '='))) i++
+    else if (CONFIG_TAKES.includes(w)) i += 2
+    else break
+  }
+  const [first, ...more] = words.slice(i)
+  if (first === undefined || words.some(w => CONFIG_WRITE.test(w))) return false
+  if (['get', 'list', '--list', '-l'].includes(first) || /^--get(?:-[\w-]+)?$/.test(first)) return true
+  return !first.startsWith('-') && more.length === 0  // `git config <key> <value>` writes
+}
+
+// read only with these words only: a list, never a create, delete or move
+const READ_GIT_IF: Record<string, (words: string[]) => boolean> = {
+  branch: w => listsOnly(w, ['-a', '-r', '-v', '-i', '--all', '--remotes', '--verbose', '--show-current', '--ignore-case',
+    '--no-color', '--color', '--color=', '--column', '--column=', '--no-column', '--abbrev=', '--no-abbrev',
+    '--omit-empty'], FILTERS, ['-l', '--list']),
+  tag: w => listsOnly(w, ['-i', '--ignore-case', '--no-color', '--color', '--color=', '--column', '--column=',
+    '--no-column', '--omit-empty'], FILTERS, ['-l', '--list', '-n']),
+  remote: w => /^(?:(?:-v|--verbose)(?: |$))?(?:(?:show|get-url)\b.*)?$/.test(w.join(' ')),
+  config: configReads,
+  worktree: w => w[0] === 'list',
+  reflog: w => w.length === 0 || w[0] === 'show' || w[0]!.startsWith('-'),
+  notes: w => w[0] === 'list' || w[0] === 'show',
+  stash: w => w[0] === 'list' || w[0] === 'show',
+  // `git symbolic-ref <name>` reads; with a second name, `-d` or `-m` it changes the ref
+  'symbolic-ref': w => {
+    const names = w.filter(x => !['-q', '--quiet', '--short', '--no-short', '--recurse', '--no-recurse'].includes(x))
+    return names.length <= 1 && !names.some(x => x.startsWith('-'))
+  },
+}
+// what no read-only command gets: a file written, a diff or pager program, a program on the remote
+const READ_GIT_NEVER = /^(?:--output(?:=.*)?|--ext-diff|--open-files-in-pager(?:=.*)?|-O.*|--upload-pack(?:=.*)?|--receive-pack(?:=.*)?|--exec(?:=.*)?)$/
+// a git command: where it starts, its global options, its subcommand, and its words up to the end of
+// that command (a `)` may close it: `$(git branch --show-current)`; a `(` starts another one)
+const GIT_ANY = new RegExp(GIT_PRE + `(${GIT_OPTS})` + String.raw`\s+([\w-]+)([^;&|\n(\x60]*)`, 'g')
+// global options that only change where git looks or how it prints; `-c` only for colours and quoting
+const READ_GLOBALS = /^--(?:no-pager|paginate|bare|git-dir|work-tree|namespace|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-replace-objects|no-optional-locks|no-lazy-fetch|no-advice)(?:=.*)?$/
+const READ_CONFIG = /^(?:color\.[\w.-]*|core\.quotepath)(?:=[\w.-]*)?$/i
+// git started some other way: a word `git` the matches above did not take, a path to git with words
+const GIT_LEFT = /(?:^|[\s;&|(\x60{!])(?:git(?:\.exe)?(?=$|[\s;&|)\x60])|[^\s;&|'"]*[\\/]git(?:\.exe)?\s+[\w-])/
+// a shell or interpreter that runs a string: `sh -c "..."`, `eval`, `echo ... | bash`, `python -c`
+const RUNS_TEXT = /(?:^|[\s;&|(\x60{!])(?:\S*[\\/])?(?:(?:(?:ba|z|da|k|fi)?sh|eval|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)\x60])|(?:python[\d.]*|py|node|perl|ruby)(?:\.exe)?\s+(?:-\S+\s+)*-[a-zA-Z]*[ce](?=\s|$))/i
+
+/** The words of a git command as git gets them, redirections and a closing `)` left out. */
+function gitWords(rest: string): string[] {
+  const words: string[] = []
+  const all = rest.trim().split(/\s+/).filter(Boolean)
+  for (let i = 0; i < all.length; i++) {
+    const w = all[i]!.replace(/\)+$/, '')
+    if (/^\d*(?:>>?|<)&?$/.test(w)) i++  // `> out`: the file is the next word
+    else if (w && !/^\d*(?:>>?|<)/.test(w)) words.push(w)
+  }
+  return words
+}
 
 /** The refusal for git that is not read-only, from a PM's read-only subagent, else null. */
 export function readOnlyGitDenied(command: string): string | null {
   const text = unquoted(command)
+  const refuse = (what: string) => `OKe blocks \`git ${what}\` here: ${READ_ONLY_SUBAGENT} Read-only git only (diff, `
+    + 'log, show, status, blame, grep, ls-files, rev-parse and the like; branch, tag, stash or worktree only to list), '
+    + 'each git its own command: not through a shell string, another program or a GIT_ variable, and the word git '
+    + 'quoted in a search pattern.'
+  if (RUNS_TEXT.test(command) && /\bgit\b/i.test(command)) return refuse('in a shell string')
+  if (/(?<![\w$])GIT_\w*=|\$env:GIT_/i.test(text)) return refuse('with a GIT_ variable')
+  let left = text
   for (const m of text.matchAll(GIT_ANY)) {
-    const [sub, rest] = [m[1]!, m[2] ?? '']
-    const fine = READ_GIT.includes(sub) ? !/(?:^|\s)(?:--output(?:=|\s|$)|--ext-diff|--open-files-in-pager|-O)/.test(rest)
-      : READ_GIT_IF[sub]?.test(rest) ?? false
-    if (!fine) {
-      return `OKe blocks \`git ${sub}\` here: ${READ_ONLY_SUBAGENT} Read-only git only (diff, log, show, status, `
-        + 'blame, grep, ls-files, rev-parse and the like; branch, tag or worktree only to list).'
+    const [globals, sub, rest] = [m[1] ?? '', m[2]!, m[3] ?? '']
+    const g = globals.trim().split(/\s+/).filter(Boolean)
+    for (let i = 0; i < g.length; i++) {
+      if (g[i] === '-C' || /^--(?:git-dir|work-tree|namespace)$/.test(g[i]!)) i++
+      else if (g[i] === '-c' ? !READ_CONFIG.test(g[++i] ?? '') : !READ_GLOBALS.test(g[i]!)) return refuse(`${g[i - 1] === '-c' ? '-c ' : ''}${g[i]}`)
     }
+    const words = gitWords(rest)
+    const fine = !words.some(w => READ_GIT_NEVER.test(w) || (sub === 'ls-remote' && /^-\w*u/.test(w)))
+      && (READ_GIT.includes(sub) || (READ_GIT_IF[sub]?.(words) ?? false))
+    // `xargs` adds words of its own: only to a command that reads whatever words it gets
+    const xargs = /\bxargs\b/.test(m[0].split(/(?:\S*[\\/])?git(?:\.exe)?(?=\s)/)[0]!)
+    if (!fine || (xargs && !READ_GIT.includes(sub))) return refuse(sub)
+    left = left.slice(0, m.index) + ' '.repeat(m[0].length) + left.slice(m.index! + m[0].length)
   }
+  if (GIT_LEFT.test(left)) return refuse('started another way')
   return null
+}
+
+/** The refusal for git in a PowerShell command, else null. A PM's read-only subagent runs git only
+ * in Bash, where the read-only check reads it; every other role keeps the same git rules there. */
+export function powershellGitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
+  if (role === 'pm' && subagent && noCommit && /\bgit\b/i.test(command)) {
+    return `OKe blocks \`git\` in PowerShell here: ${READ_ONLY_SUBAGENT} Run read-only git with Bash.`
+  }
+  return gitDenied(command, role, subagent, noCommit)
 }
 
 /** The refusal for a Bash command a child must not run, else null. `noCommit`: the orchestrator and a
@@ -751,8 +857,10 @@ export function readOnlyGitDenied(command: string): string | null {
  * runs only read-only git (`readOnlyGitDenied`). */
 export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
   const text = unquoted(command)
+  // a read-only subagent runs only the read-only git below: `git stash list` stays allowed
+  const readOnly = role === 'pm' && subagent && noCommit
   const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
-    ?? (role === 'worker' || role === 'reviewer' || subagent ? AGENT_GIT_DENIED.exec(text) : null)
+    ?? ((role === 'worker' || role === 'reviewer' || subagent) && !readOnly ? AGENT_GIT_DENIED.exec(text) : null)
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
   const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
@@ -764,7 +872,7 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
         : 'a PM never commits. When the user asked for a commit, the one who did the work commits after the review '
           + 'passed (the worker; for a small job your work subagent), when you tell it to.')
   }
-  const r = !m && role === 'pm' && subagent && noCommit ? readOnlyGitDenied(command) : null
+  const r = !m && readOnly ? readOnlyGitDenied(command) : null
   if (r) return r
   return m ? `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work, in the checkout or on the remote. `
     + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
@@ -1586,10 +1694,12 @@ export const register: Register = on => {
       // a PM's subagent writes and commits only as a small job's work subagent; the others read only
       const writer = role === 'pm' && sub !== undefined
         && workSubagent(await subagentType($, sub), smallWorking)
-      if (e.tool === 'Bash' && (role === 'orchestrator' || role === 'pm' || role === 'worker' || role === 'reviewer')) {
+      if ((e.tool === 'Bash' || e.tool === 'PowerShell')
+        && (role === 'orchestrator' || role === 'pm' || role === 'worker' || role === 'reviewer')) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator' || (role === 'pm' && sub !== undefined && !writer)
-        const denied = gitDenied(String(e.command ?? ''), role, sub !== undefined, noCommit)
+        const denied = (e.tool === 'Bash' ? gitDenied : powershellGitDenied)(String(e.command ?? ''), role,
+          sub !== undefined, noCommit)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
       }

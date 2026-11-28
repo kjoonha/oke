@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1403,6 +1403,70 @@ test('a PM\'s read-only subagents run only read-only git', () => {
   // the PM itself, and a small job's work subagent (no noCommit), keep their own rules
   expect(gitDenied('git checkout other.py', 'pm')).toBeNull()
   expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
+})
+
+test('a read-only subagent\'s git: a quoted or plain name never makes a branch or tag', () => {
+  const ro = (c: string) => gitDenied(c, 'pm', true, true)
+  for (const ok of ['git branch -av', 'git branch -vv', 'git branch --list "feat*"', 'git branch --list feat*',
+    'git branch -l \'oke/*\'', 'git branch -a --list "oke/*"', 'git branch --sort=-committerdate',
+    'git branch --sort committerdate --format "%(refname:short)"', 'git tag -l "v1*"', 'git tag -n',
+    'git tag -n5 "v*"', 'git tag --list v1.*', 'git tag --contains HEAD', 'git branch --contains', 'git branch -a 2>/dev/null',
+    'b=$(git branch --show-current)', 'git diff-tree --no-commit-id -r HEAD', 'git diff-index --cached HEAD',
+    'git show-branch main HEAD', 'git cherry -v main', 'git symbolic-ref HEAD', 'git symbolic-ref --short -q HEAD',
+    'git config user.name', 'git config --global user.email', 'git config get user.name', 'git config list',
+    'git config --list --show-origin', 'git config --get-regexp "^remote"', 'git stash list', 'git stash show -p stash@{0}',
+    'git -c color.ui=never log -3', 'git -c core.quotepath=false status', 'git --no-pager -C r diff',
+    'if git diff --quiet; then echo same; fi', 'timeout 30 git log -5', 'nice -n 5 git status', '! git diff --quiet',
+    '{ git status; git log -1; }', 'git ls-remote origin', 'git log --oneline | xargs echo',
+    'git ls-files | xargs git blame -s', 'cd /src/git && git status', 'grep -rn "git" docs']) {
+    expect([ok, ro(ok)]).toEqual([ok, null])
+  }
+  for (const bad of ['git branch "x"', 'git branch -v "x"', 'git branch --sort -D "y"', "git tag 'v1'", 'git tag v1',
+    'git branch -a x', 'git branch -av newone', 'git branch --color x', 'git tag -n -d v1',
+    'git symbolic-ref HEAD refs/heads/x', 'git symbolic-ref -d HEAD', 'git symbolic-ref -m why HEAD refs/heads/x',
+    'git config user.name me', 'git config set user.name me', 'git config --unset user.name', 'git config -e',
+    'git config --get x --add y z', 'git stash', 'git stash pop', 'git stash push -m x', 'git stash drop',
+    'git -c core.pager=sh log', 'git -c "color.ui=always" log', 'git -c alias.x=!sh x', 'git --exec-path=/t log',
+    'git --config-env=core.pager=X log', 'GIT_EXTERNAL_DIFF=./x git diff', 'export GIT_PAGER=sh; git log',
+    'env GIT_DIR=/x git status', 'git ls-remote --upload-pack=evil origin', 'git ls-remote -u evil origin',
+    'git log --receive-pack=x', 'if git branch new; then :; fi', 'while git tag v2; do :; done', 'until git branch x; do :; done',
+    '! git branch x', '{ git branch x; }', 'timeout 10 git branch x', 'timeout -s KILL 10 git branch x',
+    'nice git branch x', 'nice -n 5 git branch x', 'sudo git branch x', 'sudo -u root git branch x',
+    'sh -c "git branch x"', 'bash -c \'git tag v1\'', 'echo "git branch x" | sh', 'eval "git branch x"',
+    'python -c "import os; os.system(\'git branch x\')"', 'ls | xargs git branch', 'find . -exec git add {} +',
+    'echo x | git branch x', 'which git', '(git status)(git branch x)', 'git log $(git branch x)']) {
+    expect([bad, ro(bad)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
+  }
+  // the new start words count for the lists every role has
+  for (const bad of ['if true; then git push --force; fi', 'timeout 60 git reset --hard', '! git clean -fd',
+    '{ git push -f; }', 'sudo -u me git push --delete origin x', 'while :; do git stash drop; done']) {
+    expect([bad, gitDenied(bad, 'worker')]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
+  }
+  // a small job's work subagent and the PM itself are not read-only
+  expect(gitDenied('git branch x', 'pm', true)).toBeNull()
+  expect(gitDenied('git config user.name me', 'pm')).toBeNull()
+})
+
+test('git in PowerShell keeps the same rules; a read-only subagent runs git only in Bash', async ($, on) => {
+  for (const bad of ['git push --force origin main', 'Set-Location r; git reset --hard', '& git push -f']) {
+    for (const role of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+      expect([bad, powershellGitDenied(bad, role)]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
+    }
+  }
+  expect(powershellGitDenied('git commit -m x', 'orchestrator', false, true)).toMatch(/orchestrator never commits/)
+  expect(powershellGitDenied('git status', 'pm', true, true)).toContain('Run read-only git with Bash')
+  expect(powershellGitDenied('& "C:/Program Files/Git/cmd/git.exe" branch x', 'pm', true, true)).toContain('PowerShell')
+  expect(powershellGitDenied('Get-ChildItem src', 'pm', true, true)).toBeNull()
+  expect(powershellGitDenied('git status', 'pm', true)).toBeNull()  // a work subagent
+  expect(powershellGitDenied('git log -3', 'worker')).toBeNull()
+  // the hook reads PowerShell calls as it reads Bash
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  engine(on, [], [])
+  on('tool.call', () => ({ result: { stdout: '' } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const out: any = await $.tool.call({ tool: 'PowerShell', command: 'git push --force origin main' } as any)
+  expect(out.deny).toMatch(/^OKe blocks `git push`/)
 })
 
 test('a PM\'s work, review and planner subagents get the wikis\' snapshot in their prompt', () => {
