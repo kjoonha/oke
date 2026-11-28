@@ -229,8 +229,8 @@ class TestClean(DoneBase):
 
 
 class TestContinue(DoneBase):
-    """Job fix-b continues the unmerged work of done job fix-a: its own worktree and branch
-    oke/fix-b, made at the tip of oke/fix-a."""
+    """Job fix-b continues the unmerged work of done job fix-a: the PM makes its own worktree and
+    branch oke/fix-b with `--from oke/fix-a`, at the tip of oke/fix-a."""
     def setUp(self):
         DoneBase.setUp(self)
         os.environ["OKE_RUNTIME"] = "bg"
@@ -243,36 +243,22 @@ class TestContinue(DoneBase):
                       workspace="## Workspace\nnew worktree (branch oke/fix-b, from oke/fix-a)\n")
 
     def start(self):
-        self.assertEqual(self.cli("worktree", "fix-b"), 0, self.err)
-        out = json.loads(self.out)
-        return out["path"]
-
-    def test_the_plan_line_names_its_own_branch_and_where_it_starts(self):
-        self.assertTrue(oke.plan_worktree("fix-b"))
-        self.assertTrue(oke.plan_own_worktree("fix-b"))
-        self.assertEqual(oke.plan_continues("fix-b"), "fix-a")
-        self.job("fix", "planning")  # only its plan is read here
-        self.set_plan("`true`", job="fix", workspace="## Workspace\nmain checkout, like oke/fix-a did\n")
-        self.assertFalse(oke.plan_own_worktree("fix"))  # oke/fix is not in oke/fix-a
+        self.assertEqual(self.cli("worktree", "fix-b", "--from", "oke/fix-a"), 0, self.err)
+        return json.loads(self.out)
 
     def test_its_own_worktree_and_branch_start_at_the_other_branch(self):
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["base"] = "the-a-base"  # fix-b goes onto fix-a's base, not main's branch now
-        oke.save_state(st)
-        self.git(self.repo, "branch", "-q", "the-a-base")
-        self.assertEqual(self.cli("worktree", "fix-b"), 0, self.err)
-        out = json.loads(self.out)
+        out = self.start()
         self.assertNotEqual(os.path.normcase(out["path"]), os.path.normcase(self.wt))
-        self.assertEqual((out["continues"], out["review_base"], out["base"]), ("fix-a", self.a_tip, "the-a-base"))
+        self.assertEqual(out["start"], self.a_tip)  # the review diff of its own work starts there
         self.assertEqual(self.tip("oke/fix-b"), self.a_tip)
-        info = oke.load_state()["jobs"]["fix-b"]
-        self.assertEqual((info["base"], info["start_commit"]), ("the-a-base", self.a_tip))
-        os.environ["OKE_RUNTIME"] = "herdr"  # status under bg looks for claude, which CI lacks
-        self.assertEqual(self.cli("status"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["jobs"]["fix-b"]["review_base"], self.a_tip)
+
+    def test_without_from_the_branch_starts_at_the_checkouts_head(self):
+        self.assertEqual(self.cli("worktree", "fix-b"), 0, self.err)
+        self.assertNotIn("start", json.loads(self.out))
+        self.assertEqual(self.tip("oke/fix-b"), self.head())
 
     def test_it_finishes_on_its_own_branch_and_leaves_the_other_alone(self):
-        wt = self.start()
+        wt = self.start()["path"]
         self.commit_in(wt, "b.txt", "b\n")
         self.order(self.report("fix-b-w1", 1, job="fix-b"), self.review(1, job="fix-b"))
         self.assertEqual(self.done("fix-b"), 0, self.err)
@@ -282,34 +268,6 @@ class TestContinue(DoneBase):
         self.assertTrue(os.path.isdir(self.wt))
         self.assertEqual(self.tip(), self.a_tip)
 
-    def test_a_rebase_by_hand_moves_the_review_base(self):
-        wt = self.start()
-        self.commit_in(wt, "b.txt", "b\n")
-        self.commit_main("c.txt", "c\n")
-        base_head = self.head()
-        self.git(wt, "rebase", "-q", self.base)  # the worker, after a conflict ladder step
-        st = oke.load_state()
-        st["jobs"]["fix-b"]["base"] = self.base
-        oke.save_state(st)
-        os.environ["OKE_RUNTIME"] = "herdr"  # status under bg looks for claude, which CI lacks
-        self.assertEqual(self.cli("status"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["jobs"]["fix-b"]["review_base"], base_head)
-
-    def test_a_second_start_needs_not_the_other_branch(self):
-        self.start()
-        self.git(self.repo, "update-ref", "-d", "refs/heads/oke/fix-a")  # merged and deleted meanwhile
-        info = oke.load_state()["jobs"]["fix-b"]
-        self.assertEqual(oke.continue_start("fix-b", info, "fix-a")["commit"], self.a_tip)
-
-    def test_the_plan_line_takes_a_whole_job_name_only(self):
-        long = "a" * 25
-        self.set_plan("`true`", job="fix-b",
-                      workspace="## Workspace\nnew worktree (branch oke/fix-b, from oke/%s)\n" % long)
-        self.assertIsNone(oke.plan_continues("fix-b"))
-        self.set_plan("`true`", job="fix-b",
-                      workspace="## Workspace\nnew worktree (branch oke/fix-b, from `oke/fix-a`)\n")
-        self.assertEqual(oke.plan_continues("fix-b"), "fix-a")
-
     def test_the_other_worktree_may_be_gone_its_branch_not(self):
         self.git(self.repo, "worktree", "remove", "--force", self.wt)
         self.start()
@@ -318,15 +276,8 @@ class TestContinue(DoneBase):
     def test_a_gone_branch_is_refused(self):
         self.git(self.repo, "worktree", "remove", "--force", self.wt)
         self.git(self.repo, "branch", "-q", "-D", "oke/fix-a")
-        self.assertEqual(self.cli("worktree", "fix-b"), 1)
-        self.assertIn("gone", self.err)
-
-    def test_an_open_job_is_not_continued(self):
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["phase"] = "working"
-        oke.save_state(st)
-        self.assertEqual(self.cli("worktree", "fix-b"), 1)
-        self.assertIn("new requirements", self.err)
+        self.assertEqual(self.cli("worktree", "fix-b", "--from", "oke/fix-a"), 1)
+        self.assertIn("no commit", self.err)
 
     def test_an_archived_job_is_continued_and_listed_while_its_branch_is_there(self):
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)

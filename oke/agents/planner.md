@@ -31,7 +31,7 @@ Web pages are not yours to read: list what you need under `web:` and plan around
 job: <job>
 ---
 ## Approach             (first line: size: <size> and one line why)
-## Workspace        (optional, only for these lines: the intake says the job continues job <A>: `from oke/<A>`)
+## Workspace        (the folder, absolute path; in place or a new worktree (branch oke/<job>); and why, in one or two lines)
 ## Steps        (ordered list for the worker)
 ## Acceptance criteria        (numbered list: the interview's Success criteria, one checkable line each)
 ## Check command        (required: `<one bash command>` in backticks on the first line, then what passing looks like; or `none (<why>)` on the first line)
@@ -45,6 +45,8 @@ job: <job>
 
 **Size.** `small`: one line describes it (a few lines in one or two files, no design choice, an obvious check: a typo, a constant, a config value, a one-line fix). `normal`: a clear change in a few files with no open design question. `large`: everything else; when in doubt, large. A `small` or `normal` job gets one line per section.
 
-**Workspace.** OKe chooses where the job works when the plan goes to the user (in place, or a new worktree, from the checkout's state and the user's words), and the user approves it with the plan: never write it. Name folders or patterns, never a long list of files: OKe refuses a plan over 20 KB or with a line over 2,000 characters.
+**Workspace.** Free text the user approves with the plan; OKe shows it and never reads it. Say the folder (absolute path), whether the job works in place or in a new worktree (branch `oke/<job>`), and why. What the user said wins (the intake). Else: the user has uncommitted work in that folder (`git -C <path> status --short`), or another open job works in the same folder (the prompt names the PM's open jobs and their paths when it knows them): a new worktree, or put the choice under Questions for the user; a clean checkout with no other open job, or a linked worktree the user named: in place. The intake says the job continues job <A>: `new worktree, from oke/<A>` (its branch starts at `oke/<A>`).
+
+**Size of the plan.** Name folders or patterns, never a long list of files: OKe refuses a plan over 20 KB or with a line over 2,000 characters.
 
 **Impact elsewhere.** Leave it for the PM: write what this plan changes that other code may use, or `none (nothing other code uses)`. The PM asks the other PMs and fills in their answers.

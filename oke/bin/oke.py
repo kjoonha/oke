@@ -757,23 +757,24 @@ def cmd_rt(args):
             if info.get("phase") in SPLIT_PHASES and not (info.get("approved") or info.get("worked")):
                 return fail("job %s is %s and its plan was never approved: its worktree comes with the work, "
                             "after the approval" % (args.job, info.get("phase")))
-            if info.get("worked_in_main") and not (info.get("worktree") or {}).get("path") \
+            if not (info.get("worktree") or {}).get("path") \
                     and latest_report(os.path.join(oke_home(), "jobs", args.job), r"-w\d+$"):
                 # seen live: a PM made one for a job that worked in place, and the change it reviewed
                 # was not there: it sat uncommitted in the user's checkout
                 return fail("job %s works in place: its change is in %s, not on a branch. A new worktree would "
                             "hold none of it: go on in place" % (args.job, info.get("path")))
-            other = plan_continues(args.job)
             start = None
-            if other:  # its own branch oke/<job>, made at the tip of oke/<other>
-                start = continue_start(args.job, info, other)
-                if start is None:
-                    return 1
+            if args.start_from:  # the PM's word: its new branch oke/<job> starts there (another job's branch)
+                code, start = git_out(checkout_dir(info), "rev-parse", "-q", "--verify",
+                                      args.start_from + "^{commit}")
+                if code != 0 or not start:
+                    return fail("%s is no commit in %s (a branch merged and deleted?): start job %s from the "
+                                "base branch, without --from" % (args.start_from, info.get("path"), args.job))
             # the branch name is fixed: `job clean` and the board look for oke/<job>
             # its tab opens in the PM's workspace: next to the PM's pane, else the caller's
             near = worktree_near(rt, info)
             out = rt.worktree_create(native_path(info["path"]), "oke/" + args.job, args.job,
-                                     start=start["commit"] if start else None, near=near)
+                                     start=start, near=near)
             with locked():
                 state = load_state()
                 if args.job in state["jobs"]:  # for --remove once its id is gone
@@ -792,11 +793,9 @@ def cmd_rt(args):
                         if t and t not in tabs:
                             tabs.append(t)
                     mine["worktree"] = {"id": out["id"], "path": out["path"], "tabs": tabs}
-                    if start:
-                        mine.update(continues=other, start_commit=start["commit"], base=start["base"])
                     save_state(state)
             if start:
-                out.update(continues=other, review_base=start["commit"], base=start["base"])
+                out["start"] = start  # its own work is after this commit: the review diff starts there
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -3404,14 +3403,10 @@ def status_locked(args, herdr_info):
                                 "size": job.get("size"), "direct": bool(job.get("direct")),
                                 "held": job.get("held"), "base": job.get("base"),
                                 "split_from": job.get("split_from"),
-                                # where it works once approved: OKe chose it with the plan
-                                "workspace": (("worktree" if plan_worktree(name) else "here")
-                                              if job.get("git_key") and not job.get("direct") else None)}
+                                # its own worktree, once the PM made one
+                                "worktree": (job.get("worktree") or {}).get("path")}
         # `job triage`'s size from the user's words (the PM decides `size`), and the user's "do not ask again"
         result["jobs"][name].update(size_hint=job.get("size_hint"), auto=bool(job.get("auto")))
-        # its branch starts at another job's branch: its own work is after that
-        result["jobs"][name].update(continues=job.get("continues"),
-                                    review_base=review_base(name, job) if job.get("continues") else None)
 
     here = runtime().whoami()
     recorded = state["orchestrator"].get("pane")
@@ -3518,10 +3513,6 @@ def job_brief(job):
              "plan: %s" % native_path(os.path.join(oke_home(), "jobs", job, "plan.md")), checked]
     lines.append("")
     for name in BRIEF_SECTIONS:
-        ours = workspace_lines(job) if name == "Workspace" else None
-        if ours:
-            lines += ["## Workspace"] + ours + [""]
-            continue
         text = plan_section(job, name)
         if not text or (name in ("Impact elsewhere", "Questions for the user")
                         and text.lower().startswith("none")):
@@ -3957,64 +3948,6 @@ def byproduct(line):
         path == p or path.startswith(p.rstrip("/") + "/") for p in load_config().get("merge_ignore_untracked") or [])
 
 
-# ---------------------------------------------------------------- continue a finished job
-
-def continue_start(job, info, other):
-    """Where a job that continues finished job `other` starts: its own branch oke/<job> starts
-    at the tip of oke/<other> (`other`'s worktree and branch are left alone), on `other`'s base.
-    Returns {commit, base}, or None after printing why not."""
-    if other == job:
-        fail("job %s cannot continue itself: name another job in `from oke/<job>`" % job)
-        return None
-    was, _ = job_record(other)
-    if was is None:
-        fail("job %s continues job %s, which is no job OKe knows" % (job, other))
-        return None
-    if was.get("phase") != "done" or is_answer(was) or was.get("direct"):
-        fail("job %s is %s: a job continues only a done code job (an open job takes the new request as new "
-             "requirements)" % (other, was.get("phase") if was.get("phase") != "done" else "not a code job"))
-        return None
-    if was.get("git_key") != info.get("git_key"):
-        fail("job %s worked in another checkout than job %s" % (other, job))
-        return None
-    main = checkout_dir(info)
-    mine = "refs/heads/oke/" + job
-    has_mine = git_out(main, "rev-parse", "-q", "--verify", mine)[0] == 0
-    if has_mine and info.get("continues") == other and info.get("start_commit"):
-        # made by an earlier run: oke/<other> may be merged and deleted since
-        return {"commit": info["start_commit"], "base": info.get("base") or was.get("base")}
-    code, tip = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/oke/%s^{commit}" % other)
-    if code != 0:
-        fail("branch oke/%s of job %s is gone (merged and deleted?): plan job %s with its own worktree from "
-             "the base branch, without `from oke/%s`" % (other, other, job, other))
-        return None
-    if has_mine:
-        if git_out(main, "merge-base", "--is-ancestor", tip, mine)[0] != 0:
-            fail("branch oke/%s exists and does not start at oke/%s: report a question" % (job, other))
-            return None
-    return {"commit": tip, "base": was.get("base")}
-
-
-def review_base(job, info, tip=None):
-    """Where a continuing job's own work starts below `tip` (default: its branch's tip): its
-    start_commit while that is below the tip, else (a rebase by hand moved the branch) where the
-    branch leaves its base branch. None for a job that continues nothing."""
-    if not info.get("continues") or not info.get("git_key"):
-        return None
-    main = checkout_dir(info)
-    tip = tip or git_out(main, "rev-parse", "-q", "--verify", "refs/heads/oke/%s^{commit}" % job)[1]
-    start = info.get("start_commit")
-    if not tip:
-        return start
-    if start and git_out(main, "merge-base", "--is-ancestor", start, tip)[0] == 0:
-        return start
-    if info.get("base"):
-        code, fork = git_out(main, "merge-base", "refs/heads/" + info["base"], tip)
-        if code == 0 and fork:
-            return fork
-    return start
-
-
 def kill_tree(p):
     """Stop a process and everything it started."""
     try:
@@ -4196,191 +4129,6 @@ def is_answer(info):
     saved with size research. Such a job stops being one when its PM plans a change for it: `job size`
     then replaces `research` with the planned size (and `job answer --undo` drops it)."""
     return bool(info.get("answer")) or info.get("size") == "research"
-
-
-def place_lines(job):
-    """The `## Workspace` section without its Continues and Results lines (they name files, which
-    may contain oke/<job> too), or None."""
-    section = plan_place(job)
-    if section is None:
-        return None
-    return "\n".join(l for l in section.splitlines() if not FILE_LINE.match(l))
-
-
-def plan_own_worktree(job):
-    """Does the job's plan give it its own worktree (its `## Workspace` section names its branch
-    by its whole name: oke/fix is not in oke/fix-a)?"""
-    return bool(re.search(r"oke/%s(?![a-z0-9-])" % re.escape(job), place_lines(job) or ""))
-
-
-def plan_continues(job):
-    """The finished job whose branch the plan's worktree starts from (`from oke/<name>` in its
-    `## Workspace` section), or None."""
-    m = CONTINUES.search(place_lines(job) or "")
-    return m.group(1).lower() if m else None
-
-
-def plan_worktree(job):
-    """Does the job work in a worktree of its own? OKe's choice (`workspace.json`) when it made
-    one, else what an older plan's `## Workspace` says."""
-    chosen = read_json(workspace_path(job), None)
-    if isinstance(chosen, dict) and chosen.get("mode") in WORKSPACE_MODES:
-        return chosen["mode"] == "worktree" or bool(plan_continues(job))
-    return plan_own_worktree(job)
-
-
-WORKSPACE_MODES = ("here", "worktree")
-
-
-def workspace_path(job):
-    return os.path.join(oke_home(), "jobs", job, "workspace.json")
-
-
-def choose_workspace(state, job):
-    """Where git job `job` works, from facts: {"mode": "here" | "worktree", "why", "user_files"}.
-    The user's own words win (`job new --workspace`, or their answer at the approval), then
-    config `workspace`; a linked worktree the user named is worked in; a job that goes on from
-    an earlier one, or one that shares its checkout with another open job, gets a worktree; a
-    checkout with uncommitted files of the user's gets one too, and the approval asks (it may
-    go on with them in place instead); a clean checkout is worked in."""
-    info = state["jobs"][job]
-    said = info.get("workspace_said")
-    if said in WORKSPACE_MODES:
-        files = sorted(set(p for _, p in dirty_paths(native_path(info["path"])) or [])) \
-            if said == "here" and info.get("path") else []
-        return {"mode": said, "why": "you said so", "user_files": files}
-    if plan_continues(job):
-        return {"mode": "worktree", "why": "it goes on from job %s's branch" % plan_continues(job),
-                "user_files": []}
-    main = repo_dir(info["git_key"]) if info.get("git_key") else None
-    if main and normalize_path(info.get("path") or "") != normalize_path(main):
-        return {"mode": "here", "why": "it is the linked worktree you named", "user_files": []}
-    if load_config().get("workspace") == "worktree":
-        return {"mode": "worktree", "why": "config.json `workspace` is worktree", "user_files": []}
-    path = normalize_path(info.get("path") or "")
-    others = sorted(n for n, j in state["jobs"].items()
-                    if n != job and j.get("phase") not in DONE_PHASES and not is_answer(j) and not j.get("direct")
-                    and normalize_path(j.get("path") or "") == path)
-    if others:
-        return {"mode": "worktree", "why": "job %s is open in the same checkout" % others[0], "user_files": []}
-    dirty = dirty_paths(native_path(info["path"])) or []
-    files = sorted(set(p for _, p in dirty))
-    if files:
-        return {"mode": "worktree", "why": "you have uncommitted files there", "user_files": files}
-    return {"mode": "here", "why": "the checkout has no uncommitted files and no other open job",
-            "user_files": []}
-
-
-def record_workspace(state, job, choice=None):
-    """Write the job's workspace.json: `choice` (the user's answer at the approval: here or
-    worktree), else what choose_workspace finds. The answer `here` over the user's uncommitted
-    files goes on with them: they become the job's Continues files."""
-    found = choose_workspace(state, job)
-    if choice in WORKSPACE_MODES and choice != found["mode"]:
-        found = dict(found, mode=choice, why="you chose it at the approval")
-    if choice == "here" and found["user_files"]:
-        found["continues"] = found["user_files"]  # "continue here": the user's files are the job's too
-    write_json_atomic(workspace_path(job), found)
-    return found
-
-
-def workspace_lines(job):
-    """The brief's `## Workspace` from OKe's choice, or None (an older plan: its own section)."""
-    chosen = read_json(workspace_path(job), None)
-    if not isinstance(chosen, dict) or chosen.get("mode") not in WORKSPACE_MODES:
-        return None
-    files = chosen.get("user_files") or []
-    shown = ", ".join(files[:10]) + (" and %d more" % (len(files) - 10) if len(files) > 10 else "")
-    if plan_worktree(job):
-        lines = ["new worktree (branch oke/%s): %s" % (job, chosen.get("why"))]
-        if files:
-            lines.append("your uncommitted files stay as they are: %s" % shown)
-            lines.append("ask: approve as is, or `continue here` (the job works in your checkout and goes on "
-                         "with these files)")
-    else:
-        lines = ["in place, in this checkout: %s" % chosen.get("why")]
-        if chosen.get("continues"):
-            lines.append("goes on with your uncommitted files: %s" % shown)
-        elif files:
-            lines.append("your uncommitted files stay yours (a commit you ask for holds only the job's own changes): %s" % shown)
-            lines.append("ask: approve as is, or `continue here` (the job goes on with these files)")
-    return lines
-
-
-# a plan's worktree that starts from another job's branch: `new worktree (branch oke/b, from oke/a)`
-CONTINUES = re.compile(r"\bfrom\s+`?oke/([a-z][a-z0-9-]{0,23})(?![a-z0-9-])`?", re.I)
-
-
-# a plan's work-place section
-PLACE_SECTION = re.compile(r"^## Workspace[^\n]*\n(.*?)(?=^## |\Z)", re.M | re.S)
-# its lines naming files: the user's uncommitted work the job goes on with, the result files
-FILE_LINE = re.compile(r"^\s*(Continues|Results)\s*:\s*(.*)$", re.M | re.I)
-
-
-def plan_place(job):
-    """The text of the job's `## Workspace` section, or None."""
-    try:
-        with io.open(os.path.join(oke_home(), "jobs", job, "plan.md"), encoding="utf-8") as f:
-            section = PLACE_SECTION.search(f.read())
-    except (OSError, ValueError):
-        return None
-    return section.group(1) if section else None
-
-
-def plan_files(job, name):
-    """The files or folders the plan's `## Workspace` line `<name>: <path>, <path>` names
-    (`Continues` or `Results`), relative with forward slashes; [] for none or no such line.
-    Continues: the user's files the job goes on with, when they chose that at the approval."""
-    if name.lower() == "continues":
-        chosen = read_json(workspace_path(job), None)
-        if isinstance(chosen, dict) and chosen.get("mode") in WORKSPACE_MODES:
-            return [rel_path(p) for p in chosen.get("continues") or []]
-    for m in FILE_LINE.finditer(plan_place(job) or ""):
-        if m.group(1).lower() == name.lower():
-            value = m.group(2).strip()
-            if value.lower().startswith("none") or not value:
-                return []
-            names = [rel_path(p.strip().strip("`\"'")) for p in value.split(",")]
-            return [n for n in names if n]
-    return []
-
-
-def rel_path(p):
-    """A path as OKe compares a job's files: forward slashes, no `./`, no slash at either end."""
-    p = (p or "").strip().replace("\\", "/")
-    while p.startswith("./"):
-        p = p[2:].lstrip("/")
-    return p.strip("/")
-
-
-def path_key(p):
-    """What two paths compare by: Windows file names do not differ by case."""
-    return p.lower() if os.name == "nt" else p
-
-
-def dirty_paths(cwd):
-    """Every path `git status` shows changed in a checkout: tracked changes (both paths of a rename),
-    each untracked file (ignored ones left out), as [(status, path)] relative with forward
-    slashes; None when git fails."""
-    try:
-        p = run_timed(["git", "-C", cwd, "-c", "core.quotepath=off", "status", "--porcelain", "-z", "-uall"],
-                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
-    if p.returncode != 0:
-        return None
-    fields, out, i = p.stdout.decode("utf-8", "replace").split("\0"), [], 0
-    while i < len(fields):
-        entry = fields[i]
-        i += 1
-        if len(entry) < 4:
-            continue
-        out.append((entry[:2], entry[3:].rstrip("/")))
-        if "R" in entry[:2] or "C" in entry[:2]:
-            if i < len(fields) and fields[i]:
-                out.append((entry[:2], fields[i].rstrip("/")))
-            i += 1
-    return out
 
 
 def checkout_dir(info):
@@ -4842,15 +4590,11 @@ def job_locked(args):
                         % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)"))
         if args.shared_wiki and args.path:
             return fail("a shared-wiki curation changes no folder: no --path")
-        if args.workspace and args.shared_wiki:
-            return fail("a shared-wiki curation changes no folder: no --workspace")
         os.makedirs(job_dir)
         state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
                                     "phase_at": time.time(), "created": time.time(), "base": None}
         if args.shared_wiki:
             state["jobs"][args.slug]["orchestrator_job"] = True
-        if args.workspace:
-            state["jobs"][args.slug]["workspace_said"] = args.workspace
         if args.path:
             try:
                 set_job_path(state, args.slug, args.path)
@@ -5001,12 +4745,6 @@ def job_locked(args):
                 return fail(problem)
         if args.phase in ("awaiting_approval", "working") and not is_answer(info) and plan_too_big(args.slug):
             return fail(plan_too_big(args.slug) + ". Give the PM `kind: plan` to shorten it")
-        starts = args.phase == "working" and now == "awaiting_approval" and not is_answer(info)
-        if getattr(args, "workspace", None):
-            if not (starts and info.get("git_key") and not info.get("direct")):
-                return fail("--workspace is the user's answer at a git job's approval: only with `job phase %s "
-                            "working` from awaiting_approval" % args.slug)
-            record_workspace(state, args.slug, args.workspace)
         if args.phase == "done" and not is_answer(info) and review_block(args.slug):
             # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
             return fail(review_block(args.slug))
@@ -5020,9 +4758,6 @@ def job_locked(args):
             problem = interview_problem(args.slug)
             if problem:
                 return fail(problem)
-        git_job = bool(info.get("git_key")) and not info.get("direct") and not is_answer(info)
-        if git_job and args.phase == "awaiting_approval" and now != "awaiting_approval":
-            record_workspace(state, args.slug)  # the brief shows it; the user approves it with the plan
         state["jobs"][args.slug].update(phase=args.phase, phase_at=time.time())
         if args.phase == "working" and now not in ("working", "reviewing"):
             # set before its execute (curate) assignment is written: until a newer seq is,
@@ -5035,10 +4770,6 @@ def job_locked(args):
                 state["jobs"][args.slug].pop("start_seq", None)
         if args.phase == "working":
             info["worked"] = True  # a later re-plan does not undo the edits already made
-            if not plan_worktree(args.slug):
-                info["worked_in_main"] = True  # its edits may sit in the main checkout, whatever a re-plan says
-            else:
-                info.setdefault("worked_in_main", False)  # new state: never read as an old job's
         if args.phase not in ("intake", "planning", "awaiting_approval", "failed"):
             info["approved"] = True  # past its approval once: its path stays
         save_state(state)
@@ -5079,7 +4810,7 @@ def job_locked(args):
             if info.get("phase") not in GATE_PHASES + ("working",):
                 return fail("job %s is an answer: it has no size" % args.slug)
             replan = info.get("phase") == "working"
-            for flag in ("approved", "worked", "worked_in_main", "start_seq"):
+            for flag in ("approved", "worked", "start_seq"):
                 info.pop(flag, None)
             info["size"] = args.size
             if replan:
@@ -5114,8 +4845,8 @@ def job_locked(args):
             return fail("job %s changes its folder in place (no git): cancel it, or let it finish, not hold it"
                         % args.slug)
         main = native_path(os.path.dirname(info.get("git_key") or ""))
-        # a plan with a worktree names its branch: main's changes are the user's, not this job's
-        uses_worktree = plan_worktree(args.slug)
+        # a job in its own worktree: main's changes are the user's, not this job's
+        uses_worktree = bool((info.get("worktree") or {}).get("path"))
         if not early and not uses_worktree and info.get("git_key") \
                 and git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + job_branch(args.slug, info))[0] != 0:
             # no branch: its edits (a worker's or the PM's own) sit uncommitted in the main
@@ -5944,8 +5675,6 @@ def build_parser():
     new.add_argument("slug")
     new.add_argument("--pm", required=True, help="the PM the user picked")
     new.add_argument("--path", help="the folder the job changes, only when the user said it")
-    new.add_argument("--workspace", choices=WORKSPACE_MODES,
-                     help="only when the user said where: here (their checkout) or worktree (a new one)")
     new.add_argument("--research", action="store_true", help=argparse.SUPPRESS)  # older instructions: ignored
     new.add_argument("--shared-wiki", action="store_true",
                      help="the orchestrator's own job, curating the shared wiki: --pm only for its wiki log, no PM "
@@ -5967,8 +5696,6 @@ def build_parser():
     phase = job_sub.add_parser("phase")
     phase.add_argument("slug")
     phase.add_argument("phase")
-    phase.add_argument("--workspace", choices=WORKSPACE_MODES,
-                       help="with working: the user's answer at the approval (`continue here`: here)")
     job_sub.add_parser("cancel", help="the user gave the job up: close it, its children and its mail").add_argument("slug")
     hold = job_sub.add_parser("hold", help="the user sets the job aside: its agents close, nothing revives them")
     hold.add_argument("slug")
@@ -6124,6 +5851,9 @@ def build_parser():
             p.add_argument("job", nargs="?")
             p.add_argument("--remove", metavar="ID")
             p.add_argument("--job", dest="remove_job", help="with --remove: the job the worktree is for")
+            p.add_argument("--from", dest="start_from", metavar="REF",
+                           help="the new branch oke/<job> starts at this branch or commit (another job's "
+                                "branch oke/<job>), else at the checkout's HEAD")
 
     pm = sub.add_parser("pm", help="the PMs: named roles, each with its own wiki")
     pm_sub = pm.add_subparsers(dest="action")

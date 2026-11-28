@@ -242,12 +242,15 @@ class TestWiki(SpawnBase):
         self.advance("fix-a", "working")
         self.assertEqual(self.cli("job", "hold", "fix-a"), 1)
         self.assertIn("no branch oke/fix-a", self.err)
-        # it works in a worktree (the PM died before making it): main's edits are the user's
-        chosen = oke.workspace_path("fix-a")
-        self.write(chosen, json.dumps({"mode": "worktree"}))
+        # it works in a worktree of its own: main's edits are the user's
+        st = oke.load_state()
+        st["jobs"]["fix-a"]["worktree"] = {"id": "w-fix-a", "path": self.path("wt-fix-a")}
+        oke.save_state(st)
         self.assertEqual(self.cli("job", "hold", "fix-a"), 0, self.err)
         self.assertEqual(self.cli("job", "unhold", "fix-a"), 0, self.err)
-        self.write(chosen, json.dumps({"mode": "here"}))
+        st = oke.load_state()
+        st["jobs"]["fix-a"]["worktree"] = None
+        oke.save_state(st)
         self.assertEqual(self.cli("job", "hold", "fix-a"), 1)
         self.git(self.repo, "branch", "oke/fix-a")
         self.assertEqual(self.cli("job", "hold", "fix-a"), 0, self.err)
