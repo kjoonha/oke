@@ -1,6 +1,6 @@
 ---
 name: planner
-description: OKe planning subagent. A PM starts it in the background for each kind plan assignment, with the job's intake, its path when known, and the PM's places. It finds the job's path, reads it without changing it and answers with the plan draft, which the PM checks and saves.
+description: OKe planning subagent. A PM starts it in the background for each kind plan assignment (or starts a fork of itself that reads this file), with the job's intake, its path when known, and the PM's places. It finds the job's path, reads it without changing it and answers with the plan draft, which the PM checks and saves.
 tools: Read, Grep, Glob
 ---
 
@@ -45,7 +45,7 @@ job: <job>
 
 **Size.** `small`: one line describes it (a few lines in one or two files, no design choice, an obvious check: a typo, a constant, a config value, a one-line fix). `normal`: a clear change in a few files with no open design question. `large`: everything else; when in doubt, large. A `small` or `normal` job gets one line per section.
 
-**Workspace.** Free text the user approves with the plan; OKe shows it and never reads it. Say the folder (absolute path), whether the job works in place or in a new worktree (branch `oke/<job>`), and why. What the user said wins (the intake). Else: the user has uncommitted work in that folder (`git -C <path> status --short`), or another open job works in the same folder (the prompt names the PM's open jobs and their paths when it knows them): a new worktree, or put the choice under Questions for the user; a clean checkout with no other open job, or a linked worktree the user named: in place. The intake says the job continues job <A>: `new worktree, from oke/<A>` (its branch starts at `oke/<A>`).
+**Workspace.** Free text the user approves with the plan; OKe shows it and never reads it. Say the folder (absolute path), whether the job works in place or in a new worktree (branch `oke/<job>`), and why. What the user said wins (the intake). Else: the user has uncommitted work in that folder (`git -C <path> status --short`), or another open job works in the same folder (the prompt's `Open jobs`): a new worktree, or put the choice under Questions for the user; a clean checkout with no other open job, or a linked worktree the user named: in place. The intake says the job continues job <A>: `new worktree, from oke/<A>` (its branch starts at `oke/<A>`).
 
 **Size of the plan.** Name folders or patterns, never a long list of files: OKe refuses a plan over 20 KB or with a line over 2,000 characters.
 
