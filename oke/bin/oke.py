@@ -1066,28 +1066,6 @@ def path_clash(state, name, folder, direct, branch_taken=None):
     return None
 
 
-def checkout_busy(state, name):
-    """The open job that has changed, or may change, job `name`'s checkout in place, or None.
-    It counts from its start (it worked there) until it is done or failed, also back in
-    planning or approval after a change request. A job in a worktree of its own never counts, nor one that waits for another itself (queued)."""
-    path = normalize_path(state["jobs"][name].get("path") or "")
-    if not path:
-        return None
-    for n, j in sorted(state["jobs"].items()):
-        if n == name or j.get("phase") in DONE_PHASES or is_answer(j) or j.get("direct") \
-                or normalize_path(j.get("path") or "") != path:
-            continue
-        if j.get("queued") and j.get("phase") in ("planning", "awaiting_approval"):
-            continue  # it waits itself: two jobs back in planning must not wait for each other
-        if (j.get("worktree") or {}).get("path"):
-            continue
-        started = j.get("worked_in_main") or j.get("phase") in ("working", "reviewing")
-        if not started or (not j.get("worked_in_main") and plan_worktree(n)):
-            continue
-        return n
-    return None
-
-
 def pm_fields(pm, job):
     """What a job's PM assignment header needs, as `job new` prints it."""
     return {"pm_agent": pm, "pm_dir": pm_dir(pm).replace("\\", "/"),
@@ -2782,15 +2760,7 @@ STEP_LEFT = {
 }
 
 
-def waits_for(state, name):
-    """The job a queued job `name` waits for now (the one first in its way may have changed), or None."""
-    queued = state["jobs"][name].get("queued")
-    if not queued or state["jobs"][name].get("phase") != "awaiting_approval":
-        return None
-    return checkout_busy(state, name) or queued.get("for")
-
-
-def job_step(job, info, pm_report, waiting_for=None):
+def job_step(job, info, pm_report):
     """(where the job is, in plain words, [what is left]) for the board."""
     phase = info.get("phase")
     if phase == "done":
@@ -2803,9 +2773,6 @@ def job_step(job, info, pm_report, waiting_for=None):
         step = "taking the request"
     elif phase == "planning":
         step = "planning"  # the planner subagent, or the PM itself for a small job
-    elif phase == "awaiting_approval" and info.get("queued"):
-        # approved; another job changes the same checkout first
-        return "waiting for %s to finish" % (waiting_for or info["queued"].get("for")), ["work", "review"]
     elif phase == "awaiting_approval":
         step = "awaiting approval"
     else:
@@ -2943,7 +2910,7 @@ def board_tree(state, agents, only_key=None):
             waiting = pending_item(job, info)
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
             subagent = pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or "")
-            step, left = job_step(job, info, pm_report, waits_for(state, job))
+            step, left = job_step(job, info, pm_report)
             seq, _, report_at = pm_job_report(job)
             # when this step began: the PM's `waiting` report for it (planner, worker, review), else the phase
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
@@ -3456,8 +3423,7 @@ def status_locked(args, herdr_info):
         result["jobs"][name].update(size_hint=job.get("size_hint"), auto=bool(job.get("auto")))
         # its branch starts at another job's branch: its own work is after that
         result["jobs"][name].update(continues=job.get("continues"),
-                                    review_base=review_base(name, job) if job.get("continues") else None,
-                                    waiting_for=waits_for(state, name))
+                                    review_base=review_base(name, job) if job.get("continues") else None)
 
     here = runtime().whoami()
     recorded = state["orchestrator"].get("pane")
@@ -3655,15 +3621,15 @@ ORCHESTRATOR_ACTIONS = {
 
 def user_decision(state, args):
     """The user-only decision this `oke job` call records, or None: plan approval (`phase working`
-    from awaiting_approval, unless the job is auto, autonomy is full or the user approved it
-    already and it waited), `phase failed` (giving the job up, as `job cancel`) and `auto` on."""
+    from awaiting_approval, unless the job is auto or autonomy is full), `phase failed` (giving the
+    job up, as `job cancel`) and `auto` on."""
     info = state["jobs"].get(getattr(args, "slug", None) or "") or {}
     if args.action == "phase":
         if args.phase == "failed":
             # giving a job up, as `job cancel` (seen live: refused a cancel, an orchestrator set failed)
             return "cancel"
         if args.phase != "working" or info.get("phase") != "awaiting_approval" or info.get("auto") \
-                or info.get("user_approved") or load_config().get("autonomy") == "full":
+                or load_config().get("autonomy") == "full":
             return None
         return "approve"
     if args.action == "auto":
@@ -3689,20 +3655,13 @@ def user_answer_missing(state, slug, decision):
             "with their answer. Never decide it for them")
 
 
-def spend_user_answer(slug, decision, waited=False):
-    """Mark the latest popup answer used for `decision` on `slug`; a plan approval that waited
-    (exit 3) stays approved for when the job is released."""
+def spend_user_answer(slug, decision):
+    """Mark the latest popup answer used for `decision` on `slug`."""
     with locked():
         state = load_state()
         orch = state.setdefault("orchestrator", {})
         if orch.get("ask_gate"):
             orch["spent"] = {"seq": orch.get("answers", 0), "job": slug, "what": decision}
-        info = state["jobs"].get(slug)
-        if info is not None and decision == "approve":
-            if waited:
-                info["user_approved"] = True
-            else:
-                info.pop("user_approved", None)
         save_state(state)
 
 
@@ -3810,8 +3769,9 @@ def cmd_job(args):
         return clean_job(args.slug, args.force)
     with locked():
         code = job_locked(args)
-    if code in (0, 3) and getattr(args, "decision", None):
-        spend_user_answer(args.slug, args.decision, waited=code == 3)
+    if code == 0 and getattr(args, "decision", None):
+        spend_user_answer(args.slug, args.decision)
+
     if code == 0 and getattr(args, "drop_worktree", None):
         # a job ended with no change: nothing in its worktree to keep (`job output --no-change` checked)
         dst, info_was = args.drop_worktree
@@ -5128,18 +5088,6 @@ def job_locked(args):
                 return fail("--workspace is the user's answer at a git job's approval: only with `job phase %s "
                             "working` from awaiting_approval" % args.slug)
             record_workspace(state, args.slug, args.workspace)
-        in_checkout = bool(info.get("git_key")) and not info.get("direct") and not plan_worktree(args.slug)
-        if starts and in_checkout:
-            # two jobs changing one checkout in place would mix their files: the later one waits
-            other = checkout_busy(state, args.slug)
-            if other:
-                info["queued"] = {"for": other, "at": time.time()}
-                save_state(state)
-                print(json.dumps({"job": args.slug, "result": "waiting", "waits_for": other,
-                                  "note": "job %s works in the same checkout: this job starts when it is done, "
-                                          "archived or stopped (`$OKE pending` lists it as `released`); write no "
-                                          "execute assignment yet" % other}, ensure_ascii=False))
-                return 3
         if args.phase == "done" and not (is_answer(info) or info.get("no_change")) and review_block(args.slug):
             # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
             return fail(review_block(args.slug))
@@ -5157,8 +5105,6 @@ def job_locked(args):
         if git_job and args.phase == "awaiting_approval" and now != "awaiting_approval":
             record_workspace(state, args.slug)  # the brief shows it; the user approves it with the plan
         state["jobs"][args.slug].update(phase=args.phase, phase_at=time.time())
-        if args.phase != "awaiting_approval":
-            info.pop("queued", None)
         if args.phase == "working" and now not in ("working", "reviewing"):
             # set before its execute (curate) assignment is written: until a newer seq is,
             # whatever the PM reports is about the plan (or an answer to it), not the work.
@@ -6060,7 +6006,7 @@ def cmd_take_mail(args):
 # an assignment written (an approval or an answer acted on) but not sent yet comes before anything else:
 # the user's answer is never pushed back by other jobs' reports
 PENDING_RANKS = {"unsent": -1, "unassigned": -1, "split": 0, "report_done": 0, "answer": 0, "no_change": 0, "silent": 1,
-                 "question": 1, "blocked": 1, "failed": 1, "peer": 1, "plan": 2, "released": 0}
+                 "question": 1, "blocked": 1, "failed": 1, "peer": 1, "plan": 2}
 ASKING_PHASES = ("planning", "working", "reviewing")
 
 
@@ -6125,11 +6071,6 @@ def pending_item(name, job):
         # an older research job may report done still in intake: it is an answer too
         # an answer (`job answer`) ends with its report: no plan to show, nothing to review
         kind, since, mark = "answer" if is_answer(job) else "report_done", mtime, seq
-    elif phase == "awaiting_approval" and job.get("queued"):
-        # approved, waiting for another job in the same checkout: released once that one is out of the way
-        if checkout_busy(load_state(), name):
-            return None
-        kind, since, mark = "released", job["queued"].get("at"), job["queued"].get("for")
     elif phase == "awaiting_approval":
         kind, since, mark = "plan", job.get("phase_at"), job.get("phase_at")
     else:
@@ -6154,10 +6095,6 @@ def pending_item(name, job):
     if kind == "unassigned":
         item["text"] = ("job %s is in phase working but its assignment for that (execute or curate) "
                         "was never written: write and send it now" % name)
-    if kind == "released":
-        item["text"] = ("job %s was approved and waited for job %s in the same checkout, which is out of the "
-                        "way now: run `$OKE job phase %s working`, then give the PM `kind: execute` (no question)"
-                        % (name, job["queued"].get("for"), name))
     if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job) and review_block(name):
         # seen live: a PM reported a small job done with no review; the orchestrator, with nothing
         # to do, tried to commit it itself

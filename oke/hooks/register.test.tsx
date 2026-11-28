@@ -779,9 +779,9 @@ test('the orchestrator and the PM itself never commit; a worker and a PM\'s suba
   expect(gitDenied('git log --oneline', 'orchestrator', false, true)).toBeNull()
 })
 
-test('the board reads a released job and a rule block plainly, and counts no auto-taken plan', () => {
-  expect(pendingWords({ pending: 'released' })).toContain('starts now')
+test('the board reads a rule block plainly, and counts no auto-taken plan', () => {
   expect(pendingWords({ pending: 'blocked', oke_rule: true })).toBe('blocked by an OKe rule')
+
   expect(pendingWords({ pending: 'blocked' })).toBe('PM is blocked')
   expect(todoLine([{ pending: 'plan', phase: 'awaiting_approval', auto_pending: true },
     { pending: 'plan', phase: 'awaiting_approval' }, { pending: 'question', phase: 'working' }]))

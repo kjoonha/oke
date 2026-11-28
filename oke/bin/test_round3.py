@@ -93,41 +93,6 @@ class TestAllowedModels(SpawnBase):
         self.assertEqual(oke.load_config()["allowed_models"], [])
 
 
-class TestQueue(PmBase):
-    def setUp(self):
-        PmBase.setUp(self)
-        self.pmc("add", "a")
-        for name in ("one", "two"):
-            self.assertEqual(self.cli("job", "new", name, "--pm", "a", "--path", self.repo), 0, self.err)
-            self.write("home/jobs/%s/plan.md" % name, "job: %s\n---\n## Workspace\nnone\n" % name)
-            st = oke.load_state()
-            st["jobs"][name]["workspace_said"] = "here"  # the user said: in their checkout
-            oke.save_state(st)
-
-    def test_a_job_waits_for_the_other_in_its_checkout_until_that_one_is_done(self):
-        self.advance("one", "working")
-        self.advance("two", "awaiting_approval")
-        self.assertEqual(self.cli("job", "phase", "two", "working"), 3, self.err)
-        self.assertEqual(json.loads(self.out)["waits_for"], "one")
-        st = oke.load_state()
-        st["jobs"]["one"]["phase"] = "done"
-        oke.save_state(st)
-        self.assertEqual(self.cli("job", "phase", "two", "working"), 0, self.err)
-        self.assertEqual(oke.load_state()["jobs"]["two"]["phase"], "working")
-
-    def test_the_name_waited_for_is_read_again(self):
-        self.advance("one", "working")
-        self.advance("two", "awaiting_approval")
-        self.assertEqual(self.cli("job", "phase", "two", "working"), 3)
-        st = oke.load_state()
-        st["jobs"]["two"]["queued"]["for"] = "someone-old"
-        oke.save_state(st)
-        self.assertEqual(oke.waits_for(oke.load_state(), "two"), "one")
-        info = oke.load_state()["jobs"]["two"]
-        self.assertEqual(oke.job_step("two", info, None, oke.waits_for(oke.load_state(), "two"))[0],
-                         "waiting for one to finish")
-
-
 class TestRunTimed(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "process groups are POSIX")
     def test_a_command_runs_in_its_own_session(self):

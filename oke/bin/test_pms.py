@@ -1259,49 +1259,6 @@ class TestOutputs(PmBase):
         self.assertEqual([b["job"] for b in briefs], ["small"])
         self.assertIn(u"1. 고친다", briefs[0]["brief"])
 
-    def test_a_second_job_in_the_same_checkout_waits_for_the_first(self):
-        for name in ("one", "two"):
-            self.assertEqual(self.new(name, "a", "--path", self.repo), 0, self.err)
-            self.plan(name, worktree=False)
-        self.advance("one", "working")
-        self.advance("two", "awaiting_approval")
-        self.assertEqual(self.cli("job", "phase", "two", "working"), 3)
-        out = json.loads(self.out)
-        self.assertEqual((out["result"], out["waits_for"]), ("waiting", "one"))
-        info = oke.load_state()["jobs"]["two"]
-        self.assertEqual((info["phase"], info["queued"]["for"]), ("awaiting_approval", "one"))
-        self.assertIsNone(oke.pending_item("two", info))  # nothing to ask while one works
-        self.assertEqual(oke.job_step("two", info, None)[0], "waiting for one to finish")
-        self.assertEqual(self.cli("status"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["jobs"]["two"]["waiting_for"], "one")
-        # a job that only answers changes nothing: it never holds the checkout
-        st = oke.load_state()
-        st["jobs"]["one"]["answer"] = True
-        self.assertIsNone(oke.checkout_busy(st, "two"))
-        # one goes back to planning after a change request: its edits stay in the checkout, two still waits
-        st = oke.load_state()
-        st["jobs"]["one"]["phase"] = "planning"
-        oke.save_state(st)
-        self.assertEqual(oke.checkout_busy(oke.load_state(), "two"), "one")
-        # one is stopped (`job cancel`): two is released
-        st = oke.load_state()
-        st["jobs"]["one"].update(phase="failed", cancelled=True)
-        oke.save_state(st)
-        item = oke.pending_item("two", oke.load_state()["jobs"]["two"])
-        self.assertEqual(item["kind"], "released")
-        self.assertIn("job phase two working", item["text"])
-        self.assertEqual(self.cli("job", "phase", "two", "working"), 0, self.err)
-        self.assertNotIn("queued", oke.load_state()["jobs"]["two"])
-
-    def test_a_job_in_its_own_worktree_never_waits(self):
-        for name in ("one", "two"):
-            self.assertEqual(self.new(name, "a", "--path", self.repo), 0, self.err)
-        self.plan("one", worktree=False)
-        self.plan("two")
-        self.advance("one", "working")
-        self.advance("two", "working")
-        self.assertEqual(oke.load_state()["jobs"]["two"]["phase"], "working")
-
     def test_the_workspace_section(self):
         self.assertEqual(self.new("small", "a", "--path", self.repo), 0, self.err)
         self.write("home/jobs/small/plan.md", u"job: small\n---\n## Workspace\nmain checkout\nResults: out/report.md\n")

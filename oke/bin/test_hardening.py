@@ -253,7 +253,7 @@ class TestUserAnswers(SpawnBase):
         self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)
         self.assertEqual(self.cli("answered", "--pane", "w1:p1"), 0, self.err)
         self.assertEqual(self.cli("job", "auto", "fix-b"), 0, self.err)
-        self.assertIn(self.cli("job", "phase", "fix-b", "working"), (0, 3), self.err)  # auto: no popup (it may wait for fix-a)
+        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 0, self.err)  # auto: no popup
         oke.whoami = lambda state, pane, session=None: (("pm", "p", "k", {}), [])
         self.assertEqual(self.cli("answered", "--pane", "w2:p1"), 0)
         self.assertEqual(oke.load_state()["orchestrator"]["answers"], 2)  # a PM's popup is not the user's

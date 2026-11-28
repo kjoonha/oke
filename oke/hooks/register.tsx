@@ -551,8 +551,8 @@ const PENDING: Record<string, string> = {
   unsent: 'assignment not sent',
   unassigned: 'assignment not written',
   split: 'a PM split a job',
-  released: 'starts now: the job it waited for is out of the way',
 }
+
 
 /** What a job waits on the person for, as they read it: a block by an OKe rule is no dialog. */
 export function pendingWords(job: { pending: string | null, oke_rule?: boolean }): string {
