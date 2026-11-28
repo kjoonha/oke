@@ -642,7 +642,6 @@ class TestReviewRound2(S3Base):
         info = oke.load_state()["jobs"]["look"]
         self.assertFalse(oke.is_answer(info))
         self.assertFalse(info.get("approved") or info.get("worked"))
-        self.assertEqual(oke.write_areas(oke.load_state(), "pm", info["pm"]), [])  # nothing before the approval
 
     def test_the_shared_wiki_curation_is_no_pms_job(self):
         self.job("fix-a", "working")

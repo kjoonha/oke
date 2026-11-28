@@ -45,13 +45,9 @@ let pending: { cancel: () => void } | null = null
 let job: string | null = null
 let seq: number | null = null
 let agentName: string | null = null
-// where this agent's Edit and Write may land without asking oke path-check (tick)
-let writeAreas: { path: string; direct: boolean }[] = []
+// the folders under OKe's home this agent may write (tick): its own folder, OKe's tmp/, a PM's open jobs'
+let homeAreas: string[] = []
 let memoryDirs: string[] = []  // the cwd's memory folder and, in git, the repository's shared one
-// for a PM, false once no tick has renewed them for AREAS_TTL: then every write asks oke path-check
-let areasFresh = false
-let areasTimer: { cancel: () => void } | null = null
-const AREAS_TTL = 30_000
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: the waits deliver as before until the next turn ends)
 let inTurn: boolean | null = null
@@ -75,26 +71,44 @@ export function underDir(file: string, dir: string | null | undefined, win = fal
 // files only OKe writes, also in a folder the agent may write (oke.py's GATE_FILE)
 const GATE_FILE = /^(interview\.json|peers\.(json|md)|intake\.md|children\.json|(lean-|bg-)?settings\.json|mcp\.json)$/i
 
-/** A PM's, worker's or reviewer's Edit or Write of `file`: `allow` when it is plainly in
- * its own folder or OKe's tmp/ (not a file only OKe writes), its memory folder, or a git
- * job's checkout or worktree; else `ask` (`oke path-check` decides, and refuses when it
- * cannot). Windows is told by the drive letter of OKe's home. */
-export function writeVerdict(file: string, dirs: { home: string | null, wiki: string | null, folder: string | null,
-  memories: string[], areas: { path: string; direct: boolean }[] }): 'allow' | 'ask' {
+// what an agent does about a write it may not make
+const NEXT_STEP: Record<string, string> = {
+  // seen live: a PM refused an Edit rewrote the file with a script and committed it itself
+  pm: 'A PM never changes a repository itself, by any tool (no Bash, script or git commit either): while the job '
+    + 'plans, write its plan.md and report done; once it is approved, a worker (a small job: your work subagent) '
+    + 'makes the change.',
+  worker: 'If the job needs it changed, report a question to your PM.',
+  reviewer: 'Reviewers change nothing: name it in your review.',
+}
+
+/** The refusal for a PM's, worker's or reviewer's Edit or Write of `file`, else null. Under
+ * OKe's home only its home areas (never a file only OKe writes); never a wiki; always its memory
+ * folders; elsewhere only a worker, or a subagent of a PM (a small job's work subagent): the PM
+ * itself never changes a repository, a reviewer nothing. An absolute path counts only in its plain
+ * form (`..`, `//`, a trailing dot or space or an 8.3 name could fool a prefix); a relative one is
+ * in the agent's own cwd. Windows is told by the drive letter of OKe's home. */
+export function writeDenied(file: string, dirs: { home: string | null, wiki: string | null, areas: string[],
+  memories: string[] }, role: string | null, subagent = false): string | null {
   const win = /^[a-z]:/i.test(dirs.home ?? '')
   const target = file.replace(/\\/g, '/').toLowerCase()
-  // only a canonical absolute path: `..`, `//`, a trailing dot or space or an 8.3 name could fool a prefix
-  const plain = /^([a-z]:)?\/[^/]/.test(target) && !/(^|\/)\.{1,2}(\/|$)|\/\/|[. ](\/|$)|~\d/.test(target)
-  if (!plain || underDir(file, dirs.wiki, win)) return 'ask'
-  if (underDir(file, dirs.home, win)) {
-    const mine = underDir(file, dirs.folder, win) || underDir(file, dirs.home && `${dirs.home}/tmp`, win)
-    return mine && !GATE_FILE.test(target.split('/').pop() ?? '') ? 'allow' : 'ask'
+  const next = NEXT_STEP[role ?? ''] ?? ''
+  const absolute = /^([a-z]:)?\//.test(target)
+  if (absolute && !(/^([a-z]:)?\/[^/]/.test(target) && !/(^|\/)\.{1,2}(\/|$)|\/\/|[. ](\/|$)|~\d/.test(target))) {
+    return `OKe: write ${file} by its plain absolute path (no \`..\`, \`//\`, 8.3 short name or trailing dot or space).`
   }
-  if (dirs.memories.some(m => underDir(file, m, win))) return 'allow'
-  // any git area that holds it allows it (a folder job on ~ does not hide a checkout under ~);
-  // a link out of it (a committed symlink) is path-check's to catch: shortcut, the fast path
-  // does not read the disk
-  return dirs.areas.some(a => !a.direct && underDir(file, a.path, win)) ? 'allow' : 'ask'
+  if (absolute && underDir(file, dirs.wiki, win)) {
+    return `OKe: ${file} is in a wiki: change wiki pages with \`$OKE wiki\` (read it, then write it --from a file).`
+  }
+  if (absolute && dirs.areas.some(a => underDir(file, a, win))) {
+    return GATE_FILE.test(target.split('/').pop() ?? '')
+      ? `OKe: ${file} is written only by OKe (\`oke\` commands keep it): leave it. ${next}` : null
+  }
+  if (absolute && underDir(file, dirs.home, win)) {
+    return `OKe: ${file} is OKe's own file, not this agent's to write. It may write in: ${dirs.areas.join(', ')}. ${next}`
+  }
+  if (absolute && dirs.memories.some(m => underDir(file, m, win))) return null
+  if (role === 'worker' || (role === 'pm' && subagent)) return null
+  return `OKe: ${file} is not this agent's to change. ${next}`
 }
 
 /** Shell words of one command, quotes taken off (`quoted` set for those). */
@@ -165,26 +179,18 @@ export function rmDenied(command: string): string | null {
     + 'a finished job\'s leftovers: `$OKE job clean <job>`, only when the user says so.'
 }
 
-/** The refusal for an Edit or Write outside the agent's write areas, else null. A Bash write is
+/** The refusal for an Edit or Write `writeDenied` refuses, else null. A Bash write is
  * checked for the files `bashWrites` finds. */
-async function pathDenied($: any, tool: string, input: any): Promise<string | null> {
-  if (tool === 'Bash' && pane) {
-    for (const file of bashWrites(String(input.command ?? ''))) {
-      const denied = await pathDenied($, 'Write', { file_path: file })
-      if (denied) return denied
-    }
-    return null
+function pathDenied(tool: string, input: any): string | null {
+  if (!pane) return null
+  const subagent = Boolean(input.agent_id)
+  const files = tool === 'Bash' ? bashWrites(String(input.command ?? ''))
+    : ['Edit', 'Write', 'NotebookEdit'].includes(tool) ? [String(input.file_path ?? input.notebook_path ?? '')] : []
+  for (const file of files.filter(Boolean)) {
+    const denied = writeDenied(file, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, subagent)
+    if (denied) return denied
   }
-  if (!['Edit', 'Write', 'NotebookEdit'].includes(tool) || !pane) return null
-  const file = String(input.file_path ?? input.notebook_path ?? '')
-  if (!file) return null
-  // areas a failing tick left behind are stale: then python decides every write
-  if (areasFresh && writeVerdict(file, { home, wiki, folder, memories: memoryDirs, areas: writeAreas }) === 'allow') return null
-  const out = await oke($, ['path-check', ...here(), '--path', file])
-  if (!out || typeof out.allow !== 'boolean') {
-    return 'OKe: OKe could not check this write (oke path-check failed): try again; if it keeps failing, report a question'
-  }
-  return out.allow ? null : `OKe: ${out.reason}`
+  return null
 }
 
 /** Did an AskUserQuestion call come back with the user's answers? */
@@ -277,15 +283,9 @@ async function tick($: any) {
     job = out.job ?? null
     seq = out.seq ?? null
     agentName = out.agent ?? null
-    writeAreas = out.write_areas ?? []
+    homeAreas = out.home_areas ?? []
     memoryDirs = out.memories ?? []
     checkCommand = out.check_command ?? null
-    areasFresh = true
-    areasTimer?.cancel()
-    // a worker's or reviewer's areas change only when its job is held, cancelled or closed,
-    // and then it is closed too: only a PM's (it gains and loses jobs) grow stale
-    areasTimer = role === 'worker' || role === 'reviewer' ? null
-      : $.clock.after(AREAS_TTL, () => { areasFresh = false })
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
@@ -1478,7 +1478,7 @@ export const register: Register = on => {
         if (denied) return { deny: denied }
       }
       if (role === 'pm' || role === 'worker' || role === 'reviewer') {
-        const denied = await pathDenied($, e.tool, e)
+        const denied = pathDenied(e.tool, e)
         if (denied) return { deny: denied }
       }
       if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !e.agent_id) {

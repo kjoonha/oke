@@ -1088,24 +1088,6 @@ def fs_roots():
     return [d + ":/" for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(d + ":/")]
 
 
-def write_areas(state, role, pm, job=None):
-    """Where an agent's Edit and Write may land in its jobs: [{"path", "direct"}]. A git
-    job: its worktree, else its main checkout. A direct job: its folder."""
-    names = [n for n, j in state["jobs"].items() if pm_owns(j, pm)] if role == "pm" else [job]
-    out = []
-    for n in names:
-        j = state["jobs"].get(n) or {}
-        if j.get("phase") in DONE_PHASES or not j.get("path") or is_answer(j) or j.get("held"):
-            continue  # an answer changes nothing, a held job is not worked on: no write area
-        if j.get("phase") in SPLIT_PHASES and not (j.get("approved") or j.get("worked")):
-            continue  # nothing changes before the user approved the plan: investigating only reads
-        if j.get("direct"):
-            out.append({"path": j["path"], "direct": True})
-        else:
-            out.append({"path": normalize_path((j.get("worktree") or {}).get("path") or j["path"]), "direct": False})
-    return out
-
-
 def memory_dir(cwd):
     """The Claude Code memory folder of a session started in `cwd`."""
     folder = re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(native_path(cwd)))
@@ -1132,12 +1114,6 @@ def agent_cwd(me):
     return (read_header(os.path.join(folder, "assignment.md")) or {}).get("cwd") if folder else None
 
 
-# files under $OKE_HOME only OKe writes, also inside a folder an agent may write: the interview,
-# the peer talk, a PM's children and every agent's launch settings
-GATE_FILE = re.compile(r"^(interview\.json|peers\.(json|md)|intake\.md|children\.json|(lean-|bg-)?settings\.json|"
-                       r"mcp\.json)$")
-
-
 def home_areas(state, me):
     """The folders under $OKE_HOME agent `me` may Edit or Write: its own folder, a PM's
     open jobs' folders (not held ones), and tmp/. Never state.json, config.json, another PM's folder,
@@ -1147,76 +1123,6 @@ def home_areas(state, me):
     if role == "pm":
         out += [os.path.join(oke_home(), "jobs", n) for n in open_jobs(state, pm)]  # not held ones
     return [real_dir(d) for d in out if d]
-
-
-def next_step(me):
-    """What an agent does about a write it may not make."""
-    # seen live: a PM refused an Edit rewrote the file with a script and committed it itself
-    return {"pm": "A PM never changes a repository itself, by any tool (no Bash, script or git commit either): "
-                  "while the job plans, write its plan.md and report done; a worker makes the change once the "
-                  "user approved it. If the job must change another folder: while it plans, set its path with "
-                  "`$OKE job path`, or split a new job for that folder with `$OKE job split`; once it works, "
-                  "report a question for it.",
-            "worker": "If the job needs it changed, report a question to your PM.",
-            "reviewer": "Reviewers change nothing: name it in your review."}.get(me[0], "")
-
-
-def may_write(state, me):
-    """The agent's write areas, for a refusal."""
-    cwd = agent_cwd(me)
-    places = [d.replace("\\", "/") for d in home_areas(state, me)]
-    if cwd:
-        places += [m.replace("\\", "/") for m in memory_dirs(cwd)]
-    places += [a["path"] for a in write_areas(state, me[0], me[2], me[3].get("job"))]
-    return ", ".join(places)
-
-
-def write_problem(state, me, target):
-    """Why the agent `me` may not Edit or Write `target`, or None. Every check uses the
-    path with links and short names resolved, so neither leads past it."""
-    role, name, pm, record = me
-    raw = normalize_path(os.path.abspath(native_path(target)))
-    p = real_dir(target)
-    wikis = real_dir(load_config()["wiki_path"])
-    if under(p, wikis) or under(raw, wikis):
-        return "%s is in a wiki: change wiki pages with `$OKE wiki` (read it, then write it --from a file)" % target
-    home = real_dir(oke_home())
-    if under(p, home) or under(raw, home):
-        if not any(under(p, d) for d in home_areas(state, me)):
-            return ("%s is OKe's own file, not this agent's to write. It may write in: %s. %s"
-                    % (target, may_write(state, me), next_step(me)))
-        if GATE_FILE.match(os.path.basename(p)):
-            return ("%s is written only by OKe (`oke` commands keep it): leave it. %s"
-                    % (target, next_step(me)))
-        return None
-    cwd = agent_cwd(me)
-    if cwd and any(under(p, real_dir(m)) for m in memory_dirs(cwd)):
-        return None
-    # allowed when any area allows it; else the most specific area's reason
-    areas = sorted((a for a in write_areas(state, role, pm, record.get("job"))
-                    if under(raw, a["path"]) or under(p, real_dir(a["path"]))), key=lambda a: -len(a["path"]))
-    reasons = [area_problem(p, target, a) for a in areas]
-    if areas:
-        return None if None in reasons else reasons[0]
-    return ("%s is outside what this agent may write. It may write in: %s. %s"
-            % (target, may_write(state, me), next_step(me)))
-
-
-def area_problem(p, target, area):
-    """Why `target` (resolved: `p`) under `area` is not that job's to write, or None."""
-    top = real_dir(area["path"])
-    if not under(p, top):
-        return ("%s leads outside the job's folder %s (a link to %s): not this job's to change; change it "
-                "as its own job at %s" % (target, area["path"], p, p))
-    if not area["direct"]:
-        return None
-    folder = os.path.dirname(p)
-    while folder != top and under(folder, top):  # the resolved parents: a junction cannot skip one
-        if os.path.exists(os.path.join(native_path(folder), ".git")):
-            return ("%s is inside the git repository %s, which is not this job's folder %s: change it as "
-                    "its own job at %s" % (target, folder, area["path"], folder))
-        folder = os.path.dirname(folder)
-    return None
 
 
 def write_pm_assignment(state, name):
@@ -1467,29 +1373,6 @@ def cmd_pm(args):
         out["not_closed"] = panes  # the runtime did not close them: the user closes them
     print(json.dumps(out))
     return 0
-
-
-def cmd_path_check(args):
-    """May the agent in `pane` Edit or Write `path`? See write_problem."""
-    # the mod asks only for a PM, worker or reviewer: whatever goes wrong refuses
-    try:
-        state = load_state()
-        me = whoami(state, args.pane, args.session)[0]
-        if not me or me[0] not in ("pm", "worker", "reviewer"):
-            problem = cannot_check("pane %s is no OKe PM, worker or reviewer OKe knows" % args.pane)
-        elif me[2] not in state["pms"]:
-            problem = cannot_check("PM %s is not in state.json" % me[2])
-        else:
-            problem = write_problem(state, me, args.path)
-    except Exception as e:  # noqa: BLE001 - refuse, never allow by accident
-        problem = cannot_check("%s: %s" % (type(e).__name__, e))
-    print(json.dumps({"allow": problem is None, "reason": problem}, ensure_ascii=False))
-    return 0
-
-
-def cannot_check(reason):
-    return ("OKe could not check this write (%s): try again; if it keeps failing, report a question"
-            % reason)
 
 
 def children_path(key):
@@ -3069,9 +2952,8 @@ def cmd_tick(args):
         out["wiki"], out["theme"] = config["wiki_path"], config["theme"]
         out["claude_dir"] = os.path.abspath(native_path(claude_config_dir()))
         if role in ("pm", "worker", "reviewer"):
-            # what the mod allows without asking `oke path-check`: home (not the wikis), the
-            # memory folder, the git write areas; under a direct one it asks
-            out["write_areas"] = write_areas(state, role, key, record.get("job"))
+            # where the mod lets it write under OKe's home (its own folder, tmp/, a PM's open jobs')
+            out["home_areas"] = [d.replace("\\", "/") for d in home_areas(state, me)]
             cwd = agent_cwd(me)
             # its cwd's memory folder and, in git, the repository's shared one (all its worktrees use it)
             out["memories"] = [m.replace("\\", "/") for m in memory_dirs(cwd)] if cwd else []
@@ -4805,7 +4687,7 @@ def job_locked(args):
         if info.get("size") == "research":
             # an older research job its PM planned as a change (`kind: research` read as `kind: plan`): the
             # size it records makes it a job with a plan, no longer an answer. It changed nothing (an answer
-            # has no write area), so the flags an older OKe set when it started working go: its plan
+            # changes nothing), so the flags an older OKe set when it started working go: its plan
             # needs the user's approval before anything is written, and it plans again if it was working
             if info.get("phase") not in GATE_PHASES + ("working",):
                 return fail("job %s is an answer: it has no size" % args.slug)
@@ -5869,11 +5751,6 @@ def build_parser():
     p.add_argument("--cancel", action="store_true", help="the user agreed: cancel its open and held jobs")
     pm.set_defaults(func=cmd_pm)
 
-    pc = sub.add_parser("path-check", help="may this agent write the file (mod)")
-    pc.add_argument("--pane", required=True)
-    pc.add_argument("--session", help="the session the mod runs in")
-    pc.add_argument("--path", required=True)
-    pc.set_defaults(func=cmd_path_check)
 
     board = sub.add_parser("board", help="the board as text, for hosts without the mod pane")
     board.add_argument("--full", action="store_true", help="also each job's PM, agents, cost and tasks")

@@ -1,4 +1,4 @@
-"""Role PMs: `oke pm`, `job new --pm`, `job path`, `job split`, path-check, the migration."""
+"""Role PMs: `oke pm`, `job new --pm`, `job path`, `job split`, the migration."""
 import io
 import json
 import re
@@ -98,7 +98,7 @@ class TestPmCommands(PmBase):
         self.pmc("add", "a")
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
         link = self.path("via-link")
-        TestPathCheck.link(self, link, self.repo)
+        TestTickAreas.link(self, link, self.repo)
         self.assertEqual(self.cli("pm", "list", "--path", os.path.join(link, "src")), 0, self.err)
         self.assertEqual([p["recommended"] for p in json.loads(self.out)], [True])
 
@@ -474,20 +474,12 @@ class TestJobPath(PmBase):
         self.assertEqual((info["path"], info["direct"]), (drive.lower() + "/", True))
         self.assertEqual(self.cli("job", "path", "calc", drive + "/"), 0, self.err)
         self.assertTrue(json.loads(self.out)["unchanged"])
-        self.assertEqual(oke.write_areas(oke.load_state(), "pm", "a"), [])  # not before the approval
-        st = oke.load_state()
-        st["jobs"]["calc"].update(phase="working", approved=True)
-        oke.save_state(st)
-        self.assertEqual(oke.write_areas(oke.load_state(), "pm", "a"), [{"path": drive.lower() + "/", "direct": True}])
-        st = oke.load_state()
         worker = os.path.join(self.home, "jobs", "calc", "calc-w1")
         os.makedirs(worker)
         with io.open(os.path.join(worker, "assignment.md"), "w", encoding="utf-8") as f:
             f.write(u"agent: calc-w1\nrole: worker\njob: calc\ncwd: %s\nseq: 1\n---\n" % info["path"])
         me = ("worker", "calc-w1", "a", {"job": "calc", "agent": "calc-w1"})
         self.assertEqual(oke.agent_cwd(me), drive.lower() + "/")
-        self.assertIsNone(oke.write_problem(st, me, drive + "/oke-test-nowhere/x.txt"))
-        self.assertIsNone(oke.write_problem(st, me, drive + "\\x.txt"))
 
     def test_a_taken_branch_counts_once_the_plan_goes_to_the_user(self):
         self.git(self.repo, "branch", "oke/fix-b")
@@ -611,7 +603,7 @@ class TestPeersBetweenPms(PmBase):
         self.assertEqual(json.loads(self.out)["asked"], ["b"])  # c has no open job
 
 
-class TestPathCheck(PmBase):
+class TestTickAreas(PmBase):
     def setUp(self):
         PmBase.setUp(self)
         self.top = self.folder("top")
@@ -626,38 +618,6 @@ class TestPathCheck(PmBase):
         oke.save_state(st)
         self.fake({"agent list": [J({"agents": [AG("docs", pane="w1:p3", session="s-d")]})]})
 
-    def test_nothing_changes_before_the_plan_is_approved(self):
-        st = oke.load_state()
-        st["jobs"]["notes"].update(phase="planning", approved=False, worked=False)
-        oke.save_state(st)
-        self.assertFalse(self.check(os.path.join(self.top, "a", "b.md"))["allow"])  # still investigating
-        self.assertTrue(self.check(os.path.join(self.repo, "src", "x.py"))["allow"])  # approved: it may
-        st["jobs"]["notes"]["phase"] = "awaiting_approval"
-        oke.save_state(st)
-        self.assertFalse(self.check(os.path.join(self.top, "a", "b.md"))["allow"])
-        st["jobs"]["notes"].update(phase="planning", approved=True)  # a re-plan after work keeps its area
-        oke.save_state(st)
-        self.assertTrue(self.check(os.path.join(self.top, "a", "b.md"))["allow"])
-
-    def check(self, path, pane="w1:p3"):
-        self.assertEqual(self.cli("path-check", "--pane", pane, "--path", path), 0, self.err)
-        return json.loads(self.out)
-
-    def test_the_write_areas(self):
-        self.assertTrue(self.check(os.path.join(self.top, "a", "b.md"))["allow"])  # a direct job's folder
-        self.assertTrue(self.check(os.path.join(self.repo, "src", "x.py"))["allow"])  # a git job's checkout
-        self.assertTrue(self.check(os.path.join(self.home, "jobs", "notes", "plan.md"))["allow"])
-        mem = oke.memory_dir(oke.pm_dir("docs"))
-        self.assertTrue(self.check(os.path.join(mem, "a.md"))["allow"])
-        out = self.check(os.path.join(oke.wiki_dir("docs"), "a.md"))
-        self.assertFalse(out["allow"])
-        self.assertIn("$OKE wiki", out["reason"])
-        out = self.check(self.path("elsewhere/x.md"))
-        self.assertFalse(out["allow"])
-        self.assertIn("outside what this agent may write", out["reason"])
-        self.assertIn(self.norm(self.top), out["reason"])  # it names the agent's write areas
-        self.assertIn("$OKE job path", out["reason"])  # and what a PM does next
-
     def link(self, link, target):
         link, target = os.path.normpath(link), os.path.normpath(target)  # mklink wants backslashes
         try:
@@ -667,140 +627,15 @@ class TestPathCheck(PmBase):
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
                 self.skipTest("no symlinks here")
 
-    def test_oke_home_holds_only_the_agents_own_folders(self):
-        ok = [oke.pm_dir("docs") + "/board.md", self.home + "/jobs/notes/plan.md",
-              self.home + "/jobs/code/code-w1/assignment.md", self.home + "/tmp/page.md"]
-        self.pmc("add", "other")
-        bad = [oke.state_path(), oke.state_path() + ".tmp", oke.lock_path("records"), self.home + "/config.json",
-               oke.pm_dir("other") + "/board.md", self.home + "/automations/a.json",
-               self.home + "/inbox/docs/1.txt", oke.pm_dir("docs") + "/children.json",
-               self.home + "/jobs/notes/intake.md", self.home + "/jobs/notes/interview.json",
-               self.home + "/jobs/code/code-w1/lean-settings.json"]
-        for p in ok:
-            self.assertTrue(self.check(p)["allow"], p)
-        for p in bad:
-            out = self.check(p)
-            self.assertFalse(out["allow"], p)
-        # another PM's job folder is not this PM's
-        self.assertEqual(self.new("theirs", "other"), 0, self.err)
-        self.assertFalse(self.check(self.home + "/jobs/theirs/plan.md")["allow"])
-
-    def test_a_worker_writes_its_folder_and_its_job_area_only(self):
-        st = oke.load_state()
-        me = ("worker", "code-w1", "docs", {"job": "code", "agent": "code-w1"})
-        worker = os.path.join(self.home, "jobs", "code", "code-w1")
-        self.assertIsNone(oke.write_problem(st, me, os.path.join(worker, "report.md")))
-        self.assertIsNone(oke.write_problem(st, me, os.path.join(self.repo, "a.py")))
-        for p in (os.path.join(self.home, "jobs", "code", "plan.md"), os.path.join(self.top, "a.md")):
-            why = oke.write_problem(st, me, p)
-            self.assertIn("report a question to your PM", why)
-
-    def test_an_answered_job_has_no_write_area(self):
-        self.answered("look", "docs", "--path", self.folder("look"))
-        st = oke.load_state()
-        st["jobs"]["look"]["approved"] = True  # even past an approval an older OKe gave
-        oke.save_state(st)
-        self.assertEqual(oke.write_areas(oke.load_state(), "worker", "docs", "look"), [])
-        self.assertFalse(self.check(os.path.join(self.path("look"), "a.md"))["allow"])
-
-    def test_a_short_name_does_not_pass_the_wiki(self):
-        if os.name != "nt":
-            self.skipTest("8.3 names are Windows only")
-        import ctypes
-        wiki = oke.wiki_dir("docs")
-        long_name = os.path.join(os.path.dirname(wiki), "a-long-folder-name")
-        os.makedirs(long_name)
-        buf = ctypes.create_unicode_buffer(32768)
-        ctypes.windll.kernel32.GetShortPathNameW(os.path.dirname(wiki), buf, 32768)
-        short = buf.value
-        if not short or "~" not in short:
-            self.skipTest("8.3 names are off on this volume")
-        out = self.check(os.path.join(short, "docs", "a.md"))
-        self.assertFalse(out["allow"])
-        self.assertIn("$OKE wiki", out["reason"])
-
-    def test_a_link_into_a_nested_repository_is_refused(self):
-        self.link(os.path.join(self.top, "via"), self.nested)  # top/via -> top/api, its own git
-        out = self.check(os.path.join(self.top, "via", "x.py"))
-        self.assertFalse(out["allow"])
-        self.assertIn("git repository", out["reason"])
-        self.assertIn("change it as its own job at", out["reason"])
-
-    def test_a_committed_link_out_of_a_git_checkout_is_refused(self):
-        outside = self.folder("outside")
-        self.link(os.path.join(self.repo, "out"), outside)
-        out = self.check(os.path.join(self.repo, "out", "x.py"))
-        self.assertFalse(out["allow"])
-        self.assertIn("change it as its own job at", out["reason"])
-
-    def test_a_folder_job_around_a_git_job_does_not_hide_the_git_area(self):
-        # a direct job on a folder that holds the PM's own git job (a direct job on ~)
-        st = oke.load_state()
-        outer = self.norm(os.path.dirname(self.repo))
-        st["jobs"]["notes"].update(path=outer, git_key=outer + "/.git")
-        oke.save_state(st)
-        self.assertTrue(self.check(os.path.join(self.repo, "src", "x.py"))["allow"])
-        out = self.check(os.path.join(self.nested, "x.py"))  # nested git, no job of its own
-        self.assertFalse(out["allow"])
-        self.assertIn("git repository", out["reason"])
-
-    def test_a_held_job_has_no_write_area_until_it_is_back(self):
-        st = oke.load_state()
-        st["jobs"]["notes"]["held"] = True
-        oke.save_state(st)
-        self.assertFalse(self.check(os.path.join(self.top, "a.md"))["allow"])
-        self.assertFalse(self.check(os.path.join(self.home, "jobs", "notes", "plan.md"))["allow"])
-        me = ("worker", "notes-w1", "docs", {"job": "notes", "agent": "notes-w1"})
-        own = os.path.join(self.home, "jobs", "notes", "notes-w1", "report.md")
-        self.assertIsNone(oke.write_problem(oke.load_state(), me, own))  # its own folder stays
-        st = oke.load_state()
-        st["jobs"]["notes"].pop("held")  # unhold: the PM revives its children, who write again
-        oke.save_state(st)
-        self.assertTrue(self.check(os.path.join(self.top, "a.md"))["allow"])
-        self.assertTrue(self.check(os.path.join(self.home, "jobs", "notes", "plan.md"))["allow"])
-        self.assertIsNone(oke.write_problem(oke.load_state(), me, os.path.join(self.top, "b.md")))
-
-    def test_a_worktree_replaces_the_main_checkout(self):
-        st = oke.load_state()
-        st["jobs"]["code"]["worktree"] = {"id": "w9", "path": self.path("wt")}
-        oke.save_state(st)
-        self.assertTrue(self.check(self.path("wt/a.py"))["allow"])
-        self.assertFalse(self.check(os.path.join(self.repo, "a.py"))["allow"])
-
-    def test_a_file_in_a_nested_git_repository_is_refused(self):
-        out = self.check(os.path.join(self.nested, "src", "x.py"))
-        self.assertFalse(out["allow"])
-        self.assertIn("git repository", out["reason"])
-
-    def test_a_link_out_of_the_folder_is_refused(self):
-        outside = self.folder("elsewhere")
-        link = os.path.join(self.top, "link")
-        try:
-            os.symlink(outside, link, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            # Windows without the symlink right: a junction is a link out of the folder too
-            if os.name != "nt" or subprocess.call(["cmd", "/c", "mklink", "/J", link, outside],
-                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
-                self.skipTest("no symlinks here")
-        out = self.check(os.path.join(link, "x.md"))
-        self.assertFalse(out["allow"])
-        self.assertIn("outside the job's folder", out["reason"])
-
-    def test_a_done_job_has_no_write_area_and_an_unknown_pane_is_not_judged(self):
-        st = oke.load_state()
-        st["jobs"]["notes"]["phase"] = "done"
-        oke.save_state(st)
-        self.assertFalse(self.check(os.path.join(self.top, "a.md"))["allow"])
-        out = self.check(self.path("elsewhere/x.md"), pane="w9:p9")  # the mod asks only for an agent
-        self.assertFalse(out["allow"])
-        self.assertIn("OKe could not check this write", out["reason"])
-
-    def test_tick_gives_the_mod_the_write_areas_and_the_memory_folder(self):
+    def test_tick_gives_the_mod_the_home_areas_and_the_memory_folder(self):
         os.environ["HERDR_PANE_ID"] = "w1:p3"
         self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual(sorted((a["path"], a["direct"]) for a in out["write_areas"]),
-                         sorted([(self.norm(self.top), True), (self.norm(self.repo), False)]))
+        jobs = oke.real_dir(os.path.join(oke.oke_home(), "jobs")).replace("\\", "/")
+        self.assertEqual(sorted(a for a in out["home_areas"] if a.startswith(jobs)),
+                         [jobs + "/code", jobs + "/notes"])  # its open jobs' folders
+        self.assertIn(oke.real_dir(os.path.join(oke.oke_home(), "tmp")).replace("\\", "/"), out["home_areas"])
+        self.assertNotIn("write_areas", out)
         self.assertTrue(all(m.endswith("/memory") for m in out["memories"]))
         self.assertNotIn("memory", out)
 
@@ -831,11 +666,6 @@ class TestMemory(PmBase):
         self.write("home/jobs/fix-a/fix-a-w1/assignment.md",
                    "agent: fix-a-w1\nrole: worker\njob: fix-a\ncwd: %s\nseq: 1\n---\n" % wt.replace("\\", "/"))
         me = ("worker", "fix-a-w1", "a", {"job": "fix-a", "agent": "fix-a-w1"})
-        st = oke.load_state()
-        for d in oke.memory_dirs(wt):
-            self.assertIsNone(oke.write_problem(st, me, os.path.join(d, "m.md")))
-        other = os.path.join(claude, "projects", slug(plain), "memory", "m.md")
-        self.assertIsNotNone(oke.write_problem(st, me, other))
         real = oke.whoami
         oke.whoami = lambda state, pane, session=None: (me, [])
         self.addCleanup(setattr, oke, "whoami", real)

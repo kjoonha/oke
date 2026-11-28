@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeVerdict } from './register'
+import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -29,16 +29,14 @@ let mailFlag = false
 let dropMail = false
 let unrecorded = false  // spawn has not recorded the agent yet
 let mailText: string | null = null
-let writeAreas: { path: string; direct: boolean }[] = []  // the tick's write areas
 let tickFolder = '/oke/jobs/j/w1'
 let failTick = false  // oke tick prints no JSON
-let failCheck = false  // oke path-check prints no JSON
 let unwatchedPms: string[] = []  // PMs no wait watches (oke unwatched)
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, write_areas: writeAreas, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, recent: tickRecent }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: [tickFolder, 'C:/oke/tmp'], memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, recent: tickRecent }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -48,12 +46,6 @@ function answer(args: readonly string[]) {
   }
   if (args[0] === 'unwatched') return { pms: unwatchedPms }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
-  if (args[0] === 'path-check') {
-    if (failCheck) return undefined
-    const file = String(args[args.indexOf('--path') + 1])
-    return /\/nested\/|^D:\/elsewhere/.test(file) ? { allow: false, reason: `${file} is not this job's to change` }
-      : { allow: true, reason: null }
-  }
   if (args[0] === 'api-retry' && args.includes('--clear')) return { action: 'cleared' }
   if (args.includes('authentication_failed')) return { action: 'give_up', limit: 20 }
   return { action: 'retry', delay: 30, limit: 20 }
@@ -1093,36 +1085,34 @@ test('a child that spawn recorded only after its first turn began still takes it
   mailFlag = false
 })
 
-test('a write in its own folder, tmp, memory or a git job area needs no python; others ask oke path-check', () => {
-  const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', folder: 'C:/oke/jobs/j/j-w1',
-    memories: ['C:/u/.claude/projects/x/memory', 'C:/u/.claude/projects/C--repo/memory'],
-    areas: [{ path: 'C:/repo/wt', direct: false }, { path: 'C:/u/notes', direct: true }] }
-  expect(writeVerdict('C:\\oke\\jobs\\j\\j-w1\\report.md', dirs)).toBe('allow')
-  expect(writeVerdict('C:/oke/tmp/page.md', dirs)).toBe('allow')
-  expect(writeVerdict('C:/u/.claude/projects/x/memory/a.md', dirs)).toBe('allow')
-  expect(writeVerdict('C:/u/.claude/projects/C--repo/memory/a.md', dirs)).toBe('allow')
-  expect(writeVerdict('C:/u/.claude/projects/other/memory/a.md', dirs)).toBe('ask')
-  expect(writeVerdict('C:/repo/wt/src/a.py', dirs)).toBe('allow')
-  // the guard's own inputs and other agents' files: python decides (and refuses)
+test('a write lands in its home areas, its memory, and, for a worker or a PM subagent, anywhere else', () => {
+  const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/jobs/j/j-w1', 'C:/oke/tmp'],
+    memories: ['C:/u/.claude/projects/x/memory', 'C:/u/.claude/projects/C--repo/memory'] }
+  for (const f of ['C:\oke\jobs\j\j-w1\report.md', 'C:/oke/tmp/page.md', 'C:/u/.claude/projects/x/memory/a.md',
+    'C:/u/.claude/projects/C--repo/memory/a.md', 'C:/repo/wt/src/a.py', '/c/repo/a.py', 'src/a.py']) {
+    expect([f, writeDenied(f, dirs, 'worker')]).toEqual([f, null])
+  }
+  // OKe's own files, other agents' files, the wikis, and paths that could fool a prefix
   for (const f of ['C:/oke/state.json', 'C:/oke/config.json', 'C:/oke/pms/other/board.md', 'C:/oke/automations/a.json',
     'C:/oke/jobs/j/plan.md', 'C:/oke/jobs/j/j-w1/settings.json', 'C:/oke/jobs/j/j-w1/lean-settings.json',
-    'C:/oke/wiki/pm/a.md', 'C:/u/notes/a.md', 'C:/repo/wt2/a.py', 'C:/oke/../repo/a.py', 'C:/oke/WIKI~1/pm/a.md']) {
-    expect([f, writeVerdict(f, dirs)]).toEqual([f, 'ask'])
+    'C:/oke/wiki/pm/a.md', '/c/oke/state.json', 'C:/oke/../repo/a.py', 'C:/oke/WIKI~1/pm/a.md', 'C:/repo/a.py.']) {
+    expect([f, writeDenied(f, dirs, 'worker')?.startsWith('OKe: ')]).toEqual([f, true])
   }
-  // a folder job on the home folder does not hide a git job's worktree under it
-  const home = { ...dirs, areas: [{ path: 'C:/u', direct: true }, { path: 'C:/u/repo/wt', direct: false }] }
-  expect(writeVerdict('C:/u/repo/wt/a.py', home)).toBe('allow')
-  expect(writeVerdict('C:/u/notes/a.md', home)).toBe('ask')
-  // Git Bash paths on Windows; case counts only off Windows
-  expect(writeVerdict('/c/repo/wt/a.py', dirs)).toBe('allow')
-  const posix = { home: '/h/.oke', wiki: '/h/.oke/wiki', folder: null, memories: [], areas: [{ path: '/src/app', direct: false }] }
-  expect(writeVerdict('/src/app/a.py', posix)).toBe('allow')
-  expect(writeVerdict('/SRC/App/a.py', posix)).toBe('ask')
+  expect(writeDenied('C:/oke/wiki/pm/a.md', dirs, 'worker')).toMatch(/\$OKE wiki/)
+  // the PM itself never changes a repository; its subagent (a small job's work) does; a reviewer changes nothing
+  expect(writeDenied('C:/repo/a.py', dirs, 'pm')).toMatch(/A PM never changes a repository itself/)
+  expect(writeDenied('C:/repo/a.py', dirs, 'pm', true)).toBeNull()
+  expect(writeDenied('C:/oke/tmp/page.md', dirs, 'pm')).toBeNull()
+  expect(writeDenied('C:/repo/a.py', dirs, 'reviewer')).toMatch(/Reviewers change nothing/)
+  // case counts only off Windows
+  const posix = { home: '/h/.oke', wiki: '/h/.oke/wiki', areas: ['/h/.oke/tmp'], memories: [] }
+  expect(writeDenied('/h/.oke/tmp/a.md', posix, 'worker')).toBeNull()
+  expect(writeDenied('/h/.oke/TMP/a.md', posix, 'worker')).toMatch(/OKe's own file/)
   // in a job's folder: the files only OKe writes are OKe's alone
-  const job = { ...dirs, folder: 'C:/oke/jobs/j' }
-  expect(writeVerdict('C:/oke/jobs/j/notes.md', job)).toBe('allow')
+  const job = { ...dirs, areas: ['C:/oke/jobs/j'] }
+  expect(writeDenied('C:/oke/jobs/j/notes.md', job, 'pm')).toBeNull()
   for (const f of ['C:/oke/jobs/j/interview.json', 'C:/oke/jobs/j/intake.md', 'C:/oke/jobs/j/peers.json']) {
-    expect([f, writeVerdict(f, job)]).toEqual([f, 'ask'])
+    expect([f, writeDenied(f, job, 'pm')]).toEqual([f, expect.stringMatching(/written only by OKe/)])
   }
 })
 
@@ -1136,79 +1126,44 @@ test('only the orchestrator runs the oke job actions that record the user or mov
   }
 })
 
-test('a PM, worker or reviewer write outside its areas is refused by oke path-check', async ($, on) => {
+test('the write guard: a worker writes its home areas, its memory and the repository, not OKe\'s files', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  writeAreas = [{ path: 'C:/u', direct: true }, { path: 'C:/repo', direct: false }]
   tickFolder = 'C:/oke/jobs/j/w1'
   const runs: Run[] = []
   engine(on, runs, [])
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const asks = () => runs.filter(r => r.argv.includes('path-check')).length
-  const bad: any = await $.tool.call({ tool: 'Write', file_path: 'C:/u/nested/x.py', content: 'x' } as any)
-  expect(bad.deny).toMatch(/^OKe: .*not this job's/)
-  const away: any = await $.tool.call({ tool: 'Write', file_path: 'D:/elsewhere/x.py', content: 'x' } as any)
-  expect(away.deny).toMatch(/^OKe: /)
-  const before = asks()
-  const home: any = await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/j/w1/report.md', content: 'x' } as any)
-  const git: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' } as any)
-  expect([home.deny, git.deny]).toEqual([undefined, undefined])
-  expect(asks()).toBe(before)  // plainly allowed: no python
-  const shared: any = await $.tool.call({ tool: 'Write', file_path: 'C:/Users/u/.claude/projects/C--repo/memory/m.md', content: 'x' } as any)
-  expect(shared.deny).toBeUndefined()  // the repository's memory, shared by its worktrees
-  expect(asks()).toBe(before)
-  writeAreas = []
-  tickFolder = '/oke/jobs/j/w1'
-})
-
-test('the write guard fails closed: a failed path-check refuses, stale PM areas ask', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickRole = 'pm'
-  writeAreas = [{ path: 'C:/repo', direct: false }]
-  const runs: Run[] = []
-  engine(on, runs, [])
-  on('tool.call', () => ({ result: { success: true } }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   try {
-  failCheck = true
-  const out: any = await $.tool.call({ tool: 'Write', file_path: 'D:/x/a.py', content: 'x' } as any)
-  expect(out.deny).toMatch(/^OKe: OKe could not check this write \(.*\): try again; if it keeps failing, report a question/)
-  const ok: any = await $.tool.call({ tool: 'Write', file_path: 'C:/repo/a.py', content: 'x' } as any)
-  expect(ok.deny).toBeUndefined()  // fresh areas: no python needed
-  failTick = true
-  await clock.advance(31_000)  // the ticks fail: the areas grow stale
-  const stale: any = await $.tool.call({ tool: 'Write', file_path: 'C:/repo/a.py', content: 'x' } as any)
-  expect(stale.deny).toMatch(/could not check this write/)
+    const home: any = await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/j/w1/report.md', content: 'x' } as any)
+    const repo: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' } as any)
+    const state: any = await $.tool.call({ tool: 'Write', file_path: 'C:/oke/state.json', content: 'x' } as any)
+    const shared: any = await $.tool.call({ tool: 'Write', file_path: 'C:/Users/u/.claude/projects/C--repo/memory/m.md', content: 'x' } as any)
+    expect([home.deny, repo.deny, shared.deny]).toEqual([undefined, undefined, undefined])  // a worker
+    expect(state.deny).toMatch(/^OKe: .*OKe's own file/)
+    expect(runs.some(r => r.argv.includes('path-check'))).toBe(false)  // no python asked
   } finally {
-    failTick = false
-    failCheck = false
-    writeAreas = []
-    tickRole = 'worker'
+    tickFolder = '/oke/jobs/j/w1'
   }
 })
 
-test('worker areas from its last good tick do not expire', async ($, on) => {
-  const clock = mock.clock(on)
+test('the write guard: a PM itself is refused a repository write, its subagent is not', async ($, on) => {
+  mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  writeAreas = [{ path: 'C:/repo', direct: false }]
+  tickRole = 'pm'
   const runs: Run[] = []
   engine(on, runs, [])
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   try {
-  failTick = true
-  failCheck = true
-  await clock.advance(10 * 60_000)  // no new prompt, no tick for a long time
-  const before = runs.filter(r => r.argv.includes('path-check')).length
-  const ok: any = await $.tool.call({ tool: 'Write', file_path: 'C:/repo/a.py', content: 'x' } as any)
-  expect(ok.deny).toBeUndefined()
-  expect(runs.filter(r => r.argv.includes('path-check')).length).toBe(before)  // no python
+    const own: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' } as any)
+    const sed: any = await $.tool.call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py' } as any)
+    const sub: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agent_id: 'a1' } as any)
+    expect(own.deny).toMatch(/A PM never changes a repository itself/)
+    expect(sed.deny).toMatch(/A PM never changes a repository itself/)
+    expect(sub.deny).toBeUndefined()
   } finally {
-    failTick = false
-    failCheck = false
-    writeAreas = []
+    tickRole = 'worker'
   }
 })
 

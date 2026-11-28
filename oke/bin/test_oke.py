@@ -492,7 +492,6 @@ class TestState(Base):
         for refused in (("job", "size", "look", "small"),
                         ("job", "phase", "look", "awaiting_approval"), ("job", "phase", "look", "working")):
             self.assertEqual(self.cli(*refused), 1, refused)
-        self.assertEqual(oke.write_areas(oke.load_state(), "pm", oke.load_state()["jobs"]["look"]["pm"]), [])
         self.assertEqual(self.cli("job", "phase", "look", "done"), 1)  # the wiki log line first
         self.logged("look")
         self.assertEqual(self.cli("job", "phase", "look", "done"), 0, self.err)  # straight from planning
