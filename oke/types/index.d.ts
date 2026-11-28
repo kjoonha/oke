@@ -21,8 +21,6 @@ export type BoardJob = {
   job: string
   phase: string
   agents: BoardNode[]
-  /** The ledger: none or delivered (unreadable when its key is lost). */
-  deliver: string
   /** The job size the PM chose: small, normal or large. */
   size?: string
   /** The `## User's words` of the job's intake.md, on one line. */

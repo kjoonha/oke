@@ -11,7 +11,7 @@ from contextlib import redirect_stdout
 
 from test_oke import AGENT
 from test_slice3 import InboxBase, REPORT, S3Base, NL
-from test_deliver import DeliverBase
+from test_done import DoneBase
 import oke
 
 
@@ -71,7 +71,7 @@ class TestWaitingOn(FlowWait):
         self.child(1)  # the worker has not reported yet
         self.fake({"agent get": [AGENT("idle")]})
         for on in ("planner subagent a1", "`work subagent` a2", "review subagent", "research subagent x",
-                   "explore subagent y", "baseline", "check", "fix-a-w1", "Job fix-b"):
+                   "explore subagent y", "fix-a-w1", "Job fix-b"):
             self.pm_job("fix-a", 2, WAITING(2, on))
             self.assertIsNone(self.wait(), on)
 
@@ -228,49 +228,36 @@ NO_CHECK_PLAN = (u"job: fix-a\n---\n## Acceptance criteria\n1. the README says h
                  u"2. the README names the requirements\n## Check command\nnone (a document: nothing runs it)\n")
 
 
-class TestNoCheck(DeliverBase):
+class TestNoCheck(DoneBase):
     def no_check_plan(self):
         with io.open(os.path.join(self.jobs, "plan.md"), "w", encoding="utf-8") as f:
             f.write(NO_CHECK_PLAN)
 
     def graded(self, seq, lines, verdict="pass"):
-        """A review that grades the criteria (no check row: there is no command)."""
-        self.review(seq, checked=False)
-        return self.report("fix-a-rv", seq, "verdict: %s\n## Acceptance criteria\n%s" % (verdict, lines))
+        """A review that grades the criteria."""
+        return self.review(seq, "verdict: %s\n## Acceptance criteria\n%s" % (verdict, lines))
 
     def test_the_check_spec_reads_a_command_or_none(self):
         self.assertEqual(oke.check_spec("fix-a"), ("command", "test -f a.txt"))
-        rev = oke.criteria_rev("fix-a")
         self.no_check_plan()
         self.assertEqual(oke.check_spec("fix-a"), ("none", "a document: nothing runs it"))
-        self.assertNotEqual(oke.criteria_rev("fix-a"), rev)  # a change of the check is a new plan
 
-    def test_baseline_and_check_run_nothing(self):
-        self.no_check_plan()
-        for cmd in ("baseline", "check"):
-            self.assertEqual(self.cli(cmd, "fix-a"), 0, self.err)
-            out = json.loads(self.out)
-            self.assertEqual((out["result"], out["why"], out["criteria_rev"]),
-                             ("none", "a document: nothing runs it", oke.criteria_rev("fix-a")))
-        self.assertEqual([r for r in self.ledger()["rows"] if r["check"] == "check"], [])
-
-    def test_deliver_takes_the_graded_review_as_the_check(self):
+    def test_done_takes_the_graded_review_as_the_check(self):
         self.no_check_plan()
         self.order(self.report("fix-a-w1", 1), self.graded(1, "- 1: VERIFIED - README.md:3\n- 2: PARTIAL - no Python"))
-        self.assertEqual(self.deliver(), 1)  # PARTIAL reads as changes
+        self.assertEqual(self.done(), 1)  # PARTIAL reads as changes
         self.order(self.report("fix-a-w1", 2), self.graded(2, "- 1: VERIFIED - README.md:3"))
-        self.assertEqual(self.deliver(), 1)  # a criterion left ungraded
+        self.assertEqual(self.done(), 1)  # a criterion left ungraded
         self.assertIn("criteria 2 are not graded VERIFIED", self.err)
         self.assertIn("`- <n>: VERIFIED | PARTIAL | MISSING - <evidence>`", self.err)  # the form to use
         self.order(self.report("fix-a-w1", 3),
                    self.graded(3, "- 1: VERIFIED - README.md:3\n- 2: VERIFIED - README.md:9"))
-        self.assertEqual(self.deliver(), 0, self.err)
-        self.assertEqual(json.loads(self.out)["result"], "delivered")
+        self.assertEqual(self.done(), 0, self.err)
 
-    def test_a_plan_with_a_command_still_needs_its_check(self):
-        self.order(self.report("fix-a-w1", 1), self.graded(1, "- 1: VERIFIED - a.txt"))
-        self.assertEqual(self.deliver(), 1)
-        self.assertIn("oke check", self.err)
+    def test_a_plan_with_a_command_needs_only_the_passing_review(self):
+        # the reviewer ran the command itself and reported it with its grades
+        self.order(self.report("fix-a-w1", 1), self.review(1))
+        self.assertEqual(self.done(), 0, self.err)
 
     def test_the_brief_says_how_the_job_is_checked(self):
         self.assertEqual(self.cli("job", "brief", "fix-a"), 0, self.err)
@@ -281,7 +268,7 @@ class TestNoCheck(DeliverBase):
                       "each acceptance criterion; no test runs", self.out)
 
 
-class TestGrades(DeliverBase):
+class TestGrades(DoneBase):
     def verdict(self, body):
         return oke.review_verdict(self.report("fix-a-rv", 1, body))
 
@@ -309,16 +296,15 @@ class TestBoardWords(S3Base):
     def test_job_step_names_where_a_job_is_and_what_is_left(self):
         self.job("fix-a", "planning")
         info = oke.load_state()["jobs"]["fix-a"]
-        step, left = oke.job_step("fix-a", info, {}, "none")
+        step, left = oke.job_step("fix-a", info, {})
         self.assertEqual((step, left), ("planning", ["an answer, or a plan for your approval"]))
         self.put(os.path.join(self.home, "jobs", "fix-a", "plan.md"), "job: fix-a\n---\n")
-        self.assertEqual(oke.job_step("fix-a", info, {}, "none"),
-                         ("planning", ["your approval", "work", "review", "delivery"]))
+        self.assertEqual(oke.job_step("fix-a", info, {}),
+                         ("planning", ["your approval", "work", "review"]))
         info = dict(info, phase="working")
-        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-rv"}, "none")[0], "reviewing")
-        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-w1"}, "none")[0], "working")
-        self.assertEqual(oke.job_step("fix-a", info, {}, "delivered")[0], "delivering")
-        self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}, "none"), ("answering", []))
+        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-rv"})[0], "reviewing")
+        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-w1"})[0], "working")
+        self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}), ("answering", []))
 
     def test_the_board_leads_with_what_waits_and_ends_with_the_last_done(self):
         self.job("fix-a", "awaiting_approval")
@@ -373,9 +359,6 @@ class TestReviewRound1(S3Base):
             self.assertEqual(oke.check_spec("fix-a"), ("none", "docs only"), check)
         self.plan("fix-a", "`none (docs only)` since nothing runs")  # its first line is more than that
         self.assertEqual(oke.check_spec("fix-a"), ("none", "docs only"))  # still never a command
-        self.plan("fix-a", "`none (docs only)`")
-        self.assertEqual(self.cli("baseline", "fix-a"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["result"], "none")
 
     def test_no_worktree_before_the_approval_or_for_an_answer(self):
         self.job("fix-a", "planning")

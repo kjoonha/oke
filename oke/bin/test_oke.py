@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -127,8 +128,13 @@ class Base(unittest.TestCase):
                 f.write(u"## Goal\nthe test's job\n")
 
     def verified(self, name):
-        """A delivery OKe recorded, which `job phase done` asks for of a code job."""
-        oke.ledger_add(name, "oke", "abc1234", "deliver", "ok", "main pre=abc1234")
+        """A passing review of the job's latest work, which `job phase done` asks for of a code job."""
+        path = os.path.join(self.home, "jobs", name, name + "-rv", "report.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"type: done\nseq: 1\n---\nverdict: pass\n")
+        later = time.time() + 60  # after any worker report the test wrote
+        os.utime(path, (later, later))
 
     def logged(self, name):
         """The PM's wiki line for the job, which `job phase done` asks for."""
@@ -410,7 +416,7 @@ class TestState(Base):
         self.assertEqual(oke.normalize_path(info["path"]), oke.normalize_path(os.path.join(sup, "s")))
         self.assertTrue(oke.load_state()["jobs"]["fix-s"]["base"])
         main = oke.load_state()["jobs"]["fix-s"]
-        self.assertEqual(oke.normalize_path(oke.check_dir("fix-s", main)[0]), oke.normalize_path(os.path.join(sup, "s")))
+        self.assertEqual(oke.normalize_path(oke.checkout_dir(main)), oke.normalize_path(os.path.join(sup, "s")))
         bare = self.path("b.git")
         self.git(self.home, "init", "-q", "--bare", bare)
         self.assertEqual(self.cli("job", "new", "fix-b", "--repo", bare), 1)
@@ -418,7 +424,7 @@ class TestState(Base):
         self.assertNotIn("fix-b", oke.load_state()["jobs"])
 
     def test_a_name_whose_branch_exists_is_refused_when_its_plan_goes_to_the_user(self):
-        # an archived job keeps its branch; reusing the name would review and deliver the old branch.
+        # an archived job keeps its branch; reusing the name would review the old branch.
         # A job that only reads never makes one: the check waits until it may change the repository
         repo = self.git_repo("r")
         self.git(repo, "branch", "oke/fix-a")
@@ -465,12 +471,13 @@ class TestState(Base):
         self.assertEqual(oke.repo_key(folder), oke.load_state()["jobs"]["calc"]["git_key"])
         self.assertEqual(self.cli("job", "new", "x", "--repo", self.path("missing")), 1)
         self.advance("calc", "working")
-        self.assertEqual(self.cli("job", "deliver", "calc"), 1)
+        self.assertEqual(self.cli("job", "phase", "calc", "done"), 1)  # no review yet
+        self.verified("calc")
         self.assertEqual(self.cli("job", "phase", "calc", "done"), 1)  # no wiki line yet
         self.logged("calc")
         self.assertEqual(self.cli("job", "phase", "calc", "done"), 0, self.err)
 
-    def test_an_answer_skips_the_plan_and_the_delivery(self):
+    def test_an_answer_skips_the_plan_and_the_review(self):
         repo = self.git_repo("r")
         self.assertEqual(self.cli("job", "new", "look", "--repo", repo), 0, self.err)
         self.assertNotIn("size", json.loads(self.out))  # no kind of job to pick at intake
@@ -483,7 +490,7 @@ class TestState(Base):
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)  # again: no change
         self.assertTrue(json.loads(self.out)["unchanged"])
         self.assertEqual(oke.job_output(oke.load_state()["jobs"]["look"]), "result")
-        for refused in (("job", "size", "look", "small"), ("job", "deliver", "look"),
+        for refused in (("job", "size", "look", "small"),
                         ("job", "phase", "look", "awaiting_approval"), ("job", "phase", "look", "working")):
             self.assertEqual(self.cli(*refused), 1, refused)
         self.assertEqual(oke.write_areas(oke.load_state(), "pm", oke.load_state()["jobs"]["look"]["pm"]), [])
@@ -513,7 +520,6 @@ class TestState(Base):
         st = oke.load_state()
         st["jobs"]["look"].update(size="research", phase="working")  # started by an older OKe
         oke.save_state(st)
-        self.assertEqual(self.cli("job", "deliver", "look"), 1)
         self.logged("look")
         self.assertEqual(self.cli("job", "phase", "look", "done"), 0, self.err)
 

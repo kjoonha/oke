@@ -534,16 +534,13 @@ class TestJobPath(PmBase):
         self.assertEqual(self.new("calc4", "b", "--path", self.folder("top/side")), 0, self.err)  # a sibling
         self.advance("calc4", "awaiting_approval")
 
-    def test_a_job_without_a_path_cannot_execute_or_deliver(self):
+    def test_a_job_without_a_path_cannot_execute(self):
         self.assertEqual(self.new("fix-a", "a"), 0, self.err)
         self.advance("fix-a", "awaiting_approval")
         self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
         self.assertIn("no path", self.err)
-        for args in (("worktree", "fix-a"), ("check", "fix-a"), ("job", "deliver", "fix-a"),
-                     ("job", "tree", "fix-a")):
-            self.assertEqual(self.cli(*args), 1, args)
-            self.assertIn("no path", self.err, args)
-        self.assertEqual(self.cli("baseline", "fix-a"), 0)  # a no-op now: `check` runs the base itself
+        self.assertEqual(self.cli("worktree", "fix-a"), 1)
+        self.assertIn("no path", self.err)
 
 
 class TestJobSplit(PmBase):
@@ -675,12 +672,10 @@ class TestPathCheck(PmBase):
               self.home + "/jobs/code/code-w1/assignment.md", self.home + "/tmp/page.md"]
         self.pmc("add", "other")
         bad = [oke.state_path(), oke.state_path() + ".tmp", oke.lock_path("records"), self.home + "/config.json",
-               oke.pm_dir("other") + "/board.md", self.home + "/automations/a.json", self.home + "/ledger.key",
+               oke.pm_dir("other") + "/board.md", self.home + "/automations/a.json",
                self.home + "/inbox/docs/1.txt", oke.pm_dir("docs") + "/children.json",
-               self.home + "/jobs/notes/ledger.tsv", self.home + "/jobs/notes/intake.md",
-               self.home + "/jobs/notes/check-1.log", self.home + "/jobs/code/code-w1/lean-settings.json",
-               self.home + "/jobs/notes/marks.json", self.home + "/jobs/notes/dirty-before/src/a.py",
-               self.home + "/jobs/notes/dirty-before.new-12/a.py"]
+               self.home + "/jobs/notes/intake.md", self.home + "/jobs/notes/interview.json",
+               self.home + "/jobs/code/code-w1/lean-settings.json"]
         for p in ok:
             self.assertTrue(self.check(p)["allow"], p)
         for p in bad:
@@ -929,8 +924,8 @@ class TestPendingStart(PmBase):
         self.assertNotIn("fix-a", self.kinds())  # an answer while working is no unassigned
         self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 3\n---\nwork reviewed\n")
         self.assertEqual(self.kinds()["fix-a"]["kind"], "report_done")  # the work's own report
-        # never delivered: the item says to send it back to the PM (seen live: an orchestrator tried to commit)
-        self.assertIn("never delivered", self.kinds()["fix-a"]["text"])
+        # never reviewed: the item says to send it back to the PM (seen live: an orchestrator tried to commit)
+        self.assertIn("no passing review", self.kinds()["fix-a"]["text"])
 
     def test_an_approval_after_an_unanswered_peer_answer_is_still_unassigned(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
@@ -1093,7 +1088,7 @@ class TestOutputs(PmBase):
         self.assertIn("has worked on its plan", self.err)
         self.assertEqual(self.cli("job", "output", "sim", "result"), 0, self.err)  # the same again: fine
 
-    def test_an_experiment_is_never_committed_and_ends_on_a_passing_review(self):
+    def test_an_experiment_ends_on_a_passing_review(self):
         self.assertEqual(self.new("sim", "a", "--path", self.repo), 0, self.err)
         self.advance("sim", "planning")
         self.assertEqual(self.cli("job", "output", "sim", "result"), 0, self.err)
@@ -1101,12 +1096,10 @@ class TestOutputs(PmBase):
         self.advance("sim", "awaiting_approval")
         self.assertEqual(self.cli("job", "phase", "sim", "working"), 0, self.err)
         self.worktree("sim")
-        self.assertEqual(self.cli("job", "deliver", "sim"), 1)
-        self.assertIn("no review report", self.err)
         self.assertEqual(self.cli("wiki", "log", "--job", "sim", "--note", "none"), 0, self.err)
         self.report("sim", "sim-w1")
         self.assertEqual(self.cli("job", "phase", "sim", "done"), 1)  # no review yet
-        self.assertIn("verdict: pass", self.err)
+        self.assertIn("no review report", self.err)
         self.report("sim", "sim-rv", "changes")
         self.assertEqual(self.cli("job", "phase", "sim", "done"), 1)
         self.report("sim", "sim-rv", "pass")
@@ -1160,14 +1153,12 @@ class TestOutputs(PmBase):
         self.assertEqual(self.cli("job", "output", "fix", "result", "--no-change"), 0, self.err)
         info = oke.load_state()["jobs"]["fix"]
         self.assertEqual((oke.job_output(info), info["no_change"]), ("result", True))
-        self.assertEqual([(r["by"], r["check"], r["result"]) for r in oke.ledger_rows("fix")],
-                         [("orchestrator", "no-change", "accept")])
         self.assertEqual(self.cli("wiki", "log", "--job", "fix", "--note", "none"), 0, self.err)
         self.assertEqual(self.cli("job", "phase", "fix", "done"), 0, self.err)  # no review: the user accepted
         self.assertEqual(self.cli("job", "archive", "fix"), 0, self.err)
         self.assertNotIn("kept_worktree", self.out)  # nothing kept: no change
 
-    def test_a_start_in_the_checkout_leaves_the_users_uncommitted_files_out(self):
+    def test_a_start_in_the_checkout_counts_every_uncommitted_file(self):
         self.assertEqual(self.new("small", "a", "--path", self.repo), 0, self.err)
         self.plan("small", worktree=False)
         self.advance("small", "awaiting_approval")
@@ -1175,33 +1166,9 @@ class TestOutputs(PmBase):
         self.git(self.repo, "add", "x.txt")  # the user's uncommitted change
         self.write("toy/notes.txt", "mine\n")  # and an untracked file of theirs
         self.assertEqual(self.cli("job", "phase", "small", "working"), 0, self.err)
-        snap = oke.read_json(oke.snapshot_path("small"), None)
-        self.assertEqual(sorted(snap["files"]), ["notes.txt", "x.txt"])
-        self.assertEqual(self.cli("job", "output", "small", "result", "--no-change"), 0, self.err)  # theirs, not the job's
-        st = oke.load_state()
-        st["jobs"]["small"].pop("no_change")
-        st["jobs"]["small"]["output"] = "code"
-        oke.save_state(st)
-        self.write("toy/y.txt", "y\n")  # the job's own new file
+        # in place, every uncommitted file counts: OKe cannot tell the user's from the job's
         self.assertEqual(self.cli("job", "output", "small", "result", "--no-change"), 1)
-        self.assertIn("changed files: y.txt", self.err)
-        self.assertNotIn("x.txt", self.err)
-
-    def test_the_snapshot_is_taken_once_at_the_start(self):
-        self.assertEqual(self.new("small", "a", "--path", self.repo), 0, self.err)
-        self.plan("small", worktree=False)
-        self.advance("small", "awaiting_approval")
-        self.write("toy/x.txt", "x\n")
-        self.assertEqual(self.cli("job", "phase", "small", "working"), 0, self.err)
-        self.write("toy/x.txt", "x and the job\n")  # the job changes the user's file too
-        info = oke.load_state()["jobs"]["small"]
-        files = oke.job_files("small", info, self.repo)
-        self.assertEqual((files["paths"], files["shared"]), (["x.txt"], ["x.txt"]))
-        oke.snapshot_dirty("small", info)  # again (a re-plan): the first snapshot stays
-        self.assertEqual(oke.job_files("small", info, self.repo)["shared"], ["x.txt"])
-        self.assertEqual(self.cli("job", "files", "small", "leave", "x.txt"), 0, self.err)
-        files = oke.job_files("small", oke.load_state()["jobs"]["small"], self.repo)
-        self.assertEqual((files["paths"], files["shared"]), ([], []))
+        self.assertIn("changed files:", self.err)
 
     def ready(self, job, *extra):
         """A new job with a plan that says nothing of where it works, sent to the user."""
@@ -1267,9 +1234,6 @@ class TestOutputs(PmBase):
         self.assertEqual(self.cli("job", "phase", "small", "working", "--workspace", "here"), 0, self.err)
         self.assertFalse(oke.plan_worktree("small"))
         self.assertEqual(oke.plan_files("small", "Continues"), [u"문서.md"])
-        self.write(u"toy/문서.md", "x and more\n")
-        files = oke.job_files("small", oke.load_state()["jobs"]["small"], self.repo)
-        self.assertEqual((files["paths"], files["shared"]), ([u"문서.md"], []))  # named: the job's, no question
 
     def test_the_brief_shows_the_path_first_and_the_main_sections(self):
         self.assertEqual(self.new("small", "a", "--path", self.repo), 0, self.err)
@@ -1307,7 +1271,7 @@ class TestOutputs(PmBase):
         info = oke.load_state()["jobs"]["two"]
         self.assertEqual((info["phase"], info["queued"]["for"]), ("awaiting_approval", "one"))
         self.assertIsNone(oke.pending_item("two", info))  # nothing to ask while one works
-        self.assertEqual(oke.job_step("two", info, None, None)[0], "waiting for one to finish")
+        self.assertEqual(oke.job_step("two", info, None)[0], "waiting for one to finish")
         self.assertEqual(self.cli("status"), 0, self.err)
         self.assertEqual(json.loads(self.out)["jobs"]["two"]["waiting_for"], "one")
         # a job that only answers changes nothing: it never holds the checkout

@@ -47,7 +47,6 @@ let seq: number | null = null
 let agentName: string | null = null
 // where this agent's Edit and Write may land without asking oke path-check (tick)
 let writeAreas: { path: string; direct: boolean }[] = []
-let inPlace = false  // a worker whose job works in the user's checkout (tick): it never commits
 let memoryDirs: string[] = []  // the cwd's memory folder and, in git, the repository's shared one
 // for a PM, false once no tick has renewed them for AREAS_TTL: then every write asks oke path-check
 let areasFresh = false
@@ -73,9 +72,7 @@ export function underDir(file: string, dir: string | null | undefined, win = fal
 }
 
 // files only OKe writes, also in a folder the agent may write (oke.py's GATE_FILE)
-const GATE_FILE = /^(ledger\.(tsv|head)|baseline\.(json|log)|dirty-before\.json|marks\.json|interview\.json|peers\.(json|md)|intake\.md|children\.json|(lean-|bg-)?settings\.json|mcp\.json|(check|verify)-\d+\.log)$/i
-// the copies of the user's files from a job's start (oke.py's GATE_DIR)
-const GATE_DIR = /\/jobs\/[^/]+\/dirty-before(\.new-\d+)?(\/|$)/i
+const GATE_FILE = /^(interview\.json|peers\.(json|md)|intake\.md|children\.json|(lean-|bg-)?settings\.json|mcp\.json)$/i
 
 /** A PM's, worker's or reviewer's Edit or Write of `file`: `allow` when it is plainly in
  * its own folder or OKe's tmp/ (not a file only OKe writes), its memory folder, or a git
@@ -90,7 +87,7 @@ export function writeVerdict(file: string, dirs: { home: string | null, wiki: st
   if (!plain || underDir(file, dirs.wiki, win)) return 'ask'
   if (underDir(file, dirs.home, win)) {
     const mine = underDir(file, dirs.folder, win) || underDir(file, dirs.home && `${dirs.home}/tmp`, win)
-    return mine && !GATE_FILE.test(target.split('/').pop() ?? '') && !GATE_DIR.test(target) ? 'allow' : 'ask'
+    return mine && !GATE_FILE.test(target.split('/').pop() ?? '') ? 'allow' : 'ask'
   }
   if (dirs.memories.some(m => underDir(file, m, win))) return 'allow'
   // any git area that holds it allows it (a folder job on ~ does not hide a checkout under ~);
@@ -281,7 +278,6 @@ async function tick($: any) {
     agentName = out.agent ?? null
     writeAreas = out.write_areas ?? []
     memoryDirs = out.memories ?? []
-    inPlace = Boolean(out.in_place)
     areasFresh = true
     areasTimer?.cancel()
     // a worker's or reviewer's areas change only when its job is held, cancelled or closed,
@@ -630,26 +626,28 @@ const AGENT_GIT_DENIED = new RegExp(
   GIT_START
   + String.raw`(stash\b|checkout\s+${WORDS}${WHOLE_TREE}|restore\s+${WORDS}${WHOLE_TREE}|rm\s+${WORDS}${WHOLE_TREE})`,
 )
-// git commands that make commits: in a job's checkout in place only `oke job deliver` commits
+// git commands that make or move commits: the orchestrator runs none of them, and a PM never commits
 export const WAKEUP_DENIED = 'OKe orchestrators wait with `$OKE wait <pm> --jobs` (Bash, run_in_background), one per PM '
   + 'with open jobs, then end the turn: the wait types the PM\'s mail in and returns its reports. A wakeup watches nothing.'
 const PM_COMMIT_DENIED =new RegExp(GIT_START + String.raw`(commit)(?![\w-])`)
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
 
-/** The refusal for a Bash command a child must not run, else null. `noCommit`: a worker of a
- * job in place, a PM's subagent or the orchestrator: they leave the work uncommitted for `oke job
- * deliver`. A PM may rebase but never commit. */
+/** The refusal for a Bash command a child must not run, else null. `noCommit`: the orchestrator
+ * (no commit, revert, merge or rebase). A PM itself never commits but may rebase; its subagents
+ * (a small job's work subagent) commit when the user asked for it. */
 export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
   const text = unquoted(command)
   const m = GIT_DENIED.exec(text)
     ?? (role === 'worker' || role === 'reviewer' || subagent ? AGENT_GIT_DENIED.exec(text) : null)
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
-  const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) : role === 'pm' ? PM_COMMIT_DENIED.exec(text) : null
+  const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
   if (c) {
-    return `OKe blocks \`git ${c[1]}\` here: only \`oke job deliver\` commits the job's changes, after the review. `
-      + (role === 'orchestrator' ? 'Its PM delivers it; the user merges and commits their own work themselves.'
-        : 'Leave the work uncommitted and report.')
+    return `OKe blocks \`git ${c[1]}\` here: `
+      + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
+        + 'it made after the review passed; the user commits their own work themselves.'
+        : 'a PM never commits. When the user asked for a commit, the one who did the work commits after the review '
+          + 'passed (the worker; for a small job your work subagent), when you tell it to.')
   }
   return m ? `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work, in the checkout or on the remote. `
     + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
@@ -657,7 +655,7 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
 }
 
 // `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE
-const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(?:(phase|auto|files|accept-check|accept-head)\b`
+const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(?:(phase|auto)\b`
   + String.raw`|(output)\b[^;&|\n]*--no-change)`)
 
 /** The refusal for an `oke job` action only the orchestrator runs, from another role, else null.
@@ -705,19 +703,10 @@ export function reviewerDenied(tool: string, input: any, own: string | null): st
   return 'OKe reviewers run only read-only git: git diff, log, show or status, one command, without --output.'
 }
 
-/** The refusal for any tool call that names the ledger key, else null: with the key an agent
- * could sign ledger rows the delivery gate trusts. Only oke.py reads it, in its own process. */
-export function keyDenied(input: any): string | null {
-  // what a call reads, runs or writes to; edit text (content, old_string) may name it freely
-  const where = ['command', 'file_path', 'path', 'notebook_path'].map(k => String(input?.[k] ?? ''))
-  if (!where.some(v => /ledger\.key/i.test(v))) return null
-  return 'The OKe ledger key is read by oke.py only; no agent reads, copies or changes it.'
-}
-
 /** The refusal for a worker's file write into the OKe jobs folder outside its own folder,
- * else null: the plan, the ledger and the reviewer's report there are what the delivery gate
- * trusts. The launch's deny rules say the same where flags reach the agent.
- * shortcut: a Bash command can still write there; the user's own merge is the last layer. */
+ * else null: the plan and the reviewer's report there are not the worker's to change. The
+ * launch's deny rules say the same where flags reach the agent.
+ * shortcut: a Bash command can still write there. */
 export function workerDenied(tool: string, input: any, own: string | null): string | null {
   if (!own || (tool !== 'Edit' && tool !== 'Write' && tool !== 'NotebookEdit')) return null
   // drive letter, case, backslashes and `.`/`..` segments resolved: `..` could leave the own folder
@@ -735,12 +724,11 @@ export function workerDenied(tool: string, input: any, own: string | null): stri
   const target = norm(String(input.file_path ?? input.notebook_path ?? ''))
   if (!target.startsWith(jobs + '/')) return null
   if (target.startsWith(mine + '/')) return null
-  return 'OKe workers write only in cwd and in their own folder: the plan, the ledger and the review are not yours to change.'
+  return 'OKe workers write only in cwd and in their own folder: the plan and the review are not yours to change.'
 }
 
 /** The refusal for an orchestrator tool call that does a job's work itself, else null.
- * Every request becomes a job, so plan approval, review and the delivery gate are never
- * skipped. It writes only OKe's home outside the wikis (those change through `oke wiki`)
+ * Every request becomes a job, so plan approval and review are never skipped. It writes only OKe's home outside the wikis (those change through `oke wiki`)
  * and its own memory (<claude config>/projects/<project>/memory/). */
 export type Brief = { job: string, path: string, brief: string }
 
@@ -812,21 +800,14 @@ export function orchestratorDenied(tool: string, input: any,
     + 'never a wiki: use `oke wiki`) and in your own memory folder.'
 }
 
-/** The ledger's delivery state beside the job name. */
-const LEDGER: Record<string, [string, string]> = {
-  delivered: ['delivered ✓', 'green'],
-  unreadable: ['ledger key? ✗', 'red'],
-}
-
-const STEPS = ['plan', 'approve', 'work', 'review', 'deliver']
+const STEPS = ['plan', 'approve', 'work', 'review']
 const PHASE_STEP: Record<string, number> = {
   intake: 0, planning: 0, awaiting_approval: 1, working: 2, reviewing: 3,
 }
 
-/** The step a job is on: once the ledger says delivered, the delivery step is on (done is past the last). */
+/** The step a job is on (done is past the last). */
 function step(job: BoardJob): number {
-  const at = PHASE_STEP[job.phase] ?? 0
-  return at >= 2 && job.deliver === 'delivered' ? 4 : at
+  return PHASE_STEP[job.phase] ?? 0
 }
 
 function nodes(tree: BoardPm[]): BoardNode[] {
@@ -1477,14 +1458,9 @@ export const register: Register = on => {
         const command = withPython(String(e.command), await findPython($))
         if (command !== e.command) e = { ...e, command }
       }
-      if (role === 'orchestrator' || role === 'pm' || role === 'worker' || role === 'reviewer') {
-        const denied = keyDenied(e)
-        if (denied) return { deny: denied }
-      }
       if (e.tool === 'Bash' && (role === 'orchestrator' || role === 'pm' || role === 'worker' || role === 'reviewer')) {
-        // a worker of a job in place, and a PM's subagents, never commit: `oke job deliver` does
-        // an orchestrator never commits either: seen live, one committed the user's uncommitted files onto main
-        const noCommit = (role === 'worker' && inPlace) || (role === 'pm' && Boolean(e.agent_id)) || role === 'orchestrator'
+        // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
+        const noCommit = role === 'orchestrator'
         const denied = gitDenied(String(e.command ?? ''), role, Boolean(e.agent_id), noCommit)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
@@ -1847,7 +1823,6 @@ export const register: Register = on => {
       for (const job of jobs) {
         const key = `job:${job.job}`
         const isOpenJob = open.includes(key)
-        const [label, labelColor] = LEDGER[job.deliver] ?? ['', undefined]
         const at = step(job)
         const where = job.step ?? STEPS[at] ?? 'done'
         const left = job.left ?? STEPS.slice(at + 1)
@@ -1876,7 +1851,6 @@ export const register: Register = on => {
               ? [
                   <Text>
                     {job.size ? <Text color={INK.dim}>{job.size}</Text> : ''}
-                    {label ? <Text color={labelColor}>{`  ${label}`}</Text> : ''}
                     {cost ? <Text dimColor>{`  ${usd(cost)}`}</Text> : ''}
                   </Text>,
                   job.path ? <Text color={INK.dim} wrap="wrap">{job.path}</Text> : '',

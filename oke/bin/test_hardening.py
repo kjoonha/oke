@@ -1,11 +1,8 @@
 # -*- coding: utf-8 -*-
 """Review findings 4-11 (timeouts, outages during a revive, phase gates, sender,
 reviewer verdict and permissions, orchestrator conflict) and the intake interview."""
-import io
 import json
 import os
-import shutil
-import tempfile
 import unittest
 
 import oke
@@ -66,12 +63,12 @@ class TestPhaseGates(SpawnBase):
         self.verified("fix-a")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
 
-    def test_done_needs_a_delivery(self):
-        # a PM that skipped `oke job deliver` must not tell the user the work is ready
+    def test_done_needs_a_passing_review(self):
+        # a PM that skipped the review must not tell the user the work is ready
         self.job("fix-a", "reviewing")
         self.logged("fix-a")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
-        self.assertIn("not delivered", self.err)
+        self.assertIn("no review report", self.err)
         self.verified("fix-a")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 0, self.err)
 
@@ -215,9 +212,9 @@ class TestClaudeDevFixes(unittest.TestCase):
         self.assertNotIn("Bash(git stash:*)", self.denied("pm"))
         self.assertNotIn("Bash(git checkout -- .)", self.denied("pm"))
 
-    def test_a_worker_may_not_edit_the_files_the_delivery_gate_trusts(self):
+    def test_a_worker_may_not_edit_the_plan_or_the_review(self):
         denied = self.denied("worker", "/h/jobs/j/j-w1")
-        for tail in ("/*.md", "/j-rv*/**", "/pm/**", "/*.tsv"):
+        for tail in ("/*.md", "/j-rv*/**", "/pm/**", "/*.json"):
             self.assertIn(oke.edit_rules("/h/jobs/j", tail=tail)[0], denied)
         self.assertFalse(any("j-w1" in r for r in denied))
         self.assertFalse(any("/jobs/" in r for r in self.denied("reviewer", "/h/jobs/j/j-rv")))
@@ -239,25 +236,9 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestStrayAgentNotes(unittest.TestCase):
-    def test_an_agent_report_in_the_checkout_blocks_the_job_change(self):
-        # seen live: a worker wrote its report.md in the repository and delivery committed it
-        cwd = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, cwd)
-        for rel, text in (("report.md", u"type: done\nseq: 1\non: \n---\n## Summary\n"),
-                          ("docs/report.md", u"# Weekly report\ntype: notes\n"), ("board.md", u"type: x\n")):
-            os.makedirs(os.path.dirname(os.path.join(cwd, rel)) or cwd, exist_ok=True)
-            with io.open(os.path.join(cwd, rel), "w", encoding="utf-8") as f:
-                f.write(text)
-        files = {"new": ["report.md", "docs/report.md", "board.md", "a.py"], "nested": []}
-        self.assertEqual(oke.stray_notes(files, cwd), ["report.md"])
-        self.assertIn("agent's report or board", oke.nested_block(files, cwd))
-        self.assertIsNone(oke.nested_block({"new": ["docs/report.md"], "nested": []}, cwd))
-
-
 class TestUserAnswers(SpawnBase):
     def test_a_user_only_decision_needs_a_popup_answer_once_a_mod_counts_them(self):
-        # seen live: an orchestrator approved a plan and put the user's files into a job's commit unasked
+        # seen live: an orchestrator approved a plan the user had not seen
         self.job("fix-a", "awaiting_approval")
         self.job("fix-b", "awaiting_approval")
         with oke.locked():
@@ -266,7 +247,6 @@ class TestUserAnswers(SpawnBase):
             oke.save_state(st)
         self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
         self.assertIn("AskUserQuestion", self.err)
-        self.assertEqual(self.cli("job", "files", "fix-a", "include", "a.txt"), 1)
         was = oke.whoami
         self.addCleanup(setattr, oke, "whoami", was)
         oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
@@ -282,7 +262,7 @@ class TestUserAnswers(SpawnBase):
         self.assertEqual(oke.load_state()["orchestrator"]["answers"], 2)  # a PM's popup is not the user's
 
     def test_the_orchestrator_cancels_a_job_only_on_a_popup_answer(self):
-        # seen live: an orchestrator that could not deliver a job cancelled it by itself
+        # seen live: an orchestrator that could not finish a job cancelled it by itself
         self.job("fix-a", "working")
         with oke.locked():
             st = oke.load_state()
@@ -324,7 +304,7 @@ class TestUserAnswers(SpawnBase):
 
 class TestInPlaceStaysInPlace(SpawnBase):
     def test_a_job_that_worked_in_place_gets_no_worktree(self):
-        # seen live: a PM made one, so delivery found an empty branch and left the change uncommitted
+        # seen live: a PM made one, and the change it reviewed was not there: it sat in the user's checkout
         self.job("fix-a", "working")
         self.assertTrue(oke.load_state()["jobs"]["fix-a"].get("worked_in_main"))
         self.write("home/jobs/fix-a/fix-a-w1/report.md", "type: done" + chr(10) + "seq: 1" + chr(10) + "---" + chr(10))

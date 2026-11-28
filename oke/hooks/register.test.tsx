@@ -1,17 +1,17 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, keyDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeVerdict } from './register'
+import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeVerdict } from './register'
 
 type Run = { argv: readonly string[] }
 
 const BOARD = [{
   name: 'toy', key: 'toy', pm: null,
-  jobs: [{ job: 'calc-sub', phase: 'reviewing', deliver: 'delivered', pending: 'question', size: 'small',
-    words: 'add a subtract button to the calculator', step: 'reviewing', left: ['delivery'], agents: [{
+  jobs: [{ job: 'calc-sub', phase: 'reviewing', pending: 'question', size: 'small',
+    words: 'add a subtract button to the calculator', step: 'reviewing', left: [], agents: [{
     agent: 'calc-sub-w1', role: 'worker', status: 'working', pane: 'w7:p9', report: null,
     board: '## Now\nwriting sub', revives: 1, cost: 0.4, todos: [
       { content: 'write sub', status: 'completed' }, { content: 'test sub', status: 'in_progress' },
       { content: 'docs', status: 'pending' }] }] },
-  { job: 'calc-add', phase: 'done', deliver: 'delivered', pending: null, agents: [{
+  { job: 'calc-add', phase: 'done', pending: null, agents: [{
     agent: 'calc-add-w1', role: 'worker', status: 'idle', pane: 'w7:p8', report: 'done',
     board: '', revives: 0, todos: [] }] }],
 }]
@@ -253,8 +253,8 @@ test('the board puts what waits on the user first, then each job in the user wor
   tickRecent = [
     { job: 'calc-add', pm: 'toy', words: 'add an add button', phase: 'done', answer: false, result: 'the add button works', branch: 'oke/calc-add' },
     { job: 'why-slow', pm: 'gone', words: 'why is it slow?', phase: 'done', answer: true, result: 'the cache is off', branch: null }]
-  tickBoard = [{ ...BOARD[0], jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'awaiting_approval', deliver: 'none',
-    pending: 'plan', words: long, step: 'awaiting approval', left: ['your approval', 'work', 'review', 'delivery'], agents: [] }] }]
+  tickBoard = [{ ...BOARD[0], jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'awaiting_approval',
+    pending: 'plan', words: long, step: 'awaiting approval', left: ['your approval', 'work', 'review'], agents: [] }] }]
   engine(on, [], [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -270,17 +270,17 @@ test('the board puts what waits on the user first, then each job in the user wor
   expect(sub).toBeGreaterThan(0)
   expect(texts[sub + 1]).toMatch(/^\s*calc-sub\s+▸$/)
   expect(texts.slice(sub).find((t: string) => t.startsWith('now '))).toMatch(/^now\s+reviewing\s+PM asks$/)
-  expect(texts.slice(sub).find((t: string) => t.startsWith('left '))).toBe('left delivery')
-  expect(await ui.find({ type: 'Text', text: /left your approval › work › review › delivery/ })).toBeTruthy()
+  expect(texts.slice(sub).find((t: string) => t.startsWith('left '))).toBe('left nothing')
+  expect(await ui.find({ type: 'Text', text: /left your approval › work › review$/ })).toBeTruthy()
   // long words fold at 100 characters and open whole
   expect(await ui.find({ type: 'Text', text: `${long.slice(0, 100).trimEnd()}…` })).toBeTruthy()
   await ui.press({ key: 'open-job:calc-round' })
   expect(await ui.find({ type: 'Text', text: long })).toBeTruthy()
-  // size, delivery, cost, PM and agents only once a job is open
-  expect(await ui.find({ type: 'Text', text: /small\s+delivered ✓/ })).toBeFalsy()
+  // size, cost, PM and agents only once a job is open
+  expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeFalsy()
   expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeFalsy()
   await ui.press({ key: 'open-job:calc-sub' })
-  expect(await ui.find({ type: 'Text', text: /small\s+delivered ✓\s+\$0\.40/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeTruthy()
   expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeTruthy()
   // the last finished jobs, from the archive: words, result, branch; under their PM, a removed PM's last
   texts = await all()
@@ -308,7 +308,7 @@ test('the step line names the PMs a job waits on', async ($, on) => {
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-sub', phase: 'planning', deliver: 'none', pending: null, peer_wait: ['api'], agents: [] }] }]
+    { job: 'calc-sub', phase: 'planning', pending: null, peer_wait: ['api'], agents: [] }] }]
   engine(on, [], [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -324,7 +324,7 @@ test('the step line says how long the step runs and when the job approves withou
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-sub', phase: 'planning', deliver: 'none', pending: null, step: 'planning', auto: true,
+    { job: 'calc-sub', phase: 'planning', pending: null, step: 'planning', auto: true,
       since: Date.now() / 1000 - 12 * 60, agents: [] }] }]
   engine(on, [], [])
 
@@ -341,7 +341,7 @@ test('a held job shows its closed agents as off, like an idle PM, not as dead', 
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', pm: { agent: 'pm-toy', role: 'pm', status: 'off', board: '', todos: [] },
-    jobs: [{ job: 'calc-sub', phase: 'working', deliver: 'none', pending: null, held: true, agents: [{
+    jobs: [{ job: 'calc-sub', phase: 'working', pending: null, held: true, agents: [{
       agent: 'calc-sub-w1', role: 'worker', status: 'off', pane: null, report: null, board: '', revives: 0, todos: [] }] }] }]
   engine(on, [], [])
 
@@ -417,7 +417,7 @@ test('task calls of a subagent stay off the agent board', async ($, on) => {
 
 test('a worker writes nothing in the jobs folder outside its own folder', () => {
   const own = 'C:/oke/jobs/j/j-w1'
-  for (const bad of ['C:/oke/jobs/j/j-rv/report.md', 'c:\\oke\\jobs\\j\\plan.md', 'C:/oke/jobs/j/ledger.tsv',
+  for (const bad of ['C:/oke/jobs/j/j-rv/report.md', 'c:\\oke\\jobs\\j\\plan.md', 'C:/oke/jobs/j/intake.md',
     'C:/oke/jobs/j/j-w1/../j-rv/report.md', 'C:/oke/jobs/k/k-rv/report.md']) {
     expect(workerDenied('Write', { file_path: bad }, own)).toMatch(/^OKe workers/)
   }
@@ -470,7 +470,7 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
-  const job = (name: string) => ({ job: name, phase: 'working', deliver: 'none', pending: null, agents: [{
+  const job = (name: string) => ({ job: name, phase: 'working', pending: null, agents: [{
     agent: `${name}-w1`, role: 'worker', status: 'working', pane: null, report: null, board: '', revives: 0, todos: [] }] })
   // e: a PM's background subagent works on it, with no pane of its own; f: nobody works on it
   const quiet = (name: string, subagent: boolean) => ({ ...job(name), agents: [], subagent })
@@ -745,7 +745,7 @@ test('workers, reviewers and subagents may not stash or throw away the whole tre
   // the PM itself cleans up its own worktrees
   expect(gitDenied('git checkout -- .', 'pm')).toBeNull()
   expect(gitDenied('git stash', 'pm')).toBeNull()
-  // the PM commits nothing itself (`oke job deliver` does) but may rebase a worktree
+  // the PM commits nothing itself but may rebase a worktree
   expect(gitDenied('git add calc.py && git commit -m x', 'pm')).toMatch(/^OKe blocks `git commit`/)
   expect(gitDenied('git rebase main', 'pm')).toBeNull()
 })
@@ -764,18 +764,19 @@ test('no way round the whole-tree rule: a revision, a pathspec of everything, a 
   }
 })
 
-test('a worker in the user\'s checkout and a PM\'s subagents never commit; the PM and other workers may', () => {
+test('the orchestrator and the PM itself never commit; a worker and a PM\'s subagents may', () => {
   for (const bad of ['git commit -m x', 'git -C r commit -am x', 'git revert HEAD', 'git cherry-pick abc',
     'git merge main', 'git rebase main', 'git am p.patch']) {
-    expect(gitDenied(bad, 'worker', false, true)).toMatch(/^OKe blocks `git /)
-    expect(gitDenied(bad, 'pm', true, true)).toMatch(/^OKe blocks `git /)
+    // the orchestrator never commits (the tool.call hook passes noCommit for it)
+    expect(gitDenied(bad, 'orchestrator', false, true)).toMatch(/^OKe blocks `git /)
   }
-  expect(gitDenied('git commit -m x', 'worker')).toBeNull()  // a worktree of the job's own
-  expect(gitDenied('git commit -m x', 'pm')).toMatch(/^OKe blocks `git commit`/)  // `oke job deliver` commits
-  // the orchestrator never commits (the tool.call hook passes noCommit for it)
-  expect(gitDenied('cd r && git add a.py && git commit -m x', 'orchestrator', false, true)).toMatch(/Its PM delivers it/)
-  expect(gitDenied('grep -n "git commit" notes.md', 'worker', false, true)).toBeNull()
-  expect(gitDenied('git log --oneline', 'worker', false, true)).toBeNull()
+  expect(gitDenied('cd r && git add a.py && git commit -m x', 'orchestrator', false, true)).toMatch(/orchestrator never commits/)
+  expect(gitDenied('git commit -m x', 'pm')).toMatch(/^OKe blocks `git commit` here: a PM never commits/)
+  // whoever did the work commits when the user asked, after the review: a worker, a small job's work subagent
+  expect(gitDenied('git commit -m x', 'worker')).toBeNull()
+  expect(gitDenied('git -C r commit -am x', 'pm', true)).toBeNull()
+  expect(gitDenied('grep -n "git commit" notes.md', 'orchestrator', false, true)).toBeNull()
+  expect(gitDenied('git log --oneline', 'orchestrator', false, true)).toBeNull()
 })
 
 test('the board reads a released job and a rule block plainly, and counts no auto-taken plan', () => {
@@ -929,14 +930,6 @@ test('each theme gives every role its own 12x8 character in every mood', () => {
   }
   expect(framesOf('nope', 'pm')).toBe(framesOf('disco', 'pm'))
   expect(framesOf('constructor', 'pm')).toBe(framesOf('disco', 'pm'))
-})
-
-test('no agent tool call may name the ledger key', async () => {
-  expect(keyDenied({ command: 'cat ~/.oke/ledger.key' })).toContain('oke.py only')
-  expect(keyDenied({ file_path: 'C:/oke/LEDGER.KEY' })).toContain('oke.py only')
-  expect(keyDenied({ pattern: '.', path: '/home/u/.oke/ledger.key' })).toContain('oke.py only')
-  expect(keyDenied({ file_path: 'oke.py', old_string: 'LEDGER_KEY = "ledger.key"' })).toBeNull()
-  expect(keyDenied({ command: 'python oke.py ledger show fix-a' })).toBeNull()
 })
 
 
@@ -1114,23 +1107,21 @@ test('a write in its own folder, tmp, memory or a git job area needs no python; 
   const posix = { home: '/h/.oke', wiki: '/h/.oke/wiki', folder: null, memories: [], areas: [{ path: '/src/app', direct: false }] }
   expect(writeVerdict('/src/app/a.py', posix)).toBe('allow')
   expect(writeVerdict('/SRC/App/a.py', posix)).toBe('ask')
-  // in a job's folder: OKe's file cache and the copies of the user's files are OKe's alone
+  // in a job's folder: the files only OKe writes are OKe's alone
   const job = { ...dirs, folder: 'C:/oke/jobs/j' }
   expect(writeVerdict('C:/oke/jobs/j/notes.md', job)).toBe('allow')
-  for (const f of ['C:/oke/jobs/j/marks.json', 'C:/oke/jobs/j/dirty-before/src/a.py', 'C:/oke/jobs/j/dirty-before',
-    'C:/oke/jobs/j/dirty-before.new-12/a.py']) {
+  for (const f of ['C:/oke/jobs/j/interview.json', 'C:/oke/jobs/j/intake.md', 'C:/oke/jobs/j/peers.json']) {
     expect([f, writeVerdict(f, job)]).toEqual([f, 'ask'])
   }
 })
 
 test('only the orchestrator runs the oke job actions that record the user or move a job', () => {
-  for (const c of ['python /p/oke.py job phase j done', '"$OKE" job auto j on', '$OKE job files j include a.py',
-    'python3 "C:/x/oke.py" job accept-check j tree:abc --by-user', '${OKE} job accept-head j',
+  for (const c of ['python /p/oke.py job phase j done', '"$OKE" job auto j on', '${OKE} job phase j working',
     '$OKE job output j result --no-change']) {
     for (const role of ['pm', 'worker', 'reviewer']) expect([c, role, jobActionDenied(c, role) !== null]).toEqual([c, role, true])
     expect(jobActionDenied(c, 'orchestrator')).toBeNull()
   }
-  for (const c of ['$OKE job tree j', '$OKE job deliver j', '$OKE job output j result', 'echo job phase', '$OKE check j']) {
+  for (const c of ['$OKE job brief j', '$OKE job output j result', 'echo job phase', '$OKE job rounds j']) {
     expect(jobActionDenied(c, 'pm')).toBeNull()
   }
 })
@@ -1216,7 +1207,7 @@ test('the board names each PM and each job its path', async ($, on) => {
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'backend', key: 'backend', pm: null, jobs: [
-    { job: 'fix-a', phase: 'planning', deliver: 'none', pending: null, path: 'c:/work/api', agents: [] }] }]
+    { job: 'fix-a', phase: 'planning', pending: null, path: 'c:/work/api', agents: [] }] }]
   engine(on, [], [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })

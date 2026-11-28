@@ -5,10 +5,8 @@ Python 3.6 compatible, standard library only.
 """
 import argparse
 import glob
-import binascii
 import errno
 import hashlib
-import hmac
 import io
 import json
 import os
@@ -84,9 +82,6 @@ def load_config():
         "theme": "disco",  # the band's characters: disco (default), slime, mushroom, cute-dog, cute-cat, ... (README lists all)
         # a PM, worker or reviewer compacts at a task boundary only from this much context used
         "compact_min_percent": 30,
-        "check_timeout": 30,  # minutes one run of a plan's Check command may take (also its run on the base)
-        # the checkout's ignored dependency folders linked into the base run's temporary worktree
-        "base_links": ["node_modules", ".venv", "venv"],
         "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
     }
     try:
@@ -450,30 +445,20 @@ AGENT_GIT_DENY_RULES = ["Bash(git stash:*)", "Bash(git checkout -- .)", "Bash(gi
                         "Bash(git restore -s HEAD .)", "Bash(git restore --source HEAD .)",
                         "Bash(git restore --source=HEAD .)", "Bash(git restore :/)", "Bash(git rm -r .)",
                         "Bash(git rm -rf .)", "Bash(git rm -r -- .)"]
-# A worker of a job in place leaves its work uncommitted: only `oke job deliver` commits there.
-COMMIT_DENY_RULES = ["Bash(git commit:*)", "Bash(git revert:*)", "Bash(git cherry-pick:*)", "Bash(git merge:*)",
-                     "Bash(git am:*)", "Bash(git rebase:*)"]
 
 
 def worker_deny_rules(folder):
-    """Edit rules a worker may not have: the job's files the delivery gate trusts (plan,
-    ledger, the reviewer's and the PM's folders). Its own folder stays writable.
-    shortcut: Bash can still write them (`echo > ...`); the mod's workerDenied and the
-    reviewer's look at the branch are the other layers."""
+    """Edit rules a worker may not have: the job's files that are not its own (plan, the
+    reviewer's and the PM's folders). Its own folder stays writable.
+    shortcut: Bash can still write them (`echo > ...`); the mod's workerDenied is the other layer."""
     job_dir = os.path.dirname(folder)
     if os.path.basename(os.path.dirname(job_dir)) != "jobs":
         return []
     rules = []
     # reviewer folders are <job>-rv[N]: a bare *-rv* would also match `fix-rv-w1`
-    for tail in ("/*.md", "/*.tsv", "/*.head", "/*.json", "/*.log", "/pm/**", "/%s-rv*/**" % os.path.basename(job_dir)):
+    for tail in ("/*.md", "/*.json", "/*.log", "/pm/**", "/%s-rv*/**" % os.path.basename(job_dir)):
         rules += edit_rules(job_dir, tail=tail)
     return rules
-
-
-def key_deny_rules(home):
-    """No agent reads or changes the ledger key: with it, any row could be signed."""
-    rules = edit_rules(home, tail="/" + LEDGER_KEY) + edit_rules(home, tail="/" + LEDGER_KEY + ".*")
-    return rules + [r.replace("Edit(", "Read(", 1) for r in rules] + ["Bash(*%s*)" % LEDGER_KEY]
 
 
 def plugin_root():
@@ -764,19 +749,17 @@ def cmd_rt(args):
                             "after the approval" % (args.job, info.get("phase")))
             if info.get("worked_in_main") and not (info.get("worktree") or {}).get("path") \
                     and latest_report(os.path.join(oke_home(), "jobs", args.job), r"-w\d+$"):
-                # seen live: a PM made one for a job that worked in place, so delivery found an empty
-                # branch, delivered nothing and left the change uncommitted in the user's checkout
+                # seen live: a PM made one for a job that worked in place, and the change it reviewed
+                # was not there: it sat uncommitted in the user's checkout
                 return fail("job %s works in place: its change is in %s, not on a branch. A new worktree would "
-                            "hold none of it. Deliver it in place: `$OKE job tree %s`, give the reviewer "
-                            "`tree: <that tree>`, then `$OKE job deliver %s`"
-                            % (args.job, info.get("path"), args.job, args.job))
+                            "hold none of it: go on in place" % (args.job, info.get("path")))
             other = plan_continues(args.job)
             start = None
             if other:  # its own branch oke/<job>, made at the tip of oke/<other>
                 start = continue_start(args.job, info, other)
                 if start is None:
                     return 1
-            # shortcut: `oke job deliver` delivers only oke/<job>, so the branch name is fixed here
+            # the branch name is fixed: `job clean` and the board look for oke/<job>
             # its tab opens in the PM's workspace: next to the PM's pane, else the caller's
             near = worktree_near(rt, info)
             out = rt.worktree_create(native_path(info["path"]), "oke/" + args.job, args.job,
@@ -867,18 +850,11 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     else:
         args += ["--permission-mode", "bypassPermissions"]
     # deny rules beat allow rules and bypass mode; `git diff/log/show --output=<file>` writes a file
-    denied = GIT_DENY_RULES + (REVIEWER_DENIED if role == "reviewer" else []) + key_deny_rules(home)
+    denied = GIT_DENY_RULES + (REVIEWER_DENIED if role == "reviewer" else [])
     if role in ("worker", "reviewer"):
         denied = denied + AGENT_GIT_DENY_RULES
     if role == "worker" and folder and folder != home:
         denied = denied + worker_deny_rules(folder)
-    if role == "worker":
-        try:
-            job = load_state()["jobs"].get((header or {}).get("job") or "") or {}
-        except (OSError, StateError):
-            job = {}
-        if in_place(job):
-            denied = denied + COMMIT_DENY_RULES
     args += ["--disallowedTools"] + denied
     return args
 
@@ -1028,7 +1004,7 @@ def set_job_path(state, name, path, branch_taken=None):
         problem = path_clash(state, name, folder, direct, branch_taken)
         if problem:
             raise ValueError(problem)
-    # the branch the main checkout is on now: `job deliver` brings the job's branch onto it
+    # the branch the main checkout is on now: `job clean` counts a job's branch merged when this holds it
     base = None if direct else git_out(native_path(folder), "symbolic-ref", "-q", "--short", "HEAD")[1]
     job.update(path=folder, git_key=key, base=base or None)
     if direct:
@@ -1079,10 +1055,8 @@ def path_clash(state, name, folder, direct, branch_taken=None):
 
 def checkout_busy(state, name):
     """The open job that has changed, or may change, job `name`'s checkout in place, or None.
-    It counts from its start (it worked there, or its snapshot of the user's files exists)
-    until it is done or failed, also back in planning or approval after a change request.
-    A delivered job counts again once it is put back to work after its last delivery.
-    A job in a worktree of its own never counts, nor one that waits for another itself (queued)."""
+    It counts from its start (it worked there) until it is done or failed, also back in
+    planning or approval after a change request. A job in a worktree of its own never counts, nor one that waits for another itself (queued)."""
     path = normalize_path(state["jobs"][name].get("path") or "")
     if not path:
         return None
@@ -1091,21 +1065,12 @@ def checkout_busy(state, name):
                 or normalize_path(j.get("path") or "") != path:
             continue
         if j.get("queued") and j.get("phase") in ("planning", "awaiting_approval"):
-            continue  # it waits itself: two jobs back from a delivery must not wait for each other
+            continue  # it waits itself: two jobs back in planning must not wait for each other
         if (j.get("worktree") or {}).get("path"):
             continue
-        started = j.get("worked_in_main") or j.get("phase") in ("working", "reviewing") \
-            or os.path.exists(snapshot_path(n))
+        started = j.get("worked_in_main") or j.get("phase") in ("working", "reviewing")
         if not started or (not j.get("worked_in_main") and plan_worktree(n)):
             continue
-        try:
-            done, row = deliver_state(n)
-        except StateError:
-            return n  # its ledger cannot be read: count it busy rather than mix two jobs' files
-        if done == "delivered":
-            at = time.mktime(time.strptime(row["time"], "%Y-%m-%dT%H:%M:%S")) if row.get("time") else 0
-            if (j.get("phase_at") or 0) <= at + 1:
-                continue  # delivered, not put back to work since
         return n
     return None
 
@@ -1177,13 +1142,10 @@ def agent_cwd(me):
     return (read_header(os.path.join(folder, "assignment.md")) or {}).get("cwd") if folder else None
 
 
-# files under $OKE_HOME only OKe writes, also inside a folder an agent may write: the delivery
-# gate, the interview, the peer talk, a PM's children and every agent's launch settings
-GATE_FILE = re.compile(r"^(ledger\.(tsv|head)|baseline\.(json|log)|dirty-before\.json|marks\.json|interview\.json|"
-                       r"peers\.(json|md)|intake\.md|children\.json|(lean-|bg-)?settings\.json|mcp\.json|"
-                       r"(check|verify)-\d+\.log)$")
-# the copies of the user's files from a job's start (`job restore-user` brings them back)
-GATE_DIR = re.compile(r"[\\/]jobs[\\/][^\\/]+[\\/]dirty-before(?:\.new-\d+)?(?:[\\/]|$)", re.I)
+# files under $OKE_HOME only OKe writes, also inside a folder an agent may write: the interview,
+# the peer talk, a PM's children and every agent's launch settings
+GATE_FILE = re.compile(r"^(interview\.json|peers\.(json|md)|intake\.md|children\.json|(lean-|bg-)?settings\.json|"
+                       r"mcp\.json)$")
 
 
 def home_areas(state, me):
@@ -1233,8 +1195,8 @@ def write_problem(state, me, target):
         if not any(under(p, d) for d in home_areas(state, me)):
             return ("%s is OKe's own file, not this agent's to write. It may write in: %s. %s"
                     % (target, may_write(state, me), next_step(me)))
-        if GATE_FILE.match(os.path.basename(p)) or GATE_DIR.search(p[len(home):]):
-            return ("%s is written only by OKe (`oke` commands keep it; the delivery gate trusts it): leave it. %s"
+        if GATE_FILE.match(os.path.basename(p)):
+            return ("%s is written only by OKe (`oke` commands keep it): leave it. %s"
                     % (target, next_step(me)))
         return None
     cwd = agent_cwd(me)
@@ -1345,7 +1307,7 @@ def cancel_problem(state, job):
     """Why `job cancel` refuses `job`, or None."""
     info = state["jobs"][job]
     if info.get("phase") == "done":
-        return "job %s is done: its work is delivered, nothing to cancel" % job
+        return "job %s is done: nothing to cancel" % job
     return None
 
 
@@ -1835,8 +1797,8 @@ def question_key(line):
 
 def parse_questions(text):
     """The questions of a `## Questions` section as [{"job", "decide", "options": [(option, effect)],
-    "asks"}]; each starts at a `job:` line. `asks:` (one of QUESTION_ASKS: user_files, review_cap,
-    check_accept, head_moved) names a question only the user answers, even for a job on `job auto`. Options are the list lines after its `options:` line only: a
+    "asks"}]; each starts at a `job:` line. `asks:` (one of QUESTION_ASKS: review_cap) names a
+    question only the user answers, even for a job on `job auto`. Options are the list lines after its `options:` line only: a
     bullet of context elsewhere is not one."""
     out = []
     listing = False
@@ -1865,7 +1827,7 @@ def no_change_question(text):
     return LEAD.sub("", (text or "").strip(), count=1).lower().startswith("no-change")
 
 
-QUESTION_ASKS = ("user_files", "review_cap", "check_accept", "head_moved")  # `asks:` values: questions `job auto` never answers
+QUESTION_ASKS = ("review_cap",)  # `asks:` values: questions `job auto` never answers
 QUESTION_CHARS = 200  # a `decide:` line, and each option with what happens, fit in a popup
 RECOMMENDED = re.compile(r"\(recommended\)", re.I)
 # what is not prose when the language of a text is judged: code, paths, file names, identifiers
@@ -1949,10 +1911,10 @@ def pm_question_problem(job):
 
 
 # what a PM's `waiting` report may wait on (`on:`), besides one of the job's own agents (<job>-w1)
-WAIT_FORMS = re.compile(r"^(?:(?:planner|work|review|research|explore) subagent|baseline|check|peer answers?"
+WAIT_FORMS = re.compile(r"^(?:(?:planner|work|review|research|explore) subagent|peer answers?"
                         r"|job [a-z][a-z0-9-]*)(?![a-z0-9-])")
 WAIT_HINT = ("`on:` names what the job waits for: one of its agents (<job>-w1, <job>-rv), `planner`, `work`, "
-             "`review`, `research` or `explore subagent <id>`, `baseline`, `check`, `peer answers` or "
+             "`review`, `research` or `explore subagent <id>`, `peer answers` or "
              "`job <other job>`. A decision from the user is a `question` report, never `waiting`")
 STUCK_GRACE = 60  # seconds a wait on something finished must last before the PM counts as stuck
 
@@ -1985,8 +1947,8 @@ def waiting_problem(job, header):
 
 def stuck_reason(state, key, job, header):
     """What a PM's `waiting` report for `job` waits on that will not come (one of the job's agents
-    that finished or died, peer answers nobody owes, a job that closed), or None. A subagent, the
-    baseline or a check cannot be seen from outside: never stuck here (`expect:` covers long ones)."""
+    that finished or died, peer answers nobody owes, a job that closed), or None. A subagent cannot
+    be seen from outside: never stuck here (`expect:` covers long ones)."""
     on = wait_target(header)
     if re.match(r"^peer answers?(?![a-z0-9-])", on):
         return None if peers_hold(state, job) else "peer answers, but no PM owes this job one now"
@@ -2797,11 +2759,10 @@ def first_summary_line(report):
 STEP_LEFT = {
     "taking the request": ["planning", "an answer, or a plan for your approval"],
     "planning": ["an answer, or a plan for your approval"],
-    "replanning": ["your approval", "work", "review", "delivery"],
-    "awaiting approval": ["your approval", "work", "review", "delivery"],
-    "working": ["review", "delivery"],
-    "reviewing": ["delivery"],
-    "delivering": ["your merge"],
+    "replanning": ["your approval", "work", "review"],
+    "awaiting approval": ["your approval", "work", "review"],
+    "working": ["review"],
+    "reviewing": [],
     "answering": [],
     "done": [],
     "stopped": [],
@@ -2816,7 +2777,7 @@ def waits_for(state, name):
     return checkout_busy(state, name) or queued.get("for")
 
 
-def job_step(job, info, pm_report, delivered, waiting_for=None):
+def job_step(job, info, pm_report, waiting_for=None):
     """(where the job is, in plain words, [what is left]) for the board."""
     phase = info.get("phase")
     if phase == "done":
@@ -2831,11 +2792,9 @@ def job_step(job, info, pm_report, delivered, waiting_for=None):
         step = "planning"  # the planner subagent, or the PM itself for a small job
     elif phase == "awaiting_approval" and info.get("queued"):
         # approved; another job changes the same checkout first
-        return "waiting for %s to finish" % (waiting_for or info["queued"].get("for")), ["work", "review", "delivery"]
+        return "waiting for %s to finish" % (waiting_for or info["queued"].get("for")), ["work", "review"]
     elif phase == "awaiting_approval":
         step = "awaiting approval"
-    elif delivered == "delivered":
-        step = "delivering"
     else:
         on = wait_target(pm_report) if pm_report.get("type") == "waiting" else ""
         reviewing = phase == "reviewing" or on.startswith("review subagent") or bool(
@@ -2843,11 +2802,6 @@ def job_step(job, info, pm_report, delivered, waiting_for=None):
         step = "reviewing" if reviewing else "working"
     replan = step == "planning" and os.path.exists(os.path.join(oke_home(), "jobs", job, "plan.md"))
     left = list(STEP_LEFT["replanning" if replan else step])  # a plan was made: an answer is past
-    output = job_output(info)
-    if output == "result":  # an experiment hands over its outputs, never a branch
-        left = ["the result" if s in ("delivery", "your merge") else s for s in left]
-    elif output == "files":  # changed in place: nothing to merge
-        left = [s for s in left if s not in ("delivery", "your merge")]
     return step, left
 
 
@@ -2976,11 +2930,7 @@ def board_tree(state, agents, only_key=None):
             waiting = pending_item(job, info)
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
             subagent = pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or "")
-            try:
-                delivered = deliver_state(job)[0]
-            except StateError:  # the ledger key is missing or damaged: the board still shows the rest
-                delivered = "unreadable"
-            step, left = job_step(job, info, pm_report, delivered, waits_for(state, job))
+            step, left = job_step(job, info, pm_report, waits_for(state, job))
             seq, _, report_at = pm_job_report(job)
             # when this step began: the PM's `waiting` report for it (planner, worker, review), else the phase
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
@@ -2989,7 +2939,7 @@ def board_tree(state, agents, only_key=None):
                          "job": job, "phase": info.get("phase"), "agents": nodes,
                          "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step, "left": left,
                          "size": info.get("size"), "direct": bool(info.get("direct")), "output": job_output(info),
-                         "deliver": delivered, "held": bool(info.get("held")), "subagent": subagent,
+                         "held": bool(info.get("held")), "subagent": subagent,
                          "pending": waiting["kind"] if waiting and not waiting["deferred"] else None,
                          # `job auto` answers it without the user: not counted as waiting for them
                          "auto_pending": bool(waiting and waiting.get("auto")),
@@ -3162,8 +3112,6 @@ def cmd_tick(args):
             out["job"] = record.get("job")
             out["seq"] = (read_header(os.path.join(out["folder"], "assignment.md")) or {}).get("seq") \
                 if out["folder"] else None
-        if role == "worker":  # in the user's checkout only `oke job deliver` commits: the mod refuses git commit
-            out["in_place"] = in_place(state["jobs"].get(record.get("job")) or {})
         if role == "orchestrator":
             targets = [r for r in records(state) if r[0] == "pm"]
             if not (state.get("orchestrator") or {}).get("ask_gate"):
@@ -3593,7 +3541,7 @@ def job_brief(job):
     if info is None:
         raise StateError("no job " + job)
     kind, value = check_spec(job)
-    checked = ("checked by: `%s`" % value if kind == "command" else
+    checked = ("checked by: `%s` (the reviewer runs it)" % value if kind == "command" else
                "checked by review only (no command): %s. The reviewer grades each acceptance criterion; "
                "no test runs" % value if kind == "none" else
                "checked by: ? (the plan names no Check command)")
@@ -3602,10 +3550,6 @@ def job_brief(job):
     if experiment(info) and not plan_worktree(job) and info.get("git_key"):
         lines.append("result in your checkout: the run's edits stay uncommitted there after the job is done "
                      "(nothing is committed)")
-    left = sorted(info.get("byproducts") or {})
-    if left:
-        lines.append("left by the check (not committed): " + ", ".join(left[:10]) +
-                     (" and %d more" % (len(left) - 10) if len(left) > 10 else ""))
     lines.append("")
     for name in BRIEF_SECTIONS:
         ours = workspace_lines(job) if name == "Workspace" else None
@@ -3691,20 +3635,13 @@ ORCHESTRATOR_ACTIONS = {
     "phase": "only the orchestrator sets a job's phase: write your report (`type: done`) and the orchestrator "
              "moves the job",
     "auto": "only the orchestrator turns `job auto` on or off, when the user asks for it",
-    "files": "only the orchestrator records the user's answer about their files: report a question "
-             "(`asks: user_files`)",
-    "accept-check": "only the orchestrator accepts a failing check (the base could not run, or base_has_it), on "
-                    "the user's answer: report a question (`asks: check_accept`)",
-    "accept-head": "only the orchestrator accepts commits made in the checkout during the job, on the user's "
-                   "answer: report a question (`asks: head_moved`)",
 }
 
 
 def user_decision(state, args):
     """The user-only decision this `oke job` call records, or None: plan approval (`phase working`
     from awaiting_approval, unless the job is auto, autonomy is full or the user approved it
-    already and it waited), `phase failed` (giving the job up, as `job cancel`), `auto` on, `files`, and
-    `accept-check`/`accept-head --by-user`."""
+    already and it waited), `phase failed` (giving the job up, as `job cancel`) and `auto` on."""
     info = state["jobs"].get(getattr(args, "slug", None) or "") or {}
     if args.action == "phase":
         if args.phase == "failed":
@@ -3717,17 +3654,12 @@ def user_decision(state, args):
     if args.action == "auto":
         # the user's own words asked for it ("don't ask"): `job triage` read them in the intake
         return None if args.off or info.get("auto_asked") else "auto"
-    if args.action == "files":
-        return "files"
-    if args.action in ("accept-check", "accept-head"):
-        return args.action if args.by_user else None
     return None
 
 
 def user_answer_missing(state, slug, decision):
     """The refusal when the orchestrator records a user's decision with no popup answer for it, or
-    None. Seen live: an orchestrator approved plans and put the user's uncommitted files into a job's
-    commit without asking. The mod counts AskUserQuestion answers (`oke answered`); without a mod
+    None. Seen live: an orchestrator approved plans without asking. The mod counts AskUserQuestion answers (`oke answered`); without a mod
     (`ask_gate` never set) nothing is checked. One answer covers the calls of one kind for one job."""
     orch = state.get("orchestrator") or {}
     if not orch.get("ask_gate"):
@@ -3810,14 +3742,6 @@ def cmd_job(args):
         args.decision = decision
     if args.action == "triage":
         return cmd_triage(args.slug)
-    if args.action == "restore-user":
-        return restore_user(args.slug, args.file)
-    if args.action in ("accept-check", "accept-head"):
-        code = accept_check(args.slug, args.target, args.by_user) if args.action == "accept-check" \
-            else accept_head(args.slug, args.by_user)
-        if code == 0 and getattr(args, "decision", None):
-            spend_user_answer(args.slug, args.decision)
-        return code
     if args.action == "plan":  # the PM, after it wrote plan.md: is it short enough to show and check
         path = os.path.join(oke_home(), "jobs", args.slug, "plan.md")
         if not os.path.isfile(path):
@@ -3827,42 +3751,8 @@ def cmd_job(args):
             return fail(too)
         print(json.dumps({"job": args.slug, "ok": True, "bytes": os.path.getsize(path)}))
         return 0
-    if args.action == "deliver":  # git can take a while: not under the state lock
-        return deliver_job(args.slug)
-    if args.action == "pr":
-        return pr_job(args.slug)
-    if args.action == "base":
-        return set_base(args.slug, args.branch)
-    if args.action == "tree":
-        info = load_state()["jobs"].get(args.slug)
-        if not info:
-            return fail("unknown job: %s" % args.slug)
-        if no_path(args.slug, info):
-            return fail(no_path(args.slug, info))
-        if info.get("direct"):
-            return fail("job %s changes a folder outside git: no tree" % args.slug)
-        cwd = work_dir(info)
-        tree, files = job_tree(args.slug, info, cwd)
-        if not tree:
-            return fail("git could not read the checkout of %s (%s)" % (args.slug, cwd))
-        if nested_block(files, cwd):
-            return fail(nested_block(files, cwd))
-        head = git_out(cwd, "rev-parse", "HEAD")[1]
-        # in place: from the checkout's HEAD when the job began, so a commit made meanwhile shows in the diff
-        point = base_point(info, cwd, args.slug) or head
-        out = {"job": args.slug, "tree": tree, "files": len(files["paths"]),
-               # nothing uncommitted: the review names the commit; else this tree
-               "commit": head if not files["paths"] and not in_place(info) else None,
-               "diff": "git diff %s %s" % (point, tree), "user_files": files["shared"],
-               "new_files": files["new"],  # untracked files the job made: the reviewer reads each whole
-               "check_left": files["check_left"]}  # left by the check (not committed)
-        moved = head_moved(args.slug, info)
-        if moved:
-            out.update(head_moved=moved["commits"], next=moved["next"])
-        print(json.dumps(out, ensure_ascii=False))
-        return 0
     if args.action == "cancel":
-        # only the user gives a job up: seen live, an orchestrator that could not deliver a job
+        # only the user gives a job up: seen live, an orchestrator that could not finish a job
         # cancelled it by itself and told the user it was done
         state = load_state()
         gated = bool((state.get("orchestrator") or {}).get("ask_gate")) and caller_is_orchestrator(state)
@@ -3903,23 +3793,10 @@ def cmd_job(args):
         drop_job_mail(args.slug, key)
     if args.action == "clean":  # runtime and git, and only a finished job: no state lock
         return clean_job(args.slug, args.force)
-    if args.action == "archive":
-        clean_base_leftovers(only=args.slug)  # a killed check's temporary base worktree
-    if args.action == "phase" and args.phase == "working":
-        # a job starting in place: the user's files are read (hashed, copied) before the lock
-        info = load_state()["jobs"].get(args.slug) or {}
-        if info.get("phase") == "awaiting_approval" and in_place(info) and not plan_worktree(args.slug) \
-                and not os.path.exists(snapshot_path(args.slug)):
-            args.snapshot = take_snapshot(args.slug, info)
-    try:
-        with locked():
-            code = job_locked(args)
-        if code in (0, 3) and getattr(args, "decision", None):
-            spend_user_answer(args.slug, args.decision, waited=code == 3)
-    finally:
-        taken = getattr(args, "snapshot", None)
-        if taken:
-            safe_rmtree(taken[1])  # not kept (the job waits, or the phase was refused): gone
+    with locked():
+        code = job_locked(args)
+    if code in (0, 3) and getattr(args, "decision", None):
+        spend_user_answer(args.slug, args.decision, waited=code == 3)
     if code == 0 and getattr(args, "drop_worktree", None):
         # a job ended with no change: nothing in its worktree to keep (`job output --no-change` checked)
         dst, info_was = args.drop_worktree
@@ -3951,6 +3828,24 @@ def latest_report(job_dir, pattern):
         if re.search(pattern, name) and os.path.isfile(path):
             found.append((os.path.getmtime(path), path))
     return max(found) if found else None
+
+
+def review_block(job):
+    """Why job `job` has no passing review of its latest work, or None: its newest review report
+    says `verdict: pass` (every criterion graded a pass), and no worker reported after it."""
+    job_dir = os.path.join(oke_home(), "jobs", job)
+    review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
+    worker = latest_report(job_dir, r"-w\d+$") if os.path.isdir(job_dir) else None
+    if not review:
+        return "job %s has no review report: done comes after a passing review" % job
+    if review_verdict(review[1]) != "pass":
+        return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
+    if check_spec(job)[0] == "none" and graded_block(job, review[1]):
+        return graded_block(job, review[1])
+    if worker and worker[0] > review[0]:
+        return ("the worker of job %s reported after the last review: give the reviewer a new instruction to "
+                "review it first" % job)
+    return None
 
 
 def review_verdict(path):
@@ -4035,10 +3930,7 @@ def graded_block(job, review):
     return None
 
 
-GIT_TIMEOUT = 300  # seconds for one git command OKe runs itself (a commit with its hooks: COMMIT_TIMEOUT)
-COMMIT_TIMEOUT = 900
-GH_TIMEOUT = 120  # one `gh` call
-PUSH_TIMEOUT = 900
+GIT_TIMEOUT = 300  # seconds for one git command OKe runs itself
 TIMED_OUT = 124  # the exit code OKe gives a command it stopped at its time limit
 
 
@@ -4094,353 +3986,9 @@ def git_out(cwd, *args):
 GATE_PHASES = ("intake", "planning", "awaiting_approval")  # before the job's work starts
 
 
-def quality_block(job, review_asg, target, cwd=None):
-    """Why the review or the check does not count for the current plan, or None. The review
-    must name the current criteria_rev; OKe's last `oke check` row for the reviewed commit
-    (or tree:<sha>; a check of a commit's tree counts for the commit) must be a pass under it."""
-    why = criteria_block(job, review_asg)
-    if why:
-        return why
-    if check_spec(job)[0] == "none":
-        return None  # no command to run: the review's grades are the check (graded_block)
-    rev = criteria_rev(job)
-    same = set([target])
-    if cwd and not target.startswith("tree:"):
-        same.add("tree:" + git_out(cwd, "rev-parse", "-q", "--verify", target + "^{tree}")[1])
-    rows = [r for r in ledger_rows(job) if r["check"] == "check" and r["commit"] in same]
-    if not rows or rows[-1]["result"] != "pass" or rows[-1]["detail"].split()[:1] != [rev]:
-        return ("no passing `oke check` on %s with the current criteria: run `$OKE check %s`. A failure it "
-                "says the user may accept is a question with `asks: check_accept` (only the user answers it)"
-                % (target, job))
-    return None
-
-
-def criteria_block(job, review_asg):
-    rev = criteria_rev(job)
-    if review_asg.get("criteria_rev") != rev:
-        return (u"the criteria or the Check command of %s changed since the review (or the review assignment "
-                u"names no criteria_rev): give the reviewer a new instruction with `criteria_rev: %s`"
-                % (job, rev))
-    return None
-
-
 def job_branch(job, info):
-    """The branch a code job works on and delivers: oke/<job>."""
+    """The branch of a code job's own worktree: oke/<job>."""
     return "oke/" + job
-
-
-def carried_tips(job, reviewed):
-    """The commits a passing review of `reviewed` counts for: that commit, and each commit
-    `job deliver` rebased it to with the same patch id (its `review` rows `carried from`)."""
-    rows = [r for r in ledger_rows(job) if r["check"] == "review" and r["result"] == "pass"]
-    tips, grew = set([reviewed]), True
-    while grew:
-        grew = False
-        for r in rows:
-            words = r["detail"].split()
-            if words[:2] == ["carried", "from"] and len(words) > 2 and words[2] in tips and r["commit"] not in tips:
-                tips.add(r["commit"])
-                grew = True
-    return tips
-
-
-def patch_id(cwd, start, tip):
-    """`git patch-id --stable` of the diff start..tip ("" for no change), or None when git fails."""
-    diff = run_timed(["git", "-C", cwd, "-c", "core.quotepath=off", "diff", "--no-ext-diff",
-                      "--no-textconv", start, tip], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if diff.returncode != 0:
-        return None
-    if not diff.stdout.strip():
-        return ""
-    p = run_timed(["git", "-C", cwd, "patch-id", "--stable"], input=diff.stdout,
-                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if p.returncode != 0:
-        return None
-    out = p.stdout.decode("utf-8", "replace").split()
-    return out[0] if out else ""
-
-
-def left_work(job):
-    """A cancel or a hold since deliver_job's first checks: deliver nothing."""
-    with locked():
-        info = load_state()["jobs"].get(job, {})
-        if info.get("phase") in ("working", "reviewing") and not info.get("held"):
-            return False
-    fail("job %s was cancelled or put on hold meanwhile: nothing delivered" % job)
-    return True
-
-
-NOT_CODE = "the job has no branch to deliver (its output is not code): set phase done after its report"
-
-
-def deliver_result(job, info):
-    """`job deliver` of a result (output result, reviewed): it stays uncommitted where the job made
-    it. Delivery needs the run `$OKE check` recorded on the edit as it is now (under the current
-    criteria; its exit code is the reviewer's to grade); nothing is committed and the user's own
-    uncommitted files are not touched. Prints where the result is."""
-    cwd, target, files = check_dir(job, info)
-    if not target:
-        return fail("cannot read the tree of %s in %s" % (job, cwd))
-    rev = criteria_rev(job)
-    if not any(r["check"] == "check" and r["result"] in ("ran", "pass") and r["commit"] == target
-               and r["detail"].split()[:1] == [rev] for r in ledger_rows(job)):
-        return fail("job %s: no recorded run of its result as it is now: run `$OKE check %s`, then deliver"
-                    % (job, job))
-    print(json.dumps({"job": job, "result": "in_place", "path": cwd.replace("\\", "/"),
-                      "results": plan_files(job, "Results") or
-                      ((files or {}).get("paths") or []) + ((files or {}).get("check_left") or []),
-                      "committed": False,
-                      "next": "tell the user where the result is, then `$OKE job phase %s done`" % job},
-                     ensure_ascii=False))
-    return 0
-
-
-def deliver_job(job):
-    """`job deliver`: hand the reviewed work over, never into the main branch. A worktree job's
-    branch is brought onto the latest base branch inside its worktree and must pass the check
-    there; a job without a worktree gets its reviewed changes committed in the main checkout.
-    Only the work the last passing review covered: a worker that reported again needs a new
-    review first (seen live: a PM skipped it)."""
-    info = load_state()["jobs"].get(job)
-    if not info:
-        return fail("unknown job: %s" % job)
-    if info.get("held"):
-        return fail("job %s is on hold: nothing is delivered until it is back" % job)
-    if not_code(info) and not experiment(info):
-        return fail("job %s: %s" % (job, NOT_CODE))
-    if no_path(job, info):
-        return fail(no_path(job, info))
-    if info.get("phase") not in ("working", "reviewing"):
-        return fail("job %s is in phase %s: only a job at work is delivered" % (job, info.get("phase")))
-    job_dir = os.path.join(oke_home(), "jobs", job)
-    worker = latest_report(job_dir, r"-w\d+$")
-    review = latest_report(job_dir, r"-rv\d*$")
-    if not review:
-        return fail("job %s has no review report: have the reviewer review the branch first" % job)
-    if review_verdict(review[1]) != "pass":
-        return fail("the last review of %s did not pass: %s" % (job, review[1].replace("\\", "/")))
-    if check_spec(job)[0] == "none" and graded_block(job, review[1]):
-        return fail(graded_block(job, review[1]))
-    if worker and worker[0] > review[0]:
-        return fail("the worker reported after the last review (a rebase or a fix): give the reviewer "
-                    "a new instruction to review it, then deliver")
-    if not_code(info):
-        return deliver_result(job, info)
-    main = checkout_dir(info)
-    # The review counts only for the commit its assignment named, and only once the
-    # report answers that assignment: commits added after it were never reviewed.
-    review_asg = read_header(os.path.join(os.path.dirname(review[1]), "assignment.md")) or {}
-    review_seq = (read_header(review[1]) or {}).get("seq")
-    if review_seq != review_asg.get("seq"):
-        return fail("the review report of %s does not answer its current assignment (seq %s): wait for "
-                    "the reviewer" % (job, review_asg.get("seq")))
-    branch = job_branch(job, info)
-    wt = (info.get("worktree") or {}).get("path")
-    if not wt and review_asg.get("tree"):
-        # in place: the review covered the job's uncommitted changes in its checkout
-        why = quality_block(job, review_asg, "tree:" + review_asg["tree"])
-        if why:
-            return fail(why)
-        with locked("deliver-" + job, timeout=120):
-            return commit_direct(job, info, main, review[1], review_asg["tree"])
-    if wt and review_asg.get("tree") and os.path.isdir(native_path(wt)):
-        # its own worktree, reviewed as its commits plus what is left uncommitted: commit what is left
-        why = criteria_block(job, review_asg)
-        if why:
-            return fail(why)
-        with locked("deliver-" + job, timeout=120):
-            if commit_leftover(job, info, native_path(wt), review[1], review_asg["tree"]) is None:
-                return 1
-    code, tip = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % branch)
-    if code != 0 and not wt:
-        return fail("branch %s does not exist: job %s works in place (no worktree), so its change is "
-                    "uncommitted in %s and delivery commits it there. The review must cover that change: run "
-                    "`$OKE job tree %s`, give the reviewer a new instruction with `tree: <that tree>` (not "
-                    "`commit:`), then deliver. Never make a worktree for it now" % (branch, job, main, job))
-    if code != 0:
-        return fail("branch %s does not exist" % branch)
-    if review_asg.get("tree"):
-        reviewed = reviewed_full = "tree:" + review_asg["tree"]
-    else:
-        reviewed = review_asg.get("commit")
-        if not reviewed or not re.match(r"^[0-9a-f]{7,40}$", reviewed):
-            # a branch name would resolve to the moving tip and pass any check
-            return fail("the review assignment of %s names no commit sha in `commit:`: give the reviewer a new "
-                        "instruction with `commit: %s`, then deliver" % (job, tip))
-        code, reviewed_full = git_out(main, "rev-parse", "-q", "--verify", reviewed + "^{commit}")
-    if code != 0 or tip not in carried_tips(job, reviewed_full):
-        return fail("%s is at %s but the review covered %s: give the reviewer a new instruction "
-                    "with `commit: %s`, then deliver" % (branch, tip[:12], reviewed, tip))
-    why = quality_block(job, review_asg, tip, main) if tip == reviewed_full or reviewed.startswith("tree:") \
-        else criteria_block(job, review_asg)
-    if why:
-        return fail(why)
-    base = info.get("base")
-    if not base:
-        return fail("job %s has no base branch (the main checkout was on a detached HEAD when it began): "
-                    "report a question: the user names the branch it goes onto, and the orchestrator runs "
-                    "`$OKE job base %s <branch>`" % (job, job))
-    code, base_head = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % base)
-    if code != 0:
-        return fail("the base branch %s of job %s does not exist in %s: report a question" % (base, job, main))
-    by = os.path.basename(os.path.dirname(review[1]))
-    if info.get("continues"):  # a hand rebase (after a conflict) leaves start_commit behind
-        start = review_base(job, info, tip)
-        if start and start != info.get("start_commit"):
-            with locked():
-                state = load_state()
-                if job in state["jobs"]:
-                    state["jobs"][job]["start_commit"] = start
-                    save_state(state)
-            info = dict(info, start_commit=start)
-    with locked("deliver-" + job, timeout=120):
-        # the base branch holds it already (merged by hand, or an older OKe merged it): never rewritten
-        already_in = git_out(main, "merge-base", "--is-ancestor", tip, base_head)[0] == 0
-        if not already_in and git_out(main, "merge-base", "--is-ancestor", base_head, tip)[0] != 0:
-            return rebase_onto(job, info, branch, tip, base, base_head, by)
-        why = quality_block(job, review_asg, tip, main)  # a rebased tip is checked again (its tree may be)
-        if why:
-            return fail(why)
-        if left_work(job):
-            return 1
-        rows = ledger_rows(job)
-        if not any(r["check"] == "review" and r["result"] == "pass" and r["commit"] == tip for r in rows):
-            ledger_add(job, by, tip, "review", "pass", review[1].replace("\\", "/"))
-        last = deliver_state(job)[1]
-        if not last or last["commit"] != tip:
-            ledger_add(job, "oke", tip, "deliver", "ok", "branch=%s base=%s@%s%s"
-                       % (branch, base, base_head, " already-in" if already_in else ""))
-    wt = (info.get("worktree") or {}).get("path")
-    out = {"result": "delivered", "job": job, "branch": branch, "base": base, "commit": tip,
-           "worktree": native_path(wt) if wt else None, "main": main, "merge": "git merge %s" % branch}
-    if already_in:
-        out["already_in"] = True  # nothing left to merge: the base branch has it
-    if info.get("continues"):
-        out["contains"] = "oke/" + info["continues"]  # merging this branch brings that job's commits too
-    print(json.dumps(out, ensure_ascii=False))
-    return 0
-
-
-def rebase_onto(job, info, branch, tip, base, base_head, by):
-    """Bring the job's branch onto the base branch's head inside its worktree. Exit 4: rebased
-    with the same change (the review still counts), the check must run on the new tip; exit 2:
-    a conflict, undone; exit 1: refused, or a different change that needs a new review."""
-    wt = (info.get("worktree") or {}).get("path")
-    if not wt or not os.path.isdir(native_path(wt)):
-        return fail("%s is behind %s, and job %s has no worktree to rebase it in: report a question"
-                    % (branch, base, job))
-    cwd = native_path(wt)
-    for name in ("rebase-merge", "rebase-apply", "MERGE_HEAD"):  # mid-rebase HEAD is detached: ask this first
-        where = git_out(cwd, "rev-parse", "--git-path", name)[1]
-        if where and os.path.exists(os.path.join(cwd, where)):
-            return fail("a rebase or merge is in progress in %s: finish or abort it first" % cwd)
-    if git_out(cwd, "symbolic-ref", "-q", "--short", "HEAD")[1] != branch:
-        return fail("the worktree %s is not on %s: report a question" % (cwd, branch))
-    code, dirty = git_out(cwd, "status", "--porcelain", "-uno")
-    if code != 0 or dirty:
-        return fail("the worktree %s has uncommitted changes (the reviewed work is committed):\n%s" % (cwd, dirty))
-    fork = git_out(cwd, "merge-base", base_head, tip)[1]
-    start = fork
-    own = own_commits(cwd, info, tip)  # a continuing job: only the commits after the job it continues
-    if own is not None:
-        start = info["start_commit"]
-        linear = git_out(cwd, "rev-list", "--merges", "%s..%s" % (start, tip))[1] == ""
-        total = git_out(cwd, "rev-list", "--count", "%s..%s" % (fork, tip))[1] if fork else ""
-    before = patch_id(cwd, start, tip) if start else None
-    if before is None:
-        return fail("git cannot read the change of %s in %s" % (branch, cwd))
-    if left_work(job):
-        return 1
-    result = run_timed(["git", "-C", cwd, "rebase", "-q", base_head], COMMIT_TIMEOUT, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT)
-    if result.returncode != 0:
-        files = git_out(cwd, "diff", "--name-only", "--diff-filter=U")[1].split()
-        if call_timed(["git", "-C", cwd, "rebase", "--abort"], stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL) != 0 and git_out(cwd, "rev-parse", "HEAD")[1] != tip:
-            return fail("the rebase of %s onto %s stopped and `git rebase --abort` failed: %s is mid-rebase, "
-                        "report a question" % (branch, base, cwd))
-        if not files:
-            return fail("git rebase failed: %s" % result.stdout.decode("utf-8", "replace").strip())
-        print(json.dumps({"result": "conflict", "job": job, "branch": branch, "base": base, "files": files}))
-        return 2
-    new = git_out(cwd, "rev-parse", "HEAD")[1]
-    new_start = base_head
-    if own is not None:
-        # its own commits are the last `own` of the rebased branch only when the rebase kept every
-        # commit as one (no merges, nothing dropped) and they sit above the base; else the wider
-        # range from the base: a wider review, never a narrower one
-        moved = git_out(cwd, "rev-parse", "-q", "--verify", "%s~%d" % (new, own))[1] if own else new
-        kept = git_out(cwd, "rev-list", "--count", "%s..%s" % (base_head, new))[1]
-        if linear and moved and total and kept == total \
-                and git_out(cwd, "rev-list", "--count", "%s..%s" % (moved, new))[1] == str(own) \
-                and git_out(cwd, "merge-base", "--is-ancestor", base_head, moved)[0] == 0:
-            new_start = moved
-        with locked():
-            state = load_state()
-            if job in state["jobs"]:
-                state["jobs"][job]["start_commit"] = new_start
-                save_state(state)
-    after = patch_id(cwd, new_start, new)
-    if after != before or not after:
-        return fail("%s was rebased onto %s (%s, was %s), and its change is not the reviewed one any more (another "
-                    "patch id): give the reviewer a new instruction with `commit: %s`, run `$OKE check %s`, then "
-                    "deliver again" % (branch, base, new[:12], tip[:12], new, job))
-    ledger_add(job, by, new, "review", "pass", "carried from %s (rebased onto %s %s, same patch id)"
-               % (tip, base, base_head))
-    print(json.dumps({"result": "rebased", "job": job, "branch": branch, "base": base, "from": tip, "commit": new,
-                      "next": "run `$OKE check %s` in the background (no time limit), then `$OKE job deliver %s` "
-                              "again" % (job, job)}))
-    return 4
-
-
-def deliver_block(job, info):
-    """Why a code job may not be done yet, or None: its last `deliver ok` row must name its
-    branch's tip (a job without a worktree: be there at all)."""
-    status, row = deliver_state(job)
-    if status != "delivered":
-        return "job %s is not delivered: `$OKE job deliver %s` after its review passed, before done" % (job, job)
-    words = row["detail"].split()
-    if words and words[0].startswith("branch=") and info.get("git_key"):
-        branch = words[0][len("branch="):]
-        code, tip = git_out(checkout_dir(info), "rev-parse", "-q", "--verify",
-                            "refs/heads/%s^{commit}" % branch)
-        if code == 0 and tip != row["commit"]:
-            return ("job %s: %s moved to %s after its delivery at %s: `$OKE job deliver %s` again (with a new "
-                    "review of a new change)" % (job, branch, tip[:12], row["commit"][:12], job))
-    return None
-
-
-def set_base(job, branch):
-    """`job base`: the user names the branch a job goes onto (its main checkout was detached
-    when it began, so it has none). Only before the job is delivered; a local branch."""
-    with locked():
-        state = load_state()
-        info = state["jobs"].get(job)
-        if info is None:
-            return fail("unknown job: %s" % job)
-        if info.get("phase") in DONE_PHASES:
-            return fail("job %s is %s: its base branch stays" % (job, info.get("phase")))
-        if not info.get("git_key") or not_code(info):
-            return fail("job %s has no branch to deliver: no base branch" % job)
-        if deliver_state(job)[0] == "delivered":
-            return fail("job %s is delivered onto %s already: its base branch stays" % (job, info.get("base")))
-        name = branch[len("refs/heads/"):] if branch.startswith("refs/heads/") else branch
-        main = checkout_dir(info)
-        if name.startswith("oke/") or git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + name)[0] != 0:
-            return fail("%s is no local branch of %s (and never an oke/ branch): name one `git branch` lists"
-                        % (branch, main))
-        info["base"] = name
-        save_state(state)
-    print(json.dumps({"job": job, "base": name}))
-    return 0
-
-
-def gh_argv():
-    """The GitHub CLI as an argv prefix, or None. OKE_GH (a JSON list) replaces it in tests."""
-    if os.environ.get("OKE_GH"):
-        return json.loads(os.environ["OKE_GH"])
-    gh = shutil.which("gh")
-    return [gh] if gh else None
 
 
 def job_record(job):
@@ -4452,129 +4000,6 @@ def job_record(job):
     folder = archived_dir(job)
     kept = read_json(os.path.join(folder, "job.json"), None) if folder else None
     return (kept, folder) if isinstance(kept, dict) and kept else (None, None)
-
-
-# hosts that are never GitHub: a self-hosted name may be GitHub Enterprise (gh decides, by its login)
-NOT_GITHUB = re.compile(r"(?:^|\.)(?:gitlab\.com|bitbucket\.org|codeberg\.org|dev\.azure\.com|"
-                        r"visualstudio\.com|sr\.ht)$", re.I)
-
-
-def pr_job(job):
-    """`job pr`: push the delivered branch to origin and open a pull request onto its base."""
-    info, folder = job_record(job)
-    if info is None:
-        return fail("unknown job: %s" % job)
-    if not_code(info) or not info.get("git_key"):
-        return fail("job %s has no branch (its output is not code)" % job)
-    status, row = deliver_state(job, os.path.join(folder, "ledger.tsv") if folder else None)
-    if status != "delivered":
-        return fail("job %s is not delivered yet: no pull request" % job)
-    if not row["detail"].split()[:1] or not row["detail"].split()[0].startswith("branch="):
-        return fail("job %s was committed in the main checkout (no branch): nothing for a pull request" % job)
-    branch, base = job_branch(job, info), info.get("base")
-    main = checkout_dir(info)
-    if git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] != 0:
-        return fail("branch %s is gone (merged or deleted)" % branch)
-    code, origin = git_out(main, "remote", "get-url", "origin")
-    if code != 0:
-        return fail("%s has no remote `origin`: no pull request" % main)
-    where = remote_repo(origin)
-    if not where:
-        return fail("cannot read host, owner and repository from remote `origin` of %s (%s): no pull request; "
-                    "the user pushes %s themselves" % (main, origin, branch))
-    host, owner, repo = where
-    gh = gh_argv()
-    if not gh:
-        return fail("the GitHub CLI `gh` is not installed: install it (https://cli.github.com) and run "
-                    "`gh auth login --hostname %s`, or push %s and open the pull request yourself" % (host, branch))
-    env = dict(os.environ, GH_HOST=host)  # GitHub Enterprise too: gh talks to the remote's host
-
-    def gh_run(argv):
-        try:
-            r = run_timed(gh + argv, GH_TIMEOUT, cwd=main, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT)
-        except OSError as e:
-            return None, str(e)
-        return r.returncode, r.stdout.decode("utf-8", "replace")
-    code, text = gh_run(["auth", "status", "--hostname", host])
-    if code is None:
-        return fail("could not run gh: %s" % text)
-    if code != 0 and "." not in host:
-        # an SSH host alias (`git@work:owner/repo` with `Host work` in ~/.ssh/config): its real host name
-        real = ssh_hostname(host)
-        if not real or "." not in real:
-            return fail("can't tell the GitHub host for remote %s of %s: %s is no host gh knows. The user pushes %s "
-                        "and opens the pull request themselves" % (origin, main, host, branch))
-        host = real
-        env["GH_HOST"] = host
-        code, text = gh_run(["auth", "status", "--hostname", host])
-        if code is None:
-            return fail("could not run gh: %s" % text)
-    if code != 0 and NOT_GITHUB.search(host):
-        return fail("%s is not a GitHub host (origin of %s): `job pr` opens GitHub pull requests only; the user "
-                    "pushes %s and opens the request there" % (host, main, branch))
-    if code != 0:
-        return fail("gh is not logged in to %s: run `gh auth login --hostname %s`, then `$OKE job pr %s` again"
-                    % (host, host, job))
-    # OKe owns oke/* branches: a later rebase moves them, and the open pull request follows
-    ref = "refs/heads/" + branch
-    target = git_out(main, "remote", "get-url", "--push", "origin")[1] or "origin"  # where the push goes
-    code, remote = git_out(main, "ls-remote", target, ref)
-    if code != 0:
-        return fail("git cannot reach origin of %s: %s" % (main, remote))
-    seen = remote.split()[0] if remote.split() else ""  # "" : the branch must not be there yet
-    push = run_timed(["git", "-C", main, "push", "-q", "--force-with-lease=%s:%s" % (ref, seen), "origin",
-                      "%s:%s" % (ref, ref)], PUSH_TIMEOUT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if push.returncode != 0:
-        return fail("git push of %s to origin failed: %s" % (branch, push.stdout.decode("utf-8", "replace").strip()))
-    slug = "%s/%s" % (owner, repo)
-    code, text = gh_run(["pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url"])
-    if code is None:
-        return fail("could not run gh: %s" % text)
-    urls = re.findall(r"https?://\S+", text) if code == 0 else []
-    if urls:  # the branch has its pull request already: the push updated it
-        print(json.dumps({"job": job, "branch": branch, "base": base, "url": urls[-1], "existing": True}))
-        return 0
-    code, text = gh_run(["pr", "create", "--repo", slug, "--base", base, "--head", branch, "--fill"])
-    if code is None:
-        return fail("could not run gh: %s" % text)
-    urls = re.findall(r"https?://\S+", text)
-    if code != 0 and not (urls and "already exists" in text):
-        return fail("gh pr create failed: %s" % text.strip())
-    if not urls:
-        return fail("gh pr create printed no URL: %s" % text.strip())
-    out = {"job": job, "branch": branch, "base": base, "url": urls[-1]}
-    if code != 0:
-        out["existing"] = True
-    print(json.dumps(out))
-    return 0
-
-
-def ssh_hostname(alias):
-    """The host name ssh connects to for `alias` (`ssh -G`, which reads ~/.ssh/config), or None."""
-    try:
-        r = run_timed(["ssh", "-G", alias], 15, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return None
-    if r.returncode != 0:
-        return None
-    for line in r.stdout.decode("utf-8", "replace").splitlines():
-        if line.lower().startswith("hostname "):
-            return line.split(None, 1)[1].strip().lower()
-    return None
-
-
-# a remote URL: https://host(:port)/owner/repo(.git), ssh://git@host(:port)/owner/repo, git@host:owner/repo
-REMOTE_URL = re.compile(r"^(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?P<h1>[^/:]+)(?::\d+)?/"
-                        r"|(?:[^@/]+@)?(?P<h2>[^/:]+):)(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$")
-
-
-def remote_repo(url):
-    """(host, owner, repo) of a remote URL on any host (github.com or a GitHub Enterprise server), or None."""
-    m = REMOTE_URL.match(url.strip())
-    if not m:
-        return None
-    return (m.group("h1") or m.group("h2")).lower(), m.group("owner"), m.group("repo")
 
 
 # An untracked byproduct line of `git status --porcelain`: Python caches only.
@@ -4589,127 +4014,6 @@ def byproduct(line):
     path = line[3:].strip('"')
     return bool(BYPRODUCT.match(line)) or any(
         path == p or path.startswith(p.rstrip("/") + "/") for p in load_config().get("merge_ignore_untracked") or [])
-
-
-def head_moved(job, info):
-    """In place: the commits made in the job's checkout since the job began that the user did not
-    accept yet, as {"result": "head_moved", "commits", "next"}, else None. A worker never commits in
-    place (the mod blocks it; a commit made another way, `bash -c` say, still shows here)."""
-    snap = read_json(snapshot_path(job), None) if in_place(info) else None
-    if not isinstance(snap, dict) or not snap.get("head"):
-        return None
-    main = checkout_dir(info)
-    head = git_out(main, "rev-parse", "HEAD")[1]
-    if not head or head == snap["head"]:
-        return None
-    commits = git_out(main, "log", "--format=%h %s", "-n", "20", "%s..HEAD" % snap["head"])[1].splitlines()
-    return {"result": "head_moved", "job": job, "head_then": snap["head"][:12], "commits": commits,
-            "next": "the checkout %s has %d commit(s) since job %s began (HEAD was %s): OKe does not know who "
-                    "made them. Report a question with `asks: head_moved` naming them: did the user make them? "
-                    "Options: yes, I made them (the orchestrator runs `$OKE job accept-head %s --by-user` and the "
-                    "job goes on) / no (the job stops and the commits stay as they are: OKe never resets "
-                    "commits). A worker never commits in place" % (main, len(commits), job, snap["head"][:12], job)}
-
-
-def commit_direct(job, info, main, review, reviewed):
-    """A job in place (the main checkout, or a linked worktree the user named): commit its reviewed
-    changes there, on the branch it is on, one commit per `## Commits` group, and record them as its
-    delivery. Only the job's own files: the user's other uncommitted files stay as they are. The
-    check already passed on that very tree; anything changed since the review is refused."""
-    if git_out(main, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
-        return fail("a merge is in progress in %s: leave it to the user" % main)
-    base = info.get("base")
-    current = git_out(main, "symbolic-ref", "-q", "--short", "HEAD")[1]
-    if not current or (base and current != base):
-        return fail("the checkout %s is on %r, not on the job's base branch %r: ask the user"
-                    % (main, current or "a detached HEAD", base))
-    by = os.path.basename(os.path.dirname(review))
-    snap = read_json(snapshot_path(job), None)
-    if not isinstance(snap, dict) and not any(v == "include" for v in (info.get("user_files") or {}).values()):
-        return fail("job %s has no record of the user's uncommitted files from its start, so OKe cannot tell "
-                    "its files from the user's: report a question (`asks: user_files`) naming the changed files; "
-                    "the orchestrator records the user's answer with `$OKE job files %s include <file>...`, and "
-                    "only those are committed" % (job, job))
-    moved = head_moved(job, info)
-    if moved:
-        return fail(moved["next"])
-    tree, files = job_tree(job, info, main)
-    if not tree:
-        return fail("git could not read the changes of %s in %s" % (job, main))
-    if nested_block(files, main):
-        return fail(nested_block(files, main))
-    if files["shared"]:
-        # the job changed files that held the user's own uncommitted edits: committing them takes those too
-        print(json.dumps({"result": "user_files", "job": job, "files": files["shared"],
-                          "next": "report a question with `asks: user_files` (only the user answers it): for "
-                                  "each file, include the user's edits in the job's commit, or leave the file "
-                                  "out; the orchestrator records it (`$OKE job files %s include|leave <file>...`)"
-                                  % job}, ensure_ascii=False))
-        return 5
-    if tree != reviewed:
-        return fail("the changes in %s are not the ones the review covered (tree %s, reviewed %s): give "
-                    "the reviewer a new instruction with `tree: %s`, then deliver" % (main, tree, reviewed, tree))
-    pre = git_out(main, "rev-parse", "HEAD")[1]
-    if not files["paths"]:
-        if git_out(main, "rev-parse", "HEAD^{tree}")[1] != reviewed:
-            return fail("job %s has no branch oke/%s and no changes in %s to commit" % (job, job, main))
-        # the review passed on the checkout as it is (the change was already there): delivered at HEAD
-        if left_work(job):
-            return 1
-        ledger_add(job, by, pre, "review", "pass", review.replace("\\", "/"))
-        ledger_add(job, "oke", pre, "deliver", "ok", "main already-in")
-        print(json.dumps({"result": "delivered", "job": job, "commit": pre, "direct": True, "main": main,
-                          "already_in": True}, ensure_ascii=False))
-        return 0
-    if left_work(job):
-        return 1
-    made, why = commit_job(job, main, files["paths"], reviewed)
-    if why:
-        return fail(why)
-    if isinstance(snap, dict):  # OKe's own commits: a later round of the job starts from them
-        snap["head"] = made[-1]
-        write_json_atomic(snapshot_path(job), snap)
-    ledger_add(job, by, made[-1], "review", "pass", review.replace("\\", "/"))
-    ledger_add(job, "oke", made[-1], "deliver", "ok", "main pre=%s" % pre)
-    print(json.dumps({"result": "delivered", "job": job, "commit": made[-1], "commits": made, "direct": True,
-                      "main": main, "branch_in": current, "left": files["left"], "user_files_kept": files["user"]},
-                     ensure_ascii=False))
-    return 0
-
-
-def commit_leftover(job, info, cwd, review, reviewed):
-    """A job in its own worktree whose review covered a tree: its commits plus what is left
-    uncommitted. Commit what is left (one commit per `## Commits` group) and return the new tip, which
-    the review counts for; the worker's commits stay as they are. None after printing why not."""
-    if git_out(cwd, "symbolic-ref", "-q", "--short", "HEAD")[1] != "oke/" + job:
-        fail("the worktree %s is not on oke/%s: report a question" % (cwd, job))
-        return None
-    tree, files = job_tree(job, info, cwd)
-    if not tree:
-        fail("git could not read the changes of %s in %s" % (job, cwd))
-        return None
-    if nested_block(files, cwd):
-        fail(nested_block(files, cwd))
-        return None
-    head = git_out(cwd, "rev-parse", "HEAD")[1]
-    if not files["paths"] and head in carried_tips(job, "tree:" + reviewed):
-        return head  # committed by an earlier delivery (and maybe rebased since)
-    if tree != reviewed:
-        fail("the work in %s is not the one the review covered (tree %s, reviewed %s): give the reviewer a "
-             "new instruction with `tree: %s`, then deliver" % (cwd, tree, reviewed, tree))
-        return None
-    if files["paths"]:
-        if left_work(job):
-            return None
-        made, why = commit_job(job, cwd, files["paths"], reviewed)
-        if why:
-            fail(why)
-            return None
-        head = made[-1]
-    if head not in carried_tips(job, "tree:" + reviewed):
-        ledger_add(job, os.path.basename(os.path.dirname(review)), head, "review", "pass",
-                   "carried from tree:%s (committed what was left)" % reviewed)
-    return head
 
 
 # ---------------------------------------------------------------- continue a finished job
@@ -4770,303 +4074,6 @@ def review_base(job, info, tip=None):
     return start
 
 
-def own_commits(cwd, info, tip):
-    """How many commits of a continuing job's branch are its own (after its start_commit), or
-    None for a job that continues nothing (or whose start is no longer below the tip)."""
-    start = info.get("start_commit")
-    if not info.get("continues") or not start:
-        return None
-    if git_out(cwd, "merge-base", "--is-ancestor", start, tip)[0] != 0:
-        return None
-    code, n = git_out(cwd, "rev-list", "--count", "%s..%s" % (start, tip))
-    return int(n) if code == 0 and n.isdigit() else None
-
-
-# ---------------------------------------------------------------- ledger
-
-LEDGER_FIELDS = ("time", "by", "commit", "check", "result", "detail")
-
-
-def ledger_path(job):
-    return os.path.join(oke_home(), "jobs", job, "ledger.tsv")
-
-
-# Every row carries an HMAC of the job, the row before it and itself under a key only OKe
-# reads: a row an agent appended by hand, or copied from elsewhere, is not a row at all.
-# shortcut: the agents run as the same OS user, so an agent bent on it can still find and
-# read the key or import oke.py and call ledger_add (deny rules and the mod refuse the
-# obvious ways); putting back an older head with the rows cut to it also goes unseen.
-# OS users would close both.
-LEDGER_KEY = "ledger.key"
-
-
-KEY_HEADS = ".heads"  # ledger.key.heads: every ledger has its signed head (agents are denied it)
-
-
-def read_key(path, marked=False):
-    """The key; with marked, (key, whether the heads are written)."""
-    try:
-        with io.open(path, encoding="ascii") as f:
-            text = f.read().strip()
-    except (IOError, OSError, UnicodeDecodeError):
-        text = ""
-    key = binascii.unhexlify(text) if re.match(r"^[0-9a-f]{64}$", text) else None
-    return (key, os.path.exists(path + KEY_HEADS)) if marked else key
-
-
-def write_key(path, key):
-    """The key file (hex only, as every OKe version reads it) and its heads mark."""
-    write_private(path + ".tmp", binascii.hexlify(key).decode("ascii"))
-    replace_file(path + ".tmp", path)
-    final = path[:-len(".new")] if path.endswith(".new") else path
-    write_private(final + KEY_HEADS, "every ledger has its head\n")
-
-
-def add_heads(key):
-    """Heads for ledgers signed before heads existed: once, as the rows stand."""
-    for job, ledger in all_ledgers():
-        if os.path.exists(head_path(ledger)):
-            continue
-        try:
-            with io.open(ledger, encoding="utf-8", errors="replace") as f:
-                lines = f.read().splitlines()
-        except (IOError, OSError, UnicodeDecodeError):
-            continue
-        sigs = chain_sigs(key, job, lines)[0]
-        write_head(key, job, ledger, len(sigs), sigs[-1] if sigs else "")
-
-
-def ledger_key():
-    path = os.path.join(oke_home(), LEDGER_KEY)
-    key, heads = read_key(path, marked=True)
-    if key and heads:
-        return key
-    with locked("ledger-key", timeout=120):
-        key, heads = read_key(path, marked=True)
-        if key and not heads:  # the key the agents cannot change says the heads are not written yet
-            add_heads(key)
-            write_key(path, key)
-        if key:
-            return key
-        if os.path.exists(path):
-            raise StateError("the ledger key %s is damaged: ask the user" % path)
-        new = path + ".new"  # a first signing that stopped part way resumes with its key
-        key = read_key(new)
-        if not key:
-            if signed_ledgers():
-                # a new key would sign whatever was appended meanwhile: never by itself
-                raise StateError("the ledger key %s is missing while signed ledgers exist: ask the user. "
-                                 "Restore the key file; or, to trust every ledger line as it stands now "
-                                 "(hand-written ones too), the user writes a new key to %s.new: "
-                                 "python -c \"import os;open(r'%s.new','w').write(os.urandom(32).hex())\""
-                                 % (path, path, path))
-            if not os.path.isdir(oke_home()):
-                os.makedirs(oke_home(), exist_ok=True)
-            write_private(new, binascii.hexlify(os.urandom(32)).decode("ascii"))
-            key = read_key(new)
-        sign_ledgers(key)
-        write_key(new, key)  # marked: sign_ledgers wrote every head
-        replace_file(new, path)  # last: until then every reader waits on the lock above
-    return key
-
-
-def all_ledgers():
-    """[(job, ledger path)] of open and archived jobs (`archive/<job>-YYYYmmdd-HHMMSS`)."""
-    out = [(os.path.basename(os.path.dirname(l)), l)
-           for l in glob.glob(os.path.join(oke_home(), "jobs", "*", "ledger.tsv"))]
-    for l in glob.glob(os.path.join(oke_home(), "archive", "*", "ledger.tsv")):
-        out.append((re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(os.path.dirname(l))), l))
-    return out
-
-
-def signed_ledgers():
-    for _, ledger in all_ledgers():
-        try:
-            with io.open(ledger, encoding="utf-8", errors="replace") as f:
-                if any(l.count("\t") == 6 for l in f.read().splitlines()):
-                    return True
-        except (IOError, OSError):
-            pass
-    return False
-
-
-def sign_ledgers(key):
-    """Sign every ledger as it stands: the rows from before signing, and again (same result)
-    the rows a stopped run already signed with this key."""
-    for job, ledger in all_ledgers():
-        try:
-            with io.open(ledger, encoding="utf-8") as f:
-                lines = f.read().splitlines()
-        except (IOError, OSError, UnicodeDecodeError):
-            continue
-        prev, text = "", u""
-        for l in lines:
-            line = l.rpartition("\t")[0] if l.count("\t") == 6 else l
-            if line.count("\t") != 5:
-                continue  # a torn line
-            prev = row_sig(key, job, prev, line)
-            text += line + u"\t" + prev + u"\n"
-        with io.open(ledger + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        replace_file(ledger + ".tmp", ledger)
-        write_head(key, job, ledger, text.count(u"\n"), prev)
-
-
-def row_sig(key, job, prev, line):
-    return hmac.new(key, (u"%s\n%s\n%s" % (job, prev, line)).encode("utf-8"), hashlib.sha256).hexdigest()[:32]
-
-
-def head_path(ledger):
-    return os.path.join(os.path.dirname(ledger), "ledger.head")
-
-
-def head_sig(key, job, n, last):
-    return row_sig(key, job, "head", "%d\t%s" % (n, last))
-
-
-def write_head(key, job, ledger, n, last):
-    """The number of rows and the last signature, signed: rows cut from the end show."""
-    path = head_path(ledger)
-    with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-        f.write(u"%d\t%s\t%s\n" % (n, last, head_sig(key, job, n, last)))
-    replace_file(path + ".tmp", path)
-
-
-def chain_sigs(key, job, lines):
-    """(signatures, rows, untrusted line count) of the lines that chain from the start."""
-    prev, rows, sigs, bad = "", [], [], 0
-    for l in lines:
-        line, _, sig = l.rpartition("\t")
-        if line.count("\t") == 5 and hmac.compare_digest(sig.encode("utf-8"), row_sig(key, job, prev, line).encode("ascii")):
-            rows.append(dict(zip(LEDGER_FIELDS, line.split("\t"))))
-            sigs.append(sig)
-            prev = sig
-        elif l.strip():
-            bad += 1
-    return sigs, rows, bad
-
-
-def ledger_chain(job, path=None):
-    """(trusted rows, number of lines that were not), and the last trusted row's signature.
-    Raises StateError when rows were cut from the end (the signed head counts more)."""
-    key = ledger_key()  # first: making it re-signs the ledgers written before signing
-    ledger = path or ledger_path(job)
-    # the head before the rows: a writer puts its row down first, so this head never counts more
-    head = n = last = None
-    for attempt in range(20):
-        try:
-            with io.open(head_path(ledger), encoding="utf-8") as f:
-                n, last, mac = f.read().strip().split("\t")
-            n = int(n)
-            head = hmac.compare_digest(mac.encode("utf-8"), head_sig(key, job, n, last).encode("ascii"))
-            break
-        except (IOError, OSError) as e:
-            if e.errno == errno.ENOENT:
-                break  # no head
-            if attempt == 19:  # Windows: a writer renaming over it holds it for a moment
-                raise StateError("cannot read %s: %s" % (head_path(ledger), e))
-            time.sleep(0.05)
-        except (UnicodeDecodeError, ValueError):
-            head = False  # not a head OKe wrote
-            break
-    lines = None
-    for attempt in range(20):
-        try:
-            with io.open(ledger, encoding="utf-8", errors="replace") as f:
-                lines = f.read().splitlines()
-            break
-        except (IOError, OSError) as e:
-            if e.errno == errno.ENOENT:
-                break  # no ledger yet
-            if attempt == 19:
-                raise StateError("cannot read %s: %s" % (ledger, e))
-            time.sleep(0.05)
-    sigs, rows, bad = chain_sigs(key, job, lines or [])
-    prev = sigs[-1] if sigs else ""
-    # a crash between a row and its head leaves one row more than the head: fine. Fewer, a
-    # head that is not OKe's, or a lost head over more than the one row it lags: rows were cut
-    lost = (head is False or (head and (len(sigs) < n or (n and sigs[n - 1] != last)))
-            or (head is None and len(sigs) > 1))
-    if lost:
-        raise StateError("the ledger of job %s lost rows or its head (%s): ask the user. If an older "
-                         "OKe wrote this job (it kept no heads), deleting %s makes OKe write the "
-                         "missing heads once, as the rows stand" % (job, head_path(ledger),
-                                                                  os.path.join(oke_home(), LEDGER_KEY + KEY_HEADS)))
-    if lines is None:
-        return [], 0, ""
-    return rows, bad, prev
-
-
-def ledger_add(job, by, commit, check, result, detail=""):
-    """Append one row. Rows are never rewritten: a later row supersedes an earlier one."""
-    values = [time.strftime("%Y-%m-%dT%H:%M:%S"), by, commit, check, result, detail]
-    line = "\t".join(" ".join(str(v or "-").split()) for v in values)
-    path = ledger_path(job)
-    with locked("ledger-" + job, timeout=150):  # the chain needs the last row; the key lock waits 120 s
-        key = ledger_key()  # before the file is open: making the key re-signs older ledgers
-        rows, _, prev = ledger_chain(job)
-        sig = row_sig(key, job, prev, line)
-        try:
-            with io.open(path, "rb") as f:
-                f.seek(-1, os.SEEK_END)
-                torn = f.read(1) != b"\n"  # a writer died mid-line: do not glue this row onto it
-        except (IOError, OSError):
-            torn = False
-        with io.open(path, "a", encoding="utf-8", newline="\n") as f:
-            f.write((u"\n" if torn else u"") + line + u"\t" + sig + u"\n")
-        write_head(key, job, path, len(rows) + 1, sig)
-
-
-def ledger_rows(job, path=None):
-    """The rows OKe wrote, in order; lines without a valid signature are left out."""
-    return ledger_chain(job, path)[0]
-
-
-# Rows only OKe itself writes; `oke ledger add` refuses them so nobody forges a verdict.
-OKE_CHECKS = ("review", "deliver", "check")
-
-
-def check_detail(detail):
-    """A check row's detail as (its words before `log=`, the log path or None): the path is last and
-    may hold spaces."""
-    m = re.search(r"(?:^| )log=", detail or "")
-    if not m:
-        return (detail or "").split(), None
-    return detail[:m.start()].split(), detail[m.end():]
-
-
-def deliver_state(job, path=None):
-    """(state, last delivery row): state is none or delivered. `path`: a ledger.tsv elsewhere
-    (an archived job's)."""
-    rows = [r for r in ledger_rows(job, path) if r["check"] == "deliver" and r["result"] == "ok"]
-    return ("delivered", rows[-1]) if rows else ("none", None)
-
-
-def find_bash():
-    """bash for the plan's Check command. On Windows only Git Bash: the `bash` on PATH may be
-    the WSL launcher (System32, WindowsApps), which has no Windows python or tools."""
-    if os.name != "nt":
-        return shutil.which("bash")
-    code, path = git_out(oke_home(), "--exec-path")  # <git>/mingw64/libexec/git-core
-    if code == 0:
-        bash = os.path.normpath(os.path.join(native_path(path), "..", "..", "..", "bin", "bash.exe"))
-        if os.path.isfile(bash):
-            return bash
-    bash = shutil.which("bash")
-    if bash and not re.search(r"system32|windowsapps", bash, re.I):
-        return bash
-    return None
-
-
-def check_timeout():
-    """Seconds one run of the Check command may take (config `check_timeout`, minutes)."""
-    try:
-        minutes = float(load_config().get("check_timeout") or 30)
-    except (TypeError, ValueError):
-        minutes = 30.0
-    return max(1.0, minutes * 60)
-
-
 def kill_tree(p):
     """Stop a process and everything it started."""
     try:
@@ -5085,159 +4092,6 @@ def kill_tree(p):
         p.wait(60)
     except subprocess.TimeoutExpired:
         pass
-
-
-def run_check(command, cwd, log):
-    """Exit code of `command` in bash (else the platform shell), output to `log`. A run longer than
-    check_timeout() is stopped, with everything it started: exit TIMED_OUT, and a last log line says so."""
-    bash = find_bash()
-    argv = [bash, "-c", command] if bash else command
-    limit = check_timeout()
-    extra = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    with io.open(log, "wb") as f:
-        p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
-                             shell=bash is None, **extra)
-        try:
-            return p.wait(limit)
-        except subprocess.TimeoutExpired:
-            kill_tree(p)
-            f.write(("\n" + CHECK_TIMED_OUT % (limit / 60) + "\n").encode("utf-8"))
-            return TIMED_OUT
-
-
-CHECK_TIMED_OUT = "OKe stopped the Check command after %g min (check_timeout)"
-
-
-# Failure signatures: a port of oh-my-claudecode's feedback baseline (signatureLines,
-# diffAgainstBaseline). Lines of a failing run minus known noise; new lines are new failures.
-MAX_SIGNATURES = 200
-FAILURE_WORD = re.compile(u"\\bfail(?:ed|ure|ures|ing)?\\b|\\w*(?:Error|Exception)s?\\b|✗|×", re.I)
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
-VOLATILE = [  # in this order, each part becomes <v>
-    (re.compile(r"(\bin \d+(?:\.\d+)?s\s)\(\d+:\d{2}(?::\d{2})?(?:\.\d+)?\)"), r"\1<v>"),
-    (re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds)\b", re.I), "<v>"),
-    (re.compile(r"\bduration(?:_ms)?\s*:?\s*\d+(?:\.\d+)?\b", re.I), "<v>"),
-    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?"), "<v>"),
-    (re.compile(r"[A-Za-z]:\\[^\s]*\\Temp\\[^\s]*", re.I), "<v>"),
-    (re.compile(r"/tmp/\S*"), "<v>"),
-    (re.compile(r"(?<=\(node:)\d+(?=\) (?:\[[^\]]+\] )?\w+:)"), "<v>"),
-    (re.compile(r"\b0x[0-9a-f]+\b", re.I), "<v>"),
-    (re.compile(r"\b[0-9a-f]{8,}\b", re.I), "<v>"),
-]
-# shortcut: macOS /var/folders temp paths are not normalized; port OMC's normalizer for a macOS user
-NOISE = [re.compile(p, re.I) for p in (
-    r"^(?:npm|yarn|pnpm)\s+warn\b", r"^>\s+\S+@\S+",
-    r"^>\s+(?:tsc|vite|vitest|jest|node|npm|yarn|pnpm|eslint|tsx|ts-node)\b",
-    r"^(?:RUN\s+v?\d|Duration\s)", r"^\d+\|\s", r"^\|\s*\^", u"^(?:✓|√)",
-    r"^[.sxX]+(?:\s*\[\s*\d+%\]\s*)?$",
-    r"^\d+ passed(?:, \d+ (?:warnings?|skipped|xfailed|xpassed|deselected))* in <v>(?: <v>)*(?: \([^)]*\))?$",
-    r"^Start at \d{2}:\d{2}:\d{2}$", r"^#\s*(?:pass|tests?|skipped|cancelled|todo)\s+\d+\s*$",
-    r"^#\s*fail\s+0\s*$", r"^#\s*<v>\s*(<v>\s*)*$", r"^\d+\.\.\d+\s*$")]
-NOISE_UNLESS_FAILURE = [re.compile(p, re.I) for p in (
-    r"^(?:\[[^\]]*\]\s*)*(?:<v>\s+)?(?:TRACE|DEBUG|INFO|NOTICE)\b", r"^\[(?:TRACE|DEBUG|INFO|NOTICE)\]",
-    r"^(?:Test Files|Tests)\b", r"^(running|collecting|compiling|building|passing|tap\s+version|%|\s*at\s)")]
-PASSING_TAP = re.compile(r"^ok\s+\d+\s+", re.I)
-# Numbers that move when a job adds code or tests, not when a failure changes: source line numbers
-# and summary counts. Each failing test still has its own line, so a new failure stays visible.
-COUNTS = [
-    (re.compile(r"\bline \d+"), "line <n>"),
-    (re.compile(r"(\.[A-Za-z]\w*):\d+(?::\d+)?\b"), r"\1:<n>"),
-    (re.compile(r"\b\d+(?= (?:tests?|passed|failed|errors?|failures?|skipped|warnings?|deselected"
-                r"|xfailed|xpassed|todo|pending|total|items?|passing|failing)\b)", re.I), "<n>"),
-    (re.compile(r"\b((?:failures|errors|skipped|expected failures|unexpected successes)=)\d+", re.I), r"\1<n>"),
-    (re.compile(r"^(Tests?\b.*)\(\d+\)$"), r"\1(<n>)"),  # vitest "Tests  1 failed | 5 passed (6)"
-    # TAP numbers move when tests are added; an unnamed `not ok 3` keeps its number to stay apart
-    (re.compile(r"^((?:not )?ok) \d+(?=\s+(?:-\s*)?[^\s-])", re.I), r"\1 <n>"),
-    (re.compile(r"^(>?\s*)\d+(\s*\|)"), r"\1<n>\2"),  # a code frame kept for its failure word
-    # pytest -v progress percentages and xdist worker ids move with added tests and scheduling
-    (re.compile(r"\s*\[\s*\d+%\]\s*$"), ""),
-    (re.compile(r"^\[gw\d+\]\s*(?:\[\s*\d+%\]\s*)?"), ""),
-    (re.compile(r"\b(gw\d+) \[\d+\]"), r"\1 [<n>]"),
-]
-# shortcut: pytest --tb=line with -rN prints no per-test line, so two failures with the same message in
-# one file share a signature; the default short summary (FAILED file::test) keeps them apart.
-# the file part has no ":" or " - ", so a failure line (`FAILED a.py::t - ... x.py .`) never matches
-PROGRESS = re.compile(r"^(?:(?:(?! - )[^:])+\.py\s+)?[.sxXFEi]+\s*(?:\[\s*\d+%\]|\d+/\d+)?$")  # failures are also listed by name
-CODE_FRAME = re.compile(r"^>?\s*\d+\s*\|")  # jest/babel source excerpts: line numbers move
-# lines a passing test prints, which an added test adds: cargo/unittest -v, mocha, jest, go test
-PASSING = re.compile(u"\\.\\.\\. (?:ok$|skipped\\b)|^✔|^PASS\\s|^ok\\s+\\S+\\s+(?:<v>|\\(cached\\))"
-                     u"|^--- (?:PASS|SKIP):|^=== (?:RUN|PAUSE|CONT|NAME)\\b|^\\?\\s+\\S+\\s+\\[no test files\\]"
-                     u"|^(?:\\[gw\\d+\\]\\s*)?(?:\\[\\s*\\d+%\\]\\s*)?(?:PASSED|SKIPPED|XFAIL|XPASS)\\s",
-                     re.I)
-FAIL_STATUS = re.compile(r"\bFAIL(?:ED|URE)?\b")  # a status word, not a test named TestParseError
-
-
-def cwd_pattern(cwd):
-    """The run folder in the forms an output may print it: both slashes, resolved, Git Bash /c/..."""
-    forms = set()
-    for base in {cwd, os.path.realpath(cwd)}:
-        base = base.rstrip("/\\")
-        forms.update({base, base.replace("\\", "/"), base.replace("/", "\\")})
-        m = re.match(r"([A-Za-z]):[\\/](.*)", base)
-        if m:
-            forms.add("/" + m.group(1).lower() + "/" + m.group(2).replace("\\", "/"))
-    forms = [f for f in forms if len(f) >= 3]  # "/" or "c:" would match inside ordinary words
-    if not forms:
-        return None
-    flags = re.I if os.name == "nt" or re.match(r"[A-Za-z]:", cwd) else 0
-    return re.compile("(?:%s)(?![\\w-]|\\.\\w)" % "|".join(  # not a longer name: wt2, wt.bak
-        re.escape(f) for f in sorted(forms, key=len, reverse=True)), flags)
-
-
-def signature_lines(output, cwd=None):
-    """The failure signatures of one failing run's output: sorted, de-duplicated, capped.
-    cwd: the folder the command ran in; its path becomes <cwd>, so runs in other checkouts compare."""
-    here = cwd_pattern(cwd) if cwd else None
-    if here:
-        output = here.sub("<cwd>", output)
-    seen = []
-    for raw in ANSI.sub("", output).splitlines():
-        line = raw.strip()
-        for pattern, repl in VOLATILE:
-            line = pattern.sub(repl, line)
-        line = " ".join(line.split())
-        failing = FAILURE_WORD.search(line)
-        if not line or len(line) > 500 or any(p.search(line) for p in NOISE) \
-                or PROGRESS.match(line) or (CODE_FRAME.match(line) and not failing) \
-                or (PASSING.search(line) and not FAIL_STATUS.search(line)):
-            continue
-        if not FAILURE_WORD.search(line) and any(p.search(line) for p in NOISE_UNLESS_FAILURE):
-            continue
-        if PASSING_TAP.search(line) and "not ok" not in line:
-            continue
-        for pattern, repl in COUNTS:
-            line = pattern.sub(repl, line)
-        if line not in seen:
-            seen.append(line)
-            if len(seen) >= MAX_SIGNATURES:
-                break
-    return sorted(seen)
-
-
-def run_signatures(command, cwd, log):
-    """Run the command (no time limit) and reduce its run to exit code and signatures."""
-    code = run_check(command, cwd, log)
-    unrunnable = code in (126, 127)
-    if code == 0 or unrunnable:
-        return {"exit": code, "unrunnable": unrunnable, "signatures": []}
-    if code == TIMED_OUT and log_ends_timed_out(log):
-        return {"exit": code, "unrunnable": False, "timed_out": True,
-                "signatures": ["<%s>" % CHECK_TIMED_OUT % (check_timeout() / 60)]}
-    with io.open(log, encoding="utf-8", errors="replace") as f:
-        return {"exit": code, "unrunnable": False, "signatures": signature_lines(f.read(), cwd)}
-
-
-def log_ends_timed_out(log):
-    try:
-        with io.open(log, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 200))
-            return b"(check_timeout)" in f.read()
-    except (IOError, OSError):
-        return False
-
-
-BASELINE_VERSION = 3  # bump whenever signature_lines changes what a failure line reduces to
 
 
 def plan_section(job, name):
@@ -5280,89 +4134,9 @@ def none_reason(line):
     return line[start + 1:].strip().rstrip("`").strip()
 
 
-def plan_command(job):
-    """The Check command, or None (none, or not named)."""
-    kind, value = check_spec(job)
-    return value if kind == "command" else None
-
-
-def criteria_rev(job):
-    """Changes whenever the acceptance criteria or the Check command change."""
-    kind, value = check_spec(job)
-    text = plan_section(job, u"Acceptance criteria") + "\n" + (
-        value if kind == "command" else "none" if kind == "none" else "")
-    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def check_dir(job, info):
-    """(cwd, what is checked, the job's files): its worktree and HEAD when nothing is left
-    uncommitted there, else tree:<sha> of HEAD with the job's own changes (what `job tree` prints
-    and a review of uncommitted work names)."""
-    cwd = work_dir(info)
-    tree, files = job_tree(job, info, cwd)
-    if not in_place(info) and files is not None and not files["paths"]:
-        code, head = git_out(cwd, "rev-parse", "HEAD")
-        return cwd, head if code == 0 else None, files
-    return cwd, "tree:" + tree if tree else None, files
-
-
-def no_check(job):
-    """`oke baseline` and `oke check` on a code job whose plan says `none (<why>)` for its Check
-    command: nothing runs, exit 0; `job deliver` then takes the review's grade of every acceptance
-    criterion as the check. None for any other job."""
-    info = load_state()["jobs"].get(job)
-    kind, why = check_spec(job)
-    if not info or not_code(info) or kind != "none":
-        return None
-    print(json.dumps({"result": "none", "why": why, "criteria_rev": criteria_rev(job),
-                      "note": "no Check command: nothing to run; the review must grade every acceptance "
-                              "criterion VERIFIED"}, ensure_ascii=False))
-    return 0
-
-
-def quality_target(job):
-    """(info, command, cwd, target) or an exit code."""
-    info = load_state()["jobs"].get(job)
-    if not info:
-        return fail("unknown job: %s" % job)
-    if not_code(info) and not experiment(info):
-        return fail("job %s has no code to deliver (its output is %s): no check"
-                    % (job, job_output(info)))
-    if no_path(job, info):
-        return fail(no_path(job, info))
-    command = plan_command(job)
-    if not command:
-        fail(u"plan.md of %s names no Check command: its section's first line is the command in backticks, "
-             u"or `none (<why>)`" % job)
-        return 2
-    cwd, target, files = check_dir(job, info)
-    if not target:
-        fail("cannot read the commit or tree of %s in %s" % (job, cwd))
-        return 2
-    return info, command, cwd, target, files
-
-
 def untracked_work(cwd):
     code, out = git_out(cwd, "status", "--porcelain")
     return [l[3:] for l in out.splitlines() if l.startswith("?? ") and not byproduct(l)] if code == 0 else []
-
-
-def base_point(info, cwd, job=None):
-    """The commit the job's work starts from: in a worktree, where its branch leaves the
-    base branch (a job that continues another: its start_commit, where that job ended); in place,
-    the checkout's HEAD when the job began (its snapshot), else its HEAD now."""
-    main = checkout_dir(info)
-    code, head = git_out(main, "rev-parse", "HEAD")
-    if not (info.get("worktree") or {}).get("path"):
-        began = (read_json(snapshot_path(job), None) or {}).get("head") if job else None
-        if began and git_out(main, "cat-file", "-e", began + "^{commit}")[0] == 0:
-            return began
-        return head if code == 0 else None
-    start = info.get("start_commit")
-    if start and git_out(cwd, "merge-base", "--is-ancestor", start, "HEAD")[0] == 0:
-        return start
-    code, point = git_out(cwd, "merge-base", "HEAD", info.get("base") or head)
-    return point if code == 0 else None
 
 
 def is_link(path):
@@ -5413,10 +4187,6 @@ def safe_rmtree(top):
         pass
 
 
-def base_dir(job):
-    return os.path.join(oke_home(), "tmp", "base-" + job)
-
-
 def worktree_admins(repo):
     """git's record folders of a repository's linked worktrees (<common dir>/worktrees/*)."""
     code, common = git_out(repo, "rev-parse", "--git-common-dir")
@@ -5447,216 +4217,6 @@ def forget_worktree(where, admins):
             safe_rmtree(admin)
 
 
-def drop_base(where, repo=None):
-    """Remove a temporary base worktree OKe made: its links first (never their targets), the folder,
-    and git's record of it (only this one)."""
-    admins = []
-    try:
-        with io.open(os.path.join(where, ".git"), encoding="utf-8") as f:
-            line = f.read().strip()
-        if line.startswith("gitdir:"):
-            admins.append(line[len("gitdir:"):].strip())
-    except (IOError, OSError):
-        pass
-    if repo:
-        admins += worktree_admins(repo)
-    safe_rmtree(where)
-    forget_worktree(where, admins)
-
-
-def clean_base_leftovers(holding=None, only=None):
-    """Remove temporary base worktrees a killed run left behind (`holding`: the job whose check lock
-    this process holds). A check running now keeps its own."""
-    for where in glob.glob(os.path.join(oke_home(), "tmp", "base-*")):
-        if not os.path.isdir(where):
-            continue
-        job = os.path.basename(where)[len("base-"):]
-        if only and job != only:
-            continue
-        if job == holding:
-            drop_base(where)
-        elif try_lock("check-" + job):
-            try:
-                drop_base(where)
-            finally:
-                unlock("check-" + job)
-
-
-BASE_COPY_FILE = 1000 * 1000  # a top-level ignored file copied into the base run's worktree: at most 1 MB
-BASE_COPY_TOTAL = 20 * 1000 * 1000  # and at most 20 MB in all
-
-
-def cmd_quoted(path):
-    """`path` as one cmd.exe argument: quoted, so `&`, `|`, `<`, `>`, `(`, `)`, `^` and spaces are text,
-    and each `%` outside the quotes as `^%`, so no variable expands."""
-    return '"' + path.replace('%', '"^%"') + '"'
-
-
-def make_junction(target, link):
-    """A Windows junction `link` to the folder `target`, without a shell where Python can (no cmd.exe
-    parses the paths). True when made."""
-    try:
-        import _winapi
-        create = getattr(_winapi, "CreateJunction", None)
-    except ImportError:
-        create = None
-    if create:
-        try:
-            create(target, link)
-            return True
-        except OSError:
-            return False
-    return call_timed("cmd /d /c mklink /J %s %s" % (cmd_quoted(link), cmd_quoted(target)), 60,
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
-
-
-def link_ignored(cwd, where):
-    """Prepare the temporary base worktree like the checkout: link the top-level ignored dependency
-    folders config `base_links` names (node_modules, .venv, venv), so the Check command finds what the
-    user installed, and copy small top-level ignored files (.env, local.settings.json). Never an
-    output or cache folder: a run there would write into the user's. The links made."""
-    try:
-        p = run_timed(["git", "-C", cwd, "-c", "core.quotepath=off", "ls-files", "--others", "--ignored",
-                       "--exclude-standard", "--directory", "-z"],
-                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError:
-        return []
-    wanted = set(n.strip("/") for n in load_config().get("base_links") or [] if isinstance(n, str))
-    links, total = [], 0
-    for entry in p.stdout.decode("utf-8", "replace").split("\0"):
-        name = entry.rstrip("/")
-        if not name or "/" in name or name == ".git":
-            continue
-        target, link = os.path.normpath(os.path.join(cwd, name)), os.path.normpath(os.path.join(where, name))
-        if os.path.lexists(link):
-            continue
-        if not entry.endswith("/"):
-            try:
-                size = os.path.getsize(target)
-                if os.path.isfile(target) and not is_link(target) and size <= BASE_COPY_FILE and total + size <= BASE_COPY_TOTAL:
-                    shutil.copyfile(target, link)
-                    total += size
-            except (IOError, OSError):
-                pass
-            continue
-        if name not in wanted or not os.path.isdir(target):
-            continue
-        try:
-            if os.name == "nt":
-                if not make_junction(target, link):
-                    continue
-            else:
-                os.symlink(target, link, target_is_directory=True)
-            links.append(name)
-        except OSError:
-            pass
-    return links
-
-
-def overlay_user_files(job, info, where):
-    """Put the user's uncommitted files from the job's start into the temporary base worktree: the
-    base is the checkout as the job found it. Files OKe kept no copy of are taken as they are now
-    when they did not change."""
-    snap = read_json(snapshot_path(job), None)
-    if not in_place(info) or not isinstance(snap, dict):
-        return
-    cwd, copied = checkout_dir(info), set(snap.get("copied") or [])
-    for rel, mark in (snap.get("files") or {}).items():
-        dst = os.path.join(where, *rel.split("/"))
-        parts = rel.split("/")[:-1]
-        if ".." in parts or any(is_link(os.path.join(where, *parts[:n])) for n in range(1, len(parts) + 1)):
-            continue  # a committed link on the way: writing through it would reach outside the worktree
-        try:
-            if mark == "-":
-                if os.path.isfile(dst) and not is_link(dst):
-                    os.remove(dst)
-                continue
-            if rel in copied:
-                src = os.path.join(oke_home(), "jobs", job, DIRTY_COPIES, *rel.split("/"))
-            elif not mark.startswith(("dir:", "link:")) and file_mark(cwd, rel) == mark:
-                src = os.path.join(cwd, *rel.split("/"))
-            else:
-                continue
-            if is_link(dst) or os.path.isdir(dst):
-                continue
-            if not os.path.isdir(os.path.dirname(dst)):
-                os.makedirs(os.path.dirname(dst))
-            shutil.copyfile(src, dst)
-        except (IOError, OSError):
-            pass
-
-
-def run_at(cwd, commit, where, run, prepare=None):
-    """run(where) in a temporary detached checkout of `commit`, removed afterwards (links first, never
-    through them); None when git cannot make it. `prepare(where)` runs before."""
-    drop_base(where, cwd)  # a run that died left it behind
-    if call_timed(["git", "-C", cwd, "worktree", "add", "-q", "-f", "--detach", where, commit], COMMIT_TIMEOUT,
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
-        drop_base(where, cwd)
-        return None
-    try:
-        if prepare:
-            prepare(where)
-        return run(where)
-    finally:
-        drop_base(where, cwd)
-
-
-def base_run(job, info, cwd, command):
-    """The Check command's run on the commit the job started from, in a temporary detached worktree
-    under OKe's home (removed afterwards), with the user's uncommitted files from the job's start and
-    links to the checkout's ignored folders (installed packages): {"exit", "unrunnable", "signatures",
-    ...}, or a string saying why it could not run. Run once per commit and command (baseline.json)."""
-    point = base_point(info, cwd, job)
-    if not point:
-        return "cannot find the commit job %s started from" % job
-    job_dir = os.path.join(oke_home(), "jobs", job)
-    path = os.path.join(job_dir, "baseline.json")
-    kept = read_json(path, None)
-    if isinstance(kept, dict) and kept.get("version") == BASELINE_VERSION and kept.get("commit") == point \
-            and kept.get("command") == command:
-        return kept
-    log = os.path.join(job_dir, "baseline.log")
-    where = base_dir(job)
-    if not os.path.isdir(os.path.dirname(where)):
-        os.makedirs(os.path.dirname(where))
-
-    def prepare(w):
-        overlay_user_files(job, info, w)
-        link_ignored(cwd, w)
-    now = run_at(cwd, point, where, lambda w: run_signatures(command, w, log), prepare)
-    if now is None:
-        return "git could not check out %s in a temporary worktree" % point[:12]
-    if now["unrunnable"]:
-        return "the Check command could not run there (exit %d, see %s)" % (now["exit"], log.replace("\\", "/"))
-    if now.get("timed_out"):
-        return "the Check command ran over its time limit there (%g min, `check_timeout`)" % (check_timeout() / 60)
-    base = dict(now, version=BASELINE_VERSION, commit=point, command=command,
-                recorded_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
-    write_json_atomic(path, base)
-    return base
-
-
-def names_file(line, paths):
-    """Does a failure line name one of the files (relative path or file name)?"""
-    for p in paths:
-        for form in set([p, p.replace("/", "\\"), p.rsplit("/", 1)[-1]]):
-            if form and re.search(r"(?<![\w.-])%s(?![\w-])" % re.escape(form), line):
-                return True
-    return False
-
-
-def changed_files(info, cwd, files, job):
-    """The files a job changed so far: its uncommitted ones, and in its own worktree its commits'."""
-    paths = list(files["paths"]) if files else []
-    if not in_place(info):
-        point = base_point(info, cwd, job)
-        if point:
-            paths += [p for p in git_out(cwd, "-c", "core.quotepath=off", "diff", "--name-only", point,
-                                         "HEAD")[1].splitlines() if p and p not in paths]
-    return paths
-
-
 PLAN_MAX_BYTES = 20000
 PLAN_MAX_LINE = 2000
 
@@ -5680,226 +4240,6 @@ def plan_too_big(job):
     return None
 
 
-def cmd_baseline(args):
-    """Kept for older skills: there is nothing to record before the work."""
-    if no_check(args.job) is not None:  # a plan with no command: `"result": "none"`, as `oke check` says
-        return 0
-    print(json.dumps({"result": "not_needed", "note": "no baseline step: when `oke check` fails, OKe runs the "
-                      "Check command on the job's base itself"}))
-    return 0
-
-
-def dirty_marks(cwd, marks, untracked=None):
-    """{path: mark} of every changed or untracked file in a checkout (caches and nested
-    repositories left out), or None when git fails. `untracked`: a set that gets the untracked ones."""
-    entries = dirty_paths(cwd)
-    if entries is None:
-        return None
-    out = {}
-    for xy, rel in entries:
-        full = os.path.join(cwd, *rel.split("/"))
-        if xy == "??" and (byproduct("?? " + rel) or (os.path.isdir(full) and not os.path.islink(full))):
-            continue
-        out[rel] = marks.mark(cwd, rel)
-        if xy == "??" and untracked is not None:
-            untracked.add(rel)
-    return out
-
-
-def record_byproducts(job, left):
-    """Untracked files the Check command's run made: never the job's change (they stay uncommitted)."""
-    with locked():
-        state = load_state()
-        info = state["jobs"].get(job)
-        if info is None:
-            return None
-        info.setdefault("byproducts", {}).update(left)
-        save_state(state)
-        return info
-
-
-BASE_UNRUNNABLE = "base=unrunnable"  # a check row's detail word: the base run could not run
-BASE_HAS_IT = "base_has_it"  # a check row's detail count: new failures the base has too (naming changed files)
-
-
-def cmd_check(args):
-    """Run the Check command where the job's work is. A pass is a pass. A failure is compared with
-    a run on the job's base commit (OKe makes it itself): failure lines the base has too are
-    pre-existing, unless they name a file the job changed. Untracked files the run makes are its
-    byproducts: never the job's change (a tracked file it changes is). What is checked (a commit or tree:<sha>) is read after the run.
-    A result (output result) is only recorded: the reviewer grades it. 0 no new failure, 1 new
-    failures, 2 cannot judge. Written to the ledger by OKe."""
-    if no_check(args.job) is not None:
-        return 0
-    found = quality_target(args.job)
-    if isinstance(found, int):
-        return found
-    info, command, cwd, target, files = found
-    too = plan_too_big(args.job)
-    if too:
-        fail(too)
-        return 2
-    if nested_block(files, cwd):
-        fail(nested_block(files, cwd))
-        return 2
-    moved = head_moved(args.job, info)
-    if moved:
-        print(json.dumps(moved, ensure_ascii=False))
-        return 2
-    rev = criteria_rev(args.job)
-    why = None
-    lock = "check-" + args.job
-    while not try_lock(lock):
-        time.sleep(5)
-    try:
-        clean_base_leftovers(holding=args.job)
-        n = len([r for r in ledger_rows(args.job) if r["check"] == "check"]) + 1
-        log = os.path.join(oke_home(), "jobs", args.job, "check-%d.log" % n)
-        marks = Marks(args.job)
-        before = dirty_marks(cwd, marks) or {}
-        mine = set(files["paths"]) if files else set()
-        now = run_signatures(command, cwd, log)
-        untracked, kept = set(), info.get("byproducts") or {}
-        after = dirty_marks(cwd, marks, untracked) or {}
-        # only untracked files the run made (or a byproduct an earlier run made): a tracked file the run
-        # changed is the job's change like any other
-        left = dict((r, m) for r, m in after.items() if r in untracked and r not in mine and before.get(r) != m
-                    and (r not in before or r in kept))
-        marks.save()
-        if left:
-            info = record_byproducts(args.job, left) or info
-        cwd, target, files = check_dir(args.job, info)
-        log = log.replace("\\", "/")
-        if not target:
-            fail("cannot read the commit or tree of %s in %s" % (args.job, cwd))
-            return 2
-        if now["unrunnable"]:
-            fail(u"the Check command could not run (exit %d, see %s)" % (now["exit"], log))
-            return 2
-        new, old, base_failed, has = [], [], False, []
-        if experiment(info):
-            # a result: the run is the experiment. Recorded once, never compared with the base (that would
-            # run the experiment again); the reviewer grades its outputs against the criteria
-            result = "ran"
-            ledger_add(args.job, "oke", target, "check", result,
-                       "%s exit=%d log=%s" % (rev, now["exit"], log))
-        else:
-            if now.get("timed_out"):
-                new = list(now["signatures"])  # never also on the base: that would wait as long again
-            elif now["exit"] != 0:
-                base = base_run(args.job, info, cwd, command)
-                if isinstance(base, str):
-                    why = "could not check the base: " + base
-                    new = ["<%s>" % why]
-                    base_failed = True
-                elif base["exit"] == 0:
-                    new = ["<exited with code %s>" % now["exit"]] + now["signatures"]
-                else:
-                    known, changed = set(base["signatures"]), changed_files(info, cwd, files, args.job)
-                    users = [r for r in ((read_json(snapshot_path(args.job), None) or {}).get("files") or {})
-                             if r not in changed] if in_place(info) else []
-                    for s in now["signatures"]:
-                        pre = (s in known or names_file(s, users)) and not names_file(s, changed)
-                        (old if pre else new).append(s)
-                    # the base fails the same way, but the line names a file the job changed
-                    has = [s for s in new if s in known]
-            result = "fail" if new else "pass"
-            ledger_add(args.job, "oke", target, "check", result,
-                       "%s new=%d pre_existing=%d%s%s log=%s" % (
-                           rev, len(new), len(old), " " + BASE_UNRUNNABLE if base_failed else "",
-                           " %s=%d" % (BASE_HAS_IT, len(has)) if has else "", log))
-    finally:
-        unlock(lock)
-    out = {"result": result, "criteria_rev": rev, "commit": target, "new": new, "pre_existing": old, "log": log}
-    if result == "ran":
-        out.update(exit=now["exit"], note="the run is recorded; the reviewer grades its outputs")
-    if now.get("timed_out"):
-        out["timed_out"] = True  # stopped at check_timeout: a hang the job may cause, or a check that needs longer
-    if files and files["shared"]:
-        out["user_files"] = files["shared"]  # the user's uncommitted files the job changed too: ask before delivery
-    if files and files["check_left"]:
-        out["check_left"] = files["check_left"]  # untracked, made by the run: left uncommitted
-    ask = ("report a question with `asks: check_accept` (only the user answers it): accept this failing "
-           "check for this job? On yes the orchestrator runs `$OKE job accept-check %s %s --by-user`"
-           % (args.job, target))
-    if base_failed:
-        out["base_unrunnable"] = True
-        out["next"] = ("the Check command fails and OKe could not run it on the job's base to compare. Fix it "
-                       "if the job caused it; else " + ask)
-    elif has:
-        out["base_has_it"] = has
-        if len(has) == len(new):
-            out["next"] = ("every new failure is on the job's base too, but names a file the job changed. Fix "
-                           "it if the job caused it; else " + ask)
-    print(json.dumps(out, ensure_ascii=False))
-    if why:
-        sys.stderr.write(why + "\n")
-    return 1 if new else 0
-
-
-NOT_AUTO = ("job %s is on `job auto`, which never answers this: ask the user (`asks: %s`), and after the "
-            "user's yes run it again with --by-user")
-
-
-def accept_check(job, target, by_user=False):
-    """The user accepts a failing check for this job and this commit or tree: OKe records it as the
-    check's pass. Only after a failure whose base could not run, or whose new failures the base has
-    too (they name files the job changed), under the current criteria."""
-    info = load_state()["jobs"].get(job)
-    if not info:
-        return fail("unknown job: %s" % job)
-    if info.get("auto") and not by_user:
-        return fail(NOT_AUTO % (job, "check_accept"))
-    rev = criteria_rev(job)
-    rows = [r for r in ledger_rows(job) if r["check"] == "check" and r["commit"] == target]
-    last = rows[-1] if rows else None
-    words, log = check_detail(last["detail"]) if last else ([], None)
-    count = dict(w.split("=", 1) for w in words if "=" in w)
-    on_base = count.get(BASE_HAS_IT) is not None and count.get(BASE_HAS_IT) == count.get("new")
-    if not last or last["result"] != "fail" or not (BASE_UNRUNNABLE in words or on_base) or words[:1] != [rev]:
-        return fail("job %s has no failing `oke check` on %s whose base could not run, or whose new failures "
-                    "the base has too (under the current criteria): only such a check is accepted" % (job, target))
-    ledger_add(job, "user", target, "check", "pass", "%s accepted_by_user new=0 pre_existing=0 log=%s" % (rev, log or "-"))
-    print(json.dumps({"job": job, "commit": target, "result": "pass", "accepted_by_user": True}))
-    return 0
-
-
-def accept_head(job, by_user=False):
-    """The user made the commits in the job's checkout since the job began: the job's changes count
-    from the checkout's HEAD now."""
-    with locked():
-        state = load_state()
-        info = state["jobs"].get(job)
-        if not info:
-            return fail("unknown job: %s" % job)
-        if info.get("auto") and not by_user:
-            return fail(NOT_AUTO % (job, "head_moved"))
-        snap = read_json(snapshot_path(job), None)
-        if not in_place(info) or not isinstance(snap, dict):
-            return fail("job %s does not work in place with a record of its start: nothing to accept" % job)
-        head = git_out(checkout_dir(info), "rev-parse", "HEAD")[1]
-        snap.update(head=head, head_accepted=time.time())
-        write_json_atomic(snapshot_path(job), snap)
-    print(json.dumps({"job": job, "head": head}))
-    return 0
-
-
-def cmd_ledger(args):
-    if args.job != slug(args.job):  # a name like ../x would write outside the jobs folder
-        return fail("bad job name %r" % args.job)
-    if args.action == "add":
-        if not os.path.isdir(os.path.dirname(ledger_path(args.job))):
-            return fail("unknown job: %s" % args.job)
-        if args.check in OKE_CHECKS:
-            return fail("check %r is written by OKe itself; use a name like worker-verify" % args.check)
-        ledger_add(args.job, args.by, args.commit, args.check, args.result, args.detail)
-        return 0
-    status, _ = deliver_state(args.job)
-    rows, bad, _ = ledger_chain(args.job)
-    print(json.dumps({"job": args.job, "deliver": status, "rows": rows, "ignored_lines": bad}, indent=2))
-    return 0
-
-
 # Phases that pass a user gate may only be entered from the phase before that gate
 # (or stay). Not proof of a user's approval, but a PM or an orchestrator slip cannot
 # skip the approval step. Phases not listed here are free.
@@ -5909,7 +4249,7 @@ SIZES = ("small", "normal", "large")
 # state.json from before the rename kept a "lane" with the old names
 OLD_LANES = {"trivial": "small", "small": "normal", "normal": "large", "research": "research"}
 # What a job hands over (its output), apart from where it works:
-#   code    a git job's change, delivered as its branch (or a commit in the main checkout)
+#   code    a git job's change, in its checkout or its own worktree
 #   files   a direct job's folder (outside git), changed in place: no branch
 #   result  an answer or a run's outputs: an answer (the PM investigated and nothing needs to
 #           change: `job answer`, no plan, approval or worker), or an experiment in a worktree
@@ -6112,12 +4452,6 @@ def path_key(p):
     return p.lower() if os.name == "nt" else p
 
 
-def names_path(rel, names):
-    """Is `rel` one of `names`, or inside one of them (a folder)?"""
-    rel = path_key(rel)
-    return any(rel == n or rel.startswith(n + "/") for n in (path_key(rel_path(n)) for n in names) if n)
-
-
 def dirty_paths(cwd):
     """Every path `git status` shows changed in a checkout: tracked changes (both paths of a rename),
     each untracked file (ignored ones left out), as [(status, path)] relative with forward
@@ -6143,478 +4477,12 @@ def dirty_paths(cwd):
     return out
 
 
-DIRTY_FILE = "dirty-before.json"  # the user's uncommitted files when a job began work in place
-DIRTY_COPIES = "dirty-before"  # copies of them, to restore one (`job restore-user`)
-COPY_MAX_FILE = 2 * 1000 * 1000  # a bigger file keeps only its hash
-COPY_MAX_TOTAL = 100 * 1000 * 1000  # copying stops there; hashes are always kept
-
-
-BIG_FILE = 50 * 1000 * 1000  # a bigger file is told by its size and time, not hashed
-
-
-def file_mark(cwd, rel):
-    """What a file holds now, to compare: a hash of its bytes (a file over 50 MB: its size and
-    modification time), `-` when it is gone."""
-    p = os.path.join(cwd, *rel.split("/"))
-    if os.path.islink(p):
-        return "link:" + os.readlink(p)
-    if os.path.isdir(p):  # a submodule: its commit
-        return "dir:" + git_out(p, "rev-parse", "HEAD")[1]
-    try:
-        st = os.stat(p)
-    except OSError:
-        return "-"
-    if st.st_size > BIG_FILE:
-        return "stat:%d:%d" % (st.st_size, getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
-    h = hashlib.sha1()
-    try:
-        with io.open(p, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-    except (IOError, OSError):
-        return "-"
-    return h.hexdigest()
-
-
-def in_place(info):
-    """A git job that works in its checkout (the main one, or a linked worktree the user named),
-    not in a worktree of its own."""
-    return bool(info.get("git_key")) and not info.get("direct") and not (info.get("worktree") or {}).get("path")
-
-
-def snapshot_path(job):
-    return os.path.join(oke_home(), "jobs", job, DIRTY_FILE)
-
-
-class Marks(object):
-    """file_mark with a cache by (size, mtime, inode, POSIX ctime) for one job, kept in its folder: a big
-    checkout's files are hashed again only when they change."""
-    def __init__(self, job):
-        self.path = os.path.join(oke_home(), "jobs", job, "marks.json") if job else None
-        data = read_json(self.path, None) if self.path else None
-        self.data = data if isinstance(data, dict) and len(data) < 50000 else {}
-        self.changed = False
-
-    def mark(self, cwd, rel):
-        p = os.path.join(cwd, *rel.split("/"))
-        try:
-            st = os.lstat(p)
-        except OSError:
-            return "-"
-        if not stat.S_ISREG(st.st_mode):
-            return file_mark(cwd, rel)
-        key = normalize_path(p)
-        stamp = [st.st_size, getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)), st.st_ino or 0,
-                 # Windows' st_ctime is the creation time: only POSIX's (the inode's change) counts
-                 getattr(st, "st_ctime_ns", int(st.st_ctime * 1e9)) if os.name != "nt" else 0]
-        hit = self.data.get(key)
-        # a file written within 2 s of its hashing may change again with the same mtime: hashed again
-        if isinstance(hit, list) and len(hit) == 6 and hit[:4] == stamp and abs(hit[5] - st.st_mtime) >= 2:
-            return hit[4]
-        at = time.time()
-        m = file_mark(cwd, rel)
-        self.data[key] = stamp + [m, at]
-        self.changed = True
-        return m
-
-    def save(self):
-        if self.changed and self.path and os.path.isdir(os.path.dirname(self.path)):
-            try:
-                write_json_atomic(self.path, self.data)
-            except (IOError, OSError):
-                pass  # only a cache
-            self.changed = False
-
-
-def take_snapshot(job, info):
-    """The user's uncommitted files in a job's checkout and what they hold, with a copy of each (up
-    to 2 MB a file, 100 MB in all) in a folder of its own: (record, that folder), or None when git
-    fails. Slow on a big checkout, so it runs before the state lock (`snapshot_dirty` keeps it)."""
-    cwd = checkout_dir(info)
-    entries = dirty_paths(cwd)
-    if entries is None:
-        return None
-    copies = os.path.join(oke_home(), "jobs", job, "%s.new-%d" % (DIRTY_COPIES, os.getpid()))
-    safe_rmtree(copies)
-    files, copied, total = {}, [], 0
-    for _, rel in entries:
-        src = os.path.join(cwd, *rel.split("/"))
-        size = os.path.getsize(src) if os.path.isfile(src) and not os.path.islink(src) else None
-        if size is not None and size <= COPY_MAX_FILE and total + size <= COPY_MAX_TOTAL:
-            dst = os.path.join(copies, *rel.split("/"))
-            try:
-                if not os.path.isdir(os.path.dirname(dst)):
-                    os.makedirs(os.path.dirname(dst))
-                shutil.copyfile(src, dst)
-                files[rel] = file_mark(copies, rel)  # the copy's hash: what restore-user brings back
-                copied.append(rel)
-                total += size
-                continue
-            except (IOError, OSError):
-                pass
-        files[rel] = file_mark(cwd, rel)
-    return {"head": git_out(cwd, "rev-parse", "HEAD")[1], "files": files, "copied": copied,
-            "at": time.time()}, copies
-
-
-def snapshot_dirty(job, info, taken=None):
-    """When a job starts work in place (under the state lock): keep the record of the user's
-    uncommitted files, so that only what changes after this counts as the job's. `taken`: what
-    take_snapshot gave before the lock; else it is taken now. Taken once. False when git fails."""
-    if os.path.exists(snapshot_path(job)):
-        if taken:
-            safe_rmtree(taken[1])
-        return True
-    taken = taken or take_snapshot(job, info)
-    if not taken:
-        return False
-    record, copies = taken
-    final = os.path.join(oke_home(), "jobs", job, DIRTY_COPIES)
-    safe_rmtree(final)
-    if os.path.isdir(copies):
-        try:
-            os.rename(copies, final)
-        except OSError as e:  # a virus scanner or an open file holds the folder
-            safe_rmtree(copies)
-            raise StateError("could not keep the copies of the user's files for job %s (%s): run it again"
-                             % (job, e))
-    write_json_atomic(snapshot_path(job), record)
-    return True
-
-
-def restore_user(job, name):
-    """`job restore-user`: bring one of the user's files back to what it held when the job began (a
-    worker changed it by mistake). Never `git checkout` such a file: that loses the user's edits."""
-    info = load_state()["jobs"].get(job)
-    if not info:
-        return fail("unknown job: %s" % job)
-    snap = read_json(snapshot_path(job), None)
-    if not isinstance(snap, dict) or not in_place(info):
-        return fail("job %s has no record of the user's files (it does not work in place, or began before "
-                    "OKe kept one): ask the user" % job)
-    by_key = dict((path_key(r), r) for r in snap.get("files") or {})
-    rel = by_key.get(path_key(rel_path(name)))
-    if rel is None:
-        return fail("%s was not one of the user's uncommitted files when job %s began: it is not restored this "
-                    "way" % (name, job))
-    cwd = checkout_dir(info)
-    parts = rel.split("/")
-    target = os.path.join(cwd, *parts)
-    # never outside the checkout: no `..`, no absolute path, no folder link that leads out of it
-    if os.path.isabs(rel) or ".." in parts or re.match(r"^[A-Za-z]:", rel) or \
-            not under(real_dir(os.path.dirname(target)), real_dir(cwd)):
-        return fail("%s is outside job %s's checkout %s: not restored" % (name, job, cwd))
-    copy = os.path.join(oke_home(), "jobs", job, DIRTY_COPIES, *parts)
-    removing, kept = snap["files"][rel] == "-", None  # "-": the user had deleted it
-    if not removing and rel not in (snap.get("copied") or []):
-        if file_mark(cwd, rel) != snap["files"][rel]:
-            return fail("OKe kept no copy of %s (over 2 MB, or past 100 MB of copies), only its hash: ask the user"
-                        % rel)
-    else:
-        if os.path.lexists(target):
-            if os.path.isdir(target) and not os.path.islink(target):
-                return fail("%s is a folder now: not restored, ask the user" % rel)
-            # what the file holds now is kept first: a restore never loses anything
-            kept = os.path.join(oke_home(), "jobs", job, "restored",
-                                *(parts[:-1] + ["%s.%s" % (parts[-1], time.strftime("%Y%m%d-%H%M%S"))]))
-            if os.path.lexists(kept):
-                kept += "-%d" % os.getpid()
-            try:
-                if not os.path.isdir(os.path.dirname(kept)):
-                    os.makedirs(os.path.dirname(kept))
-                if os.path.islink(target):
-                    with io.open(kept, "w", encoding="utf-8") as f:
-                        f.write(u"link to %s\n" % os.readlink(target))
-                else:
-                    shutil.copyfile(target, kept)
-                os.remove(target)  # a link is unlinked, never written through
-            except (IOError, OSError) as e:
-                return fail("could not keep %s before restoring it (%s): nothing restored" % (rel, e))
-        if not removing:
-            if not os.path.isdir(os.path.dirname(target)):
-                os.makedirs(os.path.dirname(target))
-            shutil.copyfile(copy, target)
-    out = {"job": job, "restored": rel, "same": file_mark(cwd, rel) == snap["files"][rel]}
-    if kept:
-        out["kept"] = native_path(kept)
-    print(json.dumps(out, ensure_ascii=False))
-    return 0
-
-
-def job_files(job, info, cwd, marks=None):
-    """The job's own uncommitted changes in `cwd`: {"paths": what the job's commit takes, "shared": the
-    user's uncommitted files the job changed too that nobody settled yet (in "paths" as well), "left":
-    such files the user said to leave out, "user": how many of the user's files stay as they were,
-    "new": the job's new (untracked) files, "check_left": files the Check command's runs made or
-    changed (never committed), "nested": git repositories inside the checkout that are not the
-    user's (never the job's)}. In place, a file counts as the job's when it differs from the
-    snapshot taken at the job's start, or is new. None when git fails."""
-    entries = dirty_paths(cwd)
-    if entries is None:
-        return None
-    own = marks is None
-    marks = marks or Marks(job)
-    whole = read_json(snapshot_path(job), None) if in_place(info) else None
-    snap = (whole or {}).get("files") or {}
-    goes_on = plan_files(job, "Continues")
-    settled = dict((path_key(rel_path(k)), v) for k, v in (info.get("user_files") or {}).items())
-    # in place without a record of the start (an older job): once the user named the job's files, only those
-    named = [k for k, v in settled.items() if v == "include"] if in_place(info) and whole is None else []
-    by_check = info.get("byproducts") or {}
-    out = {"paths": [], "shared": [], "left": [], "user": 0, "new": [], "check_left": [], "nested": []}
-    seen = set()
-    for xy, rel in entries:
-        if rel in seen or (xy == "??" and byproduct("?? " + rel)):
-            continue
-        seen.add(rel)
-        full = os.path.join(cwd, *rel.split("/"))
-        if xy == "??" and os.path.isdir(full) and not os.path.islink(full):
-            # git lists an untracked folder (with -uall) only when it is a repository of its own
-            if rel in snap:
-                out["user"] += 1
-            else:
-                out["nested"].append(rel)
-            continue
-        if xy == "??" and rel in by_check and settled.get(path_key(rel)) != "include" \
-                and marks.mark(cwd, rel) == by_check[rel]:
-            out["check_left"].append(rel)  # the Check command made or changed it: left as it is, uncommitted
-            continue
-        if named and not names_path(rel, named):
-            out["user"] += 1
-            continue
-        if rel in snap:
-            if marks.mark(cwd, rel) == snap[rel]:
-                out["user"] += 1  # the user's, untouched: never committed
-                continue
-            choice = "include" if names_path(rel, goes_on) else settled.get(path_key(rel))
-            if choice == "leave":
-                out["left"].append(rel)
-                continue
-            if choice != "include":
-                out["shared"].append(rel)
-        elif xy == "??":
-            out["new"].append(rel)
-        out["paths"].append(rel)
-    if own:
-        marks.save()
-    return out
-
-
-AGENT_NOTE = re.compile(r"^type:[ \t]*\w+[ \t]*\r?\n(?:[^\n]*\n){0,3}seq:", re.M)
-
-
-def stray_notes(files, cwd):
-    """New files of the job that are an OKe agent's report or board (a `type:` then `seq:` header):
-    seen live, a worker wrote its report.md in the repository and delivery committed it."""
-    out = []
-    for rel in files.get("new") or []:
-        if os.path.basename(rel).lower() not in ("report.md", "board.md"):
-            continue
-        try:
-            with io.open(os.path.join(cwd, rel), encoding="utf-8", errors="replace") as f:
-                head = f.read(400)
-        except (IOError, OSError):
-            continue
-        if AGENT_NOTE.match(head):
-            out.append(rel)
-    return out
-
-
-def nested_block(files, cwd):
-    """The refusal for git repositories in the job's checkout that are not the user's, or for an agent's
-    report or board written there; None when neither."""
-    stray = stray_notes(files or {}, cwd)
-    if stray:
-        return ("%s in %s %s an OKe agent's report or board, written into the repository by mistake: an agent "
-                "writes these in its own folder. Move %s there, then run this again"
-                % (", ".join(stray[:5]), cwd, "is" if len(stray) == 1 else "are", "it" if len(stray) == 1 else "them"))
-    if not files or not files.get("nested"):
-        return None
-    return ("%s in %s %s a git repository of its own, made during the job: OKe never commits one into the "
-            "job's change. Move it out of the checkout (or ask the user), then run this again"
-            % (", ".join(files["nested"][:5]), cwd, "is" if len(files["nested"]) == 1 else "are"))
-
-
-def tree_of(cwd, paths):
-    """The tree of HEAD with `paths` as they are in `cwd`, through a temporary index (the real one is
-    untouched): what committing the job's change gives. None when git fails."""
-    idx = os.path.join(oke_home(), "tree-%d.index" % os.getpid())
-    env = dict(os.environ, GIT_INDEX_FILE=idx)
-    git = ["git", "--literal-pathspecs", "-C", cwd]
-    try:
-        head = git_out(cwd, "rev-parse", "-q", "--verify", "HEAD^{tree}")[1]
-        steps = [["read-tree", head] if head else ["read-tree", "--empty"]]
-        for n in range(0, len(paths), 200):  # a command line has a limit (Windows: 32k)
-            steps.append(["add", "-A", "--"] + paths[n:n + 200])
-        steps.append(["write-tree"])
-        for argv in steps:
-            result = run_timed(git + argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            if result.returncode != 0:
-                return None
-        return result.stdout.decode().strip()
-    finally:
-        try:
-            os.remove(idx)
-        except OSError:
-            pass
-
-
-def job_tree(job, info, cwd=None):
-    """(tree, files) of the job's work: its checkout's HEAD with the job's own changes, or (None, files)."""
-    cwd = cwd or work_dir(info)
-    files = job_files(job, info, cwd)
-    if files is None:
-        return None, None
-    return tree_of(cwd, files["paths"]), files
-
-
-def work_dir(info):
-    """Where a git job's files are: its own worktree, else its checkout."""
-    wt = (info.get("worktree") or {}).get("path")
-    return native_path(wt) if wt else checkout_dir(info)
-
-
 def checkout_dir(info):
     """The checkout a git job's path names: the main checkout, or a linked worktree the user named.
-    A job works and delivers there unless it has a worktree of its own."""
+    A job works there unless it has a worktree of its own."""
     if info.get("path") and not info.get("direct"):
         return native_path(info["path"])
     return native_path(repo_dir(info["git_key"]))
-
-
-def commit_groups(job, paths):
-    """[(message, [paths])]: the plan's `## Commits` groups in order (`- <message>: <path>, <path>`,
-    one group may be `rest`), each path of the job in the first group naming it, else in `rest`.
-    Without the section: one commit. A string says why the groups do not fit."""
-    section = plan_section(job, u"Commits")
-    lines = [l for l in section.splitlines() if re.match(r"^\s*[-*+]\s", l)]
-    if not lines:
-        return [("oke: %s" % job, list(paths))] if paths else []
-    groups, rest = [], None
-    for line in lines:
-        body = re.sub(r"^\s*[-*+]\s+", "", line).strip()
-        if ": " not in body:
-            return ("a `## Commits` line is `- <message>: <path>, <path>` (or `rest` for the files no "
-                    "other line names), not %r: fix plan.md, then deliver again" % body)
-        message, names = body.rsplit(": ", 1)
-        names = [rel_path(n.strip().strip("`\"'")) for n in names.split(",")]
-        groups.append((message.strip().strip("`"), [n for n in names if n], []))
-        if [n.lower() for n in groups[-1][1]] == ["rest"]:
-            rest = groups[-1]
-    unnamed = []
-    for p in paths:
-        g = next((g for g in groups if g is not rest and names_path(p, g[1])), rest)
-        (g[2] if g is not None else unnamed).append(p)
-    if unnamed:
-        return ("job %s changed files no `## Commits` line names, and there is no `rest` line: %s. Add them to "
-                "a line (or add `- <message>: rest`) in plan.md, then deliver again"
-                % (job, ", ".join(unnamed[:10]) + (" and %d more" % (len(unnamed) - 10) if len(unnamed) > 10 else "")))
-    return [(m, ps) for m, _, ps in groups if ps]
-
-
-def commit_paths(cwd, message, paths):
-    """One commit of `paths` only, as they are now (`git commit --only`: what the user staged
-    elsewhere stays staged, hooks run). (ok, git's output)."""
-    git = ["git", "--literal-pathspecs", "-C", cwd]
-    new = [p for p in paths if git_out(cwd, "--literal-pathspecs", "ls-files", "--", p)[1] == "" and
-           os.path.lexists(os.path.join(cwd, *p.split("/")))]
-    for n in range(0, len(new), 200):
-        r = run_timed(git + ["add", "--"] + new[n:n + 200], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if r.returncode != 0:
-            return False, r.stdout.decode("utf-8", "replace")
-    argv = git + ["commit", "-q", "-m", message, "--only"]
-    spec = None
-    if sum(len(p) + 3 for p in paths) > 20000:  # too long for one command line: git 2.25 reads a file
-        spec = os.path.join(oke_home(), "tmp", "commit-%d.paths" % os.getpid())
-        if not os.path.isdir(os.path.dirname(spec)):
-            os.makedirs(os.path.dirname(spec))
-        with io.open(spec, "wb") as f:
-            f.write(b"\0".join(p.encode("utf-8") for p in paths))
-        argv += ["--pathspec-from-file=" + spec, "--pathspec-file-nul"]
-    else:
-        argv += ["--"] + paths
-    try:
-        r = run_timed(argv, COMMIT_TIMEOUT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    finally:
-        if spec:
-            try:
-                os.remove(spec)
-            except OSError:
-                pass
-    if r.returncode != 0:
-        for n in range(0, len(new), 200):  # unstage what was added for it; the files stay as they are
-            call_timed(git + ["reset", "-q", "--"] + new[n:n + 200], stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-    return r.returncode == 0, r.stdout.decode("utf-8", "replace")
-
-
-def paths_differ(cwd, paths):
-    """Does any of `paths` differ from HEAD in `cwd` (changed, staged, deleted or untracked)? True
-    when git cannot tell: the commit then says."""
-    for n in range(0, len(paths), 200):
-        code, out = git_out(cwd, "--literal-pathspecs", "status", "--porcelain", "-uall", "--",
-                            *paths[n:n + 200])
-        if code != 0 or out:
-            return True
-    return False
-
-
-def staged_entries(cwd, paths):
-    """The index entries of `paths` in `cwd` ({path bytes: b"mode sha stage"}), or None when git fails."""
-    out = {}
-    for n in range(0, len(paths), 200):
-        p = run_timed(["git", "--literal-pathspecs", "-C", cwd, "ls-files", "-s", "-z", "--"] + paths[n:n + 200],
-                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        if p.returncode != 0:
-            return None
-        for rec in p.stdout.split(b"\0"):
-            if b"\t" in rec:
-                entry, path = rec.split(b"\t", 1)
-                out[path] = entry
-    return out
-
-
-def restore_staged(cwd, paths, staged):
-    """Put the index entries `staged_entries` read back: a path that was not in the index leaves it."""
-    if staged is None:
-        return
-    lines = [entry + b"\t" + path for path, entry in staged.items()]
-    lines += [b"0 " + b"0" * 40 + b"\t" + p.encode("utf-8") for p in paths if p.encode("utf-8") not in staged]
-    if lines:
-        run_timed(["git", "-C", cwd, "update-index", "-z", "--index-info"], input=b"\0".join(lines) + b"\0",
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def commit_job(job, cwd, paths, reviewed):
-    """Commit the job's `paths` in `cwd`, one commit per `## Commits` group, and make sure the
-    result is the reviewed tree. (commits made, None) or (None, why); on a failure nothing stays
-    committed."""
-    groups = commit_groups(job, paths)
-    if isinstance(groups, str):
-        return None, groups
-    pre = git_out(cwd, "rev-parse", "HEAD")[1]
-    made = []
-    staged = staged_entries(cwd, paths)  # what the user had staged: an undo gives it back
-
-    def undo(why):
-        if made:
-            call_timed(["git", "-C", cwd, "reset", "-q", "--soft", pre])
-            for n in range(0, len(paths), 200):
-                call_timed(["git", "--literal-pathspecs", "-C", cwd, "reset", "-q", "--"] + paths[n:n + 200],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            restore_staged(cwd, paths, staged)
-        return None, why
-    for message, group in groups:
-        if not paths_differ(cwd, group):
-            continue  # a group whose files hold what HEAD has: no empty commit
-        ok, text = commit_paths(cwd, message, group)
-        if not ok:
-            return undo("git commit failed: %s" % text.strip())
-        made.append(git_out(cwd, "rev-parse", "HEAD")[1])
-    if git_out(cwd, "rev-parse", "HEAD^{tree}")[1] != reviewed:  # changed meanwhile, or a hook changed it
-        return undo("the changes in %s moved during the commit (or a commit hook changed them): run `$OKE job "
-                    "deliver %s` again" % (cwd, job))
-    return made, None
 
 
 PHASE_FROM = {
@@ -6862,7 +4730,7 @@ def archived_dir(job):
 
 
 def kept_worktree(kept):
-    """The worktree an archived job left for the user (a code job's delivered branch, an
+    """The worktree an archived job left for the user (a code job's branch, an
     experiment's outputs, one a no-change end could not remove), or None."""
     wt = (kept.get("worktree") or {}).get("path") if isinstance(kept, dict) else None
     if wt and not kept.get("worktree_removed") and os.path.isdir(native_path(wt)):
@@ -7064,7 +4932,7 @@ def job_locked(args):
             return fail("job already exists: %s" % args.slug)
         if any(re.match(re.escape(args.slug) + r"-\d{8}-\d{6}$", os.path.basename(d))
                for d in glob.glob(os.path.join(home, "archive", glob.escape(args.slug) + "-*"))):
-            # never a name again: an archived ledger copied in would carry valid signatures
+            # never a name again: `job clean` and the board read an archived job by its name
             return fail("job %s was archived before: pick another job name" % args.slug)
         if args.pm not in state["pms"]:
             return fail("no PM %s: pick one of %s, or `$OKE pm add` a new one"
@@ -7194,8 +5062,7 @@ def job_locked(args):
         now = state["jobs"][args.slug].get("phase")
         allowed = PHASE_FROM.get(args.phase)
         info = state["jobs"][args.slug]
-        no_code = not_code(info)
-        if no_code and args.phase == "done" and (info.get("no_change") or is_answer(info)):
+        if not_code(info) and args.phase == "done" and (info.get("no_change") or is_answer(info)):
             allowed = allowed + GATE_PHASES  # ended before it worked: the user agreed, or the PM answered
         if is_answer(info) and args.phase in ("awaiting_approval", "working", "reviewing") and now in GATE_PHASES:
             # an older research job that already works goes on as it was (a dialog sets working again)
@@ -7247,23 +5114,13 @@ def job_locked(args):
                 info["queued"] = {"for": other, "at": time.time()}
                 save_state(state)
                 print(json.dumps({"job": args.slug, "result": "waiting", "waits_for": other,
-                                  "note": "job %s works in the same checkout: this job starts when it is delivered, "
+                                  "note": "job %s works in the same checkout: this job starts when it is done, "
                                           "archived or stopped (`$OKE pending` lists it as `released`); write no "
                                           "execute assignment yet" % other}, ensure_ascii=False))
                 return 3
-        if starts and in_checkout and not snapshot_dirty(args.slug, info, getattr(args, "snapshot", None)):
-            # what is uncommitted there now is the user's: only what the job changes after this is its own
-            return fail("git cannot read the checkout %s of job %s" % (info.get("path"), args.slug))
-        if args.phase == "done" and experiment(info) and not info.get("no_change"):
-            job_dir = os.path.join(oke_home(), "jobs", args.slug)
-            review = latest_report(job_dir, r"-rv\d*$")
-            worker = latest_report(job_dir, r"-w\d+$")
-            if not review or review_verdict(review[1]) != "pass" or (worker and worker[0] > review[0]):
-                return fail("job %s is an experiment: done needs the reviewer's `verdict: pass` on its latest "
-                            "result" % args.slug)
-        if args.phase == "done" and not no_code and deliver_block(args.slug, info):
-            # done tells the user the work is ready: its branch on the latest base, checked there
-            return fail(deliver_block(args.slug, info))
+        if args.phase == "done" and not (is_answer(info) or info.get("no_change")) and review_block(args.slug):
+            # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
+            return fail(review_block(args.slug))
         if args.phase == "done" and info.get("pm") and not any(
                 wiki.logged(w, args.slug, wiki_since(info))  # the shared wiki: the orchestrator curated it
                 for w in (wiki_dir(info["pm"]), shared_wiki())):
@@ -7319,21 +5176,6 @@ def job_locked(args):
             info["auto"] = True
         save_state(state)
         print(json.dumps({"job": args.slug, "auto": bool(info.get("auto"))}))
-        return 0
-    if args.action == "files":
-        # the user's answer about their own uncommitted files the job changed too: commit them with the
-        # job (their edits included), or leave them out of its commits (both edits stay uncommitted)
-        info = state["jobs"][args.slug]
-        if info.get("phase") in DONE_PHASES:
-            return fail("job %s is %s: nothing left to commit" % (args.slug, info.get("phase")))
-        settled = info.setdefault("user_files", {})
-        for f in args.files:
-            settled[rel_path(f)] = args.choice
-        save_state(state)
-        print(json.dumps({"job": args.slug, "user_files": settled,
-                          "next": "the job's tree changed: `$OKE check %s`, a new review with the new `tree:`, "
-                                  "then deliver" % args.slug if args.choice == "leave" else
-                                  "deliver again"}, ensure_ascii=False))
         return 0
     if args.action == "output":
         return set_output(state, args)
@@ -7456,7 +5298,7 @@ def job_locked(args):
                         os.remove(path)
                     except OSError:
                         pass
-            try:  # what it was (its worktree and branch): `job clean`, `job pr` and a job continuing it ask
+            try:  # what it was (its worktree and branch): `job clean` and a job continuing it ask
                 write_json_atomic(os.path.join(dst, "job.json"), state["jobs"][args.slug])
             except (IOError, OSError):
                 pass
@@ -7615,7 +5457,7 @@ def wiki_since(info):
 
 def answer_job(state, job, undo=False):
     """`job answer <job>`: the PM investigated and nothing needs to change, so the job ends with
-    its answer (the done report): no plan, approval, worktree, review or delivery. `--undo`, while
+    its answer (the done report): no plan, approval, worktree or review. `--undo`, while
     the job still plans: the investigation found a change after all, and the job goes on to a plan
     (state is under the lock)."""
     info = state["jobs"][job]
@@ -7670,8 +5512,7 @@ def set_output(state, args):
             print(json.dumps(out))
             return 0
         # a replan may change it while nothing was made yet that the other output cannot use
-        if phase not in GATE_PHASES or deliver_state(args.slug)[0] != "none" \
-                or ((info.get("worked") or info.get("worktree")) and job_changes(args.slug, info)):
+        if phase not in GATE_PHASES or ((info.get("worked") or info.get("worktree")) and job_changes(args.slug, info)):
             return fail("job %s has worked on its plan (%s): its output stays %s. Report a question: the user "
                         "decides (cancel it and start a new job)" % (args.slug, phase, job_output(info)))
         if args.output == "result" and phase == "awaiting_approval" and \
@@ -7690,7 +5531,7 @@ def set_output(state, args):
                     "question")
     if args.output != "result":
         return fail("--no-change ends the job with output result")
-    if phase in DONE_PHASES or deliver_state(args.slug)[0] != "none":
+    if phase in DONE_PHASES:
         return fail("job %s is %s: too late to end it with no change" % (args.slug, phase))
     # a folder outside git has nothing to compare with: the user's word is the check
     changed = None if info.get("direct") or not info.get("git_key") else job_changes(args.slug, info)
@@ -7709,14 +5550,15 @@ def set_output(state, args):
         queue_mail(pm["agent"], "oke", "Job %s ended with no change (the user agreed): it is closed. Close what "
                    "is left of it, drop it from your board, and write no report for it." % args.slug)
     save_state(state)
-    ledger_add(args.slug, "orchestrator", "-", "no-change", "accept", "the user ended it with no change")
     print(json.dumps({"job": args.slug, "output": job_output(info), "no_change": True}))
     return 0
 
 
 def job_changes(job, info):
-    """What a git job changed so far, in words, or None: commits on its branch beyond the
-    point it started from, tracked changes, new files that look like work."""
+    """What a git job changed so far, in words, or None: uncommitted files (caches left out) in
+    its worktree, or in the checkout when it worked there (every uncommitted file there counts:
+    a checkout with the user's own uncommitted files gives a job a worktree), or commits on its
+    branch that change files."""
     wt = (info.get("worktree") or {}).get("path")
     main = checkout_dir(info)
     # the main checkout counts only when the job worked there (a job from before the flag:
@@ -7727,34 +5569,30 @@ def job_changes(job, info):
         return None  # it never worked, or its work belongs in a worktree it does not have yet
     cwd = native_path(wt) if wt else main
     for where in ([cwd, main] if wt and in_main else [cwd]):
-        # in the checkout, the user's uncommitted files from before the job are not its change
-        files = job_files(job, dict(info, worktree=None) if where == main else info, where)
-        if files is None:
+        entries = dirty_paths(where)
+        if entries is None:
             return "git status failed in %s" % where
-        if files["paths"]:
-            return "changed files%s: " % (" in the checkout" if where != cwd else "") + ", ".join(files["paths"][:5])
-    branch = "refs/heads/" + job_branch(job, info)
-    point = base_point(info, cwd, job)
-    tips = [git_out(cwd, "rev-parse", "HEAD")[1]] if wt else []
-    if branch and git_out(main, "rev-parse", "-q", "--verify", branch)[0] == 0:
-        tips.append(git_out(main, "rev-parse", branch)[1])
-    for tip in tips:
-        # the tree counts, not the commits: a reverted change leaves commits but no change
-        if call_timed(["git", "-C", main, "diff", "--quiet", point or "HEAD", tip],
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
-            return "commits on its branch change files"
+        files = [p for xy, p in entries if not (xy == "??" and byproduct("?? " + p))]
+        if files:
+            return "changed files%s: " % (" in the checkout" if where != cwd else "") + ", ".join(files[:5])
+    if not wt:
+        return None
+    start = info.get("start_commit")
+    if not start and info.get("base"):
+        start = git_out(cwd, "merge-base", "HEAD", "refs/heads/" + info["base"])[1]
+    # the tree counts, not the commits: a reverted change leaves commits but no change
+    if start and call_timed(["git", "-C", cwd, "diff", "--quiet", start, "HEAD"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
+        return "commits on its branch change files"
     return None
 
 
 def wiki_verified(job, info):
     """Lessons count only from work that was checked (Hermes: learning from unchecked
-    sessions taught wrong rules)."""
+    sessions taught wrong rules): an answer, an end with no change, or a passing review."""
     if is_answer(info) or info.get("no_change"):
         return True
-    if not_code(info):
-        review = latest_report(os.path.join(oke_home(), "jobs", job), r"-rv\d*$")
-        return bool(review) and review_verdict(review[1]) == "pass"
-    return deliver_state(job)[0] == "delivered"
+    return review_block(job) is None
 
 
 def cmd_wiki(args):
@@ -7793,9 +5631,8 @@ def wiki_locked(args):
             return 0
         if args.action == "write":
             if args.job and args.page != "index.md" and not wiki_verified(args.job, state["jobs"][args.job]):
-                return fail("job %s is not checked yet (delivered, the passing review of a job whose output is "
-                            "not code, an answer (`job answer`), or an end with no change): write its lessons after that"
-                            % args.job)
+                return fail("job %s is not checked yet (a passing review of its latest work, an answer (`job "
+                            "answer`), or an end with no change): write its lessons after that" % args.job)
             with io.open(args.source, encoding="utf-8-sig") as f:
                 text = f.read()
             if args.shared:
@@ -8264,7 +6101,7 @@ def pending_item(name, job):
         kind, since, mark = "peer", os.path.getmtime(peers_path(name)), "%s:%s" % (job.get("sent_seq"), ",".join(ruling))
     elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake" and is_answer(job)):
         # an older research job may report done still in intake: it is an answer too
-        # an answer (`job answer`) ends with its report: no plan to show, nothing to deliver
+        # an answer (`job answer`) ends with its report: no plan to show, nothing to review
         kind, since, mark = "answer" if is_answer(job) else "report_done", mtime, seq
     elif phase == "awaiting_approval" and job.get("queued"):
         # approved, waiting for another job in the same checkout: released once that one is out of the way
@@ -8299,14 +6136,12 @@ def pending_item(name, job):
         item["text"] = ("job %s was approved and waited for job %s in the same checkout, which is out of the "
                         "way now: run `$OKE job phase %s working`, then give the PM `kind: execute` (no question)"
                         % (name, job["queued"].get("for"), name))
-    if kind == "report_done" and phase in ("working", "reviewing") and not not_code(job) \
-            and deliver_state(name)[0] != "delivered":
-        # seen live: a PM reported a small job done with no review and no delivery; the orchestrator,
-        # with nothing to do, tried to commit it itself
-        item["text"] = ("PM %s reported job %s done, but it was never delivered (`$OKE job deliver` after a passing "
-                        "review): never commit or deliver it yourself. Give the PM `kind: answer`: \"Have it reviewed "
-                        "(the reviewer, or the review subagent for a small job), then `$OKE job deliver %s`, then "
-                        "report done again.\"" % (job.get("pm"), name, name))
+    if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job) and review_block(name):
+        # seen live: a PM reported a small job done with no review; the orchestrator, with nothing
+        # to do, tried to commit it itself
+        item["text"] = ("PM %s reported job %s done, but no passing review covers its latest work: never commit "
+                        "it yourself. Give the PM `kind: answer`: \"Have it reviewed (the reviewer, or the review "
+                        "subagent for a small job), then report done again.\"" % (job.get("pm"), name))
     if kind == "answer":
         item["text"] = ("job %s is answered: nothing changes. Tell the user the report's Summary, then "
                         "`job phase %s done` and `job archive %s`" % (name, name, name))
@@ -8349,7 +6184,7 @@ def build_parser():
                      help="the orchestrator's own job, curating the shared wiki: --pm only for its wiki log, no PM "
                           "works on it")
     ja = job_sub.add_parser("answer", help="the PM investigated and nothing needs to change: the job ends with "
-                            "its done report (no plan, approval or delivery)")
+                            "its done report (no plan, approval or review)")
     ja.add_argument("slug")
     ja.add_argument("--undo", action="store_true", help="while it still plans: the job needs a change after all")
     jb = job_sub.add_parser("brief", help="the plan as the user reads it before approving")
@@ -8392,39 +6227,14 @@ def build_parser():
     size = job_sub.add_parser("size", help="the job's size, which the PM decides while planning")
     size.add_argument("slug")
     size.add_argument("size", choices=SIZES)
-    job_sub.add_parser("deliver", help="after the review: the branch onto the latest base, checked there "
-                       "(no worktree: commit in the main checkout)").add_argument("slug")
-    job_sub.add_parser("pr", help="push the delivered branch and open a GitHub pull request").add_argument("slug")
-    jbase = job_sub.add_parser("base", help="the branch a job's work goes onto, when it has none (the user names it)")
-    jbase.add_argument("slug")
-    jbase.add_argument("branch")
-    job_sub.add_parser("tree", help="the tree of the job's work (its own changes on HEAD), which a review of "
-                       "uncommitted work names").add_argument("slug")
     job_sub.add_parser("plan", help="the PM, after writing plan.md: refuses a plan too big to show or check"
                        ).add_argument("slug")
-    jf = job_sub.add_parser("files", help="the user's answer about their uncommitted files the job changed too")
-    jf.add_argument("slug")
-    jf.add_argument("choice", choices=("include", "leave"))
-    jf.add_argument("files", nargs="+")
     job_sub.add_parser("triage", help="size hint and anchors from intake.md's User's words; says whether to "
                        "interview").add_argument("slug")
     jauto = job_sub.add_parser("auto", help="the user said: do not ask again for this job (approvals, questions "
                                "with a recommended option)")
     jauto.add_argument("slug")
     jauto.add_argument("--off", action="store_true", help="ask again")
-    jr = job_sub.add_parser("restore-user", help="bring one of the user's files back to what it held when the "
-                            "job began (never `git checkout` it)")
-    jr.add_argument("slug")
-    jr.add_argument("file")
-    jac = job_sub.add_parser("accept-check", help="the user accepts a failing check whose base could not run, "
-                             "or whose new failures the base has too (base_has_it) (orchestrator)")
-    jac.add_argument("slug")
-    jac.add_argument("target", help="the commit or tree:<sha> `oke check` printed")
-    jac.add_argument("--by-user", action="store_true", help="the user answered it (needed on `job auto`)")
-    jah = job_sub.add_parser("accept-head", help="the user made the commits in the checkout during the job "
-                             "(orchestrator)")
-    jah.add_argument("slug")
-    jah.add_argument("--by-user", action="store_true", help="the user answered it (needed on `job auto`)")
     job.set_defaults(func=cmd_job)
 
     wk = sub.add_parser("wiki", help="read and write a wiki: capped pages, read before write, a log line per job")
@@ -8450,27 +6260,6 @@ def build_parser():
         if name == "archive":
             p.add_argument("--reason", required=True)
     wk.set_defaults(func=cmd_wiki)
-
-    bl = sub.add_parser("baseline")  # no help line: older skills' no-op, `check` runs the base itself
-    bl.add_argument("job")
-    bl.set_defaults(func=cmd_baseline)
-    ck = sub.add_parser("check", help="run the Check command on the job's work; on a failure, also on its base "
-                        "commit, so failures that were there already do not count")
-    ck.add_argument("job")
-    ck.set_defaults(func=cmd_check)
-    ledger = sub.add_parser("ledger")
-    ledger_sub = ledger.add_subparsers(dest="action")
-    ledger_sub.required = True
-    show = ledger_sub.add_parser("show")
-    show.add_argument("job")
-    add = ledger_sub.add_parser("add")
-    add.add_argument("job")
-    add.add_argument("--by", required=True)
-    add.add_argument("--commit", required=True)
-    add.add_argument("--check", required=True)
-    add.add_argument("--result", required=True, choices=("pass", "fail"))
-    add.add_argument("--detail", default="")
-    ledger.set_defaults(func=cmd_ledger)
 
     spawn = sub.add_parser("spawn")
     spawn.add_argument("assignment")

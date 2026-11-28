@@ -188,10 +188,10 @@ class TestAuto(TriageBase):
     def test_questions_only_the_user_answers_are_never_taken(self):
         self.job("fix-a", "working")
         self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
-        for asks in ("user_files", "review_cap", "check_accept", "head_moved"):
-            body = NL.join(["job: add a button", "asks: " + asks, "decide: what happens to notes.txt",
-                            "options:", "- include (Recommended): commit it with the job",
-                            "- leave: keep it out of the commit"])
+        for asks in oke.QUESTION_ASKS:
+            body = NL.join(["job: add a button", "asks: " + asks, "decide: three reviews asked for changes",
+                            "options:", "- go on (Recommended): one more round",
+                            "- stop: keep what it has"])
             self.pm_job("fix-a", 2, QUESTION(2, body))
             item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
             self.assertEqual(item["kind"], "question")

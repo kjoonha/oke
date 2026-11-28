@@ -578,7 +578,6 @@ class TestTick(ReviveBase):
         self.assertEqual((job["job"], job["phase"]), ("fix-a", "working"))
         self.assertEqual(job["agents"][0]["agent"], "fix-a-w1")
         self.assertIn("coding", job["agents"][0]["board"])
-        self.assertEqual(job["deliver"], "none")
         self.assertIn("pending", job)
         self.assertEqual(job["agents"][0]["todos"], [])
         self.assertFalse(job["subagent"])

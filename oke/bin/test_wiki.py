@@ -46,12 +46,12 @@ class TestWiki(SpawnBase):
         self.assertIn("build.md", self.err)
         self.assertEqual(self.page("tests.md", "- run make test before each commit\n", "new", "--dup-ok"), 0)
 
-    def test_lessons_wait_for_the_delivery(self):
+    def test_lessons_wait_for_the_passing_review(self):
         src = self.write("src.md", "- a fact about the build system\n")
         args = ("wiki", "write", "build.md", "--job", "fix-a", "--from", src, "--base", "new", "--note", "n")
         self.assertEqual(self.cli(*args), 1)
         self.assertIn("not checked", self.err)
-        oke.ledger_add("fix-a", "oke", "abc", "deliver", "ok", "branch=oke/fix-a base=master@abc")
+        self.verified("fix-a")
         self.assertEqual(self.cli(*args), 0, self.err)
 
     def test_the_shared_wiki_takes_no_repository_path(self):
@@ -115,6 +115,7 @@ class TestWiki(SpawnBase):
         self.assertEqual(self.cli("job", "phase", "calc2", "awaiting_approval"), 1)  # one direct job at a time
         self.assertIn("calc", self.err)
         self.logged("calc")
+        self.verified("calc")
         self.assertEqual(self.cli("job", "phase", "calc", "done"), 0, self.err)
         self.assertEqual(self.archive("calc"), 0, self.err)
         self.assertEqual(self.cli("job", "new", "calc", "--repo", folder), 1)  # an archived name stays taken
@@ -128,6 +129,7 @@ class TestWiki(SpawnBase):
         self.planned("calc")
         for step in ("planning", "awaiting_approval", "working"):
             self.assertEqual(self.cli("job", "phase", "calc", step), 0, self.err)
+        self.verified("calc")
         self.assertEqual(self.cli("job", "phase", "calc", "done"), 1)
         self.assertIn("has not recorded", self.err)
 
@@ -377,8 +379,6 @@ class TestWiki(SpawnBase):
         self.assertIsNone(oke.pending_item("fix-a", state["jobs"]["fix-a"]))
         self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 1)
         self.assertIn("on hold", self.err)
-        self.assertEqual(self.cli("job", "deliver", "fix-a"), 1)
-        self.assertIn("on hold", self.err)
         # with fix-b gone too, nothing keeps the PM alive
         state["jobs"]["fix-b"]["phase"] = "done"
         oke.save_state(state)
@@ -421,9 +421,9 @@ class TestWiki(SpawnBase):
         state["jobs"]["fix-a"]["phase"] = "done"
         oke.save_state(state)
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 1)
-        state["jobs"]["fix-a"]["phase"] = "reviewing"  # delivered but not done: the branch stays, the job ends
+        state["jobs"]["fix-a"]["phase"] = "reviewing"  # reviewed but not done: the branch stays, the job ends
         oke.save_state(state)
-        oke.ledger_add("fix-a", "oke", "abc", "deliver", "ok", "branch=oke/fix-a base=master@abc")
+        self.verified("fix-a")
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
 
     def test_archive_closes_the_panes_a_pm_left_open(self):

@@ -353,7 +353,6 @@ class TestBoard(PeerBase):
         job = self.jobs()["fix-a"]
         self.assertEqual(job["peer_wait"], ["pm-b"])
         self.assertNotIn("after_wait", job)
-        self.assertEqual(job["deliver"], "none")
         lines = "\n".join(t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), [])))
         self.assertIn("waiting for PM pm-b", lines)
 
@@ -373,10 +372,6 @@ class TestPhaseByAgent(PeerBase):
         self.assertEqual(self.cli("job", "auto", "fix-a"), 1)
         self.assertIn("only the orchestrator turns `job auto` on", self.err)
         self.assertNotIn("auto", oke.load_state()["jobs"]["fix-a"])
-        self.assertEqual(self.cli("job", "files", "fix-a", "include", "a.txt"), 1)
-        self.assertIn("only the orchestrator records", self.err)
-        self.assertEqual(self.cli("job", "accept-check", "fix-a", "tree:abc"), 1)
-        self.assertIn("only the orchestrator accepts", self.err)
         self.as_agent("w7:p1")
         self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
         self.assertTrue(oke.load_state()["jobs"]["fix-a"]["auto"])
