@@ -366,21 +366,17 @@ class TestReviewRound1(S3Base):
         self.assertEqual(self.cli("worktree", "look"), 1)
         self.assertIn("is an answer", self.err)
 
-    def test_the_orchestrator_curates_the_shared_wiki_in_an_answered_job(self):
+    def test_the_orchestrator_writes_the_shared_wiki_and_a_jobs_lessons_wait_for_its_answer(self):
+        self.assertEqual(self.cli("wiki", "memory", "add", "--wiki", "shared", "--target", "user",
+                                  "--text", "answers in Korean, code comments in English"), 0, self.err)
         self.job("tidy", "planning")
+        add = ("wiki", "memory", "add", "--wiki", "shared", "--target", "memory", "--job", "tidy",
+               "--text", "deploys go through the release pipeline only")
+        self.assertEqual(self.cli(*add), 1)  # not before `job answer`
+        self.assertIn("not checked", self.err)
         self.assertEqual(self.cli("job", "answer", "tidy"), 0, self.err)
-        self.assertEqual(self.cli("wiki", "log", "--shared", "--job", "tidy", "--note", "curated: none"), 0)
-        self.assertEqual(self.cli("job", "phase", "tidy", "done"), 0, self.err)  # a shared-wiki line counts
-        self.job("tidy2", "planning")
-        self.assertEqual(self.cli("job", "phase", "tidy2", "done"), 1)  # no answer, no log: refused
-        self.job("tidy3", "planning")
-        src = self.put(self.path("src.md"), u"- a rule that holds for every PM\n")
-        write = ("wiki", "write", "rules.md", "--shared", "--job", "tidy3", "--from", src, "--base", "new",
-                 "--note", "n")
-        self.assertEqual(self.cli(*write), 1)  # not before `job answer`
-        self.assertEqual(self.cli("job", "answer", "tidy3"), 0, self.err)
-        self.assertEqual(self.cli(*write), 0, self.err)
-        self.assertEqual(self.cli("job", "phase", "tidy3", "done"), 0, self.err)
+        self.assertEqual(self.cli(*add), 0, self.err)
+        self.assertEqual(self.cli("job", "phase", "tidy", "done"), 0, self.err)  # no wiki line asked for
 
     def test_an_answer_goes_back_to_a_plan_while_it_plans(self):
         self.job("look", "planning")
@@ -610,26 +606,6 @@ class TestReviewRound2(S3Base):
         self.assertIn("question 1 lacks 2 or more options", why)
         q = oke.parse_questions(NL.join([body, "- word: shows sub", "job: second", "- aside: x"]))
         self.assertEqual([len(x["options"]) for x in q], [2, 0])
-
-    def test_an_answer_undone_needs_a_new_wiki_line(self):
-        self.job("look", "planning")
-        self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)
-        self.assertEqual(self.cli("wiki", "log", "--job", "look", "--note", "none"), 0, self.err)
-        self.assertEqual(self.cli("job", "answer", "look", "--undo"), 0, self.err)
-        info = oke.load_state()["jobs"]["look"]
-        self.assertFalse(oke.wiki.logged(oke.wiki_dir(info["pm"]), "look", oke.wiki_since(info)))
-        log = os.path.join(oke.wiki_dir(info["pm"]), "log.md")
-        with io.open(log, encoding="utf-8") as f:
-            old = re.sub(r"(?m)^\S+ look: ", "2000-01-01T00:00:00Z look: ", f.read())
-        with io.open(log, "w", encoding="utf-8") as f:
-            f.write(old)  # the answer's line, long before
-        st = oke.load_state()
-        st["jobs"]["look"]["answer_undone"] -= 5  # the change's lesson comes later
-        oke.save_state(st)
-        info = oke.load_state()["jobs"]["look"]
-        self.assertFalse(oke.wiki.logged(oke.wiki_dir(info["pm"]), "look", oke.wiki_since(info)))
-        self.assertEqual(self.cli("wiki", "log", "--job", "look", "--note", "the change"), 0, self.err)
-        self.assertTrue(oke.wiki.logged(oke.wiki_dir(info["pm"]), "look", oke.wiki_since(info)))
 
     def test_an_older_research_job_at_work_plans_again_with_no_write_area(self):
         self.job("look", "planning")

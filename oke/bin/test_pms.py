@@ -102,27 +102,6 @@ class TestPmCommands(PmBase):
         self.assertEqual(self.cli("pm", "list", "--path", os.path.join(link, "src")), 0, self.err)
         self.assertEqual([p["recommended"] for p in json.loads(self.out)], [True])
 
-    def test_add_and_rename_set_an_old_repository_wiki_aside(self):
-        wikis = oke.load_config()["wiki_path"]
-        for name, files in (("toy", {".oke-repo": "/r/toy\n", "x.md": "old"}), ("calc", {"x.md": "old"}),
-                            ("kept", {"log.md": "2026 j: ok\n"})):
-            os.makedirs(os.path.join(wikis, name))
-            for f, text in files.items():
-                with io.open(os.path.join(wikis, name, f), "w", encoding="utf-8") as h:
-                    h.write(u"" + text)
-        code, out = self.pmc("add", "toy")
-        self.assertEqual(code, 0, self.err)
-        self.assertRegex(out["old_wiki"], r"/toy\.old-\d{8}-\d{6}$")
-        self.assertTrue(os.path.exists(os.path.join(out["old_wiki"], ".oke-repo")))  # moved, unread
-        self.assertEqual(os.listdir(oke.wiki_dir("toy")), [])  # the new PM starts with an empty wiki
-        code, out = self.pmc("rename", "toy", "calc")  # no log.md a PM wrote: an old one too
-        self.assertEqual(code, 0, self.err)
-        self.assertRegex(out["old_wiki"], r"/calc\.old-\d{8}-\d{6}$")
-        code, out = self.pmc("add", "kept")  # a PM's own wiki (a log.md) stays
-        self.assertEqual(code, 0, self.err)
-        self.assertNotIn("old_wiki", out)
-        self.assertTrue(os.path.exists(os.path.join(wikis, "kept", "log.md")))
-
     def test_rename_refuses_with_open_jobs_and_moves_the_folders(self):
         self.pmc("add", "a")
         self.assertEqual(self.new("fix-a", "a"), 0, self.err)
@@ -276,8 +255,8 @@ class TestPmCommands(PmBase):
     def test_remove_sets_the_wiki_aside_and_archive_makes_no_wiki_again(self):
         self.pmc("add", "a")
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        wikis = oke.load_config()["wiki_path"]
-        self.assertEqual(self.cli("wiki", "log", "--job", "fix-a", "--note", "none"), 0, self.err)
+        wikis = os.path.join(oke.load_config()["wiki_path"], "pms")
+        oke.wiki.log(oke.wiki_dir("a"), "fix-a", "a line")
         self.assertEqual(self.pmc("remove", "a", "--cancel")[0], 0, self.err)
         self.assertFalse(os.path.exists(os.path.join(wikis, "a")))
         aside = [d for d in os.listdir(wikis) if d.startswith("a.removed-")]
@@ -285,7 +264,6 @@ class TestPmCommands(PmBase):
         self.assertTrue(os.path.exists(os.path.join(wikis, aside[0], "log.md")))
         self.write("home/jobs/fix-a/fix-a-w1/report.md", "type: done\nseq: 1\n---\n## wiki\n- used: x.md\n")
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
-        self.assertNotIn("curate", self.out)
         self.assertFalse(os.path.exists(os.path.join(wikis, "a")))  # no wiki made for a PM that is gone
 
     def test_remove_cancel_cancels_nothing_when_one_job_cannot_be_cancelled(self):

@@ -59,14 +59,12 @@ class TestPhaseGates(SpawnBase):
 
     def test_done_needs_the_work_started(self):
         self.job("fix-a", "awaiting_approval")
-        self.logged("fix-a")
         self.verified("fix-a")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
 
     def test_done_needs_a_passing_review(self):
         # a PM that skipped the review must not tell the user the work is ready
         self.job("fix-a", "reviewing")
-        self.logged("fix-a")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
         self.assertIn("no review report", self.err)
         self.verified("fix-a")
@@ -74,7 +72,6 @@ class TestPhaseGates(SpawnBase):
 
     def test_full_autonomy_still_passes_through_the_awaiting_phases(self):
         self.job("fix-a", "planning")
-        self.logged("fix-a")
         self.verified("fix-a")
         self.planned("fix-a")
         for step in ("awaiting_approval", "working", "reviewing", "done"):

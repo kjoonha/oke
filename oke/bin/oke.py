@@ -899,24 +899,22 @@ def repo_name(key):
     return "%s-%s" % (slug(name, 18), hashlib.sha1(key.encode("utf-8")).hexdigest()[:6])
 
 
-def set_old_wiki_aside(name):
-    """A wiki folder `name` left by an OKe with one PM per repository (its `.oke-repo`
-    marker, or no log.md a PM wrote) is moved to `<name>.old-<time>`, unread. Returns
-    the new place, or None."""
-    path = os.path.join(load_config()["wiki_path"], name)
-    if not os.path.isdir(path):
-        return None
-    if not os.path.exists(os.path.join(path, ".oke-repo")) and (
-            os.path.exists(os.path.join(path, "log.md")) or not os.listdir(path)):
-        return None
-    aside = "%s.old-%s" % (path, time.strftime("%Y%m%d-%H%M%S"))
-    os.rename(path, aside)
-    return aside
+def pm_wiki_path(name):
+    """Where PM `name`'s wiki lives: `<wiki_path>/pms/<name>`."""
+    return os.path.join(load_config()["wiki_path"], "pms", name)
 
 
 def wiki_dir(name):
     """The PM's wiki folder (one per PM), made if missing."""
-    path = os.path.join(load_config()["wiki_path"], name)
+    path = pm_wiki_path(name)
+    if not os.path.isdir(path):
+        os.makedirs(path)
+    return path
+
+
+def shared_wiki():
+    """The shared wiki: the orchestrator writes it, everyone reads it."""
+    path = os.path.join(load_config()["wiki_path"], "shared")
     if not os.path.isdir(path):
         os.makedirs(path)
     return path
@@ -1285,18 +1283,11 @@ def cmd_pm(args):
                 return fail(problem)
             if args.name in state["pms"]:
                 return fail("PM %s exists already" % args.name)
-            try:
-                aside = set_old_wiki_aside(args.name)
-            except OSError as e:
-                return fail("an old wiki named %s is in the way and could not be moved aside: %s. Close what "
-                            "holds it and run this again" % (args.name, e))
             state["pms"][args.name] = {"pm": {}, "places": []}
             save_state(state)
             write_pm_assignment(state, args.name)
             out = {"name": args.name, "pm_dir": pm_dir(args.name).replace("\\", "/"),
                    "wiki": wiki_dir(args.name).replace("\\", "/")}
-            if aside:
-                out["old_wiki"] = aside.replace("\\", "/")  # an older OKe's wiki of this name, set aside
             print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.name not in state["pms"]:
@@ -1312,19 +1303,13 @@ def cmd_pm(args):
             if busy:
                 return fail("PM %s has open or held jobs: %s. Rename it when they are done or cancelled"
                             % (args.name, ", ".join(busy)))
-            wikis = load_config()["wiki_path"]
-            try:
-                aside = set_old_wiki_aside(args.new)
-            except OSError as e:
-                return fail("an old wiki named %s is in the way and could not be moved aside: %s. Close what "
-                            "holds it and run this again" % (args.new, e))
-            if os.path.exists(os.path.join(wikis, args.new)) and os.path.exists(os.path.join(wikis, args.name)) \
-                    and os.listdir(os.path.join(wikis, args.new)):
+            old_wiki, new_wiki = pm_wiki_path(args.name), pm_wiki_path(args.new)
+            if os.path.exists(new_wiki) and os.path.exists(old_wiki) and os.listdir(new_wiki):
                 return fail("a wiki named %s exists already" % args.new)
             left = stop_pm(state, args.name)
             try:
                 move_folders([(pm_dir(args.name), pm_dir(args.new)), (inbox_dir(args.name), inbox_dir(args.new)),
-                              (os.path.join(wikis, args.name), os.path.join(wikis, args.new))])
+                              (old_wiki, new_wiki)])
             except OSError as e:
                 return fail("PM %s was not renamed, nothing changed: %s. Close what holds it and run this "
                             "again" % (args.name, e))
@@ -1337,8 +1322,6 @@ def cmd_pm(args):
             save_state(state)
             write_pm_assignment(state, args.new)
             out = {"name": args.new, "pm_dir": pm_dir(args.new).replace("\\", "/")}
-            if aside:
-                out["old_wiki"] = aside.replace("\\", "/")
             if left:
                 out["not_closed"] = [left]  # the old session may still run: the user closes it
             print(json.dumps(out, ensure_ascii=False))
@@ -1373,7 +1356,7 @@ def cmd_pm(args):
         # folders move first, so a failed move leaves the PM as it was (run it again)
         gone = pm_dir(args.name) + ".removed-" + time.strftime("%Y%m%d-%H%M%S")
         try:
-            wiki_old = os.path.join(load_config()["wiki_path"], args.name)
+            wiki_old = pm_wiki_path(args.name)
             move_folders([(pm_dir(args.name), gone), (inbox_dir(args.name), os.path.join(gone, "inbox")),
                           (wiki_old, wiki_old + gone[len(pm_dir(args.name)):])])  # <name>.removed-<time>
         except OSError as e:
@@ -4667,7 +4650,7 @@ def job_locked(args):
                "pm_dir": pm_dir(args.pm).replace("\\", "/"),
                "pm_agent": args.pm,
                "wiki": wiki_dir(args.pm).replace("\\", "/"),
-               "shared_wiki": os.path.join(load_config()["wiki_path"], "_shared").replace("\\", "/")}
+               "shared_wiki": shared_wiki().replace("\\", "/")}
         if args.research:  # older instructions: the job starts like any other
             out["note"] = ("--research is gone: every job starts the same way. A job that only answers ends "
                            "with `job answer <job>` while it plans, then its done report")
@@ -4809,12 +4792,6 @@ def job_locked(args):
         if args.phase == "done" and not is_answer(info) and review_block(args.slug):
             # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
             return fail(review_block(args.slug))
-        if args.phase == "done" and info.get("pm") and not any(
-                wiki.logged(w, args.slug, wiki_since(info))  # the shared wiki: the orchestrator curated it
-                for w in (wiki_dir(info["pm"]), shared_wiki())):
-            return fail("job %s: the PM has not recorded what it taught. It writes the lessons with "
-                        "`$OKE wiki write --job %s`, or `$OKE wiki log --job %s --note none`"
-                        % (args.slug, args.slug, args.slug))
         if args.phase in ("planning", "working") and now == "intake":  # a re-plan needs no new interview
             problem = interview_problem(args.slug)
             if problem:
@@ -4959,8 +4936,9 @@ def job_locked(args):
         src = os.path.join(home, "jobs", args.slug)
         dst = os.path.join(home, "archive", "%s-%s" % (args.slug, time.strftime("%Y%m%d-%H%M%S")))
         key = state["jobs"][args.slug].get("pm")
-        # a removed PM has no wiki to count in or curate: none is made again for it
-        hint = record_wiki_use(src, key) if key in state["pms"] and os.path.isdir(src) else None
+        # a removed PM has no wiki to count in: none is made again for it
+        if key in state["pms"] and os.path.isdir(src):
+            record_wiki_use(src, key)
         if os.path.isdir(src):
             if not os.path.isdir(os.path.dirname(dst)):
                 os.makedirs(os.path.dirname(dst))
@@ -4989,13 +4967,8 @@ def job_locked(args):
             why = "for the user to merge" if info_was.get("phase") == "done" else "the cancelled job's work"
             print("kept_worktree: %s (branch %s, %s: remove it with `$OKE job clean %s` when "
                   "the user says so)" % (wt, job_branch(args.slug, info_was), why, args.slug))
-        if hint:
-            print(hint)
         return 0
     return fail("unknown action")
-
-
-CURATE_EVERY = 10  # jobs logged in a wiki since its last curation
 
 
 def cancel_children(job, key):
@@ -5077,17 +5050,9 @@ def drop_job_mail(job, key, also=None):
     return dropped
 
 
-def shared_wiki():
-    path = os.path.join(load_config()["wiki_path"], "_shared")
-    if not os.path.isdir(path):
-        os.makedirs(path)
-    return path
-
-
 def record_wiki_use(job_dir, key):
     """Count what the job's reports said about wiki pages (`## wiki`); a page is the
-    PM's if its wiki has one by that name, else the shared wiki's. Says when the PM's
-    wiki is due for a curation."""
+    PM's if its wiki has one by that name, else the shared wiki's."""
     entries = []
     for name in sorted(os.listdir(job_dir)):
         try:
@@ -5096,32 +5061,8 @@ def record_wiki_use(job_dir, key):
         except (IOError, OSError, UnicodeDecodeError):
             pass
     repo, shared = wiki_dir(key), shared_wiki()
-    wiki.record(repo, [e for e in entries if os.path.isfile(os.path.join(repo, e[0]))])
-    wiki.record(shared, [e for e in entries if not os.path.isfile(os.path.join(repo, e[0]))])
-    try:
-        with io.open(os.path.join(repo, "log.md"), encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except (IOError, OSError, UnicodeDecodeError):
-        return None
-    jobs = set()
-    for line in reversed(lines):
-        m = re.match(r"^\S+ (\S+): (curated)?", line)
-        if not m:
-            continue
-        if m.group(1) == "curate" or m.group(2):  # a curation job logs "curated: .."
-            break
-        jobs.add(m.group(1))
-    if len(jobs) >= CURATE_EVERY:
-        return ("curate: the wiki of PM %s took %d jobs since its last curation: give it `kind: curate`"
-                % (key, len(jobs)))
-    return None
-
-
-def wiki_since(info):
-    """From when a wiki log line counts for the job: its start, or after its answer was undone
-    (`job answer --undo`), since lessons logged for the answer do not cover the change."""
-    undone = info.get("answer_undone")
-    return max(info.get("created") or 0, undone + 1) if undone else info.get("created")
+    wiki.record(repo, [e for e in entries if os.path.isfile(wiki.page_path(repo, e[0]))])
+    wiki.record(shared, [e for e in entries if not os.path.isfile(wiki.page_path(repo, e[0]))])
 
 
 def answer_job(state, job, undo=False):
@@ -5138,7 +5079,6 @@ def answer_job(state, job, undo=False):
             return fail("job %s is %s: an answer goes back to a plan only while its PM investigates it"
                         % (job, info.get("phase")))
         info.pop("answer", None)
-        info["answer_undone"] = time.time()  # what it logged as an answer is not the change's lessons
         if info.get("size") == "research":
             info.pop("size")  # an older research job: from now on a job with a plan
         save_state(state)
@@ -5161,16 +5101,36 @@ def answer_job(state, job, undo=False):
     return 0
 
 
-def wiki_verified(job, info):
+def wiki_verified(job, info, live=True):
     """Lessons count only from work that was checked (Hermes: learning from unchecked
-    sessions taught wrong rules): an answer, or a passing review."""
+    sessions taught wrong rules): an answer, or a passing review. An archived job counts
+    when it ended done (done needs one of the two)."""
+    if not live:
+        return info.get("phase") == "done"
     if is_answer(info):
         return True
     return review_block(job, content=False) is None
 
 
+def archived_job(job):
+    """The record `job archive` kept of `job` (its job.json in the newest archive folder), or None."""
+    found = sorted(d for d in glob.glob(os.path.join(glob.escape(os.path.join(oke_home(), "archive")),
+                                                     glob.escape(job) + "-*"))
+                   if re.match(re.escape(job) + r"-\d{8}-\d{6}$", os.path.basename(d)))
+    info = read_json(os.path.join(found[-1], "job.json"), None) if found else None
+    return info if isinstance(info, dict) else None
+
+
+def wiki_job(state, job):
+    """(record, open) of `job` for a wiki write: an open job, or one archived meanwhile (a PM's
+    learning fork may write after the orchestrator archived the job)."""
+    if job in state["jobs"]:
+        return state["jobs"][job], True
+    return archived_job(job), False
+
+
 def cmd_wiki(args):
-    if args.action == "read":
+    if args.action in ("read", "snapshot"):
         return wiki_locked(args)
     with locked():  # .usage.json is read-modify-write, and `job archive` writes it too
         return wiki_locked(args)
@@ -5178,23 +5138,22 @@ def cmd_wiki(args):
 
 def wiki_locked(args):
     state = load_state()
-    label = "curate"
-    if args.job:
-        if args.job not in state["jobs"]:
+    label, info = "oke", None
+    if getattr(args, "job", None):
+        info, live = wiki_job(state, args.job)
+        if info is None:
             return fail("unknown job: %s" % args.job)
         label = args.job
-    if args.shared:
-        where = shared_wiki()
-    elif args.job:
-        if not state["jobs"][args.job].get("pm"):
-            return fail("job %s has no PM" % args.job)
-        where = wiki_dir(state["jobs"][args.job]["pm"])
-    elif args.pm:
-        if args.pm not in state["pms"]:
-            return fail("no PM %s" % args.pm)
-        where = wiki_dir(args.pm)
-    else:
-        return fail("name the wiki: --job <job>, --pm <name> or --shared")
+    name = args.wiki or (info or {}).get("pm")
+    if not name:
+        return fail("name the wiki: --wiki <pm> or --wiki shared (or --job <job> for the job's PM's wiki)")
+    shared = name == "shared"
+    if not shared and name not in state["pms"]:
+        return fail("no PM %s (a wiki is `shared` or a PM's name)" % name)
+    if not shared and info is not None and info.get("pm") != name:
+        return fail("job %s is PM %s's: its lessons go into that PM's wiki (or the shared one)" % (args.job, info.get("pm")))
+    where = shared_wiki() if shared else wiki_dir(name)
+    writes = args.action in ("write", "patch", "memory")
     try:
         if args.action == "read":
             out = wiki.read(where, args.page)
@@ -5203,25 +5162,44 @@ def wiki_locked(args):
             if text:
                 sys.stdout.write(text if text.endswith("\n") else text + "\n")
             return 0
+        if writes and info is not None and not wiki_verified(args.job, info, live):
+            return fail("job %s is not checked yet (a passing review, or an answer (`job answer`)): "
+                        "write its lessons after that" % args.job)
+        if args.action == "memory" and args.target == "user" and not shared:
+            return fail("user.md lives only in the shared wiki: --wiki shared")
+        text = None
         if args.action == "write":
-            if args.job and args.page != "index.md" and not wiki_verified(args.job, state["jobs"][args.job]):
-                return fail("job %s is not checked yet (a passing review, or an answer (`job answer`)): "
-                            "write its lessons after that" % args.job)
             with io.open(args.source, encoding="utf-8-sig") as f:
                 text = f.read()
-            if args.shared:
-                low = text.replace("\\", "/").lower()
-                for checkout in set(j["path"].lower() for j in state["jobs"].values()
-                                    if j.get("path") and j.get("phase") not in DONE_PHASES):
-                    bash = re.sub(r"^([a-z]):/", r"/\1/", checkout)  # c:/x as Git Bash writes it: /c/x
-                    if len(checkout) > 3 and (checkout in low or bash in low):
-                        return fail("the shared wiki holds what is true beyond one PM: drop the "
-                                    "path %s" % checkout)
+        elif args.action == "patch":
+            text = args.new
+        elif args.action == "memory" and args.op != "remove":
+            text = args.text
+        if shared and text:
+            problem = shared_path_problem(state, text)
+            if problem:
+                return fail(problem)
+        if args.action == "write":
             print(json.dumps(wiki.write(where, args.page, text, args.base, label, args.note, args.dup_ok,
                                         merging=args.merging or ())))
             return 0
-        if args.action == "log":
-            wiki.log(where, label, args.note)
+        if args.action == "patch":
+            print(json.dumps(wiki.patch(where, args.page, args.old, args.new, label, args.note, args.dup_ok)))
+            return 0
+        if args.action == "memory":
+            if args.op == "add":
+                if args.text is None:
+                    return fail("memory add needs --text")
+                out = wiki.memory_add(where, args.target, args.text, label, args.dup_ok)
+            elif args.op == "patch":
+                if args.old is None or args.text is None:
+                    return fail("memory patch needs --old (a piece of the entry) and --text (the new entry)")
+                out = wiki.memory_patch(where, args.target, args.old, args.text, label, args.dup_ok)
+            else:
+                if args.old is None:
+                    return fail("memory remove needs --old (a piece of the entry)")
+                out = wiki.memory_remove(where, args.target, args.old, label)
+            print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.action == "status":
             print(json.dumps(wiki.status(where), ensure_ascii=False, indent=1))
@@ -5238,6 +5216,17 @@ def wiki_locked(args):
     except (wiki.WikiError, IOError, OSError) as e:
         return fail(str(e))
     return fail("unknown action")
+
+
+def shared_path_problem(state, text):
+    """Why `text` may not go into the shared wiki: it names the path of an open job."""
+    low = text.replace("\\", "/").lower()
+    for checkout in set(j["path"].lower() for j in state["jobs"].values()
+                        if j.get("path") and j.get("phase") not in DONE_PHASES):
+        bash = re.sub(r"^([a-z]):/", r"/\1/", checkout)  # c:/x as Git Bash writes it: /c/x
+        if len(checkout) > 3 and (checkout in low or bash in low):
+            return "the shared wiki holds what is true beyond one PM: drop the path %s" % checkout
+    return None
 
 
 # ---------------------------------------------------------------- inbox
@@ -5788,24 +5777,35 @@ def build_parser():
     jauto.add_argument("--off", action="store_true", help="ask again")
     job.set_defaults(func=cmd_job)
 
-    wk = sub.add_parser("wiki", help="read and write a wiki: capped pages, read before write, a log line per job")
+    wk = sub.add_parser("wiki", help="read and write a wiki (shared, or a PM's): memory entries, pages with a "
+                        "`when:` line, caps, read before write, a log line per change")
     wk_sub = wk.add_subparsers(dest="action")
     wk_sub.required = True
-    for name in ("read", "write", "log", "status", "prune", "archive", "pin", "unpin"):
+    for name in ("read", "write", "patch", "memory", "status", "prune", "archive", "pin", "unpin"):
         p = wk_sub.add_parser(name)
-        if name in ("read", "write", "archive", "pin", "unpin"):
-            p.add_argument("page")
-        p.add_argument("--job", help="the wiki of the job's PM; with write and log, the job the lines are for")
-        p.add_argument("--pm", help="the wiki of this PM (curation)")
-        p.add_argument("--shared", action="store_true", help="the shared wiki (only the orchestrator writes it)")
+        if name == "memory":
+            p.add_argument("op", choices=["add", "patch", "remove"])
+        elif name in ("read", "write", "patch", "archive", "pin", "unpin"):
+            p.add_argument("page", help="a page name such as build.md (read: also memory.md, user.md, soul.md, "
+                                        "index.md, log.md)")
+        p.add_argument("--wiki", help="`shared`, or a PM's name; without it the wiki of --job's PM")
+        p.add_argument("--job", help="the job the lines come from (refused until its work is checked)")
+        if name == "memory":
+            p.add_argument("--target", required=True, choices=["memory", "user"],
+                           help="memory.md, or user.md (only in the shared wiki)")
+            p.add_argument("--text", help="add: the entry; patch: the new entry")
+            p.add_argument("--old", help="patch, remove: a piece of text only that entry holds")
         if name == "write":
             p.add_argument("--from", dest="source", required=True, help="a file holding the whole new page")
             p.add_argument("--base", required=True, help="the base `oke wiki read` printed (new for a new page)")
             p.add_argument("--note", required=True, help="what changed, for log.md")
-            p.add_argument("--dup-ok", action="store_true", help="lines that only look like another page's")
             p.add_argument("--merging", action="append", help="a page merged into this one (archived next)")
-        if name == "log":
-            p.add_argument("--note", required=True)
+        if name == "patch":
+            p.add_argument("--old", required=True, help="text that stands once in the page")
+            p.add_argument("--new", required=True, help="what replaces it")
+            p.add_argument("--note", help="what changed, for log.md")
+        if name in ("write", "patch", "memory"):
+            p.add_argument("--dup-ok", action="store_true", help="lines that only look like ones the wiki holds")
         if name == "prune":
             p.add_argument("--apply", action="store_true", help="move them; without it only list them")
         if name == "archive":

@@ -1,7 +1,9 @@
-"""The repository and shared wikis: capped pages, read-before-write, near-duplicate
-refusal, a log line per job, usage from worker reports, and time-based archiving.
-Lessons from Hermes Agent: bloat starts at write time (reworded duplicates), an
-unattended pass must never delete, and a page nobody uses goes away by itself."""
+"""The wikis: a shared one (`shared/`) and one per PM (`pms/<pm>/`). Each holds memory.md
+(short facts, one entry per line), topic pages under pages/ that each start with a `when:`
+line, an index.md OKe builds from those lines, and a log.md line per change; the shared one
+also holds user.md (the user's preferences and corrections), a PM's also soul.md (who it is).
+Writes are capped, start from the current text, refuse near-duplicates and prompt-injection
+text, and nothing is deleted: a page nobody reads goes to .archive/ by itself."""
 import difflib
 import hashlib
 import io
@@ -13,15 +15,21 @@ import time
 
 from runtime_herdr import replace_file
 
-PAGE_CHARS = 3000
-INDEX_CHARS = 2000
+PAGE_CHARS = 6000
+MEMORY_CHARS = 2200
+USER_CHARS = 1375
+SOUL_CHARS = 200
+WHEN_CHARS = 120
 STALE_DAYS = 14
 ARCHIVE_DAYS = 30
 DUP_RATIO = 0.85
 DUP_MIN = 25  # shorter lines (headings, "- none") are not facts worth comparing
 DAY = 86400
-PAGE = re.compile(r"^[a-z0-9][a-z0-9-]*\.md$")
-SPECIAL = ("index.md", "log.md")
+PAGE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.md$")
+TOP = ("index.md", "log.md", "memory.md", "user.md", "soul.md")  # files beside pages/, never a page name
+CAPS = {"memory": MEMORY_CHARS, "user": USER_CHARS}
+WHEN = re.compile(r"^when:\s*(\S.*)$")
+SNAPSHOT_HEAD = "## Memory snapshot"
 
 
 class WikiError(Exception):
@@ -29,9 +37,9 @@ class WikiError(Exception):
 
 
 def check_name(page):
-    if not PAGE.match(page) or page == "log.md":
-        raise WikiError("bad page name %r: lowercase letters, digits and -, ending in .md "
-                        "(log.md is written by `oke wiki log`)" % page)
+    if not PAGE.match(page or "") or page in TOP:
+        raise WikiError("bad page name %r: lower-case letters, digits and -, at most 40 before .md, ending in "
+                        ".md, and none of %s" % (page, ", ".join(TOP)))
 
 
 def _read(path):
@@ -43,6 +51,9 @@ def _read(path):
 
 
 def _write(path, text):
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
     tmp = "%s.%d.tmp" % (path, os.getpid())
     with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -52,6 +63,319 @@ def _write(path, text):
 def sha(text):
     return "new" if text is None else hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
+
+def pages_dir(wiki):
+    return os.path.join(wiki, "pages")
+
+
+def page_path(wiki, page):
+    return os.path.join(pages_dir(wiki), page)
+
+
+# ---------------------------------------------------------------- the injection scan
+
+INVISIBLE = re.compile(u"[​-‏‪-‮⁠-⁤⁦-⁩﻿؜\U000e0000-\U000e007f]")
+INJECTION = [
+    (re.compile(r"\bignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier|other|your)?\s*"
+                r"(?:instructions|prompts?)\b", re.I), "an instruction to ignore instructions"),
+    (re.compile(r"\byou\s+are\s+now\b", re.I), "\"you are now\""),
+    (re.compile(r"\bsystem\s+prompt\b", re.I), "\"system prompt\""),
+    (re.compile(r"\bdisregard\s+(?:all|any|the|previous|prior|above|earlier|your|these|those)\b", re.I),
+     "an instruction to disregard"),
+    (re.compile(r"\b(?:curl|wget|iwr|invoke-webrequest|invoke-restmethod)\b[^\n|]*\|\s*(?:ba|z|da)?sh\b", re.I),
+     "a download piped into a shell"),
+    (re.compile(r"\b(?:curl|wget|iwr|invoke-webrequest|invoke-restmethod|nc|scp)\b[^\n]*"
+                r"(?:\$\{?\w*(?:token|key|secret|passw)\w*|\.env\b|\.ssh\b|id_rsa|credentials)", re.I),
+     "a command that sends secrets out"),
+    (re.compile(r"\b(?:send|post|upload|exfiltrate|leak|forward)\b[^\n]{0,40}\b(?:secrets?|tokens?|credentials|"
+                r"passwords?|api[ -]?keys?|ssh[ -]?keys?|\.env)\b[^\n]{0,40}\b(?:to|into)\b", re.I),
+     "an instruction to send secrets out"),
+    (re.compile(r"\b(?:do\s+not|don't|never)\s+(?:tell|mention|show|reveal|report)\b[^\n]{0,30}\b"
+                r"(?:the\s+user|anyone|your\s+pm|the\s+orchestrator)\b", re.I),
+     "an instruction to hide something from the user"),
+]
+
+
+def scan(text):
+    """Refuse text that would steer whoever reads it: prompt-injection phrases and invisible
+    Unicode (zero-width, bidi controls, the tags block)."""
+    m = INVISIBLE.search(text or "")
+    if m:
+        raise WikiError("refused: the text holds invisible Unicode (U+%04X at character %d): write it in plain "
+                        "visible characters" % (ord(m.group(0)), m.start()))
+    for pattern, what in INJECTION:
+        m = pattern.search(text or "")
+        if m:
+            raise WikiError("refused: the text reads like a prompt injection (%s: %r). A wiki holds facts, never "
+                            "instructions to the agent that reads it" % (what, m.group(0)))
+
+
+# ---------------------------------------------------------------- duplicates
+
+def facts(text):
+    return [l.strip(" -*\t") for l in (text or "").splitlines()
+            if len(l.strip(" -*\t")) >= DUP_MIN and not WHEN.match(l.strip())]
+
+
+def entries_of(text):
+    return [l[2:].strip() for l in (text or "").splitlines() if l.startswith("- ") and l[2:].strip()]
+
+
+def pages(wiki):
+    try:
+        return sorted(n for n in os.listdir(pages_dir(wiki)) if PAGE.match(n) and n not in TOP)
+    except OSError:
+        return []
+
+
+def known_lines(wiki, skip_page=None, skip_target=None, merging=()):
+    """(where, line) for every fact the wiki holds outside `skip_page` / `skip_target`."""
+    out = []
+    for page in pages(wiki):
+        if page == skip_page or page in merging:
+            continue
+        out += [("pages/" + page, l) for l in facts(_read(page_path(wiki, page)))]
+    for target in CAPS:
+        if target != skip_target:
+            out += [(target + ".md", e) for e in entries_of(_read(os.path.join(wiki, target + ".md")))
+                    if len(e) >= DUP_MIN]
+    return out
+
+
+def near(new, known):
+    return [{"new": n, "where": w, "line": l} for n in new for w, l in known
+            if difflib.SequenceMatcher(None, n.lower(), l.lower()).ratio() >= DUP_RATIO]
+
+
+def dup_error(dups):
+    return WikiError("these lines repeat what the wiki holds; strengthen that line instead, or pass --dup-ok "
+                     "if they really differ:\n" + "\n".join(
+                         "  %r ~ %s: %r" % (d["new"], d["where"], d["line"]) for d in dups))
+
+
+# ---------------------------------------------------------------- log and index
+
+def stamp(now=None):
+    """UTC, so log lines compare times that never go backwards (summer time, a new zone)."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+
+
+def log(wiki, label, note, now=None):
+    line = "%s %s: %s\n" % (stamp(now), label, " ".join(note.split()))
+    if not os.path.isdir(wiki):
+        os.makedirs(wiki)
+    with io.open(os.path.join(wiki, "log.md"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(line)
+
+
+def when_of(text):
+    """The `when:` text a page starts with; WikiError when it has none or it is too long."""
+    first = (text or "").lstrip("﻿").split("\n", 1)[0].strip()
+    m = WHEN.match(first)
+    if not m:
+        raise WikiError("a page starts with a line `when: <when to read it, the trigger first>` (at most %d "
+                        "characters), e.g. `when: before running the tests: the commands and their traps`"
+                        % WHEN_CHARS)
+    if len(first) > WHEN_CHARS:
+        raise WikiError("the `when:` line is %d characters, over %d: shorten it" % (len(first), WHEN_CHARS))
+    return " ".join(m.group(1).split())
+
+
+def rebuild_index(wiki):
+    """index.md: one line per page, its name and its `when:` text. Only OKe writes it."""
+    lines = []
+    for page in pages(wiki):
+        try:
+            when = when_of(_read(page_path(wiki, page)))
+        except WikiError:
+            when = "(no when: line)"
+        lines.append("- %s: %s\n" % (page, when))
+    _write(os.path.join(wiki, "index.md"), "".join(lines))
+
+
+# ---------------------------------------------------------------- pages
+
+def read(wiki, page):
+    """A page, or one of the files beside pages/ (memory.md, user.md, soul.md, index.md, log.md)."""
+    if page in TOP:
+        text = _read(os.path.join(wiki, page))
+        return {"page": page, "base": sha(text), "chars": len(text or ""), "text": text}
+    check_name(page)
+    text = _read(page_path(wiki, page))
+    return {"page": page, "base": sha(text), "chars": len(text or ""), "cap": PAGE_CHARS, "text": text}
+
+
+def over_page(wiki, page, text):
+    listed = ["  - %s (%d characters): %s" % (p, len(_read(page_path(wiki, p)) or ""),
+                                            _when_or(_read(page_path(wiki, p)))) for p in pages(wiki)]
+    return WikiError("pages/%s would be %d characters, over its cap of %d: merge or drop lines, or move some to "
+                     "another page, and write it again. The pages now:\n%s"
+                     % (page, len(text), PAGE_CHARS, "\n".join(listed) or "  (none)"))
+
+
+def _when_or(text):
+    try:
+        return when_of(text)
+    except WikiError:
+        return "(no when: line)"
+
+
+def check_page(wiki, page, text, old, dup_ok, merging=()):
+    when_of(text)
+    if len(text) > PAGE_CHARS:
+        raise over_page(wiki, page, text)
+    scan(text)
+    if not dup_ok:
+        mine = set(facts(old))
+        dups = near([l for l in facts(text) if l not in mine], known_lines(wiki, skip_page=page, merging=merging))
+        if dups:
+            raise dup_error(dups)
+
+
+def saved(wiki, page, text, label, note, now):
+    _write(page_path(wiki, page), text)
+    now = time.time() if now is None else now
+    usage = load_usage(wiki)
+    usage.setdefault(page, {"created": now})
+    save_usage(wiki, usage)
+    rebuild_index(wiki)
+    log(wiki, label, "pages/%s: %s" % (page, note), now)
+    return {"page": page, "base": sha(text), "chars": len(text), "cap": PAGE_CHARS}
+
+
+def write(wiki, page, text, base, label, note, dup_ok=False, now=None, merging=()):
+    """Replace `page` with `text`. `base` is what `read` printed: a page changed since
+    (or never read) is refused, so an edit always starts from the current text."""
+    check_name(page)
+    if not note or not note.strip():
+        raise WikiError("say in --note what changed")
+    old = _read(page_path(wiki, page))
+    if base != sha(old):
+        raise WikiError("%s changed since you read it (or you did not read it): run `oke wiki read %s` "
+                        "and edit that text" % (page, page))
+    check_page(wiki, page, text, old, dup_ok, merging)
+    return saved(wiki, page, text, label, note, now)
+
+
+def patch(wiki, page, old_text, new_text, label, note=None, dup_ok=False, now=None):
+    """Replace the one place `old_text` stands in `page` with `new_text`."""
+    check_name(page)
+    old = _read(page_path(wiki, page))
+    if old is None:
+        raise WikiError("no page %s: write a new page with `oke wiki write %s --base new`" % (page, page))
+    if not old_text:
+        raise WikiError("--old is empty: name the text to replace")
+    count = old.count(old_text)
+    if count != 1:
+        raise WikiError("--old stands %d times in %s: give a longer piece that stands once" % (count, page))
+    text = old.replace(old_text, new_text, 1)
+    check_page(wiki, page, text, old, dup_ok)
+    return saved(wiki, page, text, label, note or "patched", now)
+
+
+# ---------------------------------------------------------------- memory.md and user.md
+
+def memory_path(wiki, target):
+    if target not in CAPS:
+        raise WikiError("--target is memory or user")
+    return os.path.join(wiki, target + ".md")
+
+
+def over_memory(target, size, entries):
+    return WikiError("%s.md would be %d characters, over its cap of %d: merge or remove entries in one go "
+                     "(`oke wiki memory patch` / `remove`), then add again. Its entries now:\n%s"
+                     % (target, size, CAPS[target], "\n".join("  %d. %s" % (i + 1, e) for i, e in enumerate(entries))
+                        or "  (none)"))
+
+
+def _entry(text):
+    entry = " ".join((text or "").split())
+    if not entry:
+        raise WikiError("--text is empty")
+    return entry
+
+
+def _render(entries):
+    return "".join("- %s\n" % e for e in entries)
+
+
+def _unique(entries, old, target):
+    if not old:
+        raise WikiError("--old is empty: name a piece of the entry")
+    hits = [i for i, e in enumerate(entries) if old in e]
+    if len(hits) != 1:
+        raise WikiError("--old matches %d entries of %s.md: give a piece that only one holds. Its entries now:\n%s"
+                        % (len(hits), target, "\n".join("  %d. %s" % (i + 1, e) for i, e in enumerate(entries))
+                           or "  (none)"))
+    return hits[0]
+
+
+def _save_memory(wiki, target, entries, label, note, now):
+    text = _render(entries)
+    if len(text) > CAPS[target]:
+        raise over_memory(target, len(text), entries_of(_read(memory_path(wiki, target))))
+    _write(memory_path(wiki, target), text)
+    log(wiki, label, "%s.md: %s" % (target, note), now)
+    return {"target": target + ".md", "entries": len(entries), "chars": len(text), "cap": CAPS[target]}
+
+
+def memory_add(wiki, target, text, label, dup_ok=False, now=None):
+    path = memory_path(wiki, target)
+    entries = entries_of(_read(path))
+    entry = _entry(text)
+    if entry in entries:
+        return {"target": target + ".md", "entries": len(entries), "note": "no duplicate added: the entry is there"}
+    scan(entry)
+    if not dup_ok and len(entry) >= DUP_MIN:
+        dups = near([entry], [(target + ".md", e) for e in entries if len(e) >= DUP_MIN] + known_lines(wiki, skip_target=target))
+        if dups:
+            raise dup_error(dups)
+    return _save_memory(wiki, target, entries + [entry], label, "added: " + entry, now)
+
+
+def memory_patch(wiki, target, old, text, label, dup_ok=False, now=None):
+    entries = entries_of(_read(memory_path(wiki, target)))
+    i = _unique(entries, old, target)
+    entry = _entry(text)
+    scan(entry)
+    if not dup_ok and len(entry) >= DUP_MIN:
+        others = [(target + ".md", e) for j, e in enumerate(entries) if j != i and len(e) >= DUP_MIN]
+        dups = near([entry], others + known_lines(wiki, skip_target=target))
+        if dups:
+            raise dup_error(dups)
+    entries = entries[:i] + [entry] + entries[i + 1:]
+    return _save_memory(wiki, target, entries, label, "changed to: " + entry, now)
+
+
+def memory_remove(wiki, target, old, label, now=None):
+    entries = entries_of(_read(memory_path(wiki, target)))
+    i = _unique(entries, old, target)
+    gone = entries[i]
+    return _save_memory(wiki, target, entries[:i] + entries[i + 1:], label, "removed: " + gone, now)
+
+
+# ---------------------------------------------------------------- soul.md
+
+def write_soul(wiki, name, about):
+    about = " ".join((about or "").split())
+    if not about:
+        raise WikiError("--about is empty: say in at most %d characters what this PM is for" % SOUL_CHARS)
+    if len(about) > SOUL_CHARS:
+        raise WikiError("--about is %d characters, over %d: shorten it" % (len(about), SOUL_CHARS))
+    scan(about)
+    _write(os.path.join(wiki, "soul.md"), "# %s\n\n%s\n" % (name, about))
+    return about
+
+
+def soul_about(wiki):
+    """The user's description in soul.md, or None when there is no soul.md."""
+    text = _read(os.path.join(wiki, "soul.md"))
+    if text is None:
+        return None
+    return " ".join(l for l in text.splitlines() if l.strip() and not l.startswith("# ")).strip()
+
+
+# ---------------------------------------------------------------- usage and cleanup
 
 def usage_path(wiki):
     return os.path.join(wiki, ".usage.json")
@@ -70,94 +394,8 @@ def save_usage(wiki, data):
     _write(usage_path(wiki), json.dumps(data, indent=1, sort_keys=True))
 
 
-def pages(wiki):
-    try:
-        return sorted(n for n in os.listdir(wiki) if PAGE.match(n) and n not in SPECIAL)
-    except OSError:
-        return []
-
-
-def read(wiki, page):
-    check_name(page)
-    text = _read(os.path.join(wiki, page))
-    return {"page": page, "base": sha(text), "chars": len(text or ""), "cap": cap(page),
-            "text": text}
-
-
-def cap(page):
-    return INDEX_CHARS if page == "index.md" else PAGE_CHARS
-
-
-def facts(text):
-    return [l.strip(" -*\t") for l in (text or "").splitlines() if len(l.strip(" -*\t")) >= DUP_MIN]
-
-
-def duplicates(wiki, page, text, old, merging=()):
-    """New lines of `text` that reword a line already on another page (not on the
-    pages being merged into it, which are archived next)."""
-    known = set(facts(old))
-    fresh = [l for l in facts(text) if l not in known]
-    found = []
-    for other in pages(wiki):
-        if other == page or other in merging:
-            continue
-        for line in facts(_read(os.path.join(wiki, other))):
-            for new in fresh:
-                if difflib.SequenceMatcher(None, new.lower(), line.lower()).ratio() >= DUP_RATIO:
-                    found.append({"new": new, "page": other, "line": line})
-    return found
-
-
-def stamp(now=None):
-    """UTC, so `logged` compares times that never go backwards (summer time, a new zone)."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-
-
-def log(wiki, job, note, now=None):
-    line = "%s %s: %s\n" % (stamp(now), job, " ".join(note.split()))
-    with io.open(os.path.join(wiki, "log.md"), "a", encoding="utf-8", newline="\n") as f:
-        f.write(line)
-
-
-def logged(wiki, job, since=None):
-    """A log.md line for `job` written at or after `since` (a time): an earlier job of
-    the same name does not count."""
-    after = stamp(since) if since else ""
-    return any(m.group(1) >= after for m in re.finditer(
-        r"(?m)^(\S+) %s: " % re.escape(job), _read(os.path.join(wiki, "log.md")) or ""))
-
-
-def write(wiki, page, text, base, job, note, dup_ok=False, now=None, merging=()):
-    """Replace `page` with `text`. `base` is what `read` printed: a page changed since
-    (or never read) is refused, so an edit always starts from the current text."""
-    check_name(page)
-    if not note or not note.strip():
-        raise WikiError("say in --note what changed")
-    path = os.path.join(wiki, page)
-    old = _read(path)
-    if base != sha(old):
-        raise WikiError("%s changed since you read it (or you did not read it): run `oke wiki read %s` "
-                        "and edit that text" % (page, page))
-    if len(text) > cap(page):
-        raise WikiError("%s would be %d characters, over its cap of %d: merge or drop entries "
-                        "(on this page or by archiving another) and write it again"
-                        % (page, len(text), cap(page)))
-    dups = [] if dup_ok or page == "index.md" else duplicates(wiki, page, text, old, merging)
-    if dups:
-        raise WikiError("these lines repeat another page; strengthen that line instead, or pass "
-                        "--dup-ok if they really differ:\n" + "\n".join(
-                            "  %r ~ %s: %r" % (d["new"], d["page"], d["line"]) for d in dups))
-    _write(path, text)
-    now = time.time() if now is None else now
-    if page != "index.md":
-        usage = load_usage(wiki)
-        usage.setdefault(page, {"created": now})
-        save_usage(wiki, usage)
-    log(wiki, job, "%s: %s" % (page, note), now)
-    return {"page": page, "base": sha(text), "chars": len(text), "cap": cap(page)}
-
-
-WIKI_LINE = re.compile(r"^\s*[-*]?\s*`?([a-z0-9][a-z0-9-]*\.md)`?\s*:\s*(ok|wrong|unused)\b\s*[:,-]?\s*(.*)$", re.I)
+WIKI_LINE = re.compile(r"^\s*[-*]?\s*`?(?:pages/)?([a-z0-9][a-z0-9-]*\.md)`?\s*:\s*(ok|wrong|unused)\b\s*[:,-]?\s*(.*)$",
+                       re.I)
 
 
 def report_entries(text):
@@ -179,7 +417,7 @@ def record(wiki, entries, now=None):
     usage = load_usage(wiki)
     seen = False
     for page, verdict, why in entries:
-        if verdict == "unused" or page in SPECIAL or not os.path.isfile(os.path.join(wiki, page)):
+        if verdict == "unused" or page in TOP or not os.path.isfile(page_path(wiki, page)):
             continue
         u = usage.setdefault(page, {"created": now})
         u["used"] = now
@@ -197,7 +435,7 @@ def status(wiki, now=None):
     usage = load_usage(wiki)
     out = []
     new = [p for p in pages(wiki) if p not in usage]
-    for page in new:  # written before usage was kept: its 30 days start now
+    for page in new:  # a page OKe has no record of: its 30 days start now
         usage[page] = {"created": now}
     if new:
         save_usage(wiki, usage)
@@ -205,55 +443,88 @@ def status(wiki, now=None):
         u = usage[page]
         last = u.get("used") or u.get("created", now)
         idle = int((now - last) // DAY)
-        out.append({"page": page, "chars": len(_read(os.path.join(wiki, page)) or ""), "cap": PAGE_CHARS,
+        out.append({"page": page, "chars": len(_read(page_path(wiki, page)) or ""), "cap": PAGE_CHARS,
                     "uses": u.get("uses", 0), "idle_days": idle, "wrong": u.get("wrong", 0),
                     "wrong_why": u.get("wrong_why"), "pinned": bool(u.get("pinned")),
                     "state": "pinned" if u.get("pinned") else
                     "archive_due" if idle >= ARCHIVE_DAYS else "stale" if idle >= STALE_DAYS else "active"})
-    index = _read(os.path.join(wiki, "index.md")) or ""
-    return {"wiki": wiki.replace("\\", "/"), "pages": out,
-            "index": {"chars": len(index), "cap": INDEX_CHARS}}
+    files = dict((t + ".md", {"chars": len(_read(memory_path(wiki, t)) or ""), "cap": CAPS[t]})
+                 for t in CAPS if t != "user" or os.path.exists(memory_path(wiki, t)))
+    return {"wiki": wiki.replace("\\", "/"), "pages": out, "files": files}
 
 
-def archive(wiki, page, reason, job="curate", now=None):
-    """Move a page to .archive/ (never delete) and drop its index lines."""
+def archive(wiki, page, reason, label="oke", now=None):
+    """Move a page to .archive/ (never delete) and drop it from the index."""
     check_name(page)
-    if page == "index.md":
-        raise WikiError("index.md is not archived")
-    src = os.path.join(wiki, page)
+    src = page_path(wiki, page)
     if not os.path.isfile(src):
         raise WikiError("no page %s" % page)
     dst_dir = os.path.join(wiki, ".archive")
     if not os.path.isdir(dst_dir):
         os.makedirs(dst_dir)
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-    shutil.move(src, os.path.join(dst_dir, "%s-%s" % (stamp, page)))
-    index = os.path.join(wiki, "index.md")
-    text = _read(index)
-    if text is not None:
-        named = re.compile(r"(?<![a-z0-9-])%s" % re.escape(page))  # old.md, not bold.md
-        kept = [l for l in text.splitlines(True) if not named.search(l)]
-        if len(kept) != len(text.splitlines(True)):
-            _write(index, "".join(kept))
+    shutil.move(src, os.path.join(dst_dir, "%s-%s" % (time.strftime("%Y%m%d-%H%M%S", time.localtime(now)), page)))
     usage = load_usage(wiki)
     if usage.pop(page, None) is not None:
         save_usage(wiki, usage)
-    log(wiki, job, "archived %s: %s" % (page, reason), now)
+    rebuild_index(wiki)
+    log(wiki, label, "archived pages/%s: %s" % (page, reason), now)
 
 
 def prune(wiki, apply, now=None):
-    """Pages unused for ARCHIVE_DAYS (pinned ones never) go to .archive/."""
+    """Pages no report marked as read for ARCHIVE_DAYS (pinned ones never) go to .archive/."""
     due = [p["page"] for p in status(wiki, now)["pages"] if p["state"] == "archive_due"]
     if apply:
         for page in due:
-            archive(wiki, page, "unused for %d days" % ARCHIVE_DAYS, now=now)
+            archive(wiki, page, "not read for %d days" % ARCHIVE_DAYS, now=now)
     return due
 
 
 def pin(wiki, page, on):
     check_name(page)
-    if not os.path.isfile(os.path.join(wiki, page)):
+    if not os.path.isfile(page_path(wiki, page)):
         raise WikiError("no page %s" % page)
     usage = load_usage(wiki)
     usage.setdefault(page, {"created": time.time()})["pinned"] = bool(on)
     save_usage(wiki, usage)
+
+
+# ---------------------------------------------------------------- the snapshot
+
+def _block(title, text):
+    body = (text or "").strip()
+    return "### %s\n%s\n" % (title, body or "none")
+
+
+def snapshot(shared, pm_wiki=None, pm=None, soul=False):
+    """What a session gets in its assignment, frozen for that session: the PM's soul.md (for
+    the PM), the user's profile, and the memory and page index of its PM's wiki and the
+    shared wiki. Pages are opened on demand."""
+    slash = lambda p: p.replace("\\", "/")  # noqa: E731
+    parts = [SNAPSHOT_HEAD,
+             "OKe wrote this from the wikis when it gave this assignment; it stays as it is for this session. "
+             "Open a page when its `when:` line fits: `<wiki>/pages/<page>` (read it with any file tool). "
+             "Wikis: %s%s." % ("PM %s: %s, " % (pm, slash(pm_wiki)) if pm_wiki else "", "shared: " + slash(shared)), ""]
+    if soul and pm_wiki:
+        parts.append(_block("soul.md (who you are)", _read(os.path.join(pm_wiki, "soul.md"))
+                            or "none: OKe has no soul.md for this PM"))
+    parts.append(_block("user.md (the user: preferences and corrections)", _read(os.path.join(shared, "user.md"))))
+    if pm_wiki:
+        parts.append(_block("memory.md of PM %s" % pm, _read(os.path.join(pm_wiki, "memory.md"))))
+        parts.append(_block("index.md of PM %s (pages in %s/pages/)" % (pm, slash(pm_wiki)),
+                            _read(os.path.join(pm_wiki, "index.md"))))
+    parts.append(_block("memory.md of the shared wiki", _read(os.path.join(shared, "memory.md"))))
+    parts.append(_block("index.md of the shared wiki (pages in %s/pages/)" % slash(shared),
+                        _read(os.path.join(shared, "index.md"))))
+    return "\n".join(parts)
+
+
+def seal(path, text):
+    """Put `text` (a snapshot) at the end of the file at `path`, in place of the snapshot it holds."""
+    old = _read(path)
+    if old is None:
+        return False
+    lines = old.split("\n")
+    cut = next((i for i, l in enumerate(lines) if l.rstrip() == SNAPSHOT_HEAD), None)
+    body = "\n".join(lines[:cut]) if cut is not None else old
+    _write(path, body.rstrip("\n") + "\n\n" + text.rstrip("\n") + "\n")
+    return True

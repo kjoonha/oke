@@ -93,7 +93,6 @@ class DoneBase(SpawnBase):
         self.git(cwd, "commit", "-q", "-m", msg)
 
     def done(self, job="fix-a"):
-        self.logged(job)
         return self.cli("job", "phase", job, "done")
 
 
@@ -133,10 +132,9 @@ class TestDone(DoneBase):
                        "- 2: VERIFIED - it says a")
         self.assertEqual(self.done(), 0, self.err)
 
-    def test_the_wiki_line_is_still_asked_for(self):
+    def test_done_asks_for_no_wiki_line(self):
         self.reviewed()
-        self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
-        self.assertIn("wiki", self.err)
+        self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 0, self.err)
 
     def test_an_answer_needs_no_review(self):
         self.job("why", "planning")

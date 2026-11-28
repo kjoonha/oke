@@ -113,7 +113,6 @@ class Base(unittest.TestCase):
         start = self.PATH.index(now) + 1 if now in self.PATH else 0
         for step in self.PATH[start:self.PATH.index(phase) + 1]:
             if step == "done":
-                self.logged(name)
                 self.verified(name)
             if step == "awaiting_approval":
                 self.planned(name)
@@ -138,10 +137,6 @@ class Base(unittest.TestCase):
             f.write(u"type: done\nseq: 1\n---\nverdict: pass\n")
         later = time.time() + 60  # after any worker report the test wrote
         os.utime(path, (later, later))
-
-    def logged(self, name):
-        """The PM's wiki line for the job, which `job phase done` asks for."""
-        self.assertEqual(self.cli("wiki", "log", "--job", name, "--note", "none"), 0, self.err)
 
     def pm_for(self, path):
         """Tests that only need some PM get `pm-<folder name>` for a path (the user picks
@@ -170,7 +165,7 @@ class Base(unittest.TestCase):
             args[i:i + 2] = ["--pm", pm, "--path", args[i + 1]]
         elif args[:1] == ["wiki"] and "--repo" in args:
             i = args.index("--repo")
-            args[i:i + 2] = ["--pm", self.pm_for(args[i + 1])]
+            args[i:i + 2] = ["--wiki", self.pm_for(args[i + 1])]
         gated = args[:1] == ["job"] and len(args) > 1 and (
             args[1] in oke.ORCHESTRATOR_ACTIONS)
         if gated and not self.speaks_as_another():
@@ -320,7 +315,7 @@ class TestState(Base):
     def test_the_wiki_is_one_folder_per_pm(self):
         root = oke.load_config()["wiki_path"]
         path = oke.wiki_dir("backend")
-        self.assertEqual(os.path.normcase(path), os.path.normcase(os.path.join(root, "backend")))
+        self.assertEqual(os.path.normcase(path), os.path.normcase(os.path.join(root, "pms", "backend")))
         self.assertTrue(os.path.isdir(path))
         self.assertEqual(oke.wiki_dir("backend"), path)
     def test_size_is_set_while_planning_and_only_grows_once_work_started(self):
@@ -388,8 +383,8 @@ class TestState(Base):
         self.assertTrue(info["job_dir"].endswith("/jobs/fix-a"))
         self.assertTrue(info["pm_dir"].endswith("/pms/pm-r"))
         self.assertEqual(info["pm_agent"], "pm-r")
-        self.assertTrue(info["wiki"].endswith("/wiki/pm-r"))
-        self.assertTrue(info["shared_wiki"].endswith("/wiki/_shared"))
+        self.assertTrue(info["wiki"].endswith("/wiki/pms/pm-r"))
+        self.assertTrue(info["shared_wiki"].endswith("/wiki/shared"))
         self.assertEqual(self.cli("job", "new", "fix-a", "--repo", repo), 1)
         self.assertEqual(self.cli("job", "phase", "fix-a", "nonsense"), 1)
         self.assertEqual(self.cli("job", "phase", "nope", "planning"), 1)
@@ -476,8 +471,6 @@ class TestState(Base):
         self.advance("calc", "working")
         self.assertEqual(self.cli("job", "phase", "calc", "done"), 1)  # no review yet
         self.verified("calc")
-        self.assertEqual(self.cli("job", "phase", "calc", "done"), 1)  # no wiki line yet
-        self.logged("calc")
         self.assertEqual(self.cli("job", "phase", "calc", "done"), 0, self.err)
 
     def test_an_answer_skips_the_plan_and_the_review(self):
@@ -495,8 +488,6 @@ class TestState(Base):
         for refused in (("job", "size", "look", "small"),
                         ("job", "phase", "look", "awaiting_approval"), ("job", "phase", "look", "working")):
             self.assertEqual(self.cli(*refused), 1, refused)
-        self.assertEqual(self.cli("job", "phase", "look", "done"), 1)  # the wiki log line first
-        self.logged("look")
         self.assertEqual(self.cli("job", "phase", "look", "done"), 0, self.err)  # straight from planning
 
     def test_a_job_past_its_approval_is_no_answer(self):
@@ -521,7 +512,6 @@ class TestState(Base):
         st = oke.load_state()
         st["jobs"]["look"].update(size="research", phase="working")  # started by an older OKe
         oke.save_state(st)
-        self.logged("look")
         self.assertEqual(self.cli("job", "phase", "look", "done"), 0, self.err)
 
 
