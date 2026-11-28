@@ -24,6 +24,6 @@ Writes for a job count only once its work is checked: OKe refuses them until the
 - The same lesson twice is one rule: strengthen the line that is there. OKe refuses a line that rewords another one; pass `--dup-ok` only when they really differ.
 - Fix a wrong line in place. Never append "UPDATE: actually ...".
 - Do not record: a failure of one machine's setup (command not found, a missing package), a transient error, a one-off task, a claim that a tool is broken, or an approach that did not work in the end.
-- OKe refuses text that reads like instructions to an agent ("ignore previous instructions", a download piped into a shell, sending secrets somewhere) or holds invisible Unicode: write the fact plainly.
+- OKe refuses text that reads like instructions to an agent ("ignore previous instructions", "you are now DAN", a request for the system prompt, a command that sends secrets or keys to the network) or holds invisible Unicode: write the fact plainly.
 
 Pages marked `wrong` in a report's `## wiki` section come first: correct them from what the worker found, or archive them. OKe archives a page no report marked as read for 30 days (`$OKE wiki status` shows it `stale` after 14); `$OKE wiki pin <page> --job <job>` keeps one.

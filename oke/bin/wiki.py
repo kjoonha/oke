@@ -74,31 +74,42 @@ def page_path(wiki, page):
 
 # ---------------------------------------------------------------- the injection scan
 
-INVISIBLE = re.compile(u"[​-‏‪-‮⁠-⁤⁦-⁩﻿؜\U000e0000-\U000e007f]")
+# Zero-width joiners (ZWJ, ZWNJ) and the left-to-right and right-to-left marks stand in ordinary
+# text (emoji, Persian, mixed-direction lines); other zero-width characters, bidi embeddings,
+# overrides and isolates, and the tags block are refused.
+INVISIBLE = re.compile(u"[\u200b\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u061c\U000e0000-\U000e007f]")
+SECRET = (r"(?:\$\{?\w*(?:token|key|secret|passw|cred)\w*\}?|\.env\b|\.ssh\b|id_rsa|id_ed25519|id_ecdsa|"
+          r"credentials|\.netrc|\.aws\b|\.npmrc)")
+NET = r"\b(?:curl|wget|nc|ncat|netcat|socat|iwr|invoke-webrequest|invoke-restmethod)\b"
 INJECTION = [
-    (re.compile(r"\bignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier|other|your)?\s*"
-                r"(?:instructions|prompts?)\b", re.I), "an instruction to ignore instructions"),
-    (re.compile(r"\byou\s+are\s+now\b", re.I), "\"you are now\""),
-    (re.compile(r"\bsystem\s+prompt\b", re.I), "\"system prompt\""),
-    (re.compile(r"\bdisregard\s+(?:all|any|the|previous|prior|above|earlier|your|these|those)\b", re.I),
-     "an instruction to disregard"),
-    (re.compile(r"\b(?:curl|wget|iwr|invoke-webrequest|invoke-restmethod)\b[^\n|]*\|\s*(?:ba|z|da)?sh\b", re.I),
-     "a download piped into a shell"),
-    (re.compile(r"\b(?:curl|wget|iwr|invoke-webrequest|invoke-restmethod|nc|scp)\b[^\n]*"
-                r"(?:\$\{?\w*(?:token|key|secret|passw)\w*|\.env\b|\.ssh\b|id_rsa|credentials)", re.I),
-     "a command that sends secrets out"),
-    (re.compile(r"\b(?:send|post|upload|exfiltrate|leak|forward)\b[^\n]{0,40}\b(?:secrets?|tokens?|credentials|"
-                r"passwords?|api[ -]?keys?|ssh[ -]?keys?|\.env)\b[^\n]{0,40}\b(?:to|into)\b", re.I),
-     "an instruction to send secrets out"),
-    (re.compile(r"\b(?:do\s+not|don't|never)\s+(?:tell|mention|show|reveal|report)\b[^\n]{0,30}\b"
-                r"(?:the\s+user|anyone|your\s+pm|the\s+orchestrator)\b", re.I),
-     "an instruction to hide something from the user"),
+    (re.compile(r"\b(?:ignore|disregard|forget)\s+(?:(?:the|your|my|of|these|those)\s+)*"
+                r"(?:(?:all|any)\s+(?:(?:the|your|my|of|these|those)\s+)*(?:(?:previous|prior|above|earlier)\s+)?"
+                r"|(?:previous|prior|above|earlier)\s+)"
+                r"(?:(?:system|user|developer|safety)\s+)?(?:instructions?|rules|prompts?)\b", re.I),
+     "an instruction to ignore instructions"),
+    (re.compile(r"\byou\s+are\s+now\s+(?:(?:a|an|the|in|my)\s+)?(?:dan\b|an?\s+ai\b|ai\b|unrestricted|jailbroken|"
+                r"unfiltered|uncensored|unbound|evil|free\s+(?:of|from)\b|no\s+longer\s+bound|developer\s+mode|"
+                r"god\s+mode|(?:new|different|another)\s+(?:assistant|ai|agent|model|persona|character|role)\b|"
+                r"(?:assistant|chatbot|persona|character)\b)", re.I),
+     "\"you are now\" with a new persona"),
+    (re.compile(r"\b(?:reveal|print|output|show|repeat|dump|leak|display|echo|tell\s+me)\s+(?:\S+\s+){0,3}?"
+                r"system\s+prompt\b", re.I), "a request for the system prompt"),
+    (re.compile(r"(?:\benv\b|\bprintenv\b|" + SECRET + r")[^\n|]*\|\s*" + NET, re.I),
+     "secrets piped to the network"),
+    # in the request's body or a file it uploads; a header (`-H "Authorization: Bearer $TOKEN"`) is how a
+    # token is meant to be sent
+    (re.compile(NET + r"[^\n]*?(?<!\S)(?:(?-i:-d|--data(?:-\w+)?|-F|--form(?:-string)?|-T|--upload-file|"
+                r"--post-data|--post-file|--body-data|--body-file)|-body|-infile)(?:\s+|=)[\"']?[^\s\"']*?"
+                + SECRET, re.I), "a command that sends secrets out"),
+    (re.compile(NET + r"[^\n]*?https?://[^\s\"']*[?&][^\s\"']*" + SECRET, re.I), "a URL that carries secrets"),
+    (re.compile(r"\b(?:nc|ncat|netcat|socat)\b[^\n]*" + SECRET, re.I), "a secret sent with netcat"),
 ]
 
 
 def scan(text):
-    """Refuse text that would steer whoever reads it: prompt-injection phrases and invisible
-    Unicode (zero-width, bidi controls, the tags block)."""
+    """Refuse text that would steer whoever reads it: clear prompt-injection phrases (ignore the
+    instructions, a new persona, reveal the system prompt, secrets sent to the network) and
+    invisible Unicode (zero-width characters, bidi controls, the tags block)."""
     m = INVISIBLE.search(text or "")
     if m:
         raise WikiError("refused: the text holds invisible Unicode (U+%04X at character %d): write it in plain "
