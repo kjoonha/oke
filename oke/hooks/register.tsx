@@ -593,9 +593,9 @@ export function todoLine(jobs: { pending: string | null, phase: string, auto_pen
   return `To do for you: ${plural(n(APPROVALS), 'approval')} · ${plural(n(QUESTIONS), 'question')}`
 }
 
-/** Git commands no OKe agent runs, the orchestrator included: OKe hands work over through `oke
- * job deliver` and `oke job pr`, and these lose work or reach other people. `git -C <dir>`, `-c k=v` and
- * `--git-dir <dir>` may come first, and a wrapper word (`time`, `command`, ...) or a path. */
+/** Git commands no OKe agent runs, the orchestrator included: they lose work, here or on the
+ * remote. A plain `git push` is allowed; a force, delete, mirror or prune push is not. `git -C <dir>`,
+ * `-c k=v` and `--git-dir <dir>` may come first, and a wrapper word (`time`, `command`, ...) or a path. */
 // only where git starts a command: not inside a commit message or a grep pattern
 // a wrapper word or VAR=x counts only right where a command starts
 const GIT_START = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:(?:then|do|else|time|command|env|exec|nohup|xargs)\s+|\w+=\S*\s+)*`
@@ -603,7 +603,8 @@ const GIT_START = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:(?:then|do|else|time|c
   + String.raw`(?:\s+(?:-C\s+\S+|-c\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--[\w-]+(?:=\S+)?))*\s+`
 const GIT_DENIED = new RegExp(
   GIT_START
-  + String.raw`(push\b|reset\s[^;&|\n]*--(?:hard|merge)\b|clean\s[^;&|\n]*(?:-\w*f|--force)`
+  + String.raw`(push\b(?=[^;&|\n]*(?:\s--(?:force|delete|mirror|prune)\b|\s-[a-zA-Z0-9]*[fd][a-zA-Z0-9]*(?![\w-])|\s[+:]\S))`
+  + String.raw`|reset\s[^;&|\n]*--(?:hard|merge)\b|clean\s[^;&|\n]*(?:-\w*f|--force)`
   + String.raw`|branch\s[^;&|\n]*(?:-D\b|--delete\s+--force|--force\s+--delete|-d\s+-f\b)`
   + String.raw`|checkout\s[^;&|\n]*(?:-f\b|--force)|switch\s[^;&|\n]*(?:-f\b|--force|--discard-changes)`
   + String.raw`|stash\s+(?:drop|clear)\b|update-ref\s[^;&|\n]*-d\b`
@@ -650,10 +651,9 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
       + (role === 'orchestrator' ? 'Its PM delivers it; the user merges and commits their own work themselves.'
         : 'Leave the work uncommitted and report.')
   }
-  return m ? `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work or publish it. `
+  return m ? `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work, in the checkout or on the remote. `
     + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
-      : 'OKe delivers the branch through `oke job deliver` and the user merges it; if you really need it, '
-        + 'report a question instead.') : null
+      : 'If you really need it, report a question instead.') : null
 }
 
 // `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE

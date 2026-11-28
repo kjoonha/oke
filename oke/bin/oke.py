@@ -428,7 +428,11 @@ REVIEWER_DENIED = ["Bash(git *--output*)"]
 # The mod's GIT_DENIED as permission rules, which Claude Code enforces itself (the mod's
 # check reads the command text only). shortcut: prefix rules miss `git -C <dir> push` and
 # git run from a script; the mod's regex still catches the first.
-GIT_DENY_RULES = ["Bash(git push:*)", "Bash(git reset --hard:*)", "Bash(git reset --merge:*)",
+# a plain `git push` is allowed; a push that rewrites or deletes what the remote has is not
+PUSH_DENY_RULES = ["Bash(git push %s:*)" % f for f in ("--force", "-f", "--force-with-lease", "--delete", "-d",
+                                                      "--mirror", "--prune")] +                   ["Bash(git push *%s*)" % f for f in (" --force", " -f", " --delete", " -d", " --mirror", " --prune",
+                                                      " +", " :")]
+GIT_DENY_RULES = PUSH_DENY_RULES + ["Bash(git reset --hard:*)", "Bash(git reset --merge:*)",
                   "Bash(git clean -f:*)", "Bash(git clean --force:*)", "Bash(git branch -D:*)",
                   "Bash(git branch --delete --force:*)", "Bash(git branch --force --delete:*)",
                   "Bash(git branch -d -f:*)",

@@ -709,12 +709,13 @@ test('a PM, worker or reviewer cannot run git commands that lose or publish work
     return { result: { stdout: '' } }
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  for (const bad of ['git push origin main', 'git -C "C:/a b/r" push --force', 'cd r && git reset --hard HEAD~1',
-    'git -c core.x=1 clean -fd', 'git branch -D oke/j', 'git stash drop', 'git -c "a=b c" push',
-    'git clean --force', 'git checkout -f main', 'x=$(git push)',
-    'for b in a c; do git push origin $b; done', 'if x; then git push; fi', '`git push`',
-    'git --git-dir .git push', 'command git push', '/usr/bin/git push', 'time git reset --hard',
-    'env A=1 git push', 'C:/Git/cmd/git.exe push']) {
+  for (const bad of ['git push --force origin main', 'git -C "C:/a b/r" push --force', 'cd r && git reset --hard HEAD~1',
+    'git -c core.x=1 clean -fd', 'git branch -D oke/j', 'git stash drop', 'git -c "a=b c" push -f',
+    'git clean --force', 'git checkout -f main', 'x=$(git push --force)',
+    'for b in a c; do git push -d origin $b; done', 'if x; then git push --mirror; fi', '`git push -f`',
+    'git --git-dir .git push --force-with-lease', 'command git push origin +main', '/usr/bin/git push origin :old',
+    'time git reset --hard', 'env A=1 git push --delete origin x', 'C:/Git/cmd/git.exe push -uf origin x',
+    'git push --prune origin']) {
     const out: any = await $.tool.call({ tool: 'Bash', command: bad } as any)
     expect(out.deny).toMatch(/^OKe blocks `git /)
   }
@@ -722,17 +723,18 @@ test('a PM, worker or reviewer cannot run git commands that lose or publish work
     'git -C r reset HEAD file.py', 'git checkout -- calc.py', 'git commit -m "why we avoid git push"',
     'grep -rn "git reset --hard" .', "git commit -F - <<'EOF'\nnever git push here\nEOF",
     'git commit -m "docs: then git push the tag"', 'grep -n "do git reset --hard" notes.md',
-    'echo then git push the tag', 'git log --grep time git push']) {
+    'echo then git push the tag', 'git log --grep time git push', 'git push', 'git push origin main',
+    'git push -u origin oke/j', 'git -C r push --follow-tags origin HEAD:refs/heads/x']) {
     const out: any = await $.tool.call({ tool: 'Bash', command: ok } as any)
     expect(out.deny).toBeUndefined()
   }
-  expect(ran.length).toBe(12)
+  expect(ran.length).toBe(16)
 })
 
 test('workers, reviewers and subagents may not stash or throw away the whole tree', () => {
   for (const bad of ['git stash', 'git stash push -m x', 'git -C r stash pop', 'git checkout -- .', 'git checkout .',
     'git restore .', 'git restore --staged .', 'git restore -- ./', 'cd r && git checkout -- . && ls',
-    'git reset --hard', 'git clean -fdx', 'git branch -D oke/j', 'git push']) {
+    'git reset --hard', 'git clean -fdx', 'git branch -D oke/j', 'git push --force']) {
     for (const role of ['worker', 'reviewer']) expect(gitDenied(bad, role)).toMatch(/^OKe blocks `git /)
     expect(gitDenied(bad, 'pm', true)).toMatch(/^OKe blocks `git /)  // a PM's subagent
   }
@@ -785,11 +787,13 @@ test('the board reads a released job and a rule block plainly, and counts no aut
     .toBe('To do for you: 1 approval · 1 question')
 })
 
-test('the orchestrator opens a pull request through oke, never with git push', () => {
-  expect(gitDenied('"$OKE" job pr fix-a', 'orchestrator')).toBeNull()
-  expect(gitDenied('python C:/oke/bin/oke.py job pr fix-a', 'orchestrator')).toBeNull()
-  expect(gitDenied('git push origin oke/fix-a', 'orchestrator')).toMatch(/^OKe blocks `git push`/)
-  expect(gitDenied('git push origin oke/fix-a', 'pm')).toContain('oke job deliver')
+test('a plain git push is allowed; a force or delete push is not, for any role', () => {
+  for (const role of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+    expect(gitDenied('git push origin oke/fix-a', role)).toBeNull()
+    expect(gitDenied('git push --force origin oke/fix-a', role)).toMatch(/^OKe blocks `git push`/)
+  }
+  expect(gitDenied('git push -f origin oke/fix-a', 'orchestrator')).toContain('Tell the user')
+  expect(gitDenied('git push origin --delete oke/fix-a', 'pm')).toContain('report a question')
 })
 
 test('a reviewer writes only its own folder and runs only read-only git', async ($, on) => {
@@ -840,7 +844,7 @@ test('the orchestrator writes only the OKe home and starts no subagent', async (
   expect((await call({ tool: 'ScheduleWakeup', delaySeconds: 120, prompt: 'oke:start', reason: 'r' })).deny)
     .toMatch(/^OKe orchestrators wait with/)
   expect((await call({ tool: 'Bash', command: 'git -C C:/repo reset --hard' })).deny).toMatch(/^OKe blocks `git reset/)
-  expect((await call({ tool: 'Bash', command: 'git push' })).deny).toMatch(/Tell the user to run it themselves if they want it\.$/)
+  expect((await call({ tool: 'Bash', command: 'git push --force' })).deny).toMatch(/Tell the user to run it themselves if they want it\.$/)
   for (const ok of [{ tool: 'Write', file_path: 'C:\\oke\\jobs\\j\\pm\\assignment.md' },
     { tool: 'Read', file_path: 'C:/repo/a' },
     { tool: 'Bash', command: 'python oke.py pending' }]) {

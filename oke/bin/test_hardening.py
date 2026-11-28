@@ -195,16 +195,18 @@ class TestClaudeDevFixes(unittest.TestCase):
 
     def test_every_child_gets_the_git_deny_rules(self):
         for role in ("pm", "worker", "reviewer"):
-            self.assertIn("Bash(git push:*)", self.denied(role))
+            self.assertIn("Bash(git push --force:*)", self.denied(role))
+            self.assertIn("Bash(git push * --delete*)", self.denied(role))
+            self.assertNotIn("Bash(git push:*)", self.denied(role))  # a plain push is allowed
             self.assertIn("Bash(git reset --hard:*)", self.denied(role))
             self.assertIn("Bash(git branch --delete --force:*)", self.denied(role))
         for mode in ("conservative", "balanced"):
             args = oke.launch_args("worker", dict(self.config, autonomy=mode), "/h", "/p")
-            self.assertIn("Bash(git push:*)", args[args.index("--disallowedTools") + 1:])
+            self.assertIn("Bash(git push --force:*)", args[args.index("--disallowedTools") + 1:])
 
     def test_workers_and_reviewers_may_not_throw_away_uncommitted_work(self):
         wanted = ["Bash(git reset --hard:*)", "Bash(git clean -f:*)", "Bash(git checkout -- .)",
-                  "Bash(git checkout .)", "Bash(git restore .)", "Bash(git branch -D:*)", "Bash(git push:*)",
+                  "Bash(git checkout .)", "Bash(git restore .)", "Bash(git branch -D:*)", "Bash(git push -f:*)",
                   "Bash(git stash:*)"]
         for role in ("worker", "reviewer"):
             for rule in wanted:

@@ -278,4 +278,4 @@ When the user asks how a job goes, or a wait result comes while a job's step has
 - Write a decision or a user instruction into the assignment or intake file the moment you get it. Your context can be compacted; the files cannot.
 - After compaction, run `$OKE status` and the queue, and start a wait for each PM with open jobs (a held job is not open).
 - `$OKE attach <agent>` prints `"attached": false` and a `hint` when OKe cannot show the agent itself (background sessions): give the user that hint. `$OKE keys` fails there too: for a dialog, offer only that command.
-- OKe blocks git commands that lose or publish work (`push`, `reset --hard`, `clean`, forced checkouts, branch deletes) in your session too. When the user wants one, tell them to run it themselves. A pull request goes through `$OKE job pr <job>`.
+- OKe blocks git commands that lose work (force, delete, mirror and prune pushes, `reset --hard`, `clean`, forced checkouts, branch deletes) in your session too. When the user wants one, tell them to run it themselves. A pull request goes through `$OKE job pr <job>`.
