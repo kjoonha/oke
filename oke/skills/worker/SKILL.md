@@ -72,7 +72,7 @@ expect: <how long the wait should take, e.g. 2h or 40m; optional, with waiting>
 ## Check output     (required for done: the command and the end of its output)
 ## Questions          (required for question)
 ## Learned       (facts the next worker should know, about this checkout or folder or beyond it, or none)
-## wiki          (each wiki page you read: `- <page>.md: ok`, or `- <page>.md: wrong: <what is true instead>`; or none)
+## wiki          (each wiki page you read, by the path you opened: `- <path>: ok`, or `- <path>: wrong: <what is true instead>`; or none)
 ```
 
 The `## wiki` lines are how OKe learns which pages help: a page nobody reads goes to the archive after 30 days, and a `wrong` page is fixed first.

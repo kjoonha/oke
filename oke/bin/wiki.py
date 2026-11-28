@@ -428,20 +428,36 @@ def save_usage(wiki, data):
     _write(usage_path(wiki), json.dumps(data, indent=1, sort_keys=True))
 
 
-WIKI_LINE = re.compile(r"^\s*[-*]?\s*`?(?:pages/)?([a-z0-9][a-z0-9-]*\.md)`?\s*:\s*(ok|wrong|unused)\b\s*[:,-]?\s*(.*)$",
-                       re.I)
+# `- build.md: ok`, also with the page's path: `pages/build.md`, `shared/pages/build.md`, a full path
+# (in backticks when it holds spaces)
+WIKI_LINE = re.compile(r"^\s*[-*]?\s*(?:`([^`\n]+)`|([^\s`]+?))\s*:\s*(ok|wrong|unused)\b\s*[:,-]?\s*(.*)$", re.I)
+PAGE_WORD = re.compile(r"^[a-z0-9][a-z0-9-]*\.md$", re.I)
+
+
+def wiki_of(path):
+    """The wiki a page's path names: "shared", "pms/<pm>", or None (a bare name, `pages/<page>`)."""
+    parts = [p for p in path.replace("\\", "/").split("/") if p][:-1]
+    if parts and parts[-1].lower() == "pages":
+        parts = parts[:-1]
+    if parts and parts[-1] == "shared":
+        return "shared"
+    if len(parts) >= 2 and parts[-2] == "pms":
+        return "pms/" + parts[-1]
+    return None
 
 
 def report_entries(text):
-    """(page, verdict, why) from a report's `## wiki` section."""
+    """(wiki, page, verdict, why) from a report's `## wiki` section; `wiki` as `wiki_of` says."""
     out, inside = [], False
     for line in (text or "").splitlines():
         if line.startswith("## "):
             inside = line[3:].strip().lower().startswith("wiki")
             continue
         m = WIKI_LINE.match(line) if inside else None
-        if m:
-            out.append((m.group(1).lower(), m.group(2).lower(), m.group(3).strip()))
+        path = (m.group(1) or m.group(2)).strip() if m else ""
+        page = path.replace("\\", "/").rsplit("/", 1)[-1]
+        if m and PAGE_WORD.match(page):
+            out.append((wiki_of(path), page.lower(), m.group(3).lower(), m.group(4).strip()))
     return out
 
 

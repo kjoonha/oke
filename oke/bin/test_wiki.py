@@ -783,7 +783,32 @@ class TestWiki(SpawnBase):
     def test_report_entries(self):
         text = "## Summary\n- a.md: ok\n## wiki\n- `b.md`: ok\n* c.md: wrong - stale flag\n- d.md: unused\n## Learned\n- e.md: ok\n"
         self.assertEqual(wiki.report_entries(text),
-                         [("b.md", "ok", ""), ("c.md", "wrong", "stale flag"), ("d.md", "unused", "")])
+                         [(None, "b.md", "ok", ""), (None, "c.md", "wrong", "stale flag"), (None, "d.md", "unused", "")])
+        text = ("## wiki\n- pages/a.md: ok\n- shared/pages/b.md: ok\n- C:/Users/me/.oke/wiki/pms/web/pages/c.md: ok\n"
+                "- `C:\\My Wiki\\shared\\pages\\d.md`: wrong: it moved\n- /x/pms/api/e.md: ok\n- f.txt: ok\n")
+        self.assertEqual(wiki.report_entries(text),
+                         [(None, "a.md", "ok", ""), ("shared", "b.md", "ok", ""), ("pms/web", "c.md", "ok", ""),
+                          ("shared", "d.md", "wrong", "it moved"), ("pms/api", "e.md", "ok", "")])
+
+    def test_the_pms_and_reviewers_reports_count_and_a_path_names_its_wiki(self):
+        for folder in (self.dir, oke.shared_wiki()):
+            wiki.write(folder, "build.md", "when: x\n- run make test before a commit\n", "new", "j", "n")
+        st = oke.load_state()
+        st["pms"]["pm-o"] = {"pm": {}, "places": []}
+        oke.save_state(st)
+        other = oke.wiki_dir("pm-o")
+        wiki.write(other, "deploy.md", "when: y\n- the deploy needs a signed tag\n", "new", "j", "n")
+        root = oke.load_config()["wiki_path"].replace("\\", "/")
+        self.write("home/jobs/fix-a/pm/report.md",
+                   "type: done\n---\n## Summary\nok\n## wiki\n- build.md: ok\n- %s/shared/pages/build.md: wrong: "
+                   "make check now\n" % root)
+        self.write("home/jobs/fix-a/fix-a-rv/report.md",
+                   "type: done\n---\nverdict: pass\n## wiki\n- `%s/pms/pm-o/pages/deploy.md`: ok\n" % root)
+        self.assertEqual(self.archive("fix-a"), 0, self.err)
+        mine, shared = wiki.load_usage(self.dir)["build.md"], wiki.load_usage(oke.shared_wiki())["build.md"]
+        self.assertEqual((mine.get("uses"), mine.get("wrong")), (1, None))
+        self.assertEqual((shared.get("uses"), shared.get("wrong")), (1, 1))
+        self.assertEqual(wiki.load_usage(other)["deploy.md"]["uses"], 1)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ verdict: pass | changes        (this exact line, first after ---)
 ## Summary
 ## Findings          (one line each: `[important]` or `[pre-existing]`, file:line, the problem, how to fix it)
 ## Learned       (or none)
+## wiki          (each wiki page you read, by the path you opened: `- <path>: ok`, or `- <path>: wrong: <what is true instead>`; or none)
 ```
 
 - `[important]`: must be fixed before the job is done: wrong behavior, a missed requirement, an untested risky branch. `[pre-existing]`: a real problem the change did not introduce. Style preferences are not findings.

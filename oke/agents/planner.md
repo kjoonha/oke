@@ -16,6 +16,7 @@ path: <the checkout's or folder's absolute path, or unknown>   (one line per pat
 size: small | normal | large — <one line why>
 outside: <what this plan changes that code outside this path may use: APIs, schemas, CLI flags, config keys, file formats, shared services; or none>
 web: <questions that only the web can answer, one per line; or none>
+wiki: <each wiki page you opened, by its path: `<path>: ok` or `<path>: wrong: <what is true instead>`, separated by `; `; or none>
 change: none — <one line why>   (only when nothing is to be changed: the user wants to know something, or the job needs no change)
 ---
 <the whole plan.md, in the format below>
