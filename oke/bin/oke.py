@@ -5141,29 +5141,46 @@ def clean_wikis(names, now=None):
     return out
 
 
-CLEANUP_STAMP = ".cleanup"  # in wiki_path: when OKe last cleaned every wiki
+CLEANUP_STAMP = ".cleanup"  # in wiki_path, else in OKe's home: when OKe last cleaned every wiki
+_cleaned = [None]  # this process's last cleanup, when no stamp could be written
+
+
+def _stamp(path, now):
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    io.open(path, "a").close()
+    os.utime(path, (now, now))
 
 
 def daily_wiki_cleanup(now=None):
     """Clean every wiki at most once a day (the orchestrator's tick runs it). A cleanup that
-    fails never fails the tick: it goes to the events log and is tried again the next day."""
+    fails never fails the tick: it goes to the events log and is tried again the next day. When the
+    wiki folder takes no stamp, OKe's home keeps it, so a failure is logged once a day, not each tick."""
     now = time.time() if now is None else now
     try:
-        stamp = os.path.join(load_config()["wiki_path"], CLEANUP_STAMP)
-        try:
-            if now - os.path.getmtime(stamp) < 86400:
-                return None
-        except OSError:
-            pass
+        stamps = [os.path.join(load_config()["wiki_path"], CLEANUP_STAMP), os.path.join(oke_home(), CLEANUP_STAMP)]
+        last = [_cleaned[0] or 0]
+        for stamp in stamps:
+            try:
+                last.append(os.path.getmtime(stamp))
+            except OSError:
+                pass
+        if now - max(last) < 86400:
+            return None
         with locked():
             try:
                 out = clean_wikis(sorted(load_state()["pms"]), now)
             finally:  # done for today, also when it failed: one events line a day, not one a tick
-                folder = os.path.dirname(stamp)
-                if not os.path.isdir(folder):
-                    os.makedirs(folder)
-                io.open(stamp, "a").close()
-                os.utime(stamp, (now, now))
+                try:
+                    _stamp(stamps[0], now)
+                except (IOError, OSError) as e:
+                    log_event("wiki_cleanup_failed: no stamp in the wiki folder: %s" % e)
+                    try:
+                        _stamp(stamps[1], now)
+                    except (IOError, OSError):
+                        _cleaned[0] = now
+                        raise
         return out
     except Exception as e:  # noqa: BLE001 -- the tick goes on
         try:

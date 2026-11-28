@@ -328,6 +328,41 @@ class TestWiki(SpawnBase):
         self.assertIsNone(oke.daily_wiki_cleanup(now + 3600))  # cleaned an hour ago
         self.assertEqual(oke.daily_wiki_cleanup(now + 2 * wiki.DAY), {self.pm: ["old.md"]})
 
+    def test_a_wiki_folder_that_takes_no_stamp_logs_once_a_day(self):
+        real, wiki_stamp = oke._stamp, os.path.join(oke.load_config()["wiki_path"], oke.CLEANUP_STAMP)
+
+        def no_wiki_stamp(path, now):
+            if path == wiki_stamp:
+                raise IOError("read-only folder")
+            real(path, now)
+        oke._stamp = no_wiki_stamp
+        try:
+            now = wiki.time.time()
+            self.assertEqual(oke.daily_wiki_cleanup(now), {})
+            for later in (60, 120, 3600):
+                self.assertIsNone(oke.daily_wiki_cleanup(now + later))  # the home's stamp holds the day
+            self.assertEqual(oke.daily_wiki_cleanup(now + 2 * wiki.DAY), {})
+        finally:
+            oke._stamp = real
+        with io.open(oke.events_path(), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("no stamp in the wiki folder"), 2)  # one a day
+
+    def test_no_stamp_anywhere_still_logs_once_in_a_process(self):
+        real = oke._stamp
+
+        def no_stamp(path, now):
+            raise IOError("read-only")
+        oke._stamp = no_stamp
+        try:
+            now = wiki.time.time()
+            self.assertIsNone(oke.daily_wiki_cleanup(now))
+            self.assertIsNone(oke.daily_wiki_cleanup(now + 60))
+        finally:
+            oke._stamp = real
+            oke._cleaned[0] = None
+        with io.open(oke.events_path(), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("no stamp in the wiki folder"), 1)
+
     def test_a_failing_daily_cleanup_never_fails_the_tick(self):
         real = oke.clean_wikis
 
