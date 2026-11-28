@@ -147,6 +147,21 @@ class TestDone(DoneBase):
         self.assertEqual(self.base, current)
 
 
+class TestReviewerCheck(DoneBase):
+    def reviewer_args(self):
+        return oke.launch_args("reviewer", oke.load_config(), self.home, "/p", header={"job": "fix-a"})
+
+    def test_the_reviewer_may_run_the_plans_check_command_and_no_other(self):
+        self.assertEqual(oke.reviewer_check("fix-a"), "test -f a.txt")
+        self.assertIn("Bash(test -f a.txt)", self.reviewer_args())
+        self.set_plan("none (a document: nothing runs it)")
+        self.assertIsNone(oke.reviewer_check("fix-a"))
+        self.assertFalse([a for a in self.reviewer_args() if a.startswith("Bash(test")])
+        self.set_plan("`python -c 'print(1)'` passes")  # a rule cannot hold parentheses
+        self.assertIsNone(oke.reviewer_check("fix-a"))
+        self.assertIsNone(oke.reviewer_check(None))
+
+
 class TestCancelledKept(DoneBase):
     def test_a_cancelled_jobs_worktree_is_not_for_merging(self):
         os.environ["OKE_RUNTIME"] = "bg"

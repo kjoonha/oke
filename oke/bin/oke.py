@@ -420,6 +420,16 @@ REVIEWER_TOOLS = ["Read", "Grep", "Glob", "Skill", "Bash(git diff:*)", "Bash(git
 # shortcut: relies on `*` matching anywhere in a Bash rule (not probed live, see
 # docs/probe-results.md); the PM's `git status` check after a review is the backstop.
 REVIEWER_DENIED = ["Bash(git *--output*)"]
+
+
+def reviewer_check(job):
+    """The plan's Check command the reviewer of `job` runs itself, or None (no command, `none`,
+    or one a permission rule cannot hold: parentheses or a line break)."""
+    kind, command = check_spec(job) if job else (None, None)
+    if kind != "command" or not command or re.search(r"[()\r\n]", command):
+        return None
+    return command
+
 # The mod's GIT_DENIED as permission rules, which Claude Code enforces itself (the mod's
 # check reads the command text only). shortcut: prefix rules miss `git -C <dir> push` and
 # git run from a script; the mod's regex still catches the first.
@@ -832,6 +842,9 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     if role == "reviewer":
         # dontAsk denies everything not listed without stopping at a dialog.
         args += ["--permission-mode", "dontAsk", "--allowedTools"] + REVIEWER_TOOLS
+        check = reviewer_check((header or {}).get("job"))
+        if check:
+            args.append("Bash(%s)" % check)  # the plan's Check command, exactly: the reviewer runs it
         args += edit_rules(home) + edit_rules(config["wiki_path"])
     elif config.get("autonomy") == "conservative":
         # Ask for everything except the agent's own OKe files; without this every
@@ -3112,6 +3125,8 @@ def cmd_tick(args):
             out["job"] = record.get("job")
             out["seq"] = (read_header(os.path.join(out["folder"], "assignment.md")) or {}).get("seq") \
                 if out["folder"] else None
+        if role == "reviewer":  # the one Bash command besides read-only git it may run
+            out["check_command"] = reviewer_check(record.get("job"))
         if role == "orchestrator":
             targets = [r for r in records(state) if r[0] == "pm"]
             if not (state.get("orchestrator") or {}).get("ask_gate"):

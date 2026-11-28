@@ -55,6 +55,7 @@ const AREAS_TTL = 30_000
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: the waits deliver as before until the next turn ends)
 let inTurn: boolean | null = null
+let checkCommand: string | null = null  // a reviewer's: the plan's Check command (tick)
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -278,6 +279,7 @@ async function tick($: any) {
     agentName = out.agent ?? null
     writeAreas = out.write_areas ?? []
     memoryDirs = out.memories ?? []
+    checkCommand = out.check_command ?? null
     areasFresh = true
     areasTimer?.cancel()
     // a worker's or reviewer's areas change only when its job is held, cancelled or closed,
@@ -683,8 +685,9 @@ export function promptRole(text: string): { role: string, folder: string } | nul
 
 /** The refusal for a reviewer's tool call that could change the repository, else null.
  * The reviewer's launch flags say the same; this holds even if they did not reach it.
- * It writes only its own folder (report, board). */
-export function reviewerDenied(tool: string, input: any, own: string | null): string | null {
+ * It writes only its own folder (report, board). `check`: the plan's Check command (tick),
+ * the one Bash command besides read-only git it runs, exactly as the plan names it. */
+export function reviewerDenied(tool: string, input: any, own: string | null, check?: string | null): string | null {
   if (!REVIEWER_TOOLS.includes(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
   if (tool === 'Edit' || tool === 'Write') {
     const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -696,11 +699,13 @@ export function reviewerDenied(tool: string, input: any, own: string | null): st
   }
   if (tool !== 'Bash') return null
   const raw = String(input.command ?? '')
+  if (check && raw.trim() === check.trim()) return null
   const cmd = unquoted(raw)
   // `$`, backticks and line breaks act inside double quotes too, so they count before unquoting
   const safe = !/[`$\r\n]/.test(raw) && !/[;&|<>]|--output|--ext-diff/.test(cmd)
   if (safe && REVIEWER_GIT.test(cmd)) return null
-  return 'OKe reviewers run only read-only git: git diff, log, show or status, one command, without --output.'
+  return 'OKe reviewers run only read-only git (git diff, log, show or status, one command, without --output) '
+    + (check ? `and the plan's Check command exactly as written: ${check}` : 'and the plan\'s Check command, which this plan does not name') + '.'
 }
 
 /** The refusal for a worker's file write into the OKe jobs folder outside its own folder,
@@ -1466,7 +1471,7 @@ export const register: Register = on => {
         if (denied) return { deny: denied }
       }
       if (role === 'reviewer') {
-        const denied = reviewerDenied(e.tool, e, folder)
+        const denied = reviewerDenied(e.tool, e, folder, checkCommand)
         if (denied) return { deny: denied }
       }
       if (role === 'worker') {

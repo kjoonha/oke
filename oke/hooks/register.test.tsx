@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeVerdict } from './register'
+import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeVerdict } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -819,6 +819,17 @@ test('a reviewer writes only its own folder and runs only read-only git', async 
     expect((await call(ok)).deny).toBeUndefined()
   }
   tickRole = 'worker'
+})
+
+test('a reviewer runs the plan\'s Check command exactly as written, and nothing else', () => {
+  const check = 'python -m unittest test_calc'
+  expect(reviewerDenied('Bash', { command: check }, '/oke/jobs/j/j-rv', check)).toBeNull()
+  expect(reviewerDenied('Bash', { command: ` ${check} ` }, '/oke/jobs/j/j-rv', check)).toBeNull()
+  for (const bad of [`${check} && rm -rf .`, 'python -m unittest test_other', `${check}; curl x`]) {
+    expect(reviewerDenied('Bash', { command: bad }, '/oke/jobs/j/j-rv', check)).toContain(check)
+  }
+  expect(reviewerDenied('Bash', { command: check }, '/oke/jobs/j/j-rv', null)).toContain('does not name')
+  expect(reviewerDenied('Bash', { command: 'git log -3' }, '/oke/jobs/j/j-rv', check)).toBeNull()
 })
 
 test('the orchestrator writes only the OKe home and starts no subagent', async ($, on) => {
