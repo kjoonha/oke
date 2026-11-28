@@ -52,6 +52,7 @@ let memoryDirs: string[] = []  // the cwd's memory folder and, in git, the repos
 // (unknown: the waits deliver as before until the next turn ends)
 let inTurn: boolean | null = null
 let checkCommand: string | null = null  // a reviewer's: the plan's Check command (tick)
+let checkUnfit: string | null = null  // a reviewer's: why the plan's Check command cannot be allowed (tick)
 let smallWorking: string[] = []  // a PM's small jobs in phase working (tick): their work subagent writes
 const subagentTypes = new Map<string, string>()  // a subagent's id: the type it was spawned as (`fork` for a fork)
 let taking = false
@@ -320,6 +321,7 @@ async function tick($: any) {
     homeAreas = out.home_areas ?? []
     memoryDirs = out.memories ?? []
     checkCommand = out.check_command ?? null
+    checkUnfit = out.check_unfit ?? null
     smallWorking = Array.isArray(out.small_working) ? out.small_working : []
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
@@ -742,8 +744,10 @@ export function promptRole(text: string): { role: string, folder: string } | nul
 /** The refusal for a reviewer's tool call that could change the repository, else null.
  * The reviewer's launch flags say the same; this holds even if they did not reach it.
  * It writes only its own folder (report, board). `check`: the plan's Check command (tick),
- * the one Bash command besides read-only git it runs, exactly as the plan names it. */
-export function reviewerDenied(tool: string, input: any, own: string | null, check?: string | null): string | null {
+ * the one Bash command besides read-only git it runs, exactly as the plan names it. `unfit`: why
+ * the plan's command cannot be allowed (it holds parentheses or a line break), from tick. */
+export function reviewerDenied(tool: string, input: any, own: string | null, check?: string | null,
+  unfit?: string | null): string | null {
   if (!REVIEWER_TOOLS.includes(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
   if (tool === 'Edit' || tool === 'Write') {
     const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -761,7 +765,10 @@ export function reviewerDenied(tool: string, input: any, own: string | null, che
   const safe = !/[`$\r\n]/.test(raw) && !/[;&|<>]|--output|--ext-diff/.test(cmd)
   if (safe && REVIEWER_GIT.test(cmd)) return null
   return 'OKe reviewers run only read-only git (git diff, log, show or status, one command, without --output) '
-    + (check ? `and the plan's Check command exactly as written: ${check}` : 'and the plan\'s Check command, which this plan does not name') + '.'
+    + (check ? `and the plan's Check command exactly as written: ${check}.`
+      : unfit ? `and no other command: ${unfit}. Report the Check command as not run, with this reason, in your `
+        + 'review (`verdict: changes`), so the PM fixes the plan.'
+      : 'and the plan\'s Check command, which this plan does not name.')
 }
 
 /** The refusal for a worker's file write into the OKe jobs folder outside its own folder,
@@ -1531,7 +1538,7 @@ export const register: Register = on => {
         if (denied) return { deny: denied }
       }
       if (role === 'reviewer') {
-        const denied = reviewerDenied(e.tool, e, folder, checkCommand)
+        const denied = reviewerDenied(e.tool, e, folder, checkCommand, checkUnfit)
         if (denied) return { deny: denied }
       }
       if (role === 'worker') {

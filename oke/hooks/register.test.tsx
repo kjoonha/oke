@@ -840,6 +840,15 @@ test('a reviewer runs the plan\'s Check command exactly as written, and nothing 
   expect(reviewerDenied('Bash', { command: 'git log -3' }, '/oke/jobs/j/j-rv', check)).toBeNull()
 })
 
+test('a reviewer refused a Check command with parentheses is told exactly why', () => {
+  const unfit = "the plan's Check command `python -c 'print(1)'` holds parentheses: the reviewer may run only a "
+    + 'one-line command without parentheses. Put a longer check in a script file'
+  const out = reviewerDenied('Bash', { command: "python -c 'print(1)'" }, '/oke/jobs/j/j-rv', null, unfit)
+  expect(out).toContain(unfit)
+  expect(out).toContain('not run')
+  expect(out).not.toContain('does not name')
+})
+
 test('the orchestrator writes only the OKe home and starts no subagent', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p1' })

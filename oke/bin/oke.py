@@ -426,9 +426,23 @@ def reviewer_check(job):
     """The plan's Check command the reviewer of `job` runs itself, or None (no command, `none`,
     or one a permission rule cannot hold: parentheses or a line break)."""
     kind, command = check_spec(job) if job else (None, None)
-    if kind != "command" or not command or re.search(r"[()\r\n]", command):
+    if kind != "command" or not command or check_unfit(job):
         return None
     return command
+
+
+def check_unfit(job):
+    """Why the plan's Check command cannot be the reviewer's (a permission rule cannot hold
+    parentheses or a line break), with what to do instead; else None."""
+    kind, command = check_spec(job) if job else (None, None)
+    if kind != "command" or not command or not re.search(r"[()\r\n]", command):
+        return None
+    return ("the plan's Check command `%s` holds %s: the reviewer may run only a one-line command without "
+            "parentheses. Put a longer check in a script file (in the repository, or in the job folder "
+            "%s) and name it as the Check command (`bash <script>`, `python <script>`)"
+            % (re.sub(r"\s*[\r\n]+\s*", " ", command)[:200],
+               "a line break" if re.search(r"[\r\n]", command) else "parentheses",
+               native_path(os.path.join(oke_home(), "jobs", job)).replace("\\", "/")))
 
 # The mod's GIT_DENIED as permission rules, which Claude Code enforces itself (the mod's
 # check reads the command text only). shortcut: prefix rules miss `git -C <dir> push` and
@@ -2973,6 +2987,7 @@ def cmd_tick(args):
                 if out["folder"] else None
         if role == "reviewer":  # the one Bash command besides read-only git it may run
             out["check_command"] = reviewer_check(record.get("job"))
+            out["check_unfit"] = check_unfit(record.get("job"))  # why the mod refuses the plan's command
         if role == "orchestrator":
             targets = [r for r in records(state) if r[0] == "pm"]
             if not (state.get("orchestrator") or {}).get("ask_gate"):
@@ -3600,7 +3615,7 @@ def cmd_job(args):
         path = os.path.join(oke_home(), "jobs", args.slug, "plan.md")
         if not os.path.isfile(path):
             return fail("job %s has no plan.md yet" % args.slug)
-        too = plan_too_big(args.slug)
+        too = plan_too_big(args.slug) or check_unfit(args.slug)
         if too:
             return fail(too)
         print(json.dumps({"job": args.slug, "ok": True, "bytes": os.path.getsize(path)}))
@@ -4788,6 +4803,9 @@ def job_locked(args):
                 return fail(problem)
         if args.phase in ("awaiting_approval", "working") and not is_answer(info) and plan_too_big(args.slug):
             return fail(plan_too_big(args.slug) + ". Give the PM `kind: plan` to shorten it")
+        if args.phase == "awaiting_approval" and now != "awaiting_approval" and not is_answer(info) \
+                and check_unfit(args.slug):
+            return fail("job %s: %s. Give the PM `kind: plan` with this message" % (args.slug, check_unfit(args.slug)))
         if args.phase == "done" and not is_answer(info) and review_block(args.slug):
             # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
             return fail(review_block(args.slug))
