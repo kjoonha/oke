@@ -180,7 +180,7 @@ class TestReviewedFiles(DoneBase):
         self.reviewed()
         self.put("a.txt", "changed\n")
         self.assertEqual(self.done(), 1)
-        self.assertIn("the files changed after the review", self.err)
+        self.assertIn("changed after the review", self.err)
         self.assertIn("ask for a new review", self.err)
         self.reviewed(2)  # a new review of what is there now
         self.assertEqual(self.done(), 0, self.err)
@@ -189,7 +189,7 @@ class TestReviewedFiles(DoneBase):
         self.reviewed()
         self.put("new.txt", "n\n")
         self.assertEqual(self.done(), 1)
-        self.assertIn("the files changed after the review", self.err)
+        self.assertIn("changed after the review", self.err)
 
     def test_an_ignored_file_does_not_count(self):
         self.put(".gitignore", "*.log\n")
@@ -234,39 +234,37 @@ class TestReviewedFiles(DoneBase):
 
 
 class TestReviewedInPlace(DoneBase):
-    """In place (the user's checkout), only the files changed as the review started count: the user
-    may edit the others meanwhile."""
+    """In place (the user's checkout), the whole folder counts too: any edit after the review, the
+    user's own included, asks for a new review; a commit does not."""
 
     def put(self, name, text):
         with io.open(os.path.join(self.repo, name), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
 
-    def test_the_review_records_the_changed_files(self):
+    def test_the_review_records_the_folders_tree(self):
         self.put("b.txt", "b\n")
         out = self.assign_review(1)
-        self.assertEqual(out["files"], ["b.txt"])
-        self.assertNotIn("tree", out)
+        self.assertTrue(out["tree"])
 
-    def test_an_unrelated_edit_by_the_user_does_not_block_done(self):
+    def test_any_edit_in_the_folder_after_the_review_blocks_done(self):
         self.put("b.txt", "b\n")  # the job's change
         self.reviewed()
         self.put("user.txt", "the user's own note\n")
-        self.assertEqual(self.done(), 0, self.err)
+        self.assertEqual(self.done(), 1)
+        self.assertIn("changed after the review", self.err)
 
     def test_an_edit_to_a_reviewed_file_blocks_done(self):
         self.put("b.txt", "b\n")
         self.reviewed()
         self.put("b.txt", "b, changed after the review\n")
         self.assertEqual(self.done(), 1)
-        self.assertIn("the files changed after the review", self.err)
-        self.assertIn("b.txt", self.err)
+        self.assertIn("changed after the review", self.err)
 
-    def test_a_deleted_reviewed_file_blocks_done(self):
+    def test_a_deleted_file_blocks_done(self):
         self.put("b.txt", "b\n")
         self.reviewed()
         os.remove(os.path.join(self.repo, "b.txt"))
         self.assertEqual(self.done(), 1)
-        self.assertIn("b.txt", self.err)
 
     def test_a_commit_of_the_reviewed_files_does_not_block_done(self):
         self.put("b.txt", "b\n")

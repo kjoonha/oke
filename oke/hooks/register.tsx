@@ -634,6 +634,14 @@ export const WAKEUP_DENIED = 'OKe orchestrators wait with `$OKE wait <pm> --jobs
 const PM_COMMIT_DENIED =new RegExp(GIT_START + String.raw`(commit)(?![\w-])`)
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
 
+/** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
+ * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
+export function reviewJob(e: any): string | null {
+  if (String(e?.subagent_type ?? '') !== 'oke:reviewer') return null
+  const m = /[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/][^\\/\s]*-rv\d*[\\/]assignment\.md/.exec(String(e?.prompt ?? ''))
+  return m ? m[1] : null
+}
+
 /** The refusal for a Bash command a child must not run, else null. `noCommit`: the orchestrator
  * (no commit, revert, merge or rebase). A PM itself never commits but may rebase; its subagents
  * (a small job's work subagent) commit when the user asked for it. */
@@ -1507,6 +1515,11 @@ export const register: Register = on => {
           // not returned here: the answer below is still counted
           if (questions) e = { ...e, questions }
         }
+      }
+      if (role === 'pm' && e.tool === 'Agent' && !e.agent_id) {
+        const job = reviewJob(e)
+        // done needs the files this review sees: record them now, whether or not the PM ran `job review`
+        if (job) await oke($, ['job', 'review', job])
       }
       const ran: any = await next(e)
       // a popup the user answered: OKe takes a user-only decision (approval, their files, a failing

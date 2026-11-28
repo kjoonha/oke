@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeDenied } from './register'
+import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reviewJob, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1248,4 +1248,11 @@ test('answered is a popup the user answered', () => {
   expect(answered({ result: { questions: [], answers: {} } })).toBe(false)
   expect(answered({ deny: 'no' })).toBe(false)
   expect(answered({ result: { answers: { q: 'x' } }, isError: true })).toBe(false)
+})
+
+test('a review subagent call names its job', async () => {
+  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'Review: C:/Users/x/.oke/jobs/fix-a/fix-a-rv/assignment.md' })).toBe('fix-a')
+  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'Review: /h/jobs/two/two-rv2/assignment.md' })).toBe('two')
+  expect(reviewJob({ subagent_type: 'fork', prompt: 'Review: /h/jobs/two/two-rv/assignment.md' })).toBe(null)
+  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'look at it' })).toBe(null)
 })

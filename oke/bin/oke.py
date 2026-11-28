@@ -3684,83 +3684,13 @@ def tree_fingerprint(folder):
                 pass
 
 
-def changed_files(folder):
-    """({relative path: content hash, or DELETED}, None) of the files changed in a checkout now
-    (modified, added, deleted, untracked and not ignored), or (None, why)."""
-    p = run_timed(["git", "-C", folder, "-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "-uall"],
-                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if p.returncode != 0:
-        return None, "git status in %s failed: %s" % (folder.replace("\\", "/"),
-                                                     p.stderr.decode("utf-8", "replace").strip()[:300])
-    items = p.stdout.decode("utf-8", "replace").split("\0")
-    paths, i = [], 0
-    while i < len(items):
-        entry = items[i]
-        i += 1
-        if len(entry) < 4:
-            continue
-        paths.append(entry[3:])
-        if entry[0] in "RC":  # a rename or copy: the old path follows
-            paths.append(items[i])
-            i += 1
-    out = {}
-    there = sorted(set(f for f in paths if os.path.isfile(os.path.join(folder, f))))
-    for f in set(paths) - set(there):
-        out[f] = DELETED
-    for start in range(0, len(there), 200):
-        part = there[start:start + 200]
-        code, hashes = git_out(folder, "hash-object", "--", *part)
-        lines = hashes.splitlines()
-        if code != 0 or len(lines) != len(part):
-            return None, "git hash-object in %s failed" % folder.replace("\\", "/")
-        out.update(zip(part, lines))
-    return out, None
-
-
-DELETED = "deleted"
-
-
 def review_folder(info):
-    """(folder, whole) a git job's review sees: its own worktree (whole: the whole tree counts), else
-    its path in place (only the files changed as the review started count: the user may edit the
-    others meanwhile); (None, False) for a folder job (no fingerprint)."""
+    """The folder a git job's review sees: its own worktree, else its path; None for a folder job
+    (no fingerprint)."""
     if info.get("direct") or not info.get("path"):
-        return None, False
+        return None
     wt = (info.get("worktree") or {}).get("path")
-    return native_path(wt or info["path"]), bool(wt)
-
-
-def review_snapshot(folder, whole):
-    """(what the review sees, None) or (None, why): a worktree's tree hash, or in place
-    {"files": {path: hash}}."""
-    if whole:
-        return tree_fingerprint(folder)
-    files, why = changed_files(folder)
-    return (None, why) if why else ({"files": files}, None)
-
-
-def snapshot_changes(folder, seen):
-    """What differs from the snapshot `seen` now: a list of paths (in place) or True (a worktree's
-    tree), empty or None when nothing does; or a string when it cannot be compared."""
-    if isinstance(seen, dict):
-        files = seen.get("files") or {}
-        now, why = changed_files(folder)
-        if why:
-            return why
-        changed = []
-        for f, h in sorted(files.items()):
-            if f in now:
-                current = now[f]
-            elif os.path.isfile(os.path.join(folder, f)):  # committed since: compare its content
-                code, current = git_out(folder, "hash-object", "--", f)
-                current = current if code == 0 else None
-            else:
-                current = DELETED
-            if current != h:
-                changed.append(f)
-        return changed
-    tree, why = tree_fingerprint(folder)
-    return why if why else tree != seen
+    return native_path(wt or info["path"])
 
 
 def review_key(report_or_assignment):
@@ -3783,10 +3713,10 @@ def record_review_tree(job):
         return None, ("job %s has no reviewer assignment: write %s/%s-rv/assignment.md first"
                       % (job, job_dir.replace("\\", "/"), job))
     key = review_key(max(found)[1])
-    folder, whole = review_folder(info)
+    folder = review_folder(info)
     if folder is None:
         return {"job": job, "review": key, "tree": None, "why": "a folder job: no fingerprint"}, None
-    tree, why = review_snapshot(folder, whole)
+    tree, why = tree_fingerprint(folder)
     if why:
         return None, why
     with locked():
@@ -3796,17 +3726,15 @@ def record_review_tree(job):
             return None, "job %s is no open job" % job
         now.setdefault("review_trees", {})[key] = tree
         save_state(state)
-    out = {"job": job, "review": key, "folder": folder.replace("\\", "/")}
-    out.update({"files": sorted(tree["files"])} if isinstance(tree, dict) else {"tree": tree})
-    return out, None
+    return {"job": job, "review": key, "folder": folder.replace("\\", "/"), "tree": tree}, None
 
 
 def review_block(job, content=True):
     """Why job `job` cannot be done, or None: its newest review report says `verdict: pass` (every
     criterion graded a pass), and, for a git job (with `content`), its files are still what that
-    review saw, as OKe recorded them when the review started (`job review`, `spawn`): in its own
-    worktree the whole tree, in place only the files changed then (the others may be the user's).
-    A commit after the review leaves the files as they were; an edit or a new file does not."""
+    review saw, as OKe recorded them when the review started (`job review`, `spawn`): the whole
+    folder's tree (its own worktree, else its path). A commit after the review leaves the files as
+    they were; an edit or a new file, also the user's own in the same folder, does not."""
     job_dir = os.path.join(oke_home(), "jobs", job)
     review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
     if not review:
@@ -3816,7 +3744,7 @@ def review_block(job, content=True):
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):
         return graded_block(job, review[1])
     info = load_state()["jobs"].get(job) or {}
-    folder = review_folder(info)[0] if content else None
+    folder = review_folder(info) if content else None
     if folder is None:
         return None
     key = review_key(review[1])
@@ -3824,13 +3752,12 @@ def review_block(job, content=True):
     if not seen:
         return ("job %s: OKe recorded no fingerprint of the files for review %s: run `$OKE job review %s` "
                 "right before each review, then ask for a new review" % (job, key, job))
-    changed = snapshot_changes(folder, seen)
-    if isinstance(changed, str):
-        return "job %s: cannot compare its files with what the review saw: %s" % (job, changed)
-    if changed:
-        return ("job %s: the files changed after the review (%s, in %s%s): ask for a new review"
-                % (job, key, folder.replace("\\", "/"),
-                   ": " + ", ".join(changed[:10]) if isinstance(changed, list) else ""))
+    tree, why = tree_fingerprint(folder)
+    if why:
+        return "job %s: cannot compare its files with what the review saw: %s" % (job, why)
+    if tree != seen:
+        return ("job %s: the files in %s changed after the review (%s): ask for a new review"
+                % (job, folder.replace("\\", "/"), key))
     return None
 
 
