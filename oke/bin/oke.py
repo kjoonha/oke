@@ -3657,8 +3657,9 @@ def latest_report(job_dir, pattern):
 
 def tree_fingerprint(folder):
     """(git tree hash, None) of a folder's files as they are now: tracked, changed and untracked
-    ones, not ignored ones; else (None, why). Staged in a temporary copy of the index, so the real
-    index is never touched. A commit leaves it as it was: the files are the same."""
+    ones, not ignored ones and not untracked byproducts (`byproduct`: caches a check run leaves);
+    else (None, why). Staged in a temporary copy of the index, so the real index is never touched.
+    A commit leaves it as it was: the files are the same."""
     code, index = git_out(folder, "rev-parse", "--path-format=absolute", "--git-path", "index")
     if code != 0 or not index:
         return None, "%s is no git checkout" % folder.replace("\\", "/")
@@ -3666,12 +3667,29 @@ def tree_fingerprint(folder):
     os.close(fd)
     try:
         if os.path.isfile(index):
-            shutil.copyfile(index, tmp)  # its stat cache: only changed files are hashed again
+            shutil.copy2(index, tmp)  # its stat cache and its time (git then rehashes racily clean files)
         else:
             os.remove(tmp)
         env = dict(os.environ, GIT_INDEX_FILE=tmp)
-        for argv in (["add", "-A"], ["write-tree"]):
-            p = run_timed(["git", "-C", folder] + argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        code, top = git_out(folder, "rev-parse", "--show-toplevel")
+        if code == 0 and top:
+            folder = top  # the paths below are the whole checkout's, as `git add -A` takes them
+        p = run_timed(["git", "-C", folder, "ls-files", "-z", "--others", "--exclude-standard"],
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        if p.returncode != 0:
+            return None, "git ls-files in %s failed: %s" % (folder.replace("\\", "/"),
+                                                          p.stderr.decode("utf-8", "replace").strip()[:300])
+        ignore = load_config().get("merge_ignore_untracked") or []
+        untracked = [f for f in p.stdout.decode("utf-8", "replace").split("\0")
+                     if f and not byproduct("?? " + f, ignore)]
+        steps = [(["add", "-u"], None)]
+        if untracked:
+            steps.append((["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                          "\0".join(untracked).encode("utf-8")))
+        steps.append((["write-tree"], None))
+        for argv, data in steps:
+            p = run_timed(["git", "-C", folder] + argv, input=data, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=env)
             if p.returncode != 0:
                 return None, "git %s in %s failed: %s" % (" ".join(argv), folder.replace("\\", "/"),
                                                          p.stderr.decode("utf-8", "replace").strip()[:300])
@@ -3919,14 +3937,16 @@ def job_record(job):
 # a cache folder, also each file in it (`git status -uall` lists files, not the folder)
 BYPRODUCT = re.compile(r"^\?\? (.*/)?(?:(?:__pycache__|\.pytest_cache)(?:/.*)?|[^/]*\.py[co])$")
 
-def byproduct(line):
+def byproduct(line, ignore=None):
     """An untracked line of `git status --porcelain` that is never the job's work: Python
-    caches, or a folder config `merge_ignore_untracked` names (another tool's state)."""
+    caches, or a folder config `merge_ignore_untracked` names (another tool's state; `ignore` is
+    that list when the caller read it already)."""
     if not line.startswith("?? "):
         return False
     path = line[3:].strip('"')
-    return bool(BYPRODUCT.match(line)) or any(
-        path == p or path.startswith(p.rstrip("/") + "/") for p in load_config().get("merge_ignore_untracked") or [])
+    if ignore is None:
+        ignore = load_config().get("merge_ignore_untracked") or []
+    return bool(BYPRODUCT.match(line)) or any(path == p or path.startswith(p.rstrip("/") + "/") for p in ignore)
 
 
 def kill_tree(p):

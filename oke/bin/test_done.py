@@ -197,6 +197,30 @@ class TestReviewedFiles(DoneBase):
         self.put("run.log", "output of the check\n")
         self.assertEqual(self.done(), 0, self.err)
 
+    def test_a_cache_the_check_left_does_not_count(self):
+        self.reviewed()
+        os.makedirs(os.path.join(self.wt, "pkg", "__pycache__"))
+        self.put("pkg/__pycache__/x.pyc", "cache\n")
+        self.put("y.pyc", "cache\n")
+        os.makedirs(os.path.join(self.wt, ".pytest_cache"))
+        self.put(".pytest_cache/v", "cache\n")
+        self.assertEqual(self.done(), 0, self.err)
+
+    def test_a_new_real_file_next_to_a_cache_still_counts(self):
+        self.reviewed()
+        os.makedirs(os.path.join(self.wt, "__pycache__"))
+        self.put("__pycache__/x.pyc", "cache\n")
+        self.put("real.py", "x = 1\n")
+        self.assertEqual(self.done(), 1)
+        self.assertIn("changed after the review", self.err)
+
+    def test_a_tracked_cache_file_still_counts(self):
+        self.commit_in(self.wt, "z.pyc", "tracked\n")
+        self.reviewed()
+        self.put("z.pyc", "changed\n")
+        self.assertEqual(self.done(), 1)
+        self.assertIn("changed after the review", self.err)
+
     def test_the_real_index_is_never_touched(self):
         self.put("b.txt", "b\n")
         index = self.git_out(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
