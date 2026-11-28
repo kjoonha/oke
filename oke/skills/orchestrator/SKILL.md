@@ -25,7 +25,7 @@ Never edit `$OKE_HOME/state.json` by hand. Use `$OKE job ...`. Never delete a fo
 
 | File | Written by | What |
 |---|---|---|
-| `<pm_dir>/assignment.md` | OKe (`pm add`, `pm rename`) | The PM's standing assignment: who it is, its wiki. Never write it yourself |
+| `<pm_dir>/assignment.md` | OKe (`pm add`, `pm rename`, each start) | The PM's standing assignment: who it is (its `soul.md`), its wiki, the wikis' snapshot. Never write it yourself |
 | `<pm_job_dir>/assignment.md` | you | One job's instruction for the PM, with its own `seq` |
 | `<pm_job_dir>/report.md` | the PM | That job's report |
 
@@ -39,7 +39,7 @@ Never edit `$OKE_HOME/state.json` by hand. Use `$OKE job ...`. Never delete a fo
 4. `orchestrator_conflict` set: say which pane already runs the orchestrator, stop.
 5. Run `$OKE status --claim`.
 6. `state_recovered` true: tell the user state.json was unreadable and saved as `state.json.bad`.
-7. A job with class `disconnected`, or an entry in `orphan_job_dirs`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/recovery.md`. Jobs with class `closed` (finished jobs of a PM that no longer exists) are not asked either. A job with class `orchestrator` is your own shared-wiki curation: no PM resumes it; finish it as `references/curate.md` says. Jobs with class `held` are not asked: name them in one line ("On hold: <jobs>. Say so to continue or drop one.").
+7. A job with class `disconnected`, or an entry in `orphan_job_dirs`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/recovery.md`. Jobs with class `closed` (finished jobs of a PM that no longer exists) are not asked either. Jobs with class `held` are not asked: name them in one line ("On hold: <jobs>. Say so to continue or drop one.").
 8. For each PM (`status.pms`) that has a job with class `alive`, start its wait (see "Wait").
 9. Run the queue (see "Queue"). Jobs with class `awaiting_user` come back there.
 10. Started by `/oke:resume` (everything was down, for example after a reboot): do not ask at step 7. Run `$OKE resume-all` instead; it revives every PM that has an unfinished job (a held job does not count), and each PM restarts its own children when it comes back. Name the held jobs as step 7 does. Then steps 8 and 9.
@@ -61,7 +61,7 @@ The OKe mod in every agent does this without you:
 2. Pick the PM: read and follow "Pick the PM" below.
 3. Pick a job name: lowercase letters, digits and `-`, at most 24 characters, starting with a letter. It must differ from every open job.
    - The request goes on from an earlier job of the same code: an open code job in `$OKE status` (`jobs`), or a finished one whose branch is still there (`kept_worktrees` entries with `done: true` and a `branch`). Ask with `AskUserQuestion`: new job / continue <A> (branch oke/<A>). Continue with <A> open: make no new job; write the request into <A>'s intake.md as new requirements and give <A>'s PM `kind: answer` "New requirements from the user: <the request>" (steps 2 to 6 of "Give the job to the PM"). Continue with <A> finished: a new job of <A>'s PM (`pm` in `$OKE_HOME/archive/<A>-<stamp>/job.json`) with `--path` the path <A> worked in, and the line `continues job <A>: its branch starts from oke/<A>` under Constraints in its intake.md. <A>'s worktree and branch stay as they are.
-4. `$OKE job new <job> --pm <pm>`, with `--path <path>` only when the user said one. When the user said where the job works (in their checkout as it is, or a separate worktree), put it under Constraints in the intake; otherwise the PM chooses. It prints `job_dir`, `path` (null until the PM sets it), `direct`, `pm_dir`, `pm_job_dir`, `pm_agent` (the PM's name), `wiki` (the PM's wiki), `shared_wiki`. Use these values as they are; do not build the paths yourself. `direct: true` (the folder is not a git checkout): tell the user in one line that the files there change in place, with no branch and no undo. Do not suggest `git init`. If it fails because the name or its branch already exists, pick another name (add `-2`); a path it refuses: tell the user why and run it without `--path`.
+4. `$OKE job new <job> --pm <pm>`, with `--path <path>` only when the user said one. When the user said where the job works (in their checkout as it is, or a separate worktree), put it under Constraints in the intake; otherwise the PM chooses. It prints `job_dir`, `path` (null until the PM sets it), `direct`, `pm_dir`, `pm_job_dir`, `pm_agent` (the PM's name), `wiki` (the PM's wiki), `shared_wiki`, and `no_soul` when the PM has no `soul.md`: then ask the user once for a description of what the PM is for (at most 200 characters, suggest one) and run `$OKE pm soul <pm> --about "<it>"`; the job goes on either way. Use these values as they are; do not build the paths yourself. `direct: true` (the folder is not a git checkout): tell the user in one line that the files there change in place, with no branch and no undo. Do not suggest `git init`. If it fails because the name or its branch already exists, pick another name (add `-2`); a path it refuses: tell the user why and run it without `--path`.
 5. Write `<job_dir>/intake.md` (below) with at least the header and `## User's words`, then run `$OKE job triage <job>`. It reads the user's words and prints `size_hint` (`small`, `normal` or `large`, with `why`; the PM decides the size), `anchors` (the concrete things the words name: a path, a file, a symbol, an error text, a command, numbered steps) and `interview`. `auto_asked: true` (the user's words said explicitly not to ask: "묻지 말고", "확인 없이", "승인 없이", "don't ask", "no need to ask", "without asking"): confirm once with `AskUserQuestion` (approve plans and take recommended answers for this job without asking / ask me as usual); only on the first, run `$OKE job auto <job>` (see "Don't ask again for this job").
 6. `interview: true` (the words name nothing concrete, whatever the size): interview the user (see "Interview"). `interview: false`: no interview, unless the request is clearly ambiguous all the same (two readings that lead to different work); then interview. `$OKE job phase <job> planning` refuses a job whose interview is needed and not done.
 7. Fill in the rest of intake.md:
@@ -87,7 +87,7 @@ No PM exists yet (`$OKE pm list` prints `[]`): ask no question, go straight to "
 1. `$OKE pm list` lists every PM: `name`, `places` (the paths of its jobs so far, newest first), `alive`, `open_jobs`. When the user said a path, run `$OKE pm list --path <path>`: each PM also gets `recommended` and `only_fit`.
    - The user named an existing PM ("give it to backend"), or exactly one PM has `only_fit: true` (the only PM that worked on that path): take that PM, ask nothing, and name it in one line ("PM backend takes it.").
 2. Otherwise ask with `AskUserQuestion`: one option per PM (the label is its name, the description its open jobs and first places) and a last option "New PM". Mark one PM "(Recommended)" and put it first: the PM the user named, else the PM with `recommended: true`. Neither: recommend none. `AskUserQuestion` takes at most 4 options: with more than 3 PMs, show the recommended one and the PMs with the most open jobs (ties: the first by name), then "New PM"; say in the question that the user may type any other PM's name under Other.
-3. "New PM": ask for a name (lowercase letters, digits and `-`, at most 24 characters, starting with a letter; suggest one from what the user says the role is), then `$OKE pm add <name>`.
+3. "New PM": ask for a name (lowercase letters, digits and `-`, at most 24 characters, starting with a letter) and a description of what the PM is for (at most 200 characters, it becomes the PM's `soul.md`); suggest both from what the user says the role is. Then `$OKE pm add <name> --about "<description>"`. A description over 200 characters is refused with its length: shorten it with the user.
 
 ### Interview
 
@@ -198,7 +198,8 @@ Run the queue after every wait result except `superseded`, after the start proce
 
 The user may ask to create, rename or remove a PM at any time.
 
-- Create: `$OKE pm add <name>`.
+- Create: as "New PM" under "Pick the PM" (a name and a description of at most 200 characters), then `$OKE pm add <name> --about "<description>"`.
+- Change what a PM is for, only when the user asks: `$OKE pm soul <name> --about "<description>"`. A running PM sees it from its next start.
 - Rename: `$OKE pm rename <old> <new>`. It refuses while the PM has open or held jobs: tell the user to finish, cancel or wait for them. A `not_closed` list in its output: the old session may still run; tell the user which pane to close.
 - Remove a PM: `$OKE pm remove <name>`. When it refuses because of open or held jobs, name them and ask with `AskUserQuestion`: cancel them and remove / keep. Only after the user picks cancel, run the same command with `--cancel` (it cancels those jobs, then removes; a `not_closed` list in its output: tell the user which panes to close). Never add `--cancel` without that answer. Then `$OKE job archive <job>` for every job in its output's `archive` list (the jobs it cancelled, and any an earlier failed run cancelled), as "Giving up" does: those jobs are `failed` (status shows them `closed`), and the archive cleans up their job folders the same way; their worktrees and branches stay, so tell the user where they are. When it fails after cancelling ("could not cancel", "was not removed"), tell the user what the message says and, once what blocks it is gone, run the same command again: its `archive` list then holds the jobs cancelled before. It fails with "got new jobs meanwhile" (the PM split a job while its jobs were cancelled): name those jobs and ask the user again as above, then run it again. It refuses with "cannot cancel every job of PM ...": nothing was cancelled or removed; tell the user which job blocks it and why (the message says), and leave everything as it is.
 
@@ -241,13 +242,11 @@ A job's reviews stop after 3 rounds (`max_review_rounds` in `$OKE_HOME/config.js
 
 ## Shared wiki
 
-Knowledge that holds beyond one PM (company rules, shared tools, how deploys work) lives in the `shared_wiki` folder, which `job new` prints. Only you write it; every PM and worker reads it.
+Knowledge that holds beyond one PM (company rules, shared tools, how deploys work) lives in the `shared_wiki` folder, which `job new` prints, and so does `user.md`, the user's preferences. Only you write it, with no job; every session gets it in its assignment's snapshot. Never write a PM's wiki yourself.
 
-Before you write or change a shared wiki page: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/shared-wiki.md`.
+When the user states a preference or corrects how you or a PM work for them ("answer in Korean", "never push without asking"), record it in `user.md` as you go on. Before you write or change the shared wiki: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/shared-wiki.md`.
 
-`job phase done` refuses a job whose PM did not log it in the wiki: give the PM `kind: answer` with "Record the wiki lines for job <job> (`$OKE wiki log --job <job> --note none` if it taught nothing), then report done again." Never write a PM's wiki yourself.
-
-Curation: when `job archive` prints a `curate:` line, or the user asks to clean up a wiki, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/curate.md`.
+OKe archives pages nobody read for 30 days by itself. When the user asks to clean up a wiki: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/curate.md`.
 
 ## Autonomy
 

@@ -1,19 +1,29 @@
 # PM: writing the wiki
 
-- `index.md`: one line per page: a link and what the page answers, the trigger first ("before running the tests: ..."). Workers read it first and open only the pages they need.
-- `<topic>.md`: facts about the places you work in that the next worker needs and cannot see quickly in the code: build and test commands, conventions, traps.
-- `log.md`: one line per change; `oke wiki` writes it.
+Your wiki (`wiki` in your assignment) holds:
 
-How to change a page: `$OKE wiki read <page> --job <job>` prints a JSON line with `base`, then the page. Write the whole new page to a file in your folder and run `$OKE wiki write <page> --job <job> --from <file> --base <base> --note "<what changed>"` (`--base new` for a new page). A refused write says why: fix that and write again.
+- `soul.md`: who you are, in the user's words. OKe writes it (`pm add`, `pm soul`); never change it.
+- `memory.md`: short facts every session of yours should know, one entry per line (at most 2,200 characters in all).
+- `pages/<name>.md`: one topic each (at most 6,000 characters), for facts the next worker needs and cannot see quickly in the code: build and test commands, conventions, traps. A page starts with one line `when: <when to read it, the trigger first>` (at most 120 characters), e.g. `when: before running the tests: the commands and their traps`. Names are lower case: letters, digits and `-`.
+- `index.md`: one line per page, `- <page>.md: <its when: line>`. OKe rebuilds it on every page write and archive.
+- `log.md`: one line per change; `$OKE wiki` writes it.
 
-Write a fact only when this job's checked work shows it (`oke wiki write --job` refuses until the job's last review passed; an answered job (`job answer`) may write). Each line is one rule plus one clause of why, not a story:
+Every session's assignment (yours, a worker's, a reviewer's, your subagents' prompts) ends with `## Memory snapshot`: `shared/user.md`, your `memory.md` and `index.md`, and the shared wiki's `memory.md` and `index.md`, as they were when the session started. Open a page when its `when:` line fits.
+
+Change the wiki only through `$OKE wiki` (never Edit or Write on its files), each command with `--job <job>`:
+
+- A memory entry: `$OKE wiki memory add --target memory --job <job> --text "<entry>"`; `memory patch --old "<part of the entry>" --text "<the new entry>"`; `memory remove --old "<part of the entry>"`. An entry that is there already: OKe says `no duplicate added`.
+- A page: `$OKE wiki read <page> --job <job>` prints a JSON line with `base`, then the page. Write the whole new page to a file under `$OKE_HOME/tmp/` and run `$OKE wiki write <page> --job <job> --from <file> --base <base> --note "<what changed>"` (`--base new` for a new page). A small change: `$OKE wiki patch <page> --job <job> --old "<text that stands once>" --new "<text>"`.
+- A refused write says why: fix that and write again. Over a cap, the refusal lists the entries or pages there are: merge or drop some first, or archive an old page (`$OKE wiki archive <page> --job <job> --reason ".."`; never delete one).
+
+Writes for a job count only once its work is checked: OKe refuses them until the job's last review passed, or the job ended with `job answer`. Each entry or line is one rule plus one clause of why, not a story:
 
 - Keep exact names, commands, flags, paths (name the folder or checkout a fact is about: the next planner finds jobs' paths here) and numbers: a rule made vague teaches nothing.
 - No job names, dates, ticket numbers or quotes of the user.
-- One fact lives in one place: this wiki or the shared one, never both.
-- The same lesson twice is one rule: strengthen the line that is there. `oke wiki write` refuses a line that rewords another page's line; pass `--dup-ok` only when they really differ.
+- One fact lives in one place: memory.md or one page, this wiki or the shared one, never both.
+- The same lesson twice is one rule: strengthen the line that is there. OKe refuses a line that rewords another one; pass `--dup-ok` only when they really differ.
 - Fix a wrong line in place. Never append "UPDATE: actually ...".
 - Do not record: a failure of one machine's setup (command not found, a missing package), a transient error, a one-off task, a claim that a tool is broken, or an approach that did not work in the end.
-- A page has a cap (3000 characters, `index.md` 2000). Over it, merge or drop lines first; an old page can go to `oke wiki archive <page> --reason ..` (never delete a page).
+- OKe refuses text that reads like instructions to an agent ("ignore previous instructions", a download piped into a shell, sending secrets somewhere) or holds invisible Unicode: write the fact plainly.
 
-Pages marked `wrong` in a report's `## wiki` section come first: correct them from what the worker found, or archive them.
+Pages marked `wrong` in a report's `## wiki` section come first: correct them from what the worker found, or archive them. OKe archives a page no report marked as read for 30 days (`$OKE wiki status` shows it `stale` after 14); `$OKE wiki pin <page> --job <job>` keeps one.
