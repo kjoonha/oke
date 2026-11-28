@@ -1383,6 +1383,28 @@ test('a PM\'s learning fork may run `$OKE wiki` and write its page file in OKe\'
   expect(gitDenied('git commit -m x', 'pm', true, true)).toContain(READ_ONLY_SUBAGENT)
 })
 
+test('a PM\'s read-only subagents run only read-only git', () => {
+  for (const ok of ['git diff main', 'git -C C:/r log --oneline -5', 'git --no-pager show HEAD:a.py',
+    'cd r && git status --short && git diff --stat', 'git blame -L 1,9 a.py', 'git grep -n "def x"',
+    'git ls-files | head', 'git rev-parse --show-toplevel', 'git branch', 'git branch -a -v',
+    'git branch --show-current', 'git branch --contains abc123', 'git tag -l',
+    'git worktree list', 'git remote -v', 'git config --get user.name', 'git log --format="%h %s" -3',
+    'git merge-base main HEAD', 'grep -n "git checkout" notes.md']) {
+    expect([ok, gitDenied(ok, 'pm', true, true)]).toEqual([ok, null])
+  }
+  for (const bad of ['git checkout other.py', 'git checkout -b x', 'git switch main', 'git restore a.py',
+    'git apply fix.patch', 'git mv a.py b.py', 'git rm a.py', 'git add a.py', 'git reset HEAD~1',
+    'git branch new-one', 'git branch -m a b', 'git tag v1', 'git fetch',
+    'git pull', 'git clean -n', 'git worktree add ../x', 'git config user.name me', 'git notes add -m x',
+    'git diff --output=x.patch', 'git status && git checkout -- a.py', 'git -C r restore --staged a.py']) {
+    expect([bad, gitDenied(bad, 'pm', true, true)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
+    expect(gitDenied(bad, 'pm', true, true)).toContain(READ_ONLY_SUBAGENT)
+  }
+  // the PM itself, and a small job's work subagent (no noCommit), keep their own rules
+  expect(gitDenied('git checkout other.py', 'pm')).toBeNull()
+  expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
+})
+
 test('a PM\'s work, review and planner subagents get the wikis\' snapshot in their prompt', () => {
   expect(wantsSnapshot({ prompt: 'do it' })).toBe(true)  // general-purpose by default
   for (const t of ['general-purpose', 'oke:reviewer', 'oke:planner']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)

@@ -713,9 +713,42 @@ export function reviewJob(e: any): string | null {
   return m ? m[1] : null
 }
 
+// git a PM's read-only subagent runs: commands that read and change no file, index, ref or remote
+const READ_GIT = ['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'rev-list',
+  'describe', 'shortlog', 'cat-file', 'merge-base', 'name-rev', 'for-each-ref', 'show-ref', 'ls-remote',
+  'whatchanged', 'count-objects', 'check-ignore', 'check-attr', 'var', 'version', 'help', 'annotate', 'range-diff']
+// read only with these words only: a list, never a create, delete or move
+const READ_GIT_IF: Record<string, RegExp> = {
+  branch: /^(?:\s+(?:-a|-r|-v|-vv|-l|--all|--remotes|--list|--verbose|--show-current|--no-color|--color|--column|--no-column|--(?:contains|no-contains|merged|no-merged|points-at|sort|format)(?:=\S+|\s+\S+)?|--abbrev=\d+|"[^"]*"))*\s*$/,
+  tag: /^(?:\s+(?:-l|--list|-n\d*|--(?:contains|no-contains|merged|no-merged|points-at|sort|format)(?:=\S+|\s+\S+)?|"[^"]*"))*\s*$/,
+  remote: /^(?:\s+-v|\s+--verbose)?(?:\s+(?:show|get-url)\b.*)?\s*$/,
+  config: /^\s+(?:--(?:global|local|system|show-origin|null|name-only)\s+)*(?:--get|--get-all|--get-regexp|--list|-l)\b/,
+  worktree: /^\s+list\b/,
+  reflog: /^(?:\s+show\b.*|\s+-\S.*|\s*)$/,
+  notes: /^\s+(?:list|show)\b/,
+}
+// a git command: where it starts, its subcommand, and its words up to the end of that command
+const GIT_ANY = new RegExp(GIT_START + String.raw`([\w-]+)([^;&|\n)\x60]*)`, 'g')
+
+/** The refusal for git that is not read-only, from a PM's read-only subagent, else null. */
+export function readOnlyGitDenied(command: string): string | null {
+  const text = unquoted(command)
+  for (const m of text.matchAll(GIT_ANY)) {
+    const [sub, rest] = [m[1]!, m[2] ?? '']
+    const fine = READ_GIT.includes(sub) ? !/(?:^|\s)(?:--output(?:=|\s|$)|--ext-diff|--open-files-in-pager|-O)/.test(rest)
+      : READ_GIT_IF[sub]?.test(rest) ?? false
+    if (!fine) {
+      return `OKe blocks \`git ${sub}\` here: ${READ_ONLY_SUBAGENT} Read-only git only (diff, log, show, status, `
+        + 'blame, grep, ls-files, rev-parse and the like; branch, tag or worktree only to list).'
+    }
+  }
+  return null
+}
+
 /** The refusal for a Bash command a child must not run, else null. `noCommit`: the orchestrator and a
  * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may
- * rebase; a small job's work subagent commits when the user asked for it. */
+ * rebase; a small job's work subagent commits when the user asked for it. A PM's read-only subagent
+ * runs only read-only git (`readOnlyGitDenied`). */
 export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
   const text = unquoted(command)
   const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
@@ -731,6 +764,8 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
         : 'a PM never commits. When the user asked for a commit, the one who did the work commits after the review '
           + 'passed (the worker; for a small job your work subagent), when you tell it to.')
   }
+  const r = !m && role === 'pm' && subagent && noCommit ? readOnlyGitDenied(command) : null
+  if (r) return r
   return m ? `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work, in the checkout or on the remote. `
     + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
       : 'If you really need it, report a question instead.') : null
