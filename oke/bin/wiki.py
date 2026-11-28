@@ -123,9 +123,16 @@ def scan(text):
 
 # ---------------------------------------------------------------- duplicates
 
+def _fact(line):
+    """A line worth comparing: not short, not the `when:` line, not a table's separator row
+    (`| --- | :-: |`) and not a code fence."""
+    bare = line.strip()
+    return (len(line.strip(" -*\t")) >= DUP_MIN and not WHEN.match(bare) and not set(bare) <= set("|-: \t")
+            and not bare.startswith(("```", "~~~")))
+
+
 def facts(text):
-    return [l.strip(" -*\t") for l in (text or "").splitlines()
-            if len(l.strip(" -*\t")) >= DUP_MIN and not WHEN.match(l.strip())]
+    return [l.strip(" -*\t") for l in (text or "").splitlines() if _fact(l)]
 
 
 def entries_of(text):
@@ -247,7 +254,7 @@ def saved(wiki, page, text, label, note, now):
     _write(page_path(wiki, page), text)
     now = time.time() if now is None else now
     usage = load_usage(wiki)
-    usage.setdefault(page, {"created": now})
+    usage.setdefault(page, {"created": now})["used"] = now  # who writes a page has read it
     save_usage(wiki, usage)
     rebuild_index(wiki)
     log(wiki, label, "pages/%s: %s" % (page, note), now)
@@ -306,63 +313,79 @@ def _entry(text):
     return entry
 
 
-def _render(entries):
-    return "".join("- %s\n" % e for e in entries)
+def _lines(wiki, target):
+    """memory.md or user.md as its lines: the entries (`- ` lines) and any other line a person
+    wrote there by hand, which every change keeps where it stands."""
+    return (_read(memory_path(wiki, target)) or "").splitlines()
 
 
-def _unique(entries, old, target):
-    if not old:
+def _rows(lines):
+    """(line number, entry) of each entry line."""
+    return [(i, l[2:].strip()) for i, l in enumerate(lines) if l.startswith("- ") and l[2:].strip()]
+
+
+def _unique(rows, old, target):
+    """The row `old` names: the one entry it equals (spaces collapsed), else the one entry that holds it."""
+    want = " ".join((old or "").split())
+    if not want:
         raise WikiError("--old is empty: name a piece of the entry")
-    hits = [i for i, e in enumerate(entries) if old in e]
+    flat = [" ".join(e.split()) for _, e in rows]
+    hits = [k for k, e in enumerate(flat) if e == want]
+    if len(hits) != 1:
+        hits = [k for k, e in enumerate(flat) if want in e]
     if len(hits) != 1:
         raise WikiError("--old matches %d entries of %s.md: give a piece that only one holds. Its entries now:\n%s"
-                        % (len(hits), target, "\n".join("  %d. %s" % (i + 1, e) for i, e in enumerate(entries))
+                        % (len(hits), target, "\n".join("  %d. %s" % (k + 1, e) for k, (_, e) in enumerate(rows))
                            or "  (none)"))
     return hits[0]
 
 
-def _save_memory(wiki, target, entries, label, note, now):
-    text = _render(entries)
-    if len(text) > CAPS[target]:
-        raise over_memory(target, len(text), entries_of(_read(memory_path(wiki, target))))
+def _save_memory(wiki, target, old_lines, lines, label, note, now):
+    """Write `lines`. Over the cap it is refused, unless it shrinks a file a person filled past it."""
+    text = "".join(l + "\n" for l in lines)
+    before = len("".join(l + "\n" for l in old_lines))
+    if len(text) > CAPS[target] and len(text) >= before:
+        raise over_memory(target, len(text), [e for _, e in _rows(old_lines)])
     _write(memory_path(wiki, target), text)
     log(wiki, label, "%s.md: %s" % (target, note), now)
-    return {"target": target + ".md", "entries": len(entries), "chars": len(text), "cap": CAPS[target]}
+    return {"target": target + ".md", "entries": len(_rows(lines)), "chars": len(text), "cap": CAPS[target]}
 
 
 def memory_add(wiki, target, text, label, dup_ok=False, now=None):
-    path = memory_path(wiki, target)
-    entries = entries_of(_read(path))
+    lines = _lines(wiki, target)
+    entries = [e for _, e in _rows(lines)]
     entry = _entry(text)
-    if entry in entries:
+    if entry in [" ".join(e.split()) for e in entries]:
         return {"target": target + ".md", "entries": len(entries), "note": "no duplicate added: the entry is there"}
     scan(entry)
     if not dup_ok and len(entry) >= DUP_MIN:
         dups = near([entry], [(target + ".md", e) for e in entries if len(e) >= DUP_MIN] + known_lines(wiki, skip_target=target))
         if dups:
             raise dup_error(dups)
-    return _save_memory(wiki, target, entries + [entry], label, "added: " + entry, now)
+    return _save_memory(wiki, target, lines, lines + ["- " + entry], label, "added: " + entry, now)
 
 
 def memory_patch(wiki, target, old, text, label, dup_ok=False, now=None):
-    entries = entries_of(_read(memory_path(wiki, target)))
-    i = _unique(entries, old, target)
+    lines = _lines(wiki, target)
+    rows = _rows(lines)
+    k = _unique(rows, old, target)
     entry = _entry(text)
     scan(entry)
     if not dup_ok and len(entry) >= DUP_MIN:
-        others = [(target + ".md", e) for j, e in enumerate(entries) if j != i and len(e) >= DUP_MIN]
+        others = [(target + ".md", e) for j, (_, e) in enumerate(rows) if j != k and len(e) >= DUP_MIN]
         dups = near([entry], others + known_lines(wiki, skip_target=target))
         if dups:
             raise dup_error(dups)
-    entries = entries[:i] + [entry] + entries[i + 1:]
-    return _save_memory(wiki, target, entries, label, "changed to: " + entry, now)
+    new = list(lines)
+    new[rows[k][0]] = "- " + entry
+    return _save_memory(wiki, target, lines, new, label, "changed to: " + entry, now)
 
 
 def memory_remove(wiki, target, old, label, now=None):
-    entries = entries_of(_read(memory_path(wiki, target)))
-    i = _unique(entries, old, target)
-    gone = entries[i]
-    return _save_memory(wiki, target, entries[:i] + entries[i + 1:], label, "removed: " + gone, now)
+    lines = _lines(wiki, target)
+    rows = _rows(lines)
+    i, gone = rows[_unique(rows, old, target)]
+    return _save_memory(wiki, target, lines, lines[:i] + lines[i + 1:], label, "removed: " + gone, now)
 
 
 # ---------------------------------------------------------------- soul.md
@@ -482,7 +505,7 @@ def archive(wiki, page, reason, label="oke", now=None):
 
 
 def prune(wiki, apply, now=None):
-    """Pages no report marked as read for ARCHIVE_DAYS (pinned ones never) go to .archive/."""
+    """Pages no report marked as read and nobody wrote for ARCHIVE_DAYS (pinned ones never) go to .archive/."""
     due = [p["page"] for p in status(wiki, now)["pages"] if p["state"] == "archive_due"]
     if apply:
         for page in due:

@@ -5115,8 +5115,8 @@ def drop_job_mail(job, key, also=None):
 
 def clean_wikis(names, now=None):
     """Hermes' curator, mechanical: in the shared wiki and the wikis of PMs `names`, pages no
-    report marked as read for 30 days go to .archive/ (pinned ones never), each with a log.md
-    line. memory.md and user.md are not aged: their caps make writers merge. Returns
+    report marked as read and nobody wrote for 30 days go to .archive/ (pinned ones never), each
+    with a log.md line. memory.md and user.md are not aged: their caps make writers merge. Returns
     {wiki: [archived pages]}."""
     out = {}
     for name, path in [("shared", shared_wiki())] + [(n, pm_wiki_path(n)) for n in names]:

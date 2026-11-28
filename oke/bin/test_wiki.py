@@ -117,6 +117,54 @@ class TestWiki(SpawnBase):
                      "removed: the tests run with make tests"):
             self.assertIn(word, log)
 
+    def test_an_old_that_equals_one_entry_picks_it(self):
+        for text in ("use uv", "use uv for python installs"):
+            self.assertEqual(self.memory("add", "--target", "memory", "--text", text), 0, self.err)
+        self.assertEqual(self.memory("patch", "--target", "memory", "--old", " use  uv ", "--text", "use uv 0.5"), 0,
+                         self.err)
+        self.assertEqual(self.memory("remove", "--target", "memory", "--old", "use uv 0.5"), 0, self.err)
+        self.assertEqual(self.text(self.dir, "memory.md"), "- use uv for python installs\n")
+        self.assertEqual(self.memory("remove", "--target", "memory", "--old", "uv"), 0, self.err)  # a piece, held once
+
+    def test_memory_keeps_the_lines_a_person_wrote_by_hand(self):
+        self.write(os.path.join(self.dir, "memory.md"), "# Facts\n- the tests need redis\na note of the user's\n")
+        self.assertEqual(self.memory("add", "--target", "memory", "--text", "deploys need a tag"), 0, self.err)
+        self.assertEqual(self.memory("patch", "--target", "memory", "--old", "redis", "--text",
+                                     "the tests need a running redis"), 0, self.err)
+        self.assertEqual(self.text(self.dir, "memory.md"), "# Facts\n- the tests need a running redis\n"
+                         "a note of the user's\n- deploys need a tag\n")
+        self.assertEqual(self.memory("remove", "--target", "memory", "--old", "a tag"), 0, self.err)
+        self.assertEqual(self.text(self.dir, "memory.md"),
+                         "# Facts\n- the tests need a running redis\na note of the user's\n")
+
+    def test_a_remove_from_a_file_filled_past_its_cap_by_hand_is_allowed(self):
+        self.write(os.path.join(self.dir, "memory.md"),
+                   "".join("- fact %02d %s\n" % (i, "y" * 60) for i in range(40)))
+        self.assertEqual(self.memory("add", "--target", "memory", "--text", "one more", "--dup-ok"), 1)
+        self.assertIn("over its cap", self.err)
+        self.assertEqual(self.memory("remove", "--target", "memory", "--old", "fact 03"), 0, self.err)
+        self.assertEqual(self.memory("patch", "--target", "memory", "--old", "fact 04", "--text", "short"), 0,
+                         self.err)
+        self.assertEqual(self.memory("patch", "--target", "memory", "--old", "short", "--text", "z" * 200), 1)
+        self.assertNotIn("fact 03", self.text(self.dir, "memory.md"))
+
+    def test_table_separators_and_code_fences_are_no_duplicates(self):
+        self.assertEqual(self.page("a.md", "when: x\n| command | what it does | when |\n| --- | --- | --- | --- |\n"
+                                   "```bash   # the commands, in the order they run\n| make | builds |\n"), 0, self.err)
+        self.assertEqual(self.page("b.md", "when: y\n| flag | meaning | default |\n| --- | --- | --- | --- |\n"
+                                   "```bash   # the commands, in the order they run\n| -q | quiet |\n"), 0, self.err)
+
+    def test_writing_a_page_counts_as_reading_it(self):
+        now = wiki.time.time()
+        wiki.write(self.dir, "old.md", "when: x\n- some fact about the build system here\n", "new", "j", "n",
+                   now=now - 31 * wiki.DAY)
+        self.assertEqual(wiki.prune(self.dir, False, now), ["old.md"])
+        base = wiki.read(self.dir, "old.md")["base"]
+        wiki.write(self.dir, "old.md", "when: x\n- some fact about the build system, edited\n", base, "j", "n", now=now)
+        self.assertEqual(wiki.prune(self.dir, False, now + 29 * wiki.DAY), [])
+        wiki.patch(self.dir, "old.md", "edited", "changed", "j", now=now + 29 * wiki.DAY)
+        self.assertEqual(wiki.prune(self.dir, False, now + 58 * wiki.DAY), [])
+
     def test_user_md_lives_only_in_the_shared_wiki(self):
         self.assertEqual(self.memory("add", "--target", "user", "--text", "prefers short answers"), 1)
         self.assertIn("only in the shared wiki", self.err)
@@ -237,7 +285,7 @@ class TestWiki(SpawnBase):
 
     def age(self, wiki_dir, page, days):
         usage = wiki.load_usage(wiki_dir)
-        usage[page]["created"] = wiki.time.time() - days * wiki.DAY
+        usage[page]["created"] = usage[page]["used"] = wiki.time.time() - days * wiki.DAY
         wiki.save_usage(wiki_dir, usage)
 
     def test_oke_archives_unread_pages_by_itself_and_never_a_pinned_one(self):
