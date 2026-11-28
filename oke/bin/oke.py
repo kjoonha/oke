@@ -3845,9 +3845,16 @@ def latest_report(job_dir, pattern):
     return max(found) if found else None
 
 
+def commit_step(report):
+    """True when the worker report answers an assignment with `step: commit` in its header: the
+    commit (or push) of reviewed work the user asked for, which is no new work to review."""
+    header = read_header(os.path.join(os.path.dirname(report), "assignment.md")) or {}
+    return header.get("step") == "commit"
+
+
 def review_block(job):
     """Why job `job` has no passing review of its latest work, or None: its newest review report
-    says `verdict: pass` (every criterion graded a pass), and no worker reported after it."""
+    says `verdict: pass` (every criterion graded a pass), and no worker reported new work after it."""
     job_dir = os.path.join(oke_home(), "jobs", job)
     review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
     worker = latest_report(job_dir, r"-w\d+$") if os.path.isdir(job_dir) else None
@@ -3857,7 +3864,7 @@ def review_block(job):
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):
         return graded_block(job, review[1])
-    if worker and worker[0] > review[0]:
+    if worker and worker[0] > review[0] and not commit_step(worker[1]):
         return ("the worker of job %s reported after the last review: give the reviewer a new instruction to "
                 "review it first" % job)
     return None
@@ -4411,7 +4418,7 @@ def workspace_lines(job):
         if chosen.get("continues"):
             lines.append("goes on with your uncommitted files: %s" % shown)
         elif files:
-            lines.append("your uncommitted files stay yours (only the job's own changes are committed): %s" % shown)
+            lines.append("your uncommitted files stay yours (a commit you ask for holds only the job's own changes): %s" % shown)
             lines.append("ask: approve as is, or `continue here` (the job goes on with these files)")
     return lines
 

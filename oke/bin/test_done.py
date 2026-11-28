@@ -112,6 +112,13 @@ class TestDone(DoneBase):
         self.assertEqual(self.done(), 1)
         self.assertIn("reported after the last review", self.err)
 
+    def test_a_commit_the_user_asked_for_after_the_review_is_no_new_work(self):
+        report = self.report("fix-a-w1", 2)
+        with open(os.path.join(os.path.dirname(report), "assignment.md"), "w") as f:
+            f.write("agent: fix-a-w1\nrole: worker\njob: fix-a\nstep: commit\nseq: 2\n---\n## Instruction\ncommit\n")
+        self.order(self.review(1), report)
+        self.assertEqual(self.done(), 0, self.err)
+
     def test_without_a_check_command_every_criterion_is_graded_verified(self):
         self.set_plan("none (a wording change only)", "1. a.txt exists\n2. it says a")
         self.order(self.report("fix-a-w1", 1),
