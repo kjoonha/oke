@@ -2962,6 +2962,11 @@ def cmd_tick(args):
             cwd = agent_cwd(me)
             # its cwd's memory folder and, in git, the repository's shared one (all its worktrees use it)
             out["memories"] = [m.replace("\\", "/") for m in memory_dirs(cwd)] if cwd else []
+        if role == "pm":
+            # only a small job's work subagent writes a repository or commits, while the job works
+            out["small_working"] = sorted(n for n in open_jobs(state, key)
+                                          if state["jobs"][n].get("size") == "small"
+                                          and state["jobs"][n].get("phase") == "working")
         if role in ("worker", "reviewer"):  # for the status line
             out["job"] = record.get("job")
             out["seq"] = (read_header(os.path.join(out["folder"], "assignment.md")) or {}).get("seq") \

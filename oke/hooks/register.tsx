@@ -52,6 +52,8 @@ let memoryDirs: string[] = []  // the cwd's memory folder and, in git, the repos
 // (unknown: the waits deliver as before until the next turn ends)
 let inTurn: boolean | null = null
 let checkCommand: string | null = null  // a reviewer's: the plan's Check command (tick)
+let smallWorking: string[] = []  // a PM's small jobs in phase working (tick): their work subagent writes
+const subagentTypes = new Map<string, string>()  // a subagent's id: the type it was spawned as (`fork` for a fork)
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -181,14 +183,46 @@ export function rmDenied(command: string): string | null {
 
 /** The refusal for an Edit or Write `writeDenied` refuses, else null. A Bash write is
  * checked for the files `bashWrites` finds. */
-function pathDenied(tool: string, input: any): string | null {
+function pathDenied(tool: string, input: any, writer: boolean): string | null {
   if (!pane) return null
-  const subagent = Boolean(input.agent_id)
   const files = tool === 'Bash' ? bashWrites(String(input.command ?? ''))
     : ['Edit', 'Write', 'NotebookEdit'].includes(tool) ? [String(input.file_path ?? input.notebook_path ?? '')] : []
   for (const file of files.filter(Boolean)) {
-    const denied = writeDenied(file, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, subagent)
-    if (denied) return denied
+    const denied = writeDenied(file, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, writer)
+    if (denied) return role === 'pm' && loopId(input) && !writer ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
+  }
+  return null
+}
+
+/** The id of the subagent loop a tool call runs in, absent on the main loop. */
+function loopId(e: any): string | undefined {
+  return e?.agentId ?? e?.agent_id ?? undefined
+}
+
+export const READ_ONLY_SUBAGENT = 'A PM\'s subagents read only (the planning fork, planner, reviewer, researcher, '
+  + 'Explore): only a small job\'s work subagent (`general-purpose`) changes a repository or commits, while that '
+  + 'job is in phase working.'
+
+/** Whether a PM's subagent may write a repository and commit: a small job's work subagent, spawned as
+ * `general-purpose`, while one of the PM's small jobs is in phase working. `type` is what it was spawned
+ * as; null when unknown (then only the small job decides). */
+export function workSubagent(type: string | null, smallWorking: string[]): boolean {
+  if (!smallWorking.length) return false
+  return type === null || type === 'general-purpose'
+}
+
+/** The type subagent `id` was spawned as: recorded at its spawn, else the session's agent list. */
+async function subagentType($: any, id: string): Promise<string | null> {
+  const known = subagentTypes.get(id)
+  if (known) return known
+  try {
+    const found = ((await $.agent.list()) as any[]).find(a => a?.id === id)
+    if (found?.type) {
+      subagentTypes.set(id, String(found.type))
+      return String(found.type)
+    }
+  } catch {
+    // no list here: the small job decides alone
   }
   return null
 }
@@ -286,6 +320,7 @@ async function tick($: any) {
     homeAreas = out.home_areas ?? []
     memoryDirs = out.memories ?? []
     checkCommand = out.check_command ?? null
+    smallWorking = Array.isArray(out.small_working) ? out.small_working : []
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
@@ -655,9 +690,9 @@ export function reviewJob(e: any): string | null {
   return m ? m[1] : null
 }
 
-/** The refusal for a Bash command a child must not run, else null. `noCommit`: the orchestrator
- * (no commit, revert, merge or rebase). A PM itself never commits but may rebase; its subagents
- * (a small job's work subagent) commit when the user asked for it. */
+/** The refusal for a Bash command a child must not run, else null. `noCommit`: the orchestrator and a
+ * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may
+ * rebase; a small job's work subagent commits when the user asked for it. */
 export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
   const text = unquoted(command)
   const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
@@ -669,6 +704,7 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
     return `OKe blocks \`git ${c[1]}\` here: `
       + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
         + 'it made after the review passed; the user commits their own work themselves.'
+        : role === 'pm' && subagent ? READ_ONLY_SUBAGENT
         : 'a PM never commits. When the user asked for a commit, the one who did the work commits after the review '
           + 'passed (the worker; for a small job your work subagent), when you tell it to.')
   }
@@ -1483,10 +1519,14 @@ export const register: Register = on => {
         const command = withPython(String(e.command), await findPython($))
         if (command !== e.command) e = { ...e, command }
       }
+      const sub = loopId(e)
+      // a PM's subagent writes and commits only as a small job's work subagent; the others read only
+      const writer = role === 'pm' && sub !== undefined
+        && workSubagent(await subagentType($, sub), smallWorking)
       if (e.tool === 'Bash' && (role === 'orchestrator' || role === 'pm' || role === 'worker' || role === 'reviewer')) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
-        const noCommit = role === 'orchestrator'
-        const denied = gitDenied(String(e.command ?? ''), role, Boolean(e.agent_id), noCommit)
+        const noCommit = role === 'orchestrator' || (role === 'pm' && sub !== undefined && !writer)
+        const denied = gitDenied(String(e.command ?? ''), role, sub !== undefined, noCommit)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
       }
@@ -1499,10 +1539,10 @@ export const register: Register = on => {
         if (denied) return { deny: denied }
       }
       if (role === 'pm' || role === 'worker' || role === 'reviewer') {
-        const denied = pathDenied(e.tool, e)
+        const denied = pathDenied(e.tool, e, writer)
         if (denied) return { deny: denied }
       }
-      if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !e.agent_id) {
+      if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !sub) {
         // seen live: an orchestrator only set wakeups, so nothing typed a PM's mail in or saw it idle
         return { deny: WAKEUP_DENIED }
       }
@@ -1529,15 +1569,17 @@ export const register: Register = on => {
           if (questions) e = { ...e, questions }
         }
       }
-      if (role === 'pm' && e.tool === 'Agent' && !e.agent_id) {
+      if (role === 'pm' && e.tool === 'Agent' && !sub) {
         const job = reviewJob(e)
         // done needs the files this review sees: record them now, whether or not the PM ran `job review`
         if (job) await oke($, ['job', 'review', job])
+        // a work subagent starts right after an approval: know the job is working before its first write
+        if (String(e.subagent_type ?? 'general-purpose') === 'general-purpose') await tick($)
       }
       const ran: any = await next(e)
       // a popup the user answered: OKe takes a user-only decision (approval, their files, a failing
       // check) only after one (seen live: an orchestrator approved and included files unasked)
-      if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !e.agent_id && answered(ran)) {
+      if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub && answered(ran)) {
         await oke($, ['answered', ...here()])
       }
       // /oke:start in a session older than a minute: an unknown pane ticks only every 60 s,
@@ -1545,7 +1587,7 @@ export const register: Register = on => {
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board
-      if (!pane || !TASK_TOOLS.includes(tool) || e.agentId || ran.deny !== undefined || ran.isError) return ran
+      if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
       const list = await update($, todos, old => applyTask(old, tool, e, ran.result))
       if (folder) {
         try {
@@ -1630,6 +1672,13 @@ export const register: Register = on => {
     const opened = await openBoard($)
     if (opened.isPlaced) $.ui.status(undefined)
     return { text: role ? 'OKe board opened.' : 'This session is not an OKe orchestrator or PM.' }
+  })
+
+  // what each subagent was spawned as: a PM's work subagent writes, its other subagents read only
+  on('agent.spawn', async ($, e: any, next) => {
+    const r: any = await next(e)
+    if (r?.agentId) subagentTypes.set(String(r.agentId), e.fork ? 'fork' : String(e.subagentType ?? ''))
+    return r
   })
 
   on('classic.StopFailure', async ($, e: any, next) => {

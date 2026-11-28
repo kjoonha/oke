@@ -32,11 +32,12 @@ let mailText: string | null = null
 let tickFolder = '/oke/jobs/j/w1'
 let failTick = false  // oke tick prints no JSON
 let unwatchedPms: string[] = []  // PMs no wait watches (oke unwatched)
+let smallWorking: string[] = []  // a PM's small jobs in phase working (oke tick)
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: [tickFolder, 'C:/oke/tmp'], memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, recent: tickRecent }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: [tickFolder, 'C:/oke/tmp'], memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, recent: tickRecent, small_working: smallWorking }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -1162,23 +1163,102 @@ test('the write guard: a worker writes its home areas, its memory and the reposi
   }
 })
 
-test('the write guard: a PM itself is refused a repository write, its subagent is not', async ($, on) => {
+test('the write guard: a PM itself is refused a repository write, its small job\'s work subagent is not', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickRole = 'pm'
+  smallWorking = ['fix-typo']
   const runs: Run[] = []
   engine(on, runs, [])
+  on('agent.list', () => ({ value: [{ id: 'a1', type: 'general-purpose' }] }))
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   try {
     const own: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' } as any)
     const sed: any = await $.tool.call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py' } as any)
-    const sub: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agent_id: 'a1' } as any)
+    const sub: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'a1' } as any)
+    const commit: any = await $.tool.call({ tool: 'Bash', command: 'git -C C:/repo commit -m x', agentId: 'a1' } as any)
     expect(own.deny).toMatch(/A PM never changes a repository itself/)
     expect(sed.deny).toMatch(/A PM never changes a repository itself/)
     expect(sub.deny).toBeUndefined()
+    expect(commit.deny).toBeUndefined()
   } finally {
     tickRole = 'worker'
+    smallWorking = []
+  }
+})
+
+test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, and any while no small job works', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  smallWorking = ['fix-typo']
+  engine(on, [], [])
+  const types: Record<string, string> = { f1: 'fork', p1: 'oke:planner', r1: 'oke:reviewer', e1: 'Explore',
+    s1: 'oke:researcher', g1: 'general-purpose' }
+  on('agent.list', () => ({ value: Object.entries(types).map(([id, type]) => ({ id, type })) }))
+  on('tool.call', () => ({ result: { success: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const call = (e: any) => $.tool.call(e as any) as Promise<any>
+  try {
+    for (const id of ['f1', 'p1', 'r1', 'e1', 's1']) {
+      const edit = await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: id })
+      expect(edit.deny).toMatch(/subagents read only/)
+      const sed = await call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py', agentId: id })
+      expect(sed.deny).toMatch(/subagents read only/)
+      for (const git of ['git -C C:/repo commit -m x', 'git rebase main', 'git merge x', 'git stash']) {
+        expect((await call({ tool: 'Bash', command: git, agentId: id })).deny).toMatch(/^OKe blocks `git /)
+      }
+      expect((await call({ tool: 'Bash', command: 'git -C C:/repo status', agentId: id })).deny).toBeUndefined()
+    }
+    expect((await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'g1' })).deny)
+      .toBeUndefined()
+  } finally {
+    tickRole = 'worker'
+    smallWorking = []
+  }
+})
+
+test('without a small job in phase working, no PM subagent writes or commits', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  smallWorking = []
+  engine(on, [], [])
+  on('tool.call', () => ({ result: { success: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const call = (e: any) => $.tool.call(e as any) as Promise<any>
+  try {
+    // the type is unknown here (no agent list): only the small job decides
+    expect((await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'u1' })).deny)
+      .toMatch(/subagents read only/)
+    expect((await call({ tool: 'Bash', command: 'git commit -m x', agentId: 'u1' })).deny).toMatch(/subagents read only/)
+    smallWorking = ['fix-typo']
+    await clock.advance(11_000)  // the next tick learns the job works
+    expect((await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'u1' })).deny)
+      .toBeUndefined()
+  } finally {
+    tickRole = 'worker'
+    smallWorking = []
+  }
+})
+
+test('a subagent spawned as a fork is known as one', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  smallWorking = ['fix-typo']
+  engine(on, [], [])
+  on('agent.spawn', () => ({ model: 'm', agentId: 'k1' }))
+  on('tool.call', () => ({ result: { success: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  try {
+    await $.agent.spawn({ prompt: 'Plan job fix-typo.', subagentType: 'fork' } as any)
+    const edit: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'k1' } as any)
+    expect(edit.deny).toMatch(/subagents read only/)
+  } finally {
+    tickRole = 'worker'
+    smallWorking = []
   }
 })
 

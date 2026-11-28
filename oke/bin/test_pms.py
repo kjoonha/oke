@@ -638,6 +638,17 @@ class TestTickAreas(PmBase):
         self.assertNotIn("write_areas", out)
         self.assertTrue(all(m.endswith("/memory") for m in out["memories"]))
         self.assertNotIn("memory", out)
+        self.assertEqual(out["small_working"], [])  # no small job: no subagent of the PM writes
+
+    def test_tick_names_the_pms_small_jobs_at_work(self):
+        st = oke.load_state()
+        st["jobs"]["notes"]["size"] = "small"
+        st["jobs"]["code"]["size"] = "small"
+        st["jobs"]["code"]["phase"] = "planning"
+        oke.save_state(st)
+        os.environ["HERDR_PANE_ID"] = "w1:p3"
+        self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
+        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["small_working"], ["notes"])
 
 
 class TestMemory(PmBase):
