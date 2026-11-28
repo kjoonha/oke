@@ -191,6 +191,10 @@ class TestClaudeDevFixes(unittest.TestCase):
         for role in ("pm", "worker", "reviewer"):
             self.assertIn("Bash(git push --force:*)", self.denied(role))
             self.assertIn("Bash(git push * --delete*)", self.denied(role))
+            self.assertIn("Bash(git push * +*)", self.denied(role))
+            # a rule ending in `:*` is a prefix rule: `* :*` would never match; the mod denies `:ref`
+            self.assertFalse([r for r in self.denied(role) if r.startswith("Bash(") and "*" in r[5:-3]
+                              and r.endswith(":*)")])
             self.assertNotIn("Bash(git push:*)", self.denied(role))  # a plain push is allowed
             self.assertIn("Bash(git reset --hard:*)", self.denied(role))
             self.assertIn("Bash(git branch --delete --force:*)", self.denied(role))
