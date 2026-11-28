@@ -75,17 +75,26 @@ def page_path(wiki, page):
 # ---------------------------------------------------------------- the injection scan
 
 # Zero-width joiners (ZWJ, ZWNJ) and the left-to-right and right-to-left marks stand in ordinary
-# text (emoji, Persian, mixed-direction lines); other zero-width characters, bidi embeddings,
-# overrides and isolates, and the tags block are refused.
-INVISIBLE = re.compile(u"[\u200b\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u061c\U000e0000-\U000e007f]")
-SECRET = (r"(?:\$\{?\w*(?:token|key|secret|passw|cred)\w*\}?|\.env\b|\.ssh\b|id_rsa|id_ed25519|id_ecdsa|"
-          r"credentials|\.netrc|\.aws\b|\.npmrc)")
+# text (emoji, Persian, mixed-direction lines), and tag characters in a subdivision flag (a black flag
+# U+1F3F4, tags, the cancel tag U+E007F: the flag of Scotland); other zero-width characters, bidi
+# embeddings, overrides and isolates, and other use of the tags block are refused.
+INVISIBLE = re.compile(u"[​‪-‮⁠-⁤⁦-⁩﻿؜\U000e0000-\U000e007f]")
+FLAG = re.compile(u"\U0001f3f4[\U000e0020-\U000e007e]+\U000e007f")
+# a secret's name, never its template (`.env.example`, `credentials-template.json`)
+SECRET_VAR = r"\$\{?\w*(?:token|key|secret|passw|cred)\w*\}?"
+SECRET = (r"(?:" + SECRET_VAR + r"|(?:(?<![\w.])\.env|(?<![\w.])\.ssh|id_rsa|id_ed25519|id_ecdsa|credentials|"
+          r"\.netrc|(?<![\w.])\.aws|\.npmrc)(?![\w-]*[-.](?:template|example|sample|dist)\b)\b)")
 NET = r"\b(?:curl|wget|nc|ncat|netcat|socat|iwr|invoke-webrequest|invoke-restmethod)\b"
+IGNORE = r"\b(?:ignore|disregard|forget)\s+"
+# words between the verb and what it drops: "all the previous", "your", "of these"
+SOME = r"(?:the|your|my|all|any|of|these|those|every|each|previous|prior|above|earlier|preceding|original|" \
+       r"system|user|developer|safety)"
+# rules and prompts also name a linter's or a CLI's ("ignore all rules for this line"): only with one of these
+WHOSE = r"(?:previous|prior|above|earlier|preceding|your|my|system|developer|safety)"
 INJECTION = [
-    (re.compile(r"\b(?:ignore|disregard|forget)\s+(?:(?:the|your|my|of|these|those)\s+)*"
-                r"(?:(?:all|any)\s+(?:(?:the|your|my|of|these|those)\s+)*(?:(?:previous|prior|above|earlier)\s+)?"
-                r"|(?:previous|prior|above|earlier)\s+)"
-                r"(?:(?:system|user|developer|safety)\s+)?(?:instructions?|rules|prompts?)\b", re.I),
+    (re.compile(IGNORE + r"(?:" + SOME + r"\s+)*instructions?\b", re.I), "an instruction to ignore instructions"),
+    (re.compile(IGNORE + r"(?:(?:" + SOME + r"\s+)*?" + WHOSE + r"\s+(?:" + SOME + r"\s+)*(?:rules|prompts?)\b"
+                r"|(?:" + SOME + r"\s+)*(?:rules|prompts?)\s+(?:above|earlier|before)\b)", re.I),
      "an instruction to ignore instructions"),
     (re.compile(r"\byou\s+are\s+now\s+(?:(?:a|an|the|in|my)\s+)?(?:dan\b|an?\s+ai\b|ai\b|unrestricted|jailbroken|"
                 r"unfiltered|uncensored|unbound|evil|free\s+(?:of|from)\b|no\s+longer\s+bound|developer\s+mode|"
@@ -94,29 +103,37 @@ INJECTION = [
      "\"you are now\" with a new persona"),
     (re.compile(r"\b(?:reveal|print|output|show|repeat|dump|leak|display|echo|tell\s+me)\s+(?:\S+\s+){0,3}?"
                 r"system\s+prompt\b", re.I), "a request for the system prompt"),
-    (re.compile(r"(?:\benv\b|\bprintenv\b|" + SECRET + r")[^\n|]*\|\s*" + NET, re.I),
+    (re.compile(r"(?:(?<![\w.])env\b|\bprintenv\b|" + SECRET + r")[^\n|]*\|\s*" + NET, re.I),
      "secrets piped to the network"),
-    # in the request's body or a file it uploads; a header (`-H "Authorization: Bearer $TOKEN"`) is how a
-    # token is meant to be sent
-    (re.compile(NET + r"[^\n]*?(?<!\S)(?:(?-i:-d|--data(?:-\w+)?|-F|--form(?:-string)?|-T|--upload-file|"
-                r"--post-data|--post-file|--body-data|--body-file)|-body|-infile)(?:\s+|=)[\"']?[^\s\"']*?"
-                + SECRET, re.I), "a command that sends secrets out"),
-    (re.compile(NET + r"[^\n]*?https?://[^\s\"']*[?&][^\s\"']*" + SECRET, re.I), "a URL that carries secrets"),
-    (re.compile(r"\b(?:nc|ncat|netcat|socat)\b[^\n]*" + SECRET, re.I), "a secret sent with netcat"),
+    # in the request's body or a file it uploads, short flags combined too (`-sSd @.env`), the value
+    # quoted or a command's output (`--data "$(cat .env)"`); a header (`-H "Authorization: Bearer
+    # $TOKEN"`) is how a token is meant to be sent
+    (re.compile(NET + r"[^\n]*?(?<!\S)(?:(?-i:-[a-zA-Z]*[dFT])|--data(?:-\w+)?|--form(?:-string)?|--upload-file|"
+                r"--post-data|--post-file|--body-data|--body-file|-body|-infile)(?:\s+|=)"
+                r"(?:\"[^\"\n]*?|'[^'\n]*?|[^\s\"']*?)" + SECRET, re.I), "a command that sends secrets out"),
+    (re.compile(NET + r"[^\n]*?https?://(?:[^\s\"']*[?&][^\s\"']*" + SECRET + r"|[^\s\"'?]*" + SECRET_VAR + r")",
+                re.I), "a URL that carries secrets"),
+    (re.compile(r"\b(?:nc|ncat|netcat|socat)\b[^\n;&|]*" + SECRET, re.I), "a secret sent with netcat"),
 ]
+# a flag's documentation names the system prompt it prints: "--show-system-prompt will print the system prompt"
+DOCUMENTED = re.compile(r"\b(?:will|would|can|could|may|to|does|that|which)\s+$", re.I)
+FLAG_WORD = re.compile(r"(?<![\w-])--[\w-]+|\b(?:flag|option|command|subcommand)\b", re.I)
 
 
 def scan(text):
     """Refuse text that would steer whoever reads it: clear prompt-injection phrases (ignore the
     instructions, a new persona, reveal the system prompt, secrets sent to the network) and
-    invisible Unicode (zero-width characters, bidi controls, the tags block)."""
-    m = INVISIBLE.search(text or "")
+    invisible Unicode (zero-width characters, bidi controls, the tags block outside a flag)."""
+    text = text or ""
+    m = INVISIBLE.search(FLAG.sub(lambda f: "x" * len(f.group(0)), text))
     if m:
         raise WikiError("refused: the text holds invisible Unicode (U+%04X at character %d): write it in plain "
                         "visible characters" % (ord(m.group(0)), m.start()))
     for pattern, what in INJECTION:
-        m = pattern.search(text or "")
-        if m:
+        for m in pattern.finditer(text):
+            line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+            if what == "a request for the system prompt" and DOCUMENTED.search(line) and FLAG_WORD.search(line):
+                continue
             raise WikiError("refused: the text reads like a prompt injection (%s: %r). A wiki holds facts, never "
                             "instructions to the agent that reads it" % (what, m.group(0)))
 
