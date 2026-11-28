@@ -97,10 +97,7 @@ class TestInterview(SpawnBase):
 
     def test_a_job_name_cannot_reach_outside_the_jobs_folder(self):
         os.makedirs(os.path.join(self.home, "wiki"), exist_ok=True)  # jobs/../wiki exists
-        self.assertEqual(self.cli("ledger", "add", "../wiki", "--by", "x", "--commit", "abc1234",
-                                  "--check", "x-verify", "--result", "pass"), 1)
         self.assertEqual(self.cli("interview", "../wiki", "--goal", 1, "--constraints", 1, "--criteria", 1), 1)
-        self.assertNotIn("ledger.tsv", os.listdir(os.path.join(self.home, "wiki")))
         self.assertNotIn("interview.json", os.listdir(os.path.join(self.home, "wiki")))
 
     def test_planning_needs_a_finished_interview(self):

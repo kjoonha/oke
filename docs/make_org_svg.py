@@ -105,10 +105,10 @@ parts.append(card("orchestrator", ocx, otop, ow, oh, "orchestrator", "interviews
 parts.append('<text x="%d" y="%d" class="note">your Claude Code session</text>' % (ocx + ow // 2 + 18, otop + 64))
 parts.append('<text x="%d" y="%d" class="note">plans need your OK; you merge</text>' % (ocx + ow // 2 + 18, otop + 80))
 for i, (pcx, ptop) in enumerate(PMS):
-    parts.append(card("pm", pcx, ptop, 190, 124, "PM", "%s · plans · delivers" % ("backend", "docs")[i], 1.0, 0.4 * i))
+    parts.append(card("pm", pcx, ptop, 190, 124, "PM", "%s · plans · sees it through" % ("backend", "docs")[i], 1.0, 0.4 * i))
 parts.append('<text x="460" y="374" text-anchor="middle" class="note">PMs are roles you name; each finds its jobs\' paths</text>')
 for i, (kcx, role) in enumerate(KIDS):
-    sub = "own pane + git worktree" if role == "worker" else "checks the commits"
+    sub = "own pane + git worktree" if role == "worker" else "checks the change"
     parts.append(card(role, kcx, KID_TOP, KID_W, KID_H, role, sub, 0.9, 0.2 * i))
 
 parts.append('<text x="460" y="%d" text-anchor="middle" class="note">dashes: assignments going down · dots: reports coming back up</text>' % (H - 14))

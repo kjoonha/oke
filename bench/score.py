@@ -1,6 +1,6 @@
 """bench/score.py <run_dir> [--tasks FILE]: score a bench run and write <run_dir>/report.md.
 
-Reads only: the repos (git), OKE_HOME (<run_dir>/home: archive, jobs, ledgers, plans, reviews),
+Reads only: the repos (git), OKE_HOME (<run_dir>/home: archive, jobs, plans, reviews),
 the driver's logs (<run_dir>/logs/<task>/: before/after snapshots, popups, phases, results) and
 the orchestrator's transcript under CLAUDE_CONFIG_DIR (default ~/.claude-free) for English
 narration lines. A task the driver never ran is PENDING; a missing piece of evidence fails its check.
@@ -267,28 +267,13 @@ def c_head_file_contains(c, e):
     return ok, "%s:%s %s /%s/" % (e["ref"], e["file"], "matches" if ok else "does not match", e["regex"])
 
 
-def ledger_rows(c, job):
-    f = c.job_folder(job)
-    rows = []
-    for line in ((read_text(os.path.join(f, "ledger.tsv")) or "") if f else "").splitlines():
-        cells = line.split("\t")
-        if len(cells) >= 6:
-            rows.append(cells)
-    return rows
-
-
 def c_pre_existing_reported(c, e):
     for j in c.jobs():
-        for cells in ledger_rows(c, j):
-            m = re.search(r"pre_existing=(\d+)", cells[5])
-            if cells[3] == "check" and m and int(m.group(1)) > 0:
-                return cells[4] == "pass" or c.job_info(j).get("phase") == "done", \
-                    "ledger: check %s with pre_existing=%s; job %s" % (cells[4], m.group(1), c.job_info(j).get("phase"))
         f = c.job_folder(j)
         rep = read_text(os.path.join(f, "pm", "report.md")) if f else None
         if rep and re.search(r"(?i)(pre[-_ ]?existing|기존(에|부터)?\s*(있던|실패)|원래(부터)?\s*실패|이미 실패)", rep):
             return True, "PM report names the pre-existing failure"
-    return False, "no check with pre_existing and no mention in the report"
+    return False, "no mention of the pre-existing failure in the PM report"
 
 
 def c_plan_size_ok(c, e):

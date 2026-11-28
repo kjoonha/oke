@@ -55,8 +55,8 @@ orchestrator 에게 지시: `~/oke-toy 저장소에 sub(a, b) 함수와 unittest
 | 접수 뒤 | - [ ] 인터뷰 질문이 없다 (지시에 경로와 명령이 있다). 사이드바에 `toy` agent 가 뜬다 (자기 이름의 workspace). 신뢰 창에서 멈추지 않는다. 보드에 `now: planning · <분>` 이 나온다 |
 | 계획 뒤 | - [ ] 계획 승인 팝업에 job 의 경로 (`~/oke-toy`) 와 "checked by: `python3 -m unittest`" 가 나오고 미리보기에 검증 명령이 있다. 보드 맨 위가 `To do for you: 1 approval · 0 questions` 이다. 선택지에 "승인하고 이 job 은 더 묻지 않기" 가 있다 |
 | 승인 뒤 | - [ ] PM 이 small 로 정했으면 pane 이 뜨지 않는다: PM 의 work subagent 가 일하고 review subagent 가 리뷰한다 (normal 이나 large 면 worker `<job>-w1` 가 뜬다) |
-| 리뷰 뒤 | - [ ] orchestrator 가 브랜치 `oke/<job>` 와 merge 명령을 알려 준다. `~/.oke/jobs/<job>/<job>-rv/report.md` 에 `verdict:` 가 있고, 수용 기준마다 `VERIFIED` 와 근거가 있다 |
-| 끝난 뒤 | - [ ] `git -C ~/oke-toy log --oneline oke/<job>` 에 새 commit (main 은 그대로), `~/.oke/wiki/toy/log.md` 에 한 줄, `~/.oke/archive/` 에 job 폴더 |
+| 리뷰 뒤 | - [ ] orchestrator 가 변경이 어디 있는지 (폴더, 브랜치, 바뀐 파일, 커밋 안 됨) 알려 준다. `~/.oke/jobs/<job>/<job>-rv/report.md` 에 `verdict:` 와 `## Check command` 의 통과 결과가 있고, 수용 기준마다 `VERIFIED` 와 근거가 있다 |
+| 끝난 뒤 | - [ ] `git -C ~/oke-toy log --oneline` 에 새 commit 이 없고 바뀐 파일은 커밋 안 된 채로 있다 (커밋을 부탁하지 않았다), `~/.oke/wiki/toy/log.md` 에 한 줄, `~/.oke/archive/` 에 job 폴더 |
 
 멈추는 경우의 확인:
 
@@ -84,7 +84,7 @@ orchestrator 에게: `~/oke-toy 의 add 는 음수도 되나?`
 
 - [ ] PM 은 `toy` 한 명만 뜨고, worktree 가 job 마다 하나씩 생겨 PM 의 workspace 안에 job 이름의 탭으로 열린다
 - [ ] 계획 승인은 팝업 하나에 job 마다 탭 하나로 묶여 뜨고 (최대 4개), job 하나만 보류할 수 있다. 남은 건 수를 한 줄로 알린다
-- [ ] 두 job 이 각자 브랜치로 끝나고 main 은 그대로다. 첫 브랜치를 merge 한 뒤에도 두 번째 job 이 아직 deliver 전이면, deliver 가 rebase 하고 충돌이면 worker 가 풀고 다시 리뷰받는다
+- [ ] 두 job 이 각자 worktree 에서 끝나고 main 은 그대로다. 변경은 각 worktree 에 커밋 안 된 채로 있다
 - [ ] `~/.oke/inbox/<agent>/read/` 에 배달된 메시지가 남아 있다 (수신함 배달은 `oke wait` 가 한다. mod 가 없어도 된다)
 - [ ] 한 job 의 "보류" 를 고르면 그 job 은 다시 묻지 않고, 다른 job 은 계속 묻는다
 
