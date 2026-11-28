@@ -183,16 +183,37 @@ export function rmDenied(command: string): string | null {
 }
 
 /** The refusal for an Edit or Write `writeDenied` refuses, else null. A Bash write is
- * checked for the files `bashWrites` finds. */
-function pathDenied(tool: string, input: any, writer: boolean): string | null {
-  if (!pane) return null
+ * checked for the files `bashWrites` finds. `writer`: a PM's subagent that may write a repository. */
+export function filesDenied(tool: string, input: any, dirs: { home: string | null, wiki: string | null,
+  areas: string[], memories: string[] }, who: string | null, writer: boolean): string | null {
   const files = tool === 'Bash' ? bashWrites(String(input.command ?? ''))
     : ['Edit', 'Write', 'NotebookEdit'].includes(tool) ? [String(input.file_path ?? input.notebook_path ?? '')] : []
   for (const file of files.filter(Boolean)) {
-    const denied = writeDenied(file, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, writer)
-    if (denied) return role === 'pm' && loopId(input) && !writer ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
+    const denied = writeDenied(file, dirs, who, writer)
+    if (denied) return who === 'pm' && loopId(input) && !writer ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
   }
   return null
+}
+
+function pathDenied(tool: string, input: any, writer: boolean): string | null {
+  if (!pane) return null
+  return filesDenied(tool, input, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, writer)
+}
+
+// a PM's subagents whose prompt gets the wikis' snapshot: they start with no context of the PM's
+// (a fork inherits it; the researcher and Explore need no memory)
+const SNAPSHOT_TYPES = ['general-purpose', 'oke:reviewer', 'oke:planner']
+const SNAPSHOT_HEAD = '## Memory snapshot'
+
+/** Whether a PM's Agent call `e` starts a subagent that gets the wikis' snapshot in its prompt. */
+export function wantsSnapshot(e: any): boolean {
+  return SNAPSHOT_TYPES.includes(String(e?.subagent_type ?? 'general-purpose'))
+    && !String(e?.prompt ?? '').includes(SNAPSHOT_HEAD)
+}
+
+/** The prompt with the snapshot `text` (from `oke wiki snapshot`) at its end. */
+export function withSnapshot(prompt: string, text: string): string {
+  return prompt.includes(SNAPSHOT_HEAD) || !text.trim() ? prompt : `${prompt.replace(/\s+$/, '')}\n\n${text.trim()}\n`
 }
 
 /** The id of the subagent loop a tool call runs in, absent on the main loop. */
@@ -1582,6 +1603,11 @@ export const register: Register = on => {
         if (job) await oke($, ['job', 'review', job])
         // a work subagent starts right after an approval: know the job is working before its first write
         if (String(e.subagent_type ?? 'general-purpose') === 'general-purpose') await tick($)
+        // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
+        if (agentName && wantsSnapshot(e)) {
+          const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
+          if (typeof snap?.text === 'string') e = { ...e, prompt: withSnapshot(String(e.prompt ?? ''), snap.text) }
+        }
       }
       const ran: any = await next(e)
       // a popup the user answered: OKe takes a user-only decision (approval, their files, a failing

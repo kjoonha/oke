@@ -1151,13 +1151,31 @@ def home_areas(state, me):
     return [real_dir(d) for d in out if d]
 
 
-def write_pm_assignment(state, name):
-    """The PM's standing assignment, which OKe keeps: who it is and its wiki."""
+def memory_snapshot(pm, soul=False):
+    """The wikis' snapshot a session of PM `pm`'s (its own with `soul`, else a worker's or
+    reviewer's) gets in its assignment; `pm` None: the shared wiki only."""
+    return wiki.snapshot(shared_wiki(), wiki_dir(pm) if pm else None, pm, soul)
+
+
+def seal_snapshot(path, pm):
+    """Write a fresh snapshot into the assignment at `path` (a worker's, reviewer's or a PM's
+    job assignment) as its session starts or the assignment is handed over. Best effort."""
+    try:
+        return wiki.seal(path, memory_snapshot(pm))
+    except (IOError, OSError, wiki.WikiError):
+        return False
+
+
+def write_pm_assignment(state, name, bump=True):
+    """The PM's standing assignment, which OKe keeps: who it is, its wiki, and the snapshot of
+    its soul.md and the wikis' memory, written again at each start (`bump` False keeps its seq)."""
     folder = pm_dir(name)
     if not os.path.isdir(folder):
         os.makedirs(folder)
     path = os.path.join(folder, "assignment.md")
     old = (read_header(path) or {}).get("seq")
+    if not bump and isinstance(old, int):
+        old -= 1
     lines = [u"agent: %s" % name, u"role: pm", u"parent: orchestrator",
              u"cwd: %s" % folder.replace("\\", "/"),
              u"wiki: %s" % wiki_dir(name).replace("\\", "/"),
@@ -1166,9 +1184,10 @@ def write_pm_assignment(state, name):
              u"You are PM %s. Each job has one path, which you find while planning (the paths of your" % name,
              u"jobs so far are your places: `$OKE pm list`). Each job has its own assignment at",
              u"$OKE_HOME/jobs/<job>/pm/assignment.md and its own report at $OKE_HOME/jobs/<job>/pm/report.md.",
-             u'New instructions arrive as messages that start with "OKe inbox:".']
+             u'New instructions arrive as messages that start with "OKe inbox:".', u"",
+             memory_snapshot(name, soul=True)]
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-        f.write(u"\n".join(lines) + u"\n")
+        f.write(u"\n".join(lines).rstrip(u"\n") + u"\n")
     replace_file(path + ".tmp", path)
     return path
 
@@ -1474,6 +1493,13 @@ def cmd_spawn(args):
 
     if any(a.get("name") == agent for a in list_agents()):
         return fail("agent name in use: %s" % agent)
+
+    # what the wikis hold as this session starts: frozen for the session
+    if role == "pm":
+        if real_dir(os.path.dirname(path)) == real_dir(pm_dir(key)):
+            write_pm_assignment(state, key, bump=False)
+    else:
+        seal_snapshot(path, key)
 
     # A report left by an earlier run would satisfy the first `oke wait` at once.
     stale = os.path.join(os.path.dirname(path), "report.md")
@@ -2454,6 +2480,10 @@ def start_again(state, role, key, name, record, folder, with_mail):
         path = os.path.join(folder, "assignment.md").replace("\\", "/")
         cwd = native_path((read_header(path) or {}).get("cwd") or oke_home())
         agent = name
+        if role == "pm":  # a new session: a fresh snapshot of the wikis
+            write_pm_assignment(state, key, bump=False)
+        else:
+            seal_snapshot(path, key)
         prompt = REVIVE_PROMPT.format(role=role, path=path)
         if role == "pm":
             prompt += pm_jobs_note(state, key)
@@ -5212,10 +5242,22 @@ def wiki_job(state, job):
 
 
 def cmd_wiki(args):
-    if args.action in ("read", "snapshot"):
+    if args.action == "snapshot":
+        return wiki_snapshot(args)
+    if args.action == "read":
         return wiki_locked(args)
     with locked():  # .usage.json is read-modify-write, and `job archive` writes it too
         return wiki_locked(args)
+
+
+def wiki_snapshot(args):
+    """`oke wiki snapshot --wiki <pm>|shared [--soul]`: the snapshot as JSON {"text": ...}."""
+    state = load_state()
+    if args.wiki and args.wiki != "shared" and args.wiki not in state["pms"]:
+        return fail("no PM %s" % args.wiki)
+    pm = None if args.wiki in (None, "shared") else args.wiki
+    print(json.dumps({"text": memory_snapshot(pm, soul=bool(args.soul and pm))}, ensure_ascii=False))
+    return 0
 
 
 def wiki_locked(args):
@@ -5425,6 +5467,8 @@ def cmd_send(args):
                 current["jobs"][args.job].pop("warned", None)  # a nudge keeps the count
             current["jobs"][args.job]["sent_seq"] = seq
             save_state(current)
+            if current["jobs"][args.job].get("pm"):  # the job's assignment carries the wikis' snapshot
+                seal_snapshot(os.path.join(pm_job_dir(args.job), "assignment.md"), current["jobs"][args.job]["pm"])
     queue_mail(found[1], sender, text)
     print(json.dumps({"agent": found[1], "queued": True}))
     return 0
@@ -5892,6 +5936,10 @@ def build_parser():
             p.add_argument("--apply", action="store_true", help="move them; without it only list them")
         if name == "archive":
             p.add_argument("--reason", required=True)
+    snap = wk_sub.add_parser("snapshot", help="what a session's assignment gets from the wikis (the mod adds it to "
+                             "a PM's subagent prompts)")
+    snap.add_argument("--wiki", help="a PM's name, or shared")
+    snap.add_argument("--soul", action="store_true", help="with the PM's soul.md (the PM's own)")
     wk.set_defaults(func=cmd_wiki)
 
     spawn = sub.add_parser("spawn")

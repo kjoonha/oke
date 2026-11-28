@@ -256,6 +256,64 @@ class TestWiki(SpawnBase):
         self.assertIsNone(oke.daily_wiki_cleanup(now + 3600))  # cleaned an hour ago
         self.assertEqual(oke.daily_wiki_cleanup(now + 2 * wiki.DAY), {self.pm: ["old.md"]})
 
+    def fill(self):
+        self.assertEqual(self.memory("add", "--target", "memory", "--text", "the tests need a running redis"), 0,
+                         self.err)
+        self.assertEqual(self.memory("add", "--target", "user", "--text", "the user wants short answers",
+                                     wiki="shared"), 0, self.err)
+        self.assertEqual(self.memory("add", "--target", "memory", "--text", "every repo builds with make",
+                                     wiki="shared"), 0, self.err)
+        self.assertEqual(self.page("build.md", "when: before a build: the commands\n- run make\n"), 0, self.err)
+
+    def test_a_workers_assignment_gets_a_frozen_snapshot_as_its_session_starts(self):
+        self.fill()
+        self.advance("fix-a", "working")
+        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        self.fake(spawn_ok())
+        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0, self.err)
+        text = self.text(a)
+        self.assertTrue(text.startswith("agent: fix-a-w1\n"))
+        self.assertEqual(oke.read_header(a)["seq"], 1)
+        for line in ("## Memory snapshot", "- the tests need a running redis", "- the user wants short answers",
+                     "- every repo builds with make", "- build.md: before a build: the commands"):
+            self.assertIn(line, text)
+        self.assertNotIn("soul.md (who you are)", text)  # only the PM's own
+        # frozen: a later write changes the wiki, not the session's assignment
+        self.assertEqual(self.memory("add", "--target", "memory", "--text", "the deploy runs on fridays"), 0,
+                         self.err)
+        self.assertNotIn("fridays", self.text(a))
+        # the next session gets the new snapshot, in place of the old one
+        self.assertTrue(oke.seal_snapshot(a, self.pm))
+        text = self.text(a)
+        self.assertIn("- the deploy runs on fridays", text)
+        self.assertEqual(text.count("## Memory snapshot"), 1)
+
+    def test_the_pms_standing_assignment_holds_its_soul_and_the_snapshot(self):
+        self.fill()
+        self.assertEqual(self.cli("pm", "soul", self.pm, "--about", "the r service and its API"), 0, self.err)
+        path = oke.write_pm_assignment(oke.load_state(), self.pm)
+        seq = oke.read_header(path)["seq"]
+        oke.write_pm_assignment(oke.load_state(), self.pm, bump=False)  # as at each start
+        self.assertEqual(oke.read_header(path)["seq"], seq)
+        text = self.text(path)
+        for line in ("### soul.md (who you are)", "the r service and its API", "- the user wants short answers",
+                     "- the tests need a running redis", "- every repo builds with make", "- build.md: before"):
+            self.assertIn(line, text)
+        oke.write_pm_assignment(oke.load_state(), self.pm)
+        self.assertEqual(oke.read_header(path)["seq"], seq + 1)
+
+    def test_wiki_snapshot_prints_it_for_a_pms_subagents(self):
+        self.fill()
+        self.assertEqual(self.cli("wiki", "snapshot", "--wiki", self.pm), 0, self.err)
+        text = json.loads(self.out)["text"]
+        self.assertTrue(text.startswith("## Memory snapshot"))
+        self.assertIn("- the tests need a running redis", text)
+        self.assertEqual(self.cli("wiki", "snapshot", "--wiki", "shared"), 0, self.err)
+        text = json.loads(self.out)["text"]
+        self.assertIn("- every repo builds with make", text)
+        self.assertNotIn("redis", text)
+        self.assertEqual(self.cli("wiki", "snapshot", "--wiki", "nobody"), 1)
+
     def test_a_pinned_page_stays(self):
         self.assertEqual(self.page("keep.md", "when: x\n- a rule that holds for years and years\n"), 0, self.err)
         self.assertEqual(self.cli("wiki", "pin", "keep.md", "--repo", self.repo), 0, self.err)

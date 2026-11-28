@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, answered, bashWrites, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reviewJob, rmDenied, todoLine, withBriefs, withPython, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1359,4 +1359,38 @@ test('a review subagent call names its job', async () => {
   expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'Review: /h/jobs/two/two-rv2/assignment.md' })).toBe('two')
   expect(reviewJob({ subagent_type: 'fork', prompt: 'Review: /h/jobs/two/two-rv/assignment.md' })).toBe(null)
   expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'look at it' })).toBe(null)
+})
+
+test('a PM\'s learning fork may run `$OKE wiki` and write its page file in OKe\'s tmp, nothing else', () => {
+  const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/pms/a', 'C:/oke/tmp'], memories: [] }
+  const fork = { agentId: 'f1' }  // a subagent loop, not a small job's work subagent: writer false
+  for (const command of [
+    '"$OKE" wiki memory add --wiki a --target memory --job fix-a --text "run git commit only after the review > 1"',
+    'python3 "C:/p/bin/oke.py" wiki patch build.md --wiki a --job fix-a --old "make test" --new "make check"',
+    '$OKE wiki write build.md --job fix-a --from C:/oke/tmp/build.md --base new --note "the build commands"',
+    'cat > C:/oke/tmp/build.md <<\'EOF\'\nwhen: before a build\n- git push --force is refused\nEOF',
+    '$OKE wiki status --wiki a && $OKE wiki read build.md --wiki a']) {
+    expect([command, gitDenied(command, 'pm', true, true)]).toEqual([command, null])
+    expect([command, jobActionDenied(command, 'pm')]).toEqual([command, null])
+    expect([command, filesDenied('Bash', { command, ...fork }, dirs, 'pm', false)]).toEqual([command, null])
+  }
+  expect(filesDenied('Write', { file_path: 'C:/oke/tmp/build.md', ...fork }, dirs, 'pm', false)).toBeNull()
+  // the wiki itself changes only through `$OKE wiki`; a repository not at all
+  expect(filesDenied('Write', { file_path: 'C:/oke/wiki/pms/a/memory.md', ...fork }, dirs, 'pm', false))
+    .toMatch(/\$OKE wiki/)
+  expect(filesDenied('Bash', { command: 'echo x > C:/repo/a.py', ...fork }, dirs, 'pm', false))
+    .toContain(READ_ONLY_SUBAGENT)
+  expect(gitDenied('git commit -m x', 'pm', true, true)).toContain(READ_ONLY_SUBAGENT)
+})
+
+test('a PM\'s work, review and planner subagents get the wikis\' snapshot in their prompt', () => {
+  expect(wantsSnapshot({ prompt: 'do it' })).toBe(true)  // general-purpose by default
+  for (const t of ['general-purpose', 'oke:reviewer', 'oke:planner']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)
+  for (const t of ['fork', 'Explore', 'oke:researcher']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(false)
+  const snap = '## Memory snapshot\n### user.md\n- short answers\n'
+  const out = withSnapshot('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n', snap)
+  expect(out).toBe('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n\n## Memory snapshot\n### user.md\n- short answers\n')
+  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: out })).toBe('fix-a')
+  expect(withSnapshot(out, snap)).toBe(out)  // once
+  expect(wantsSnapshot({ prompt: out })).toBe(false)
 })
