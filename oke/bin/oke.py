@@ -1445,6 +1445,8 @@ def cmd_spawn(args):
     stale = os.path.join(os.path.dirname(path), "report.md")
     if os.path.exists(stale):
         os.remove(stale)
+    if role == "reviewer":  # what the review sees: done needs the files unchanged (else `job review` tells why)
+        record_review_tree(header["job"])
 
     pane = args.pane
     if not pane:
@@ -3574,6 +3576,12 @@ def cmd_job(args):
         args.decision = decision
     if args.action == "triage":
         return cmd_triage(args.slug)
+    if args.action == "review":  # the PM, right before each review: what the files are now
+        out, why = record_review_tree(args.slug)
+        if why:
+            return fail(why)
+        print(json.dumps(out))
+        return 0
     if args.action == "plan":  # the PM, after it wrote plan.md: is it short enough to show and check
         path = os.path.join(oke_home(), "jobs", args.slug, "plan.md")
         if not os.path.isfile(path):
@@ -3647,10 +3655,158 @@ def latest_report(job_dir, pattern):
     return max(found) if found else None
 
 
-def review_block(job):
+def tree_fingerprint(folder):
+    """(git tree hash, None) of a folder's files as they are now: tracked, changed and untracked
+    ones, not ignored ones; else (None, why). Staged in a temporary copy of the index, so the real
+    index is never touched. A commit leaves it as it was: the files are the same."""
+    code, index = git_out(folder, "rev-parse", "--path-format=absolute", "--git-path", "index")
+    if code != 0 or not index:
+        return None, "%s is no git checkout" % folder.replace("\\", "/")
+    fd, tmp = tempfile.mkstemp(prefix="oke-index-")
+    os.close(fd)
+    try:
+        if os.path.isfile(index):
+            shutil.copyfile(index, tmp)  # its stat cache: only changed files are hashed again
+        else:
+            os.remove(tmp)
+        env = dict(os.environ, GIT_INDEX_FILE=tmp)
+        for argv in (["add", "-A"], ["write-tree"]):
+            p = run_timed(["git", "-C", folder] + argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            if p.returncode != 0:
+                return None, "git %s in %s failed: %s" % (" ".join(argv), folder.replace("\\", "/"),
+                                                         p.stderr.decode("utf-8", "replace").strip()[:300])
+        return p.stdout.decode("utf-8", "replace").strip(), None
+    finally:
+        for f in (tmp, tmp + ".lock"):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+
+def changed_files(folder):
+    """({relative path: content hash, or DELETED}, None) of the files changed in a checkout now
+    (modified, added, deleted, untracked and not ignored), or (None, why)."""
+    p = run_timed(["git", "-C", folder, "-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "-uall"],
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        return None, "git status in %s failed: %s" % (folder.replace("\\", "/"),
+                                                     p.stderr.decode("utf-8", "replace").strip()[:300])
+    items = p.stdout.decode("utf-8", "replace").split("\0")
+    paths, i = [], 0
+    while i < len(items):
+        entry = items[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC":  # a rename or copy: the old path follows
+            paths.append(items[i])
+            i += 1
+    out = {}
+    there = sorted(set(f for f in paths if os.path.isfile(os.path.join(folder, f))))
+    for f in set(paths) - set(there):
+        out[f] = DELETED
+    for start in range(0, len(there), 200):
+        part = there[start:start + 200]
+        code, hashes = git_out(folder, "hash-object", "--", *part)
+        lines = hashes.splitlines()
+        if code != 0 or len(lines) != len(part):
+            return None, "git hash-object in %s failed" % folder.replace("\\", "/")
+        out.update(zip(part, lines))
+    return out, None
+
+
+DELETED = "deleted"
+
+
+def review_folder(info):
+    """(folder, whole) a git job's review sees: its own worktree (whole: the whole tree counts), else
+    its path in place (only the files changed as the review started count: the user may edit the
+    others meanwhile); (None, False) for a folder job (no fingerprint)."""
+    if info.get("direct") or not info.get("path"):
+        return None, False
+    wt = (info.get("worktree") or {}).get("path")
+    return native_path(wt or info["path"]), bool(wt)
+
+
+def review_snapshot(folder, whole):
+    """(what the review sees, None) or (None, why): a worktree's tree hash, or in place
+    {"files": {path: hash}}."""
+    if whole:
+        return tree_fingerprint(folder)
+    files, why = changed_files(folder)
+    return (None, why) if why else ({"files": files}, None)
+
+
+def snapshot_changes(folder, seen):
+    """What differs from the snapshot `seen` now: a list of paths (in place) or True (a worktree's
+    tree), empty or None when nothing does; or a string when it cannot be compared."""
+    if isinstance(seen, dict):
+        files = seen.get("files") or {}
+        now, why = changed_files(folder)
+        if why:
+            return why
+        changed = []
+        for f, h in sorted(files.items()):
+            if f in now:
+                current = now[f]
+            elif os.path.isfile(os.path.join(folder, f)):  # committed since: compare its content
+                code, current = git_out(folder, "hash-object", "--", f)
+                current = current if code == 0 else None
+            else:
+                current = DELETED
+            if current != h:
+                changed.append(f)
+        return changed
+    tree, why = tree_fingerprint(folder)
+    return why if why else tree != seen
+
+
+def review_key(report_or_assignment):
+    """`<reviewer folder>#<seq>`: one review round, as its assignment and its report both name it."""
+    header = read_header(report_or_assignment) or {}
+    return "%s#%s" % (os.path.basename(os.path.dirname(report_or_assignment)), header.get("seq"))
+
+
+def record_review_tree(job):
+    """Record what the job's files are as a review starts: the newest reviewer assignment's round
+    and the folder's fingerprint. ({...}, None) or (None, why)."""
+    info = load_state()["jobs"].get(job)
+    if info is None:
+        return None, "job %s is no open job" % job
+    job_dir = os.path.join(oke_home(), "jobs", job)
+    found = [(os.path.getmtime(os.path.join(job_dir, n, "assignment.md")), os.path.join(job_dir, n, "assignment.md"))
+             for n in (os.listdir(job_dir) if os.path.isdir(job_dir) else [])
+             if re.search(r"-rv\d*$", n) and os.path.isfile(os.path.join(job_dir, n, "assignment.md"))]
+    if not found:
+        return None, ("job %s has no reviewer assignment: write %s/%s-rv/assignment.md first"
+                      % (job, job_dir.replace("\\", "/"), job))
+    key = review_key(max(found)[1])
+    folder, whole = review_folder(info)
+    if folder is None:
+        return {"job": job, "review": key, "tree": None, "why": "a folder job: no fingerprint"}, None
+    tree, why = review_snapshot(folder, whole)
+    if why:
+        return None, why
+    with locked():
+        state = load_state()
+        now = state["jobs"].get(job)
+        if now is None:
+            return None, "job %s is no open job" % job
+        now.setdefault("review_trees", {})[key] = tree
+        save_state(state)
+    out = {"job": job, "review": key, "folder": folder.replace("\\", "/")}
+    out.update({"files": sorted(tree["files"])} if isinstance(tree, dict) else {"tree": tree})
+    return out, None
+
+
+def review_block(job, content=True):
     """Why job `job` cannot be done, or None: its newest review report says `verdict: pass` (every
-    criterion graded a pass). A worker report after that review (a commit the PM asked for) does not
-    count: the PM checks what a commit holds."""
+    criterion graded a pass), and, for a git job (with `content`), its files are still what that
+    review saw, as OKe recorded them when the review started (`job review`, `spawn`): in its own
+    worktree the whole tree, in place only the files changed then (the others may be the user's).
+    A commit after the review leaves the files as they were; an edit or a new file does not."""
     job_dir = os.path.join(oke_home(), "jobs", job)
     review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
     if not review:
@@ -3659,6 +3815,22 @@ def review_block(job):
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):
         return graded_block(job, review[1])
+    info = load_state()["jobs"].get(job) or {}
+    folder = review_folder(info)[0] if content else None
+    if folder is None:
+        return None
+    key = review_key(review[1])
+    seen = (info.get("review_trees") or {}).get(key)
+    if not seen:
+        return ("job %s: OKe recorded no fingerprint of the files for review %s: run `$OKE job review %s` "
+                "right before each review, then ask for a new review" % (job, key, job))
+    changed = snapshot_changes(folder, seen)
+    if isinstance(changed, str):
+        return "job %s: cannot compare its files with what the review saw: %s" % (job, changed)
+    if changed:
+        return ("job %s: the files changed after the review (%s, in %s%s): ask for a new review"
+                % (job, key, folder.replace("\\", "/"),
+                   ": " + ", ".join(changed[:10]) if isinstance(changed, list) else ""))
     return None
 
 
@@ -4987,7 +5159,7 @@ def wiki_verified(job, info):
     sessions taught wrong rules): an answer, or a passing review."""
     if is_answer(info):
         return True
-    return review_block(job) is None
+    return review_block(job, content=False) is None
 
 
 def cmd_wiki(args):
@@ -5519,9 +5691,9 @@ def pending_item(name, job):
     if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job) and review_block(name):
         # seen live: a PM reported a small job done with no review; the orchestrator, with nothing
         # to do, tried to commit it itself
-        item["text"] = ("PM %s reported job %s done, but it has no passing review: never commit "
-                        "it yourself. Give the PM `kind: answer`: \"Have it reviewed (the reviewer, or the review "
-                        "subagent for a small job), then report done again.\"" % (job.get("pm"), name))
+        item["text"] = ("PM %s reported job %s done, but %s. Never commit it yourself. Give the PM "
+                        "`kind: answer`: \"Have it reviewed (the reviewer, or the review subagent for a small "
+                        "job), then report done again.\"" % (job.get("pm"), name, review_block(name)))
     if kind == "answer":
         item["text"] = ("job %s is answered: nothing changes. Tell the user the report's Summary, then "
                         "`job phase %s done` and `job archive %s`" % (name, name, name))
@@ -5599,6 +5771,8 @@ def build_parser():
     size.add_argument("size", choices=SIZES)
     job_sub.add_parser("plan", help="the PM, after writing plan.md: refuses a plan too big to show or check"
                        ).add_argument("slug")
+    job_sub.add_parser("review", help="the PM, right before each review round: OKe records the files' "
+                       "fingerprint, and done needs them unchanged").add_argument("slug")
     job_sub.add_parser("triage", help="size hint and anchors from intake.md's User's words; says whether to "
                        "interview").add_argument("slug")
     jauto = job_sub.add_parser("auto", help="the user said: do not ask again for this job (approvals, questions "

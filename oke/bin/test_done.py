@@ -39,7 +39,19 @@ class DoneBase(SpawnBase):
         return path
 
     def review(self, seq, body="verdict: pass", job="fix-a"):
+        """A review of round `seq`: its assignment, OKe's fingerprint of the files as it starts
+        (`job review`), then its report."""
+        self.assign_review(seq, job)
         return self.report(job + "-rv", seq, body, job=job)
+
+    def assign_review(self, seq, job="fix-a"):
+        folder = os.path.join(self.home, "jobs", job, job + "-rv")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "assignment.md"), "w") as f:
+            f.write("job: %s\nrole: reviewer\nseq: %d\n---\n" % (job, seq))
+        out, why = oke.record_review_tree(job)
+        self.assertIsNone(why)
+        return out
 
     def reviewed(self, seq=1, job="fix-a"):
         """Worker reported, then the review passed."""
@@ -144,6 +156,124 @@ class TestDone(DoneBase):
     def test_job_new_records_the_base_branch(self):
         current = self.git_out(self.repo, "symbolic-ref", "--short", "HEAD").strip()
         self.assertEqual(self.base, current)
+
+
+class TestReviewedFiles(DoneBase):
+    """Done needs the files the passing review saw: OKe's fingerprint of the job's folder (a git tree
+    of tracked, changed and untracked files, ignored ones left out) as the review started."""
+
+    def setUp(self):
+        DoneBase.setUp(self)
+        self.wt = self.worktree()
+
+    def put(self, name, text):
+        with io.open(os.path.join(self.wt, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def test_a_commit_after_the_review_keeps_the_fingerprint(self):
+        self.put("b.txt", "b\n")  # the job's uncommitted work, reviewed
+        self.reviewed()
+        self.commit_in(self.wt, "b.txt", "b\n", "the commit the user asked for")
+        self.assertEqual(self.done(), 0, self.err)
+
+    def test_an_edit_after_the_review_is_refused(self):
+        self.reviewed()
+        self.put("a.txt", "changed\n")
+        self.assertEqual(self.done(), 1)
+        self.assertIn("the files changed after the review", self.err)
+        self.assertIn("ask for a new review", self.err)
+        self.reviewed(2)  # a new review of what is there now
+        self.assertEqual(self.done(), 0, self.err)
+
+    def test_a_new_untracked_file_after_the_review_is_refused(self):
+        self.reviewed()
+        self.put("new.txt", "n\n")
+        self.assertEqual(self.done(), 1)
+        self.assertIn("the files changed after the review", self.err)
+
+    def test_an_ignored_file_does_not_count(self):
+        self.put(".gitignore", "*.log\n")
+        self.reviewed()
+        self.put("run.log", "output of the check\n")
+        self.assertEqual(self.done(), 0, self.err)
+
+    def test_the_real_index_is_never_touched(self):
+        self.put("b.txt", "b\n")
+        index = self.git_out(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
+        with open(index, "rb") as f:
+            before = f.read()
+        status = self.git_out(self.wt, "status", "--porcelain")
+        tree, why = oke.tree_fingerprint(self.wt)
+        self.assertIsNone(why)
+        self.assertRegex(tree, r"^[0-9a-f]{40,64}$")
+        with open(index, "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self.git_out(self.wt, "status", "--porcelain"), status)
+        self.assertIn("?? b.txt", status)
+        self.assertEqual(oke.tree_fingerprint(self.wt), (tree, None))  # the same files, the same tree
+
+    def test_a_review_with_no_fingerprint_is_refused(self):
+        self.order(self.report("fix-a-w1", 1), self.report("fix-a-rv", 1, "verdict: pass"))
+        self.assertEqual(self.done(), 1)
+        self.assertIn("`$OKE job review fix-a`", self.err)
+
+    def test_job_review_records_the_round_and_the_tree(self):
+        self.assign_review(3)
+        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)
+        out = json.loads(self.out)
+        self.assertEqual(out["review"], "fix-a-rv#3")
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["review_trees"]["fix-a-rv#3"], out["tree"])
+
+    def test_a_folder_job_needs_only_the_passing_review(self):
+        st = oke.load_state()
+        st["jobs"]["fix-a"]["direct"] = True
+        oke.save_state(st)
+        self.order(self.report("fix-a-w1", 1), self.report("fix-a-rv", 1, "verdict: pass"))
+        self.put("a.txt", "changed\n")
+        self.assertEqual(self.done(), 0, self.err)
+
+
+class TestReviewedInPlace(DoneBase):
+    """In place (the user's checkout), only the files changed as the review started count: the user
+    may edit the others meanwhile."""
+
+    def put(self, name, text):
+        with io.open(os.path.join(self.repo, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def test_the_review_records_the_changed_files(self):
+        self.put("b.txt", "b\n")
+        out = self.assign_review(1)
+        self.assertEqual(out["files"], ["b.txt"])
+        self.assertNotIn("tree", out)
+
+    def test_an_unrelated_edit_by_the_user_does_not_block_done(self):
+        self.put("b.txt", "b\n")  # the job's change
+        self.reviewed()
+        self.put("user.txt", "the user's own note\n")
+        self.assertEqual(self.done(), 0, self.err)
+
+    def test_an_edit_to_a_reviewed_file_blocks_done(self):
+        self.put("b.txt", "b\n")
+        self.reviewed()
+        self.put("b.txt", "b, changed after the review\n")
+        self.assertEqual(self.done(), 1)
+        self.assertIn("the files changed after the review", self.err)
+        self.assertIn("b.txt", self.err)
+
+    def test_a_deleted_reviewed_file_blocks_done(self):
+        self.put("b.txt", "b\n")
+        self.reviewed()
+        os.remove(os.path.join(self.repo, "b.txt"))
+        self.assertEqual(self.done(), 1)
+        self.assertIn("b.txt", self.err)
+
+    def test_a_commit_of_the_reviewed_files_does_not_block_done(self):
+        self.put("b.txt", "b\n")
+        self.reviewed()
+        self.commit_in(self.repo, "b.txt", "b\n", "the commit the user asked for")
+        self.assertEqual(self.git_out(self.repo, "status", "--porcelain").strip(), "")
+        self.assertEqual(self.done(), 0, self.err)
 
 
 class TestReviewerCheck(DoneBase):

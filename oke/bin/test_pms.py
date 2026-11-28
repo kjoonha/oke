@@ -755,7 +755,7 @@ class TestPendingStart(PmBase):
         self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 3\n---\nwork reviewed\n")
         self.assertEqual(self.kinds()["fix-a"]["kind"], "report_done")  # the work's own report
         # never reviewed: the item says to send it back to the PM (seen live: an orchestrator tried to commit)
-        self.assertIn("no passing review", self.kinds()["fix-a"]["text"])
+        self.assertIn("has no review report", self.kinds()["fix-a"]["text"])
 
     def test_an_approval_after_an_unanswered_peer_answer_is_still_unassigned(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)

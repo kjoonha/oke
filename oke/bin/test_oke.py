@@ -131,6 +131,9 @@ class Base(unittest.TestCase):
         """A passing review of the job, which `job phase done` asks for of a code job."""
         path = os.path.join(self.home, "jobs", name, name + "-rv", "report.md")
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        with io.open(os.path.join(os.path.dirname(path), "assignment.md"), "w", encoding="utf-8") as f:
+            f.write(u"job: %s\nrole: reviewer\nseq: 1\n---\n" % name)
+        oke.record_review_tree(name)  # what the review saw, as `job review` records it
         with io.open(path, "w", encoding="utf-8") as f:
             f.write(u"type: done\nseq: 1\n---\nverdict: pass\n")
         later = time.time() + 60  # after any worker report the test wrote
