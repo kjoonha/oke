@@ -1127,12 +1127,11 @@ test('a write in its own folder, tmp, memory or a git job area needs no python; 
 })
 
 test('only the orchestrator runs the oke job actions that record the user or move a job', () => {
-  for (const c of ['python /p/oke.py job phase j done', '"$OKE" job auto j on', '${OKE} job phase j working',
-    '$OKE job output j result --no-change']) {
+  for (const c of ['python /p/oke.py job phase j done', '"$OKE" job auto j on', '${OKE} job phase j working']) {
     for (const role of ['pm', 'worker', 'reviewer']) expect([c, role, jobActionDenied(c, role) !== null]).toEqual([c, role, true])
     expect(jobActionDenied(c, 'orchestrator')).toBeNull()
   }
-  for (const c of ['$OKE job brief j', '$OKE job output j result', 'echo job phase', '$OKE job rounds j']) {
+  for (const c of ['$OKE job brief j', 'echo job phase', '$OKE job rounds j']) {
     expect(jobActionDenied(c, 'pm')).toBeNull()
   }
 })

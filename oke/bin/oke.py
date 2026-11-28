@@ -1772,8 +1772,7 @@ def text_section(text, name):
 QUESTION_FORM = ("write each question as these lines: `job: <the user's own words for the job, short>` / "
                  "`decide: <what the user decides, one sentence>` / `options:` / then 2 to 4 lines "
                  "`- <option>: <what happens if the user picks it>`, in the user's language (`decide:` and each "
-                 "option at most 200 characters; `(Recommended)` after the option you advise). The one exception: a "
-                 "Questions section that starts with `no-change:` (the question to end a job with no change)")
+                 "option at most 200 characters; `(Recommended)` after the option you advise)")
 # a line's lead-in a PM may add: a list mark (`-`, `*`, `1.`, `1)`), then bold or backticks
 LEAD = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|`)?")
 KEY_LINE = re.compile(r"^(job|decide|options|asks)(?:\*\*|__|`)?\s*:(?:\*\*|__|`)?\s*(.*)$", re.I)
@@ -1813,11 +1812,6 @@ def parse_questions(text):
     return out
 
 
-def no_change_question(text):
-    """A Questions section that asks to end the job with no change (`no-change:` first)."""
-    return LEAD.sub("", (text or "").strip(), count=1).lower().startswith("no-change")
-
-
 QUESTION_ASKS = ("review_cap",)  # `asks:` values: questions `job auto` never answers
 QUESTION_CHARS = 200  # a `decide:` line, and each option with what happens, fit in a popup
 RECOMMENDED = re.compile(r"\(recommended\)", re.I)
@@ -1846,11 +1840,9 @@ def recommended_picks(job):
     """The option marked `(Recommended)` of each question of a job's PM report, when every question has
     exactly one; else None. A job the user set to `job auto` takes them without asking."""
     text = text_section(report_body(os.path.join(pm_job_dir(job), "report.md")), "Questions")
-    if no_change_question(text):
-        return None
     picks = []
     for q in parse_questions(text):
-        if q["asks"]:  # the user's own files, or a review past its cap: never answered for the user
+        if q["asks"]:  # a review past its cap: never answered for the user
             return None
         marked = [o for o, _ in q["options"] if RECOMMENDED.search(o)]
         if len(marked) != 1:
@@ -1860,13 +1852,9 @@ def recommended_picks(job):
 
 
 def question_problem(report, words=None):
-    """Why a PM's `question` report does not ask the user in the required form, or None. A
-    Questions section that starts with `no-change:` asks whether to end the job with no change:
-    the orchestrator words that one itself. `words`: the user's words for the job; when they are
-    mostly Hangul, each question must be too."""
+    """Why a PM's `question` report does not ask the user in the required form, or None.
+    `words`: the user's words for the job; when they are mostly Hangul, each question must be too."""
     text = text_section(report_body(report), "Questions")
-    if no_change_question(text):
-        return None
     korean = (hangul_share(words) or 0) > 0.5
     questions = parse_questions(text)
     if not questions:
@@ -2767,7 +2755,7 @@ def job_step(job, info, pm_report):
         step = "done"
     elif phase == "failed":
         step = "stopped"
-    elif is_answer(info) or info.get("no_change"):
+    elif is_answer(info):
         step = "answering"
     elif phase == "intake":
         step = "taking the request"
@@ -2790,13 +2778,13 @@ RECENT_DONE = 5  # finished jobs the board lists
 
 def recent_entry(name, info, d, at):
     """One finished job as the board's Done list shows it."""
-    code = job_output(info) == "code" and info.get("phase") == "done"
+    code = not is_answer(info) and not info.get("direct") and info.get("phase") == "done"
     branch = job_branch(name, info) if code and info.get("git_key") and (info.get("worktree") or {}).get("path") \
         else None
     if branch and git_out(info["git_key"], "show-ref", "--verify", "--quiet", "refs/heads/" + branch)[0] != 0:
         branch = None  # merged and deleted, or `job clean` removed it: nothing left to merge
     return {"job": name, "pm": None if info.get("orchestrator_job") else info.get("pm"), "at": at, "words": users_words(d), "phase": info.get("phase"),
-            "answer": is_answer(info) or bool(info.get("no_change")),
+            "answer": is_answer(info),
             "result": first_summary_line(os.path.join(d, "pm", "report.md")), "branch": branch}
 
 
@@ -2918,7 +2906,7 @@ def board_tree(state, agents, only_key=None):
             jobs.append({"since": since, "auto": bool(info.get("auto")),
                          "job": job, "phase": info.get("phase"), "agents": nodes,
                          "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step, "left": left,
-                         "size": info.get("size"), "direct": bool(info.get("direct")), "output": job_output(info),
+                         "size": info.get("size"), "direct": bool(info.get("direct")),
                          "held": bool(info.get("held")), "subagent": subagent,
                          "pending": waiting["kind"] if waiting and not waiting["deferred"] else None,
                          # `job auto` answers it without the user: not counted as waiting for them
@@ -3413,7 +3401,7 @@ def status_locked(args, herdr_info):
                                 "path": job.get("path"),
                                 "pm_seq": pm_job_report(name)[0],
                                 "pm_job_dir": pm_job_dir(name).replace("\\", "/"),
-                                "size": job.get("size"), "direct": bool(job.get("direct")), "output": job_output(job),
+                                "size": job.get("size"), "direct": bool(job.get("direct")),
                                 "held": job.get("held"), "base": job.get("base"),
                                 "split_from": job.get("split_from"),
                                 # where it works once approved: OKe chose it with the plan
@@ -3528,9 +3516,6 @@ def job_brief(job):
                "checked by: ? (the plan names no Check command)")
     lines = ["job: %s" % job, "path: %s" % (native_path(info["path"]) if info.get("path") else "path?"),
              "plan: %s" % native_path(os.path.join(oke_home(), "jobs", job, "plan.md")), checked]
-    if experiment(info) and not plan_worktree(job) and info.get("git_key"):
-        lines.append("result in your checkout: the run's edits stay uncommitted there after the job is done "
-                     "(nothing is committed)")
     lines.append("")
     for name in BRIEF_SECTIONS:
         ours = workspace_lines(job) if name == "Workspace" else None
@@ -3772,22 +3757,6 @@ def cmd_job(args):
     if code == 0 and getattr(args, "decision", None):
         spend_user_answer(args.slug, args.decision)
 
-    if code == 0 and getattr(args, "drop_worktree", None):
-        # a job ended with no change: nothing in its worktree to keep (`job output --no-change` checked)
-        dst, info_was = args.drop_worktree
-        wt = info_was["worktree"]["path"]
-        # checked again now (nothing may have changed since `--no-change`): clean means only
-        # byproducts (caches, logs) are left, which a plain `git worktree remove` would refuse
-        clean = os.path.isdir(native_path(wt)) and job_changes(args.slug, info_was) is None
-        removed, branch_left = remove_kept_worktree(args.slug, info_was, force=clean)
-        if removed:
-            info_was["worktree_removed"] = True
-            write_json_atomic(os.path.join(dst, "job.json"), info_was)
-        else:
-            print("kept_worktree: %s (could not remove it: remove it with `$OKE job clean %s` when the "
-                  "user says so)" % (wt, args.slug))
-        if branch_left:
-            print("branch_left: %s" % branch_left)
     if code == 0 and key and args.action == "unhold":
         drop_job_mail(args.slug, key, HOLD_NOTICE.split(":")[0] % args.slug)  # if the PM has not read it
     if code == 0 and left:
@@ -4011,7 +3980,7 @@ def continue_start(job, info, other):
     if was is None:
         fail("job %s continues job %s, which is no job OKe knows" % (job, other))
         return None
-    if was.get("phase") != "done" or not_code(was):
+    if was.get("phase") != "done" or is_answer(was) or was.get("direct"):
         fail("job %s is %s: a job continues only a done code job (an open job takes the new request as new "
              "requirements)" % (other, was.get("phase") if was.get("phase") != "done" else "not a code job"))
         return None
@@ -4230,13 +4199,6 @@ def plan_too_big(job):
 SIZES = ("small", "normal", "large")
 # state.json from before the rename kept a "lane" with the old names
 OLD_LANES = {"trivial": "small", "small": "normal", "normal": "large", "research": "research"}
-# What a job hands over (its output), apart from where it works:
-#   code    a git job's change, in its checkout or its own worktree
-#   files   a direct job's folder (outside git), changed in place: no branch
-#   result  an answer or a run's outputs: an answer (the PM investigated and nothing needs to
-#           change: `job answer`, no plan, approval or worker), or an experiment in a worktree
-#           whose edits never reach the main branch
-OUTPUTS = ("code", "result")  # the ones `job output` sets: files comes from the path
 
 
 def is_answer(info):
@@ -4244,34 +4206,6 @@ def is_answer(info):
     saved with size research. Such a job stops being one when its PM plans a change for it: `job size`
     then replaces `research` with the planned size (and `job answer --undo` drops it)."""
     return bool(info.get("answer")) or info.get("size") == "research"
-
-
-def job_output(info):
-    """code, files or result. An answer -> result; jobs saved before outputs: direct -> files."""
-    if is_answer(info):
-        return "result"
-    if info.get("direct"):
-        return "files"
-    return info.get("output") or "code"
-
-
-def not_code(info):
-    return job_output(info) != "code"
-
-
-def experiment(info):
-    """A result job with a worker: its result stays uncommitted where its plan's `## Workspace`
-    puts it (not a job the user ended with no change: it made nothing to keep)."""
-    return not is_answer(info) and job_output(info) == "result" and not info.get("no_change")
-
-
-def experiment_none(job, info):
-    """Why an experiment's plan cannot go on: its Check command is `none` (the command is the
-    experiment's run), or None. Checked at every phase its plan is approved, worked or ended on."""
-    if experiment(info) and check_spec(job)[0] == "none":
-        return ("job %s is an experiment: its Check command is the run, so it cannot be `none`: give the PM "
-                "`kind: plan` to name the command that runs it" % job)
-    return None
 
 
 def place_lines(job):
@@ -4712,8 +4646,7 @@ def archived_dir(job):
 
 
 def kept_worktree(kept):
-    """The worktree an archived job left for the user (a code job's branch, an
-    experiment's outputs, one a no-change end could not remove), or None."""
+    """The worktree an archived job left for the user, or None."""
     wt = (kept.get("worktree") or {}).get("path") if isinstance(kept, dict) else None
     if wt and not kept.get("worktree_removed") and os.path.isdir(native_path(wt)):
         return wt
@@ -4734,7 +4667,7 @@ def kept_worktrees():
             continue
         job = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(os.path.dirname(path)))
         branch = None
-        if kept.get("git_key") and not not_code(kept):
+        if kept.get("git_key") and not kept.get("direct"):
             main = native_path(repo_dir(kept["git_key"]))
             if git_out(main, "rev-parse", "-q", "--verify", "refs/heads/oke/" + job)[0] == 0:
                 branch = "oke/" + job
@@ -4820,10 +4753,9 @@ def remove_kept_worktree(job, kept, force):
 
 
 def clean_job(job, force=False):
-    """`job clean <job>`: remove a finished job's worktree and branch (the user said so). An
-    experiment's edits are thrown away; a code job's branch that is not in its base branch,
-    or a worktree with uncommitted files, goes only with --force (the user agreed). What
-    the user removed already counts as clean."""
+    """`job clean <job>`: remove a finished job's worktree and branch (the user said so). A
+    branch that is not in its base branch, or a worktree with uncommitted files, goes only with
+    --force (the user agreed). What the user removed already counts as clean."""
     info, folder = job_record(job)
     if info is None:
         return fail("job %s is no job OKe knows" % job)
@@ -4844,8 +4776,7 @@ def clean_job(job, force=False):
     branch = job_branch(job, info)
     has_dir = bool(wt) and os.path.isdir(native_path(wt))
     has_branch = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
-    throwaway = not_code(info)  # an experiment's edits, a no-change end: nothing to keep
-    if has_dir and not throwaway and not force:
+    if has_dir and not force:
         cwd = native_path(wt)
         code, dirty = git_out(cwd, "status", "--porcelain", "-uno")
         loose = untracked_work(cwd)
@@ -4853,7 +4784,7 @@ def clean_job(job, force=False):
             return fail("the worktree %s has uncommitted files (%s): ask the user; `$OKE job clean %s --force` "
                         "deletes them" % (wt, ", ".join(([l[3:] for l in dirty.splitlines()] + loose)[:5]) or "git status failed",
                                          job))
-    if has_branch and not throwaway and not force:
+    if has_branch and not force:
         base = info.get("base")
         merged = bool(base) and git_out(main, "merge-base", "--is-ancestor", "refs/heads/" + branch,
                                         "refs/heads/" + base)[0] == 0
@@ -5044,8 +4975,8 @@ def job_locked(args):
         now = state["jobs"][args.slug].get("phase")
         allowed = PHASE_FROM.get(args.phase)
         info = state["jobs"][args.slug]
-        if not_code(info) and args.phase == "done" and (info.get("no_change") or is_answer(info)):
-            allowed = allowed + GATE_PHASES  # ended before it worked: the user agreed, or the PM answered
+        if is_answer(info) and args.phase == "done":
+            allowed = allowed + GATE_PHASES  # the PM answered before any plan or work
         if is_answer(info) and args.phase in ("awaiting_approval", "working", "reviewing") and now in GATE_PHASES:
             # an older research job that already works goes on as it was (a dialog sets working again)
             return fail("job %s is answered (`job answer`): it has no plan or work; it ends with `job phase %s "
@@ -5078,8 +5009,6 @@ def job_locked(args):
                 "branch, or cancel this job and start it under another name"))
             if problem:
                 return fail(problem)
-        if args.phase in ("awaiting_approval", "working", "reviewing", "done") and experiment_none(args.slug, info):
-            return fail(experiment_none(args.slug, info))
         if args.phase in ("awaiting_approval", "working") and not is_answer(info) and plan_too_big(args.slug):
             return fail(plan_too_big(args.slug) + ". Give the PM `kind: plan` to shorten it")
         starts = args.phase == "working" and now == "awaiting_approval" and not is_answer(info)
@@ -5088,7 +5017,7 @@ def job_locked(args):
                 return fail("--workspace is the user's answer at a git job's approval: only with `job phase %s "
                             "working` from awaiting_approval" % args.slug)
             record_workspace(state, args.slug, args.workspace)
-        if args.phase == "done" and not (is_answer(info) or info.get("no_change")) and review_block(args.slug):
+        if args.phase == "done" and not is_answer(info) and review_block(args.slug):
             # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
             return fail(review_block(args.slug))
         if args.phase == "done" and info.get("pm") and not any(
@@ -5145,8 +5074,6 @@ def job_locked(args):
         save_state(state)
         print(json.dumps({"job": args.slug, "auto": bool(info.get("auto"))}))
         return 0
-    if args.action == "output":
-        return set_output(state, args)
     if args.action == "answer":
         return answer_job(state, args.slug, undo=args.undo)
     if args.action == "size":
@@ -5170,9 +5097,6 @@ def job_locked(args):
             save_state(state)
             print(json.dumps({"job": args.slug, "size": args.size, "phase": info["phase"]}))
             return 0
-        if args.size == "small" and experiment(info):
-            return fail("job %s is an experiment: it is normal or large (only a worker pane waits for a long "
-                        "run)" % args.slug)
         grows = SIZES.index(args.size) > SIZES.index(info.get("size") if info.get("size") in SIZES else "large")
         if info.get("phase") not in ("intake", "planning", "awaiting_approval") and not (
                 grows and info.get("phase") in ("working", "reviewing")):
@@ -5279,12 +5203,7 @@ def job_locked(args):
                 write_json_atomic(children_path(key), kept)
         print(dst)
         wt = (info_was.get("worktree") or {}).get("path")
-        if info_was.get("no_change") and wt and info_was.get("git_key"):
-            args.drop_worktree = (dst, info_was)  # removed after the state lock: runtime and git are slow
-        elif experiment(info_was) and wt:
-            print("kept_worktree: %s (the experiment's outputs: remove it with `$OKE job clean %s` when the user "
-                  "says so)" % (wt, args.slug))
-        elif job_output(info_was) == "code" and wt and not info_was.get("worktree_removed"):
+        if wt and info_was.get("git_key") and not info_was.get("worktree_removed"):
             why = "for the user to merge" if info_was.get("phase") == "done" else "the cancelled job's work"
             print("kept_worktree: %s (branch %s, %s: remove it with `$OKE job clean %s` when "
                   "the user says so)" % (wt, job_branch(args.slug, info_was), why, args.slug))
@@ -5453,112 +5372,17 @@ def answer_job(state, job, undo=False):
                     % (job, info.get("phase")))
     if info.get("worked") or info.get("worktree") or info.get("approved"):
         return fail("job %s was approved and has worked: it does not end as an answer. If it needs no change, "
-                    "undo what it changed and report the no-change question" % job)
+                    "have the review confirm that and report done saying so" % job)
     info["answer"] = True
     save_state(state)
     print(json.dumps({"job": job, "answer": True}))
     return 0
 
 
-def set_output(state, args):
-    """`job output <job> code|result [--no-change]` (state is under the lock)."""
-    info = state["jobs"][args.slug]
-    if info.get("held"):
-        return fail("job %s is on hold: leave it until a message says it is back" % args.slug)
-    if is_answer(info):
-        return fail("job %s is an answer: its output is its answer (result)" % args.slug)
-    # the output needs no path: the planner names both at once, and the PM may record either first
-    if info.get("direct") and not args.no_change:
-        return fail("job %s changes a folder outside git: its output is the files" % args.slug)
-    phase = info.get("phase")
-    if not args.no_change:
-        if args.output == job_output(info):  # the same output again (every plan records it)
-            out = {"job": args.slug, "output": args.output}
-            if args.output == "result" and info.get("size") == "small":
-                info["size"] = out["size"] = "normal"  # an experiment's run needs a worker pane
-                save_state(state)
-            print(json.dumps(out))
-            return 0
-        # a replan may change it while nothing was made yet that the other output cannot use
-        if phase not in GATE_PHASES or ((info.get("worked") or info.get("worktree")) and job_changes(args.slug, info)):
-            return fail("job %s has worked on its plan (%s): its output stays %s. Report a question: the user "
-                        "decides (cancel it and start a new job)" % (args.slug, phase, job_output(info)))
-        if args.output == "result" and phase == "awaiting_approval" and \
-                experiment_none(args.slug, dict(info, output="result")):
-            return fail(experiment_none(args.slug, dict(info, output="result")))
-        info["output"] = args.output
-        out = {"job": args.slug, "output": args.output}
-        if args.output == "result" and info.get("size") == "small":
-            info["size"] = out["size"] = "normal"  # an experiment's run needs a worker pane
-        save_state(state)
-        print(json.dumps(out))
-        return 0
-    # the user ends a job that changed nothing: only the orchestrator, on the user's answer
-    if not caller_is_orchestrator(state, save=False):
-        return fail("only the orchestrator ends a job with no change, on the user's answer: report a "
-                    "question")
-    if args.output != "result":
-        return fail("--no-change ends the job with output result")
-    if phase in DONE_PHASES:
-        return fail("job %s is %s: too late to end it with no change" % (args.slug, phase))
-    # a folder outside git has nothing to compare with: the user's word is the check
-    changed = None if info.get("direct") or not info.get("git_key") else job_changes(args.slug, info)
-    if changed:
-        return fail("job %s changed something (%s): it does not end with no change; finish it, or cancel it"
-                    % (args.slug, changed))
-    if info.get("pm") in state["pms"] and not wiki.logged(wiki_dir(info["pm"]), args.slug, wiki_since(info)):
-        # the user ended it: `job phase done` needs a wiki line, and a job that changed nothing
-        # rarely taught one. Written here, so done never has to go back to the PM
-        wiki.log(wiki_dir(info["pm"]), args.slug, "ended with no change")
-    info["no_change"] = True
-    if not info.get("direct"):  # a git job, or one that never found its path
-        info["output"] = "result"
-    pm = (state["pms"].get(info.get("pm")) or {}).get("pm") or {}
-    if pm.get("agent"):
-        queue_mail(pm["agent"], "oke", "Job %s ended with no change (the user agreed): it is closed. Close what "
-                   "is left of it, drop it from your board, and write no report for it." % args.slug)
-    save_state(state)
-    print(json.dumps({"job": args.slug, "output": job_output(info), "no_change": True}))
-    return 0
-
-
-def job_changes(job, info):
-    """What a git job changed so far, in words, or None: uncommitted files (caches left out) in
-    its worktree, or in the checkout when it worked there (every uncommitted file there counts:
-    a checkout with the user's own uncommitted files gives a job a worktree), or commits on its
-    branch that change files."""
-    wt = (info.get("worktree") or {}).get("path")
-    main = checkout_dir(info)
-    # the main checkout counts only when the job worked there (a job from before the flag:
-    # it worked without a worktree in its plan); otherwise its changes are the user's or another job's
-    in_main = info.get("worked_in_main") or (
-        "worked_in_main" not in info and info.get("worked") and not wt and not plan_worktree(job))
-    if not wt and not in_main:
-        return None  # it never worked, or its work belongs in a worktree it does not have yet
-    cwd = native_path(wt) if wt else main
-    for where in ([cwd, main] if wt and in_main else [cwd]):
-        entries = dirty_paths(where)
-        if entries is None:
-            return "git status failed in %s" % where
-        files = [p for xy, p in entries if not (xy == "??" and byproduct("?? " + p))]
-        if files:
-            return "changed files%s: " % (" in the checkout" if where != cwd else "") + ", ".join(files[:5])
-    if not wt:
-        return None
-    start = info.get("start_commit")
-    if not start and info.get("base"):
-        start = git_out(cwd, "merge-base", "HEAD", "refs/heads/" + info["base"])[1]
-    # the tree counts, not the commits: a reverted change leaves commits but no change
-    if start and call_timed(["git", "-C", cwd, "diff", "--quiet", start, "HEAD"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
-        return "commits on its branch change files"
-    return None
-
-
 def wiki_verified(job, info):
     """Lessons count only from work that was checked (Hermes: learning from unchecked
-    sessions taught wrong rules): an answer, an end with no change, or a passing review."""
-    if is_answer(info) or info.get("no_change"):
+    sessions taught wrong rules): an answer, or a passing review."""
+    if is_answer(info):
         return True
     return review_block(job) is None
 
@@ -6005,7 +5829,7 @@ def cmd_take_mail(args):
 
 # an assignment written (an approval or an answer acted on) but not sent yet comes before anything else:
 # the user's answer is never pushed back by other jobs' reports
-PENDING_RANKS = {"unsent": -1, "unassigned": -1, "split": 0, "report_done": 0, "answer": 0, "no_change": 0, "silent": 1,
+PENDING_RANKS = {"unsent": -1, "unassigned": -1, "split": 0, "report_done": 0, "answer": 0, "silent": 1,
                  "question": 1, "blocked": 1, "failed": 1, "peer": 1, "plan": 2}
 ASKING_PHASES = ("planning", "working", "reviewing")
 
@@ -6046,10 +5870,7 @@ def pending_item(name, job):
     seq, report, mtime = pm_job_report(name)
     rtype = report.get("type") if seq is not None and report.get("seq") == seq else None
     ruling = peer_ruling(load_state(), name) if os.path.exists(peers_path(name)) else []
-    if job.get("no_change"):
-        # the user ended it with no change and a compaction came before `job phase done`
-        kind, since, mark = "no_change", job.get("phase_at"), "end"
-    elif phase == "working" and "start_seq" in job and job["start_seq"] == seq:
+    if phase == "working" and "start_seq" in job and job["start_seq"] == seq:
         # phase set first (approval, a curate start), its assignment never
         # written: the report is not the work's, and this job must not look done
         kind, since, mark = "unassigned", job.get("phase_at"), seq
@@ -6089,9 +5910,6 @@ def pending_item(name, job):
                 item.update(auto="recommended", picks=picks)
     if kind == "blocked" and report.get("rule"):
         item["oke_rule"] = report["rule"]  # an OKe rule stops the work, not a dialog: a bug for OKe's maintainer
-    if kind == "no_change":
-        item["text"] = ("job %s ended with no change (the user agreed): do not ask again; finish it as the "
-                        "Flow row says (wiki, `job phase done`, archive)" % name)
     if kind == "unassigned":
         item["text"] = ("job %s is in phase working but its assignment for that (execute or curate) "
                         "was never written: write and send it now" % name)
@@ -6173,12 +5991,6 @@ def build_parser():
     rounds = job_sub.add_parser("rounds", help="show a job's review round and limit, or set the limit")
     rounds.add_argument("slug")
     rounds.add_argument("n", nargs="?", type=int)
-    output = job_sub.add_parser("output", help="what the job hands over: code (its branch) or result "
-                                "(an answer or a run's outputs)")
-    output.add_argument("slug")
-    output.add_argument("output", choices=OUTPUTS)
-    output.add_argument("--no-change", action="store_true",
-                        help="the orchestrator, on the user's answer: end a job that changed nothing")
     clean = job_sub.add_parser("clean", help="remove a finished job's worktree and branch (the user said so)")
     clean.add_argument("slug")
     clean.add_argument("--force", action="store_true",

@@ -1,6 +1,6 @@
 # PM: finish a reviewed job
 
-You come here from `verdict: pass` under **Review** in SKILL.md (not for an experiment, not for a direct job). OKe never commits, merges or pushes: the job's changes stay where the worker made them, uncommitted, unless the user asked for a commit or a push.
+You come here from `verdict: pass` under **Review** in SKILL.md (not for a direct job). OKe never commits, merges or pushes: the job's changes stay where the worker made them, uncommitted, unless the user asked for a commit or a push.
 
 Job size: where the steps below instruct the worker, a small job calls the work subagent again.
 

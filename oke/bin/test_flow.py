@@ -193,9 +193,6 @@ class TestQuestionForm(FlowWait):
         no_job = NL.join(["job:", "decide: y", "options:", "- a: b", "- c: d"])
         self.assertIn("the user's words after `job:`", oke.question_problem(self.q(no_job)))
 
-    def test_the_no_change_question_has_its_own_form(self):
-        self.assertIsNone(oke.question_problem(self.q("no-change: already done; checked x. End with no change?")))
-
     def test_a_question_out_of_form_goes_back_to_the_pm_not_to_the_user(self):
         self.pm_job("fix-a", 2, QUESTION(2, "blue or red?"))
         self.fake({"agent get": [AGENT("idle")]})
@@ -525,15 +522,10 @@ class TestLenientForms(S3Base):
             self.assertEqual((q[0]["job"], q[0]["decide"], q[0]["options"][0]),
                              ("add a button", "which sign", ("minus", "shows -")), body)
 
-    def test_the_no_change_question_may_be_marked_up(self):
-        for body in ("`no-change:` already done", "- no-change: already done", "**no-change:** done"):
-            self.assertIsNone(oke.question_problem(self.q(body)), body)
-
-    def test_the_hint_shows_the_form_and_the_exception(self):
+    def test_the_hint_shows_the_form(self):
         why = oke.question_problem(self.q("blue?"))
         self.assertIn("`job: <the user's own words for the job, short>` / `decide:", why)
         self.assertIn("`- <option>: <what happens if the user picks it>`", why)
-        self.assertIn("`no-change:`", why)
 
     def grades(self, lines):
         path = self.put(self.path("rv/report.md"), u"type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n"
@@ -651,29 +643,6 @@ class TestReviewRound2(S3Base):
         self.assertFalse(oke.is_answer(info))
         self.assertFalse(info.get("approved") or info.get("worked"))
         self.assertEqual(oke.write_areas(oke.load_state(), "pm", info["pm"]), [])  # nothing before the approval
-
-    def test_an_experiment_never_goes_on_with_none(self):
-        self.job("sim", "planning")
-        st = oke.load_state()
-        st["jobs"]["sim"]["output"] = "result"
-        oke.save_state(st)
-        self.plan("sim", u"none (nothing to run)")
-        self.assertEqual(self.cli("job", "phase", "sim", "awaiting_approval"), 1)
-        self.assertIn("cannot be `none`", self.err)
-        for phase in ("working", "reviewing", "done"):
-            st = oke.load_state()
-            st["jobs"]["sim"]["phase"] = {"working": "awaiting_approval", "reviewing": "working",
-                                         "done": "reviewing"}[phase]
-            oke.save_state(st)
-            self.assertEqual(self.cli("job", "phase", "sim", phase), 1, phase)
-            self.assertIn("cannot be `none`", self.err)
-        self.job("fix-c", "planning")
-        self.plan("fix-c", u"none (docs only)")
-        st = oke.load_state()
-        st["jobs"]["fix-c"]["phase"] = "awaiting_approval"
-        oke.save_state(st)
-        self.assertEqual(self.cli("job", "output", "fix-c", "result"), 1)  # it would be an experiment with none
-        self.assertIn("cannot be `none`", self.err)
 
     def test_the_shared_wiki_curation_is_no_pms_job(self):
         self.job("fix-a", "working")

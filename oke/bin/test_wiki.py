@@ -170,7 +170,7 @@ class TestWiki(SpawnBase):
         self.fake(fake)
         self.assertEqual(self.cli("status"), 0, self.err)
         jobs = json.loads(self.out)["jobs"]
-        self.assertEqual((jobs["calc"]["direct"], jobs["look"]["output"]), (True, "result"))
+        self.assertTrue(jobs["calc"]["direct"])
 
     def test_status_names_the_shared_wiki_curation_the_orchestrators(self):
         self.assertEqual(self.cli("job", "new", "tidy", "--pm", self.pm, "--shared-wiki"), 0, self.err)

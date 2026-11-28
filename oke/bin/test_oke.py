@@ -169,7 +169,7 @@ class Base(unittest.TestCase):
             i = args.index("--repo")
             args[i:i + 2] = ["--pm", self.pm_for(args[i + 1])]
         gated = args[:1] == ["job"] and len(args) > 1 and (
-            args[1] in oke.ORCHESTRATOR_ACTIONS or (args[1] == "output" and "--no-change" in args))
+            args[1] in oke.ORCHESTRATOR_ACTIONS)
         if gated and not self.speaks_as_another():
             return self.as_orchestrator(args)  # the test speaks as the orchestrator, as the skills do
         out, err = io.StringIO(), io.StringIO()
@@ -489,7 +489,6 @@ class TestState(Base):
         self.assertEqual(json.loads(self.out), {"job": "look", "answer": True})
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)  # again: no change
         self.assertTrue(json.loads(self.out)["unchanged"])
-        self.assertEqual(oke.job_output(oke.load_state()["jobs"]["look"]), "result")
         for refused in (("job", "size", "look", "small"),
                         ("job", "phase", "look", "awaiting_approval"), ("job", "phase", "look", "working")):
             self.assertEqual(self.cli(*refused), 1, refused)
@@ -507,7 +506,7 @@ class TestState(Base):
         st["jobs"]["fix"]["approved"] = True  # approved once, then planned again
         oke.save_state(st)
         self.assertEqual(self.cli("job", "answer", "fix"), 1)
-        self.assertIn("no-change question", self.err)
+        self.assertIn("report done saying so", self.err)
         st["jobs"]["fix"].update(approved=False, held=True)
         oke.save_state(st)
         self.assertEqual(self.cli("job", "answer", "fix"), 1)

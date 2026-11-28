@@ -657,15 +657,14 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
 }
 
 // `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE
-const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(?:(phase|auto)\b`
-  + String.raw`|(output)\b[^;&|\n]*--no-change)`)
+const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(phase|auto)\b`)
 
 /** The refusal for an `oke job` action only the orchestrator runs, from another role, else null.
  * oke.py refuses it as well, by who calls. */
 export function jobActionDenied(command: string, role: string | null): string | null {
   if (role === 'orchestrator') return null
   const m = ORCH_JOB.exec(command)
-  return m ? `Only the OKe orchestrator runs \`oke job ${m[1] ?? m[2]}\`: report to it instead (a question for `
+  return m ? `Only the OKe orchestrator runs \`oke job ${m[1]}\`: report to it instead (a question for `
     + "the user's answer, or your done report)." : null
 }
 
