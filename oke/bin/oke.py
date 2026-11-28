@@ -2304,10 +2304,8 @@ def pm_jobs_note(state, key):
 
 
 def pm_owns(job, key):
-    """Job record `job` is PM `key`'s to work on. The orchestrator's own job (the shared wiki's
-    curation, `job new --shared-wiki`) names a PM only for its wiki log: no PM works on it, waits
-    for it, or sees it as its job."""
-    return job.get("pm") == key and not job.get("orchestrator_job")
+    """Job record `job` is PM `key`'s to work on."""
+    return job.get("pm") == key
 
 
 def open_jobs(state, key=None):
@@ -2731,7 +2729,7 @@ def recent_entry(name, info, d, at):
         else None
     if branch and git_out(info["git_key"], "show-ref", "--verify", "--quiet", "refs/heads/" + branch)[0] != 0:
         branch = None  # merged and deleted, or `job clean` removed it: nothing left to merge
-    return {"job": name, "pm": None if info.get("orchestrator_job") else info.get("pm"), "at": at, "words": users_words(d), "phase": info.get("phase"),
+    return {"job": name, "pm": info.get("pm"), "at": at, "words": users_words(d), "phase": info.get("phase"),
             "answer": is_answer(info),
             "result": first_summary_line(os.path.join(d, "pm", "report.md")), "branch": branch}
 
@@ -3340,9 +3338,6 @@ def status_locked(args, herdr_info):
                           for a, rec in children.items() if rec.get("job") == name)
         if job.get("phase") in DONE_PHASES and (not key or key not in state["pms"]):
             cls = "closed"  # nothing to resume: its PM is gone (or it is an old OKe's job)
-        elif job.get("orchestrator_job"):
-            cls = "orchestrator"  # the orchestrator's own (shared-wiki curation): no PM to resume or restart
-            job_agents = {}
         elif job.get("held") and job.get("phase") not in DONE_PHASES:
             cls = "held"
         elif job.get("phase") == "awaiting_approval":
@@ -4694,13 +4689,9 @@ def job_locked(args):
         if args.pm not in state["pms"]:
             return fail("no PM %s: pick one of %s, or `$OKE pm add` a new one"
                         % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)"))
-        if args.shared_wiki and args.path:
-            return fail("a shared-wiki curation changes no folder: no --path")
         os.makedirs(job_dir)
         state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
                                     "phase_at": time.time(), "created": time.time(), "base": None}
-        if args.shared_wiki:
-            state["jobs"][args.slug]["orchestrator_job"] = True
         if args.path:
             try:
                 set_job_path(state, args.slug, args.path)
@@ -5852,9 +5843,6 @@ def build_parser():
     new.add_argument("--pm", required=True, help="the PM the user picked")
     new.add_argument("--path", help="the folder the job changes, only when the user said it")
     new.add_argument("--research", action="store_true", help=argparse.SUPPRESS)  # older instructions: ignored
-    new.add_argument("--shared-wiki", action="store_true",
-                     help="the orchestrator's own job, curating the shared wiki: --pm only for its wiki log, no PM "
-                          "works on it")
     ja = job_sub.add_parser("answer", help="the PM investigated and nothing needs to change: the job ends with "
                             "its done report (no plan, approval or review)")
     ja.add_argument("slug")

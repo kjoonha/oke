@@ -619,18 +619,6 @@ class TestReviewRound2(S3Base):
         self.assertFalse(oke.is_answer(info))
         self.assertFalse(info.get("approved") or info.get("worked"))
 
-    def test_the_shared_wiki_curation_is_no_pms_job(self):
-        self.job("fix-a", "working")
-        pm = oke.load_state()["jobs"]["fix-a"]["pm"]
-        self.assertEqual(self.cli("job", "new", "tidy", "--pm", pm, "--shared-wiki"), 0, self.err)
-        st = oke.load_state()
-        self.assertTrue(st["jobs"]["tidy"]["orchestrator_job"])
-        self.assertEqual(oke.open_jobs(st, pm), ["fix-a"])
-        self.assertEqual(oke.pm_jobs(st, pm), ["fix-a"])
-        self.assertNotIn("tidy", [j["job"] for repo in oke.board_tree(st, []) for j in repo["jobs"]])
-        self.assertIn("tidy", oke.open_jobs(st))  # still the orchestrator's open job
-        self.assertEqual(self.cli("job", "new", "tidy2", "--pm", pm, "--shared-wiki", "--path", self.repo), 1)
-
 
 if __name__ == "__main__":
     unittest.main()
