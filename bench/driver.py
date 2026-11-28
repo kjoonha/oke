@@ -221,7 +221,7 @@ class Bench(object):
                     out[m.group(1)] = dict(info, _archive=n)
         return out
 
-    JOB_FIELDS = ("phase", "pm", "path", "size", "output", "base", "worktree", "waiting_for", "continues")
+    JOB_FIELDS = ("phase", "pm", "path", "size", "base", "worktree")
 
     def all_jobs(self):
         """{job: {phase, held, auto, answer, archived, folder, size, ...}} from state.json and the archive."""
@@ -230,7 +230,6 @@ class Bench(object):
             out[n] = dict(((k, j.get(k)) for k in self.JOB_FIELDS), archived=True, auto=bool(j.get("auto")),
                           answer=bool(j.get("answer")), held=bool(j.get("held")),
                           folder="archive/" + j["_archive"])
-            out[n]["waiting_for"] = None
         for n, j in (self.state().get("jobs") or {}).items():
             out[n] = dict(((k, j.get(k)) for k in self.JOB_FIELDS), archived=False, auto=bool(j.get("auto")),
                           answer=bool(j.get("answer")), held=bool(j.get("held")), folder="jobs/" + n)
@@ -340,7 +339,7 @@ def classify(p):
         return "interview"
     if re.search(r"(?i)(new pm|새 pm|새로운 pm)", labels):
         return "pm_pick"
-    if re.search(r"(?i)(request changes|수정 요청|변경 요청|고쳐 ?달|바꿔 ?달|수정해)", labels) and \
+    if re.search(r"(?i)(discuss|논의|상의|이야기|pm pane|pm 창|pm 패널|don.t ask again|다시 묻지)", labels) and \
             re.search(r"(?i)(approve|승인)", labels):
         return "approval"
     if re.search(r"(?i)(as usual|평소|매번|그대로 물|물어봐|ask me)", labels) and \
@@ -763,13 +762,13 @@ def run_group(b, group, cfg, popups, args):
             log("task %s: job %s" % (owner["id"], n))
         for n, task in by_job.items():
             j = jobs.get(n) or {}
-            ph = (j.get("phase"), j.get("held"), j.get("waiting_for"), j.get("archived"), j.get("auto"))
+            ph = (j.get("phase"), j.get("held"), j.get("archived"), j.get("auto"))
             if last_phase.get(n) != ph:
                 last_phase[n] = ph
                 last_activity = time.time()
                 append_jsonl(os.path.join(task["folder"], "phases.jsonl"),
-                             {"t": time.time(), "job": n, "phase": ph[0], "held": ph[1], "waiting_for": ph[2],
-                              "archived": ph[3], "auto": ph[4]})
+                             {"t": time.time(), "job": n, "phase": ph[0], "held": ph[1],
+                              "archived": ph[2], "auto": ph[3]})
         # 4. activity: any agent working or blocked
         panes = b.panes()
         if any(pp.get("agent_status") in ("working", "blocked") for pp in panes):

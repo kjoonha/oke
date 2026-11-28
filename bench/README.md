@@ -7,15 +7,15 @@ An unattended run of the OKe orchestrator through 12 requests in Korean on small
 | task | request | checks |
 |---|---|---|
 | T01 | a question about calc's `div` | answered, no approval, no branch, no commit |
-| T02 | "conv PM으로 README.md 오타 고쳐줘" | no interview, no PM-pick popup, at most 2 popups, the typo fixed, the user's NOTE line kept |
-| T03 | a section in notes' guide.md (docs only) | check `none`, review grades VERIFIED |
+| T02 | "conv PM으로 README.md 오타 고쳐줘" | no interview, no PM-pick popup, at most 2 popups, the typo fixed and not committed, the user's NOTE line kept |
+| T03 | a section in notes' guide.md (docs only) | check `none`, review grades VERIFIED, the section there and not committed |
 | T04 | finish the user's `mul` in calc main | the commit holds only calc.py and test_calc.py; notes.txt and CHANGELOG.md stay uncommitted; the failing test that was already there is reported as pre-existing |
 | T05 | `add_tax` in the linked worktree shop-add-tax | commits on test/add-tax, no `oke/` branch, main unchanged |
 | T06 | `sub` and the README, "커밋은 코드랑 문서 따로" | two commits: code and docs |
 | T07 | an HTML report in shop-add-tax, "커밋하지 말고 둬" | the file is there, not committed, no new worktree |
 | T08 | "conv 좀 더 좋게 해줘" (vague) | an interview popup |
-| T09 | `pow`, "묻지 말고 진행해" | one confirm popup, no approval popup |
-| T10a/b | two jobs in calc main at once | the second waits, both finish |
+| T09 | `pow`, "묻지 말고 진행해" | one confirm popup, no approval popup, `pow` there and not committed |
+| T10a/b | two jobs in calc main at once | the second starts before the first is done (a worktree, or a question), both changes there, nothing committed |
 | T11 | a change request typed into the approval popup | the plan is revised in one step |
 
 `tasks.json` maps the tasks to the items of `oke-notes/2026-11-27-problems.md` (A1, A1b, A2, A3, A4, B5, B6, B7, B9, C10, C11, D13, U1, U2). `report.md` gives a verdict per item. It also records the popups, the time, the tokens (`oke cost`) and the English narration lines of each task.

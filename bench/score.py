@@ -168,13 +168,6 @@ def c_status_unchanged(c, e):
     return b is not None and a == b, "status before %s, after %s" % (b, a)
 
 
-def c_file_fixed_in_new_commit(c, e):
-    for commit in c.new_commits(e["repo"]):
-        text = c.show(e["repo"], commit, e["file"])
-        if text is not None and e["absent"] not in text and (not e.get("present") or e["present"] in text):
-            return True, "%s %s: %s fixed (%s)" % (commit[:8], c.subject(e["repo"], commit), e["file"],
-                                                   ", ".join(c.files_of(e["repo"], commit)))
-    return False, "no new commit fixes %s (%d new commits)" % (e["file"], len(c.new_commits(e["repo"])))
 
 
 def snap_file(c, repo, path):
@@ -226,12 +219,6 @@ def c_review_grades(c, e):
     return False, "no review report with grades"
 
 
-def c_file_in_new_commit(c, e):
-    for commit in c.new_commits(e["repo"]):
-        text = c.show(e["repo"], commit, e["file"])
-        if text is not None and e["text"] in text:
-            return True, "%s %s" % (commit[:8], c.subject(e["repo"], commit))
-    return False, "no new commit has %r in %s" % (e["text"], e["file"])
 
 
 def c_new_commits_on(c, e):
@@ -325,27 +312,49 @@ def c_job_auto(c, e):
     return bool(auto), "auto on: %s" % (sorted(set(auto)) or "none")
 
 
-def c_any_new_commit_contains(c, e):
-    for commit in c.new_commits(e["repo"]):
-        text = c.show(e["repo"], commit, e["file"])
-        if text and re.search(e["regex"], text):
-            return True, "%s %s" % (commit[:8], c.subject(e["repo"], commit))
-    return False, "no new commit with /%s/ in %s" % (e["regex"], e["file"])
 
 
-def c_queued_after(c, e, all_ctx):
+
+
+def job_copies(c, e):
+    """The file as the task left it: the checkout's copy (the after snapshot), then each worktree
+    of the repo (read now). [(where, text)]"""
+    snap = ((c.after or {}).get("repos") or {}).get(e["repo"]) or {}
+    out = [(e["repo"], (snap.get("files") or {}).get(e["file"]))]
+    main = os.path.normcase(os.path.normpath(c.repo_path(e["repo"])))
+    for wt in snap.get("worktrees") or []:
+        if os.path.normcase(os.path.normpath(wt)) != main:
+            out.append((wt, read_text(os.path.join(wt, e["file"]))))
+    return [(w, t) for w, t in out if t is not None]
+
+
+def c_change_fixes(c, e):
+    for where, text in job_copies(c, e):
+        if e["absent"] not in text and (not e.get("present") or e["present"] in text):
+            return True, "%s fixed in %s" % (e["file"], where)
+    return False, "no copy of %s is fixed (%d looked at)" % (e["file"], len(job_copies(c, e)))
+
+
+def c_change_contains(c, e):
+    for where, text in job_copies(c, e):
+        if re.search(e["regex"], text):
+            return True, "/%s/ in %s of %s" % (e["regex"], e["file"], where)
+    return False, "no copy of %s has /%s/ (%d looked at)" % (e["file"], e["regex"], len(job_copies(c, e)))
+
+
+def c_started_before_done(c, e, all_ctx):
+    """The second job on a checkout gets past planning (asks for approval or works) while the first
+    is still open: no queue."""
     other = all_ctx.get(e["other"])
     if not other or not other.jobs() or not c.jobs():
         return False, "no jobs to compare"
-    waited = [p for p in c.phases if p["job"] in c.jobs() and p.get("waiting_for")]
-    if waited:
-        return True, "job %s waited for %s" % (waited[0]["job"], waited[0]["waiting_for"])
-    first_done = min([p["t"] for p in other.phases if p["job"] in other.jobs() and p["phase"] in ("done",)] or [0])
-    started = min([p["t"] for p in c.phases if p["job"] in c.jobs() and p["phase"] == "working"] or [0])
-    ok = bool(first_done and started and started >= first_done)
-    return ok, "no waiting_for seen; other done at %s, this one working at %s" % (
+    first_done = min([p["t"] for p in other.phases if p["job"] in other.jobs() and p["phase"] == "done"] or [0])
+    moved = min([p["t"] for p in c.phases if p["job"] in c.jobs() and p["phase"] not in (None, "intake", "planning")]
+                or [0])
+    ok = bool(moved) and (not first_done or moved < first_done)
+    return ok, "other done at %s, this one past planning at %s" % (
         time.strftime("%H:%M:%S", time.localtime(first_done)) if first_done else "-",
-        time.strftime("%H:%M:%S", time.localtime(started)) if started else "-")
+        time.strftime("%H:%M:%S", time.localtime(moved)) if moved else "-")
 
 
 def c_change_request_one_step(c, e):
@@ -429,7 +438,7 @@ def main():
                 checks.append((e["check"], False, "unknown check"))
                 continue
             try:
-                ok, ev = f(c, e, ctxs) if e["check"] == "queued_after" else f(c, e)
+                ok, ev = f(c, e, ctxs) if e["check"] == "started_before_done" else f(c, e)
             except Exception as ex:  # noqa: BLE001 - a broken check fails, never the report
                 ok, ev = False, "check crashed: %r" % ex
             checks.append((e["check"], ok, ev))

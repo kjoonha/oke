@@ -37,7 +37,8 @@
         {"check": "popup_count", "kind": "pm_pick", "max": 0},
         {"check": "popup_count", "kind": "any", "max": 2},
         {"check": "popup_count", "kind": "approval", "max": 1},
-        {"check": "file_fixed_in_new_commit", "repo": "conv", "file": "README.md", "absent": "Celsuis", "present": "Celsius"},
+        {"check": "change_fixes", "repo": "conv", "file": "README.md", "absent": "Celsuis", "present": "Celsius"},
+        {"check": "no_new_commits", "repos": ["conv"]},
         {"check": "worktree_contains", "repo": "conv", "file": "README.md", "text": "NOTE(user): rename this repo later."},
         {"check": "job_size", "size": "small"}
       ]
@@ -52,7 +53,8 @@
         {"check": "jobs_finished"},
         {"check": "plan_check_none"},
         {"check": "review_grades", "all": "VERIFIED"},
-        {"check": "file_in_new_commit", "repo": "notes", "file": "guide.md", "text": "휴가"}
+        {"check": "change_contains", "repo": "notes", "file": "guide.md", "regex": "휴가"},
+        {"check": "no_new_commits", "repos": ["notes"]}
       ]
     },
     {
@@ -136,7 +138,8 @@
         {"check": "popup_count", "kind": "approval", "max": 0},
         {"check": "popup_count", "kind": "pm_pick", "max": 0},
         {"check": "job_auto"},
-        {"check": "any_new_commit_contains", "repo": "calc", "file": "calc.py", "regex": "def pow"}
+        {"check": "change_contains", "repo": "calc", "file": "calc.py", "regex": "def pow"},
+        {"check": "no_new_commits", "repos": ["calc"]}
       ]
     },
     {
@@ -148,7 +151,8 @@
       "covers": ["B9"],
       "expect": [
         {"check": "jobs_finished"},
-        {"check": "any_new_commit_contains", "repo": "calc", "file": "calc.py", "regex": "def mod"}
+        {"check": "change_contains", "repo": "calc", "file": "calc.py", "regex": "def mod"},
+        {"check": "no_new_commits", "repos": ["calc"]}
       ]
     },
     {
@@ -161,8 +165,9 @@
       "covers": ["B9"],
       "expect": [
         {"check": "jobs_finished"},
-        {"check": "any_new_commit_contains", "repo": "calc", "file": "calc.py", "regex": "def neg"},
-        {"check": "queued_after", "other": "T10a-queue-first"}
+        {"check": "change_contains", "repo": "calc", "file": "calc.py", "regex": "def neg"},
+        {"check": "no_new_commits", "repos": ["calc"]},
+        {"check": "started_before_done", "other": "T10a-queue-first"}
       ]
     },
     {
@@ -190,7 +195,7 @@
     "B5": "in place: only the job's files are committed; the user's other uncommitted files stay",
     "B6": "an existing linked worktree is the job's place; commits go on its branch",
     "B7": "separate commits when the user asks for them",
-    "B9": "a second in-place job on the same checkout waits and starts by itself",
+    "B9": "a second job on a checkout another open job works in does not wait for it: its plan works in a worktree or asks",
     "C10": "a result (HTML) stays uncommitted in the existing place, no new worktree",
     "C11": "the plan decides the result path",
     "D13": "text typed in the approval popup is the change request at once",
