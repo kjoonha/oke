@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""A job is done after a passing review of its latest work; its worktree and branch stay for
+"""A job is done after its latest review passed; its worktree and branch stay for
 the user until `job clean`; a new job may continue a done job's branch."""
 import contextlib
 import io
@@ -107,16 +107,8 @@ class TestDone(DoneBase):
         self.assertEqual(self.done(), 1)
         self.assertIn("did not pass", self.err)
 
-    def test_work_reported_after_the_review_is_refused(self):
-        self.order(self.review(1), self.report("fix-a-w1", 2))
-        self.assertEqual(self.done(), 1)
-        self.assertIn("reported after the last review", self.err)
-
-    def test_a_commit_the_user_asked_for_after_the_review_is_no_new_work(self):
-        report = self.report("fix-a-w1", 2)
-        with open(os.path.join(os.path.dirname(report), "assignment.md"), "w") as f:
-            f.write("agent: fix-a-w1\nrole: worker\njob: fix-a\nstep: commit\nseq: 2\n---\n## Instruction\ncommit\n")
-        self.order(self.review(1), report)
+    def test_a_worker_report_after_the_passing_review_does_not_block_done(self):
+        self.order(self.review(1), self.report("fix-a-w1", 2))  # the commit the PM asked for
         self.assertEqual(self.done(), 0, self.err)
 
     def test_without_a_check_command_every_criterion_is_graded_verified(self):

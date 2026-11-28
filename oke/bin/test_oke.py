@@ -128,7 +128,7 @@ class Base(unittest.TestCase):
                 f.write(u"## Goal\nthe test's job\n")
 
     def verified(self, name):
-        """A passing review of the job's latest work, which `job phase done` asks for of a code job."""
+        """A passing review of the job, which `job phase done` asks for of a code job."""
         path = os.path.join(self.home, "jobs", name, name + "-rv", "report.md")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with io.open(path, "w", encoding="utf-8") as f:

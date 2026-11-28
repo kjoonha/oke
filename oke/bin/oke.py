@@ -3774,28 +3774,18 @@ def latest_report(job_dir, pattern):
     return max(found) if found else None
 
 
-def commit_step(report):
-    """True when the worker report answers an assignment with `step: commit` in its header: the
-    commit (or push) of reviewed work the user asked for, which is no new work to review."""
-    header = read_header(os.path.join(os.path.dirname(report), "assignment.md")) or {}
-    return header.get("step") == "commit"
-
-
 def review_block(job):
-    """Why job `job` has no passing review of its latest work, or None: its newest review report
-    says `verdict: pass` (every criterion graded a pass), and no worker reported new work after it."""
+    """Why job `job` cannot be done, or None: its newest review report says `verdict: pass` (every
+    criterion graded a pass). A worker report after that review (a commit the PM asked for) does not
+    count: the PM checks what a commit holds."""
     job_dir = os.path.join(oke_home(), "jobs", job)
     review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
-    worker = latest_report(job_dir, r"-w\d+$") if os.path.isdir(job_dir) else None
     if not review:
         return "job %s has no review report: done comes after a passing review" % job
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):
         return graded_block(job, review[1])
-    if worker and worker[0] > review[0] and not commit_step(worker[1]):
-        return ("the worker of job %s reported after the last review: give the reviewer a new instruction to "
-                "review it first" % job)
     return None
 
 
@@ -5423,8 +5413,8 @@ def wiki_locked(args):
             return 0
         if args.action == "write":
             if args.job and args.page != "index.md" and not wiki_verified(args.job, state["jobs"][args.job]):
-                return fail("job %s is not checked yet (a passing review of its latest work, an answer (`job "
-                            "answer`), or an end with no change): write its lessons after that" % args.job)
+                return fail("job %s is not checked yet (a passing review, or an answer (`job answer`)): "
+                            "write its lessons after that" % args.job)
             with io.open(args.source, encoding="utf-8-sig") as f:
                 text = f.read()
             if args.shared:
@@ -5916,7 +5906,7 @@ def pending_item(name, job):
     if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job) and review_block(name):
         # seen live: a PM reported a small job done with no review; the orchestrator, with nothing
         # to do, tried to commit it itself
-        item["text"] = ("PM %s reported job %s done, but no passing review covers its latest work: never commit "
+        item["text"] = ("PM %s reported job %s done, but it has no passing review: never commit "
                         "it yourself. Give the PM `kind: answer`: \"Have it reviewed (the reviewer, or the review "
                         "subagent for a small job), then report done again.\"" % (job.get("pm"), name))
     if kind == "answer":

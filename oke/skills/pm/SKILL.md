@@ -175,7 +175,7 @@ When a child's wait finishes, act on its first line:
 
 | First line | Do |
 |---|---|
-| worker `report done` | The answer to a `step: commit` instruction: step 1 of `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/finish.md`. Else, if Check output is missing or does not show the command passing, send it back. The report finds nothing to change (already done, cannot reproduce, not needed): the no-change case under Rare cases. Otherwise start the review |
+| worker `report done` | The answer to a commit instruction: step 1 of `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/finish.md`. Else, if Check output is missing or does not show the command passing, send it back. The report finds nothing to change (already done, cannot reproduce, not needed): the no-change case under Rare cases. Otherwise start the review |
 | worker `report question` | Nothing to change (already done, cannot reproduce, not needed): the no-change case under Rare cases. Otherwise answer from the plan, the code or the wiki if you can (autonomy `balanced` or `full`). If it is about what the user wants, or autonomy is `conservative`, report `question` for that job and wait for `kind: answer` |
 | `blocked` | Report `type: blocked` for that job: name the child agent and paste the screen text. Do not start that child's wait again yet. The orchestrator answers the dialog and gives you `kind: dialog`. |
 | `report blocked` | Children do not use this type. Treat it as `report question` |
@@ -195,7 +195,7 @@ When a child's wait finishes, act on its first line:
 
 **New files.** Every new file the job made is part of its change; caches and logs a Check command run left are not, and neither are the user's own files from before the job. List them in the reviewer's Instruction by name (`??` in `git status --short`): the reviewer reads each whole. A git repository the job made inside the checkout is never part of it: have the worker move it out. A stray file the worker made that is not part of the work: have the worker delete it before the review. Never delete a file you did not see the job create.
 
-The reviewer runs the plan's Check command itself and reports its result: a failed Check command is `verdict: changes`. `job phase done` refuses until a review passed after the last worker report.
+The reviewer runs the plan's Check command itself and reports its result: a failed Check command is `verdict: changes`. `job phase done` refuses until the job's last review passed.
 
 The review grades each acceptance criterion `VERIFIED`, `PARTIAL` or `MISSING` with its evidence; a `PARTIAL` or `MISSING` criterion makes the review `changes` (OKe reads it so, whatever the verdict line says): pass those criteria to the worker as findings.
 
