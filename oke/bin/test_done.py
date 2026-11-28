@@ -290,6 +290,30 @@ class TestReviewedInPlace(DoneBase):
         os.remove(os.path.join(self.repo, "b.txt"))
         self.assertEqual(self.done(), 1)
 
+    def test_another_open_job_in_place_is_named_where_done_refuses(self):
+        self.job("fix-b", "working")  # the same checkout, in place too
+        self.put("b.txt", "b\n")
+        self.reviewed()
+        self.put("c.txt", "fix-b's edit\n")
+        self.assertEqual(self.done(), 1)
+        self.assertIn("changed after the review", self.err)
+        self.assertIn("Job fix-b also works in place in this folder: its edits count too", self.err)
+        self.assertIn("own worktree", self.err)
+
+    def test_the_brief_names_the_other_open_jobs_in_place(self):
+        self.assertNotIn("also open in place", oke.job_brief("fix-a"))
+        self.job("fix-b", "working")
+        self.job("fix-c", "planning")
+        self.assertIn("also open in place in this folder: job fix-b (working), fix-c (planning)",
+                      oke.job_brief("fix-a"))
+        self.assertEqual(self.cli("job", "brief", "fix-a"), 0, self.err)
+        self.assertIn("also open in place in this folder", self.out)
+        st = oke.load_state()
+        st["jobs"]["fix-b"]["phase"] = "done"
+        st["jobs"]["fix-c"]["worktree"] = {"path": self.path("wt-c")}  # its own worktree: apart
+        oke.save_state(st)
+        self.assertNotIn("also open in place", oke.job_brief("fix-a"))
+
     def test_a_commit_of_the_reviewed_files_does_not_block_done(self):
         self.put("b.txt", "b\n")
         self.reviewed()

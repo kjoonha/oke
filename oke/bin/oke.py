@@ -3393,7 +3393,8 @@ BRIEF_SECTIONS = ("Workspace", "Approach", "Acceptance criteria", "Check command
 def job_brief(job):
     """The plan as the user reads it before approving: the job's absolute path and plan file
     first, then the plan's main sections."""
-    info = load_state()["jobs"].get(job)
+    state = load_state()
+    info = state["jobs"].get(job)
     if info is None:
         raise StateError("no job " + job)
     kind, value = check_spec(job)
@@ -3403,6 +3404,11 @@ def job_brief(job):
                "checked by: ? (the plan names no Check command)")
     lines = ["job: %s" % job, "path: %s" % (native_path(info["path"]) if info.get("path") else "path?"),
              "plan: %s" % native_path(os.path.join(oke_home(), "jobs", job, "plan.md")), checked]
+    others = in_place_others(state, job)
+    if others:
+        lines.append("also open in place in this folder: job %s. If this job works here in place too, their "
+                     "edits count in its review; a worktree keeps them apart" % ", ".join(
+                         "%s (%s)" % (n, state["jobs"][n].get("phase")) for n in others))
     lines.append("")
     for name in BRIEF_SECTIONS:
         text = plan_section(job, name)
@@ -3782,9 +3788,37 @@ def review_block(job, content=True):
     if why:
         return "job %s: cannot compare its files with what the review saw: %s" % (job, why)
     if tree != seen:
-        return ("job %s: the files in %s changed after the review (%s): ask for a new review"
-                % (job, folder.replace("\\", "/"), key))
+        others = in_place_others(load_state(), job)
+        return ("job %s: the files in %s changed after the review (%s): ask for a new review%s"
+                % (job, folder.replace("\\", "/"), key,
+                   (". Job%s %s also work%s in place in this folder: %s edits count too; give such a job its "
+                    "own worktree (`$OKE worktree <job>`) to keep them apart"
+                    % ("s" if len(others) > 1 else "", ", ".join(others), "" if len(others) > 1 else "s",
+                       "their" if len(others) > 1 else "its")) if others else ""))
     return None
+
+
+def checkout_top(info):
+    """The top folder of the checkout a git job's path is in (normalized), else its path."""
+    code, top = git_out(native_path(info["path"]), "rev-parse", "--show-toplevel")
+    return normalize_path(top if code == 0 and top else info["path"])
+
+
+def in_place_others(state, job):
+    """The other open jobs that work in place in the same checkout as job `job` (none when `job`
+    has its own worktree or is a folder job): their edits there change what `job`'s review sees."""
+    def in_place(info):
+        return (info.get("path") and not info.get("direct") and not (info.get("worktree") or {}).get("path")
+                and info.get("phase") not in DONE_PHASES and not is_answer(info))
+    info = state["jobs"].get(job) or {}
+    if not in_place(info):
+        return []
+    others = [n for n, j in sorted(state["jobs"].items())
+              if n != job and in_place(j) and j.get("git_key") == info.get("git_key")]
+    if not others:
+        return []
+    mine = checkout_top(info)
+    return [n for n in others if checkout_top(state["jobs"][n]) == mine]
 
 
 def review_verdict(path):
