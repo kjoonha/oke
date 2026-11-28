@@ -5176,13 +5176,14 @@ def daily_wiki_cleanup(now=None):
 def record_wiki_use(job_dir, key):
     """Count what the job's reports (its PM's, workers' and reviewers') said about wiki pages
     (`## wiki`). A line with a path counts in the wiki it names (`shared/pages/x.md`,
-    `.../pms/<pm>/pages/x.md`); a bare page name in the PM's wiki if that has one by that
-    name, else in the shared wiki."""
-    entries = []
+    `pms/<pm>/pages/x.md`, the same as a full path under the wiki root); a bare page name in the
+    PM's wiki if that has one by that name, else in the shared wiki. A removed PM's wiki, an archived
+    page and any other path count for nothing."""
+    entries, root = [], load_config()["wiki_path"]
     for name in sorted(os.listdir(job_dir)):
         try:
             with io.open(os.path.join(job_dir, name, "report.md"), encoding="utf-8") as f:
-                entries += wiki.report_entries(f.read())
+                entries += wiki.report_entries(f.read(), root)
         except (IOError, OSError, UnicodeDecodeError):
             pass
     own, shared, pms = wiki_dir(key), shared_wiki(), load_state()["pms"]
@@ -5191,9 +5192,13 @@ def record_wiki_use(job_dir, key):
         other = where[4:] if where and where.startswith("pms/") else None
         if where == "shared":
             folder = shared
-        elif other and other != key and other in pms and os.path.isdir(pm_wiki_path(other)):
+        elif other == key:
+            folder = own
+        elif other:
+            if other not in pms or not os.path.isdir(pm_wiki_path(other)):
+                continue  # a removed PM's wiki
             folder = pm_wiki_path(other)
-        elif other == key or os.path.isfile(wiki.page_path(own, page)):
+        elif os.path.isfile(wiki.page_path(own, page)):
             folder = own
         else:
             folder = shared

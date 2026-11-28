@@ -459,25 +459,44 @@ def save_usage(wiki, data):
 
 
 # `- build.md: ok`, also with the page's path: `pages/build.md`, `shared/pages/build.md`, a full path
-# (in backticks when it holds spaces)
-WIKI_LINE = re.compile(r"^\s*[-*]?\s*(?:`([^`\n]+)`|([^\s`]+?))\s*:\s*(ok|wrong|unused)\b\s*[:,-]?\s*(.*)$", re.I)
+# (spaces and all: a Windows user folder; in backticks or not)
+WIKI_LINE = re.compile(r"^\s*[-*]?\s*(?:`([^`\n]+)`|([^`\n]*?[^\s`]))\s*:\s*(ok|wrong|unused)\b\s*[:,-]?\s*(.*)$", re.I)
 PAGE_WORD = re.compile(r"^[a-z0-9][a-z0-9-]*\.md$", re.I)
 
 
-def wiki_of(path):
-    """The wiki a page's path names: "shared", "pms/<pm>", or None (a bare name, `pages/<page>`)."""
-    parts = [p for p in path.replace("\\", "/").split("/") if p][:-1]
-    if parts and parts[-1].lower() == "pages":
-        parts = parts[:-1]
-    if parts and parts[-1] == "shared":
+def wiki_of(path, root=None):
+    """The wiki a page's path names: None for a bare name or `pages/<page>` (the reader's own),
+    "shared" (`shared/...`), "pms/<pm>" (`pms/<pm>/...`), the same under the wiki `root` as a full path,
+    or False when it names no wiki page: a repository's `docs/build.md`, an `.archive/` page, a full
+    path outside `root`."""
+    p = path.strip().replace("\\", "/")
+    if p.startswith("~"):
+        p = os.path.expanduser(p).replace("\\", "/")
+    full = bool(re.match(r"(?:[a-z]:)?/", p, re.I))
+    if full:
+        r = (root or "").replace("\\", "/").rstrip("/")
+        if re.match(r"[a-z]:/", r, re.I):  # Git Bash's /c/Users/... for C:/Users/...
+            p = re.sub(r"^/([a-z])/", r"\1:/", p, flags=re.I)
+        if not r or not p.lower().startswith(r.lower() + "/"):
+            return False
+        p = p[len(r) + 1:]
+    head = [x for x in p.split("/") if x not in ("", ".")][:-1]
+    if any(x.startswith(".") for x in head):
+        return False
+    if head and head[-1] == "pages":
+        head = head[:-1]
+    if not head:
+        return False if full else None
+    if head == ["shared"]:
         return "shared"
-    if len(parts) >= 2 and parts[-2] == "pms":
-        return "pms/" + parts[-1]
-    return None
+    if len(head) == 2 and head[0] == "pms":
+        return "pms/" + head[1]
+    return False
 
 
-def report_entries(text):
-    """(wiki, page, verdict, why) from a report's `## wiki` section; `wiki` as `wiki_of` says."""
+def report_entries(text, root=None):
+    """(wiki, page, verdict, why) from a report's `## wiki` section; `wiki` as `wiki_of` says, lines
+    that name no wiki page left out."""
     out, inside = [], False
     for line in (text or "").splitlines():
         if line.startswith("## "):
@@ -486,8 +505,9 @@ def report_entries(text):
         m = WIKI_LINE.match(line) if inside else None
         path = (m.group(1) or m.group(2)).strip() if m else ""
         page = path.replace("\\", "/").rsplit("/", 1)[-1]
-        if m and PAGE_WORD.match(page):
-            out.append((wiki_of(path), page.lower(), m.group(3).lower(), m.group(4).strip()))
+        where = wiki_of(path, root) if m and PAGE_WORD.match(page) else False
+        if where is not False:
+            out.append((where, page.lower(), m.group(3).lower(), m.group(4).strip()))
     return out
 
 

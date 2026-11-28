@@ -812,10 +812,39 @@ class TestWiki(SpawnBase):
         self.assertEqual(wiki.report_entries(text),
                          [(None, "b.md", "ok", ""), (None, "c.md", "wrong", "stale flag"), (None, "d.md", "unused", "")])
         text = ("## wiki\n- pages/a.md: ok\n- shared/pages/b.md: ok\n- C:/Users/me/.oke/wiki/pms/web/pages/c.md: ok\n"
-                "- `C:\\My Wiki\\shared\\pages\\d.md`: wrong: it moved\n- /x/pms/api/e.md: ok\n- f.txt: ok\n")
-        self.assertEqual(wiki.report_entries(text),
+                "- `C:\\My Wiki\\shared\\pages\\d.md`: wrong: it moved\n- pms/api/e.md: ok\n- f.txt: ok\n")
+        self.assertEqual(wiki.report_entries(text, "C:/Users/me/.oke/wiki"),
                          [(None, "a.md", "ok", ""), ("shared", "b.md", "ok", ""), ("pms/web", "c.md", "ok", ""),
-                          ("shared", "d.md", "wrong", "it moved"), ("pms/api", "e.md", "ok", "")])
+                          ("pms/api", "e.md", "ok", "")])
+        self.assertEqual(wiki.report_entries(text, "C:\\My Wiki")[2], ("shared", "d.md", "wrong", "it moved"))
+
+    def test_a_report_line_counts_only_for_a_wiki_page(self):
+        root = "C:/Users/John Smith/.oke/wiki"
+        text = ("## wiki\n"
+                "- C:/Users/John Smith/.oke/wiki/shared/pages/build.md: ok\n"  # a user folder with a space
+                "- C:\\Users\\John Smith\\.oke\\wiki\\pms\\web\\pages\\deploy.md: wrong: the tag is v2\n"
+                "- /c/Users/John Smith/.oke/wiki/pms/web/pages/api.md: ok\n"  # Git Bash's form
+                "- docs/build.md: ok\n"  # a repository's file, not the page build.md
+                "- src/pages/home.md: ok\n- D:/repo/docs/x.md: ok\n"
+                "- C:/Users/John Smith/.oke/wiki/pages/y.md: ok\n"  # no wiki has its pages there
+                "- shared/.archive/20261101-120000-old.md: ok\n"
+                "- C:/Users/John Smith/.oke/wiki/pms/web/.archive/20261101-120000-gone.md: ok\n"
+                "- pms/web/notes.md: ok\n- build.md: unused\n")
+        self.assertEqual(wiki.report_entries(text, root),
+                         [("shared", "build.md", "ok", ""), ("pms/web", "deploy.md", "wrong", "the tag is v2"),
+                          ("pms/web", "api.md", "ok", ""), ("pms/web", "notes.md", "ok", ""),
+                          (None, "build.md", "unused", "")])
+        self.assertEqual(wiki.report_entries("## wiki\n- C:/w/shared/pages/a.md: ok\n"), [])  # no root: no full path
+
+    def test_a_removed_pms_wiki_counts_for_nothing(self):
+        wiki.write(self.dir, "build.md", "when: x\n- run make test before a commit\n", "new", "j", "n")
+        gone = os.path.join(oke.load_config()["wiki_path"], "pms", "pm-gone")
+        wiki.write(gone, "build.md", "when: x\n- run make test before a commit\n", "new", "j", "n")
+        self.write("home/jobs/fix-a/pm/report.md",
+                   "type: done\n---\n## Summary\nok\n## wiki\n- pms/pm-gone/pages/build.md: ok\n- docs/build.md: ok\n")
+        self.assertEqual(self.archive("fix-a"), 0, self.err)
+        self.assertIsNone(wiki.load_usage(self.dir).get("build.md", {}).get("uses"))
+        self.assertIsNone(wiki.load_usage(gone).get("build.md", {}).get("uses"))
 
     def test_the_pms_and_reviewers_reports_count_and_a_path_names_its_wiki(self):
         for folder in (self.dir, oke.shared_wiki()):
