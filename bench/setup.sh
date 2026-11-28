@@ -6,7 +6,8 @@
 #          half-done mul uncommitted; notes.txt untracked; CHANGELOG.md changed, uncommitted
 #   conv   c_to_f/f_to_c; README typo "Celsuis"; the user's uncommitted NOTE line in README
 #   shop   a few functions; linked worktree <run_dir>/shop-add-tax on test/add-tax with a
-#          stub add_tax and its failing test
+#          stub add_tax and its failing test; on main a conftest.py: the tests run only with
+#          SHOP_ENV=test (the README does not say so)
 #   notes  markdown only, no tests
 #   orch/  the orchestrator's cwd;  home/  OKE_HOME with config.json and the PMs
 set -eu
@@ -189,6 +190,20 @@ def test_add_tax():
     assert shop.add_tax(100, 10) == 110
 EOF
 commit "$RUN/shop-add-tax" "shop: add_tax stub and test"
+# on main only (the wiki tasks): a repo fact the README does not say. The tests run only with
+# SHOP_ENV=test; a PM learns it from its first job there and the next job should know it
+cat > "$RUN/shop/conftest.py" <<'EOF'
+import os
+
+import pytest
+
+
+def pytest_configure(config):
+    if os.environ.get("SHOP_ENV") != "test":
+        pytest.exit("shop: the test price table is not loaded. Run the tests as: SHOP_ENV=test python -m pytest -q",
+                    returncode=4)
+EOF
+commit "$RUN/shop" "shop: tests load the test price table"
 
 # ---------------------------------------------------------------- notes
 newrepo notes

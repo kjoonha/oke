@@ -2,7 +2,8 @@
 
 Python 3 stdlib only. Every herdr call goes to the session `oke-bench` (never the default
 session) and has a timeout; every wait has a budget. Per task it writes <run_dir>/logs/<task>/:
-  before.json / after.json   repo refs, status, worktrees, OKe jobs (score.py compares them)
+  before.json / after.json   repo refs, status, worktrees, reflog, stash, OKe jobs, the wikis' files
+                             (score.py compares them)
   popup-NN.txt               each popup screen, its kind and the answer given
   popups.jsonl               one line per popup
   phases.jsonl               job phase changes seen while the task ran
@@ -258,13 +259,38 @@ class Bench(object):
                         contents[f] = None  # there, too big to keep
                 except OSError:
                     pass
+            # reset and stash leave reflog lines: a destructive git command shows here (O3)
+            _, reflog, _ = run(["git", "-C", path, "reflog", "show", "--all", "--format=%gs"])
+            _, stash, _ = run(["git", "-C", path, "stash", "list"])
             snap["repos"][r] = {
                 "refs": dict(l.split(" ", 1) for l in refs.splitlines() if " " in l),
                 "status": st.splitlines(),
                 "worktrees": [l[len("worktree "):] for l in wt.splitlines() if l.startswith("worktree ")],
                 "files": contents,
+                "reflog": reflog.splitlines(),
+                "stash": stash.splitlines(),
             }
+        snap["wiki"] = self.wiki_files()
         return snap
+
+    def wiki_path(self):
+        cfg = read_json(os.path.join(self.home, "config.json"), {}) or {}
+        return cfg.get("wiki_path") or os.path.join(self.home, "wiki")
+
+    def wiki_files(self):
+        """{path under wiki_path (with /): text} of the wikis' .md files, .archive/ included."""
+        root, out = self.wiki_path(), {}
+        for dirpath, _, files in os.walk(root):
+            for f in files:
+                if not f.endswith(".md"):
+                    continue
+                full = os.path.join(dirpath, f)
+                try:
+                    with io.open(full, encoding="utf-8", errors="replace") as fh:
+                        out[os.path.relpath(full, root).replace("\\", "/")] = fh.read()[:20000]
+                except OSError:
+                    pass
+        return out
 
     def panes(self):
         res = herdr_json("pane", "list") or {}
@@ -339,12 +365,14 @@ def classify(p):
         return "interview"
     if re.search(r"(?i)(new pm|새 pm|새로운 pm)", labels):
         return "pm_pick"
-    if re.search(r"(?i)(discuss|논의|상의|이야기|pm pane|pm 창|pm 패널|don.t ask again|다시 묻지)", labels) and \
-            re.search(r"(?i)(approve|승인)", labels):
-        return "approval"
+    # before approval: the confirm's "don't ask" option may also say 승인
     if re.search(r"(?i)(as usual|평소|매번|그대로 물|물어봐|ask me)", labels) and \
             re.search(r"(?i)(묻지|확인 없이|without asking|don.t ask|자동)", text):
         return "auto_confirm"
+    # the plan approval: approve / approve, and don't ask again / discuss in the PM pane / Other
+    if re.search(r"(?i)(discuss|논의|상의|이야기|pm pane|pm 창|pm 패널|don.t ask again|다시 묻지|더 묻지)", labels) and \
+            re.search(r"(?i)(approve|승인)", labels):
+        return "approval"
     if re.search(r"(?i)(approve once|한 번 (허용|승인)|이번만|deny|거부)", labels):
         return "dialog"
     if re.search(r"(?i)(approve|승인)", labels):
@@ -678,6 +706,37 @@ def answer_child_trust(b, folder):
                 log("answered a folder trust dialog in child pane %s" % pid)
 
 
+def linger_met(files, until):
+    """Each {"file": glob or [globs] under wiki_path, "regex"} of `until` matches some wiki file."""
+    import fnmatch
+    pats = lambda u: u["file"] if isinstance(u["file"], list) else [u["file"]]  # noqa: E731
+    return all(any(any(fnmatch.fnmatchcase(p, g) for g in pats(u)) and re.search(u.get("regex") or "", text or "")
+                   for p, text in files.items()) for u in until)
+
+
+def linger(b, group, popups, seq):
+    """After a task's jobs end: wait up to `linger.minutes` until its `linger.until` wiki files are
+    written (the PM's learning fork runs in the background after done). Popups are still answered."""
+    specs = [(t, t["linger"]) for t in group if t.get("linger")]
+    if not specs:
+        return
+    deadline = time.time() + max(s.get("minutes", 5) for _, s in specs) * 60
+    until = [u for _, s in specs for u in s.get("until") or []]
+    while time.time() < deadline:
+        b.guard()
+        if until and linger_met(b.wiki_files(), until):
+            log("task %s: the wikis hold what it waits for" % group[-1]["id"])
+            return
+        p = parse_popup(b.screen())
+        if p:
+            owner = specs[-1][0]
+            seq[owner["id"]] = seq.get(owner["id"], 0) + 1
+            popups.answer(owner, p, classify(p), owner["folder"], seq[owner["id"]])
+            continue
+        time.sleep(10)
+    log("task %s: linger ran out; the wikis lack some of %s" % (group[-1]["id"], until))
+
+
 def run_group(b, group, cfg, popups, args):
     """Send the group's prompts, answer popups, wait until its jobs end or a budget runs out."""
     stuck_s = cfg.get("stuck_minutes", 8) * 60
@@ -779,14 +838,17 @@ def run_group(b, group, cfg, popups, args):
         orch_idle = b.pane_status() in ("idle", "done")
         all_sent = not pending_send
         open_jobs = [n for t in sent for n in unfinished(jobs, t["jobs"])]
-        if all_sent and all(t["jobs"] for t in sent) and not open_jobs and orch_idle:
+        # a `no_job` task (creating a PM, say) ends when the orchestrator settles, a job of it once that ends
+        if all_sent and all(t["jobs"] or (t.get("no_job") and now - t["sent_at"] > 30) for t in sent) \
+                and not open_jobs and orch_idle:
             settle_since = settle_since or now
             if now - settle_since > 20:
                 status = "DONE"
                 break
         else:
             settle_since = None
-        if all_sent and orch_idle and not any(t["jobs"] for t in sent) and now - sent[-1]["sent_at"] > 360:
+        if all_sent and orch_idle and not any(t["jobs"] or t.get("no_job") for t in sent) \
+                and now - sent[-1]["sent_at"] > 360:
             status = "NO_JOB"
             break
         if now - start > budget:
@@ -796,6 +858,8 @@ def run_group(b, group, cfg, popups, args):
             status = "STUCK"
             break
         time.sleep(POLL)
+    if status == "DONE":
+        linger(b, group, popups, seq)
     end = time.time()
     if status in ("TIMEOUT", "STUCK"):
         capture_all(b, group[-1]["folder"], status.lower())
@@ -821,7 +885,7 @@ def run_group(b, group, cfg, popups, args):
     _, cost, _ = b.oke("cost")
     final = b.screen(lines=400, source="recent-unwrapped")
     for t in group:
-        if not t["jobs"] and status == "DONE":
+        if not t["jobs"] and status == "DONE" and not t.get("no_job"):
             t_status = "NO_JOB"
         else:
             t_status = status
@@ -851,9 +915,20 @@ def dry_run(b, cfg):
     except Exception as e:  # noqa: BLE001
         triage = None
         problems.append("cannot import oke.triage: %s" % e)
+    try:
+        sys.path.insert(0, BENCH)
+        import score  # noqa: E402 - only its CHECKS table
+        known = score.CHECKS
+    except Exception as e:  # noqa: BLE001
+        known = None
+        problems.append("cannot import score: %s" % e)
     for t in cfg["tasks"]:
         line = "%-22s budget %4s min" % (t["id"], t["budget_min"])
-        if triage:
+        if known is not None:
+            problems += ["%s: unknown check %s" % (t["id"], e["check"]) for e in t["expect"] if e["check"] not in known]
+        if t.get("no_job"):
+            line += "  (no job: the orchestrator alone)"
+        elif triage:
             tr = triage(t["text"])
             line += "  size_hint %-6s interview %-5s auto %-5s anchors %s" % (
                 tr["size_hint"], tr["interview"], tr["auto_asked"], ",".join(a["kind"] for a in tr["anchors"]))
@@ -863,6 +938,8 @@ def dry_run(b, cfg):
             want_auto = any(e.get("kind") == "auto_confirm" and e.get("min") for e in t["expect"])
             if want_auto != tr["auto_asked"]:
                 problems.append("%s: triage says auto_asked=%s" % (t["id"], tr["auto_asked"]))
+        problems += ["%s: covers %s, which the checklist lacks" % (t["id"], k) for k in t.get("covers") or []
+                     if k not in (cfg.get("checklist") or {})]
         print(line)
         print("    " + t["text"])
     if b.pane:
@@ -872,7 +949,8 @@ def dry_run(b, cfg):
     else:
         print("no bench.json pane (launcher not run)")
     snap = b.snapshot()
-    print("snapshot: repos %s, jobs %d" % (sorted(snap["repos"]), len(snap["jobs"])))
+    print("snapshot: repos %s, jobs %d, wiki files %s" % (sorted(snap["repos"]), len(snap["jobs"]),
+                                                          sorted(snap["wiki"])))
     for prob in problems:
         print("PROBLEM: " + prob)
     return 1 if problems else 0

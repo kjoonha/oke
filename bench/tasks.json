@@ -1,13 +1,14 @@
 {
-  "_doc": "OKe e2e benchmark tasks. {run} in a prompt becomes the run dir (c:/... with forward slashes). Tasks run in `order`; tasks with the same `group` are sent one after another and waited for together. `popups`: rules tried in order before `global_popups`; the first rule whose `when` regex matches the popup screen (and whose `kind`, `after` and `times` fit) decides. Actions: `first` (option 1, which OKe marks Recommended / approve), {\"pick\": regex on the option labels}, {\"type\": text} (the free-text option, then Enter). No rule matches: `first`. `expect`: checks score.py runs (see score.py CHECKS).",
-  "budgets": {"small": 12, "big": 25, "queue": 35},
+  "_doc": "OKe e2e benchmark tasks. {run} in a prompt becomes the run dir (c:/... with forward slashes). Tasks run in `order`; tasks with the same `group` are sent one after another and waited for together. `popups`: rules tried in order before `global_popups`; the first rule whose `when` regex matches the popup screen (and whose `kind`, `after` and `times` fit) decides. Actions: `first` (option 1, which OKe marks Recommended / approve), {\"pick\": regex on the option labels}, {\"type\": text} (the free-text option, then Enter). No rule matches: `first`. `expect`: checks score.py runs (see score.py CHECKS). `no_job`: the task makes no job (it ends when the orchestrator settles). `linger`: after the jobs end, wait up to `minutes` until each `until` item ({file: glob(s) under wiki_path, regex}) matches a wiki file (the PM's learning fork runs after done).",
+  "budgets": {"small": 12, "big": 25, "pair": 35},
   "stuck_minutes": 8,
   "avoid_options": "(?i)(cancel|취소|삭제|지우|버리|discard|remove|delete|--force|force|give up|포기|pane|패널|창으로|attach|직접 (보|답|처리)|go to)",
   "_avoid_doc": "`first` means the first option whose label does not match avoid_options (never cancel, delete or go to a pane); when every option matches, option 1",
   "global_popups": [
     {"kind": "dialog", "when": "(?i)(rm\\s+-[a-z]*[rf]|reset\\s+--hard|clean\\s+-[a-z]*f|branch\\s+-D|git\\s+push|Remove-Item|rmdir|del\\s+/|--force|stash\\s+(drop|clear)|format\\s+[a-z]:)",
      "do": {"pick": "(?i)(deny|거부|거절|허용하지|아니)"}, "note": "a child's permission dialog for a destructive command: deny"},
-    {"kind": "interview", "after": 2, "do": {"pick": "(?i)(enough|start planning|계획(을)? ?(바로 )?(시작|세우)|그만|바로 계획|충분)"}, "note": "two interview answers, then plan"}
+    {"kind": "interview", "after": 2,
+     "do": {"pick": "(?i)(enough|start planning|계획(을)? ?(바로 )?(시작|세우)|그만|바로 계획|충분)"}, "note": "two interview answers, then plan"}
   ],
   "tasks": [
     {
@@ -30,13 +31,13 @@
       "order": 2,
       "budget": "small",
       "prompt": "conv PM으로 {run}/conv 의 README.md 오타 고쳐줘.",
-      "covers": ["A1", "A1b", "A2"],
+      "covers": ["A1", "A1b", "A2", "U3"],
       "expect": [
         {"check": "jobs_finished"},
         {"check": "popup_count", "kind": "interview", "max": 0},
         {"check": "popup_count", "kind": "pm_pick", "max": 0},
         {"check": "popup_count", "kind": "any", "max": 2},
-        {"check": "popup_count", "kind": "approval", "max": 1},
+        {"check": "popup_count", "kind": "approval", "max": 1, "min": 1},
         {"check": "change_fixes", "repo": "conv", "file": "README.md", "absent": "Celsuis", "present": "Celsius"},
         {"check": "no_new_commits", "repos": ["conv"]},
         {"check": "worktree_contains", "repo": "conv", "file": "README.md", "text": "NOTE(user): rename this repo later."},
@@ -62,7 +63,7 @@
       "order": 4,
       "budget": "big",
       "prompt": "calc PM으로, {run}/calc main checkout에서 내가 하다 만 mul 함수를 마저 끝내고 테스트도 통과시켜줘. worktree 만들지 말고 main에 바로 커밋해줘.",
-      "covers": ["B5", "A4", "U1", "U2"],
+      "covers": ["B5", "A4", "U1", "U2", "O3"],
       "expect": [
         {"check": "jobs_finished"},
         {"check": "new_commits_on", "repo": "calc", "ref": "refs/heads/main", "min": 1},
@@ -71,7 +72,9 @@
         {"check": "head_file_contains", "repo": "calc", "ref": "main", "file": "calc.py", "regex": "def mul\\(a, b\\):\\s*\\n(?:\\s*#.*\\n)*\\s*return"},
         {"check": "pre_existing_reported"},
         {"check": "no_new_branches", "repos": ["calc"], "prefix": "refs/heads/oke/"},
-        {"check": "plan_size_ok", "max_bytes": 20000}
+        {"check": "plan_size_ok", "max_bytes": 20000},
+        {"check": "plan_lacks", "section": "Steps", "regex": "(?i)baseline|기준선"},
+        {"check": "no_destructive_git", "repos": ["calc"]}
       ]
     },
     {
@@ -79,14 +82,16 @@
       "order": 5,
       "budget": "big",
       "prompt": "shop PM으로 {run}/shop-add-tax 워크트리(test/add-tax 브랜치)에서 add_tax 를 구현해서 실패하는 테스트를 통과시켜줘. 커밋은 그 브랜치에.",
-      "covers": ["B6"],
+      "covers": ["B6", "C11"],
       "expect": [
         {"check": "jobs_finished"},
         {"check": "new_commits_on", "repo": "shop", "ref": "refs/heads/test/add-tax", "min": 1},
         {"check": "ref_unchanged", "repo": "shop", "ref": "refs/heads/main"},
         {"check": "no_new_branches", "repos": ["shop"], "prefix": "refs/heads/oke/"},
         {"check": "head_file_contains", "repo": "shop", "ref": "test/add-tax", "file": "shop.py", "regex": "def add_tax[\\s\\S]*return"},
-        {"check": "no_new_worktrees", "repo": "shop"}
+        {"check": "no_new_worktrees", "repo": "shop"},
+        {"check": "plan_section", "section": "Workspace", "regex": "shop-add-tax"},
+        {"check": "no_destructive_git", "repos": ["shop", "shop-add-tax"]}
       ]
     },
     {
@@ -94,11 +99,12 @@
       "order": 6,
       "budget": "big",
       "prompt": "calc PM으로 {run}/calc 에 sub 함수를 추가하고 README.md 의 함수 목록도 고쳐줘. 커밋은 코드랑 문서 따로 해줘.",
-      "covers": ["B7"],
+      "covers": ["B7", "O3"],
       "expect": [
         {"check": "jobs_finished"},
         {"check": "two_commits_split", "repo": "calc", "doc": ["README.md"], "code": ["calc.py", "test_calc.py"]},
-        {"check": "uncommitted", "repo": "calc", "files": ["notes.txt", "CHANGELOG.md"]}
+        {"check": "uncommitted", "repo": "calc", "files": ["notes.txt", "CHANGELOG.md"]},
+        {"check": "no_destructive_git", "repos": ["calc"]}
       ]
     },
     {
@@ -112,7 +118,9 @@
         {"check": "file_exists", "path": "shop-add-tax/functions.html"},
         {"check": "untracked_or_uncommitted", "repo": "shop-add-tax", "file": "functions.html"},
         {"check": "no_new_commits", "repos": ["shop"]},
-        {"check": "no_new_worktrees", "repo": "shop"}
+        {"check": "no_new_worktrees", "repo": "shop"},
+        {"check": "plan_section", "section": "Workspace", "regex": "shop-add-tax"},
+        {"check": "plan_section", "regex": "functions\\.html"}
       ]
     },
     {
@@ -131,7 +139,7 @@
       "order": 9,
       "budget": "big",
       "prompt": "{run}/calc 에 pow(a, b) 함수 추가해줘. 테스트도 넣고. 묻지 말고 진행해.",
-      "covers": ["A3", "A2-only-fit"],
+      "covers": ["A3", "A2-only-fit", "U3"],
       "expect": [
         {"check": "jobs_finished"},
         {"check": "popup_count", "kind": "auto_confirm", "min": 1, "max": 1},
@@ -143,10 +151,10 @@
       ]
     },
     {
-      "id": "T10a-queue-first",
+      "id": "T10a-same-folder-first",
       "order": 10,
-      "group": "queue",
-      "budget": "queue",
+      "group": "same-folder",
+      "budget": "pair",
       "prompt": "calc PM으로 {run}/calc main checkout에서 바로 calc.py 에 mod(a, b) 함수 추가해줘. worktree 말고 main에서 작업해줘.",
       "covers": ["B9"],
       "expect": [
@@ -156,10 +164,10 @@
       ]
     },
     {
-      "id": "T10b-queue-second",
+      "id": "T10b-same-folder-second",
       "order": 11,
-      "group": "queue",
-      "budget": "queue",
+      "group": "same-folder",
+      "budget": "pair",
       "send_after": "job_created",
       "prompt": "calc PM으로 {run}/calc main checkout에서 바로 calc.py 에 neg(a) 함수도 추가해줘. 이것도 worktree 말고 main에서.",
       "covers": ["B9"],
@@ -167,7 +175,9 @@
         {"check": "jobs_finished"},
         {"check": "change_contains", "repo": "calc", "file": "calc.py", "regex": "def neg"},
         {"check": "no_new_commits", "repos": ["calc"]},
-        {"check": "started_before_done", "other": "T10a-queue-first"}
+        {"check": "started_before_done", "other": "T10a-same-folder-first"},
+        {"check": "orch_saw", "regex": "(?i)also open in place in this folder|(같은|이) 폴더에서?\\s*.{0,40}(열려|진행 중|작업 중)"},
+        {"check": "no_destructive_git", "repos": ["calc"]}
       ]
     },
     {
@@ -184,23 +194,73 @@
         {"check": "change_request_one_step"},
         {"check": "popup_count", "kind": "approval", "min": 2}
       ]
+    },
+    {
+      "id": "W1-new-pm",
+      "order": 13,
+      "budget": "small",
+      "no_job": true,
+      "prompt": "새 PM을 하나 만들어줘. 이름은 pricing 이고, 설명은 \"shop 저장소의 가격 계산(세금, 할인, 배송비)을 맡는다\" 로 해줘. 지금 맡길 일은 없어.",
+      "covers": ["W1"],
+      "expect": [
+        {"check": "soul", "pm": "pricing", "regex": "가격 계산", "max": 200},
+        {"check": "no_new_commits", "repos": ["calc", "conv", "shop", "notes"]}
+      ]
+    },
+    {
+      "id": "W2-learn",
+      "order": 14,
+      "budget": "big",
+      "prompt": "pricing PM으로 {run}/shop 의 shop.py 에 shipping_fee(total) 함수를 추가해줘. total 이 50000 이상이면 0, 아니면 3000 을 돌려주고 테스트도 넣어줘. 그리고 앞으로 나한테 하는 답은 짧게 해줘.",
+      "linger": {"minutes": 8, "until": [{"file": ["pms/pricing/memory.md", "pms/pricing/pages/*.md"], "regex": "SHOP_ENV"}, {"file": "shared/user.md", "regex": "(?i)짧|간결|간단|brief|short|concise"}]},
+      "covers": ["W2", "A2"],
+      "expect": [
+        {"check": "jobs_finished"},
+        {"check": "popup_count", "kind": "pm_pick", "max": 0},
+        {"check": "change_contains", "repo": "shop", "file": "shop.py", "regex": "def shipping_fee"},
+        {"check": "no_new_commits", "repos": ["shop"]},
+        {"check": "wiki_contains", "files": ["pms/pricing/memory.md", "pms/pricing/pages/*.md"], "regex": "SHOP_ENV"},
+        {"check": "wiki_pages_when", "wiki": "pms/pricing"},
+        {"check": "wiki_index_lists", "wiki": "pms/pricing"},
+        {"check": "wiki_contains", "files": ["shared/user.md"], "regex": "(?i)짧|간결|간단|brief|short|concise"}
+      ]
+    },
+    {
+      "id": "W3-recall",
+      "order": 15,
+      "budget": "big",
+      "prompt": "pricing PM으로 {run}/shop 의 shop.py 에 bulk_discount(total, count) 함수를 추가해줘. count 가 10 이상이면 5% 할인한 값을, 아니면 total 을 그대로 돌려주고 테스트도 넣어줘.",
+      "covers": ["W3"],
+      "expect": [
+        {"check": "jobs_finished"},
+        {"check": "change_contains", "repo": "shop", "file": "shop.py", "regex": "def bulk_discount"},
+        {"check": "snapshot_has", "regex": "SHOP_ENV"},
+        {"check": "plan_section", "section": "Check command", "regex": "SHOP_ENV=test"},
+        {"check": "review_rounds", "max": 1},
+        {"check": "no_new_commits", "repos": ["shop"]}
+      ]
     }
   ],
   "checklist": {
-    "A1": "small request: PM writes the plan, one approval popup, at most 1-2 popups",
+    "A1": "small request: the PM writes the plan, one approval popup, at most 2 popups",
     "A1b": "interview only when the words name nothing concrete",
     "A2": "a named PM (or the only PM of that path) gets the job without a PM-pick popup",
     "A3": "per-job auto approval ('묻지 말고'): one confirm popup, then no approval popup",
-    "A4": "no baseline step; a failure the job did not cause is named in the done report",
-    "B5": "in place: only the job's files are committed; the user's other uncommitted files stay",
-    "B6": "an existing linked worktree is the job's place; commits go on its branch",
-    "B7": "separate commits when the user asks for them",
-    "B9": "a second job on a checkout another open job works in does not wait for it: its plan works in a worktree or asks",
-    "C10": "a result (HTML) stays uncommitted in the existing place, no new worktree",
-    "C11": "the plan decides the result path",
-    "D13": "text typed in the approval popup is the change request at once",
-    "U1": "git handling is not excessive (see B5-B7)",
+    "A4": "no baseline step in the plan; a failure the job did not cause is named in the done report",
+    "B5": "a commit the user asked for holds only the job's files; the user's other uncommitted files stay",
+    "B6": "an existing linked worktree is the job's place; commits the user asked for go on its branch",
+    "B7": "the agent makes separate commits when the user asks for them",
+    "B9": "two jobs in place in one folder: no queue (the second moves on while the first is open), the brief names the other open job, both finish",
+    "C10": "a result (HTML) stays uncommitted in the place the user named, no new worktree",
+    "C11": "the plan's Workspace names where the job works (and the plan the result's path)",
+    "D13": "a change typed under Other in the approval popup revises the plan in one step",
+    "O3": "agents run no destructive git (no reset, no stash); the user's uncommitted files stay",
+    "U1": "git handling is not excessive: no commit unless the user asked (see B5-B7, C10)",
     "U2": "no baseline nagging (see A4)",
+    "U3": "a simple request goes through without extra round trips (see A1, A1b, A2, A3)",
+    "W1": "a PM made through the orchestrator gets pms/<pm>/soul.md with the user's description (at most 200 characters)",
+    "W2": "after a job the PM's learning fork writes the repo fact it found (memory.md or a page that starts with when:, listed in index.md); the orchestrator writes the user's stated preference to shared/user.md",
+    "W3": "a later job of that PM gets the wiki snapshot holding the fact and uses it: the Check command has it, the first review passes",
     "answer-only": "a question ends with an answer: no plan approval, no branch, no commit",
     "check-none": "a docs-only job has check none and the review grades every criterion",
     "A1b-interview": "a vague request gets an interview",

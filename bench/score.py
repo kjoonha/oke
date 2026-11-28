@@ -369,6 +369,202 @@ def c_change_request_one_step(c, e):
         nxt.get("kind") if nxt else "none", bool(replanned))
 
 
+def plan_part(c, job, name):
+    """plan.md's section `name` (`## <name>`), or the whole plan when `name` is None."""
+    text = plan_text(c, job)
+    return section(text, name) if name else text
+
+
+def c_plan_section(c, e):
+    """A section of plan.md (`## <section>`; no section: the whole plan) matches `regex`: where the
+    job works, the result path, the Check command."""
+    where = "## " + e["section"] if e.get("section") else "plan.md"
+    seen = []
+    for j in c.jobs():
+        sec = plan_part(c, j, e.get("section"))
+        seen.append((j, (sec or "")[:120]))
+        if sec and re.search(e["regex"], sec):
+            return True, "%s: %s matches /%s/" % (j, where, e["regex"])
+    return False, "%s lacks /%s/: %s" % (where, e["regex"], seen or "no plan.md")
+
+
+def c_plan_lacks(c, e):
+    """No plan.md (or its section `section`) of the task's jobs matches `regex`."""
+    have = [j for j in c.jobs() if plan_text(c, j)]
+    hits = [j for j in have if re.search(e["regex"], plan_part(c, j, e.get("section")) or "")]
+    return bool(have) and not hits, "plans: %s; /%s/ in %s" % (have or "none", e["regex"], hits or "none")
+
+
+def c_no_destructive_git(c, e):
+    """No new reflog line of a reset and no new stash in the repos (O3: agents never run them)."""
+    bad = []
+    for r in e["repos"]:
+        b = (((c.before or {}).get("repos") or {}).get(r) or {})
+        a = (((c.after or {}).get("repos") or {}).get(r) or {})
+        if not a:
+            continue
+        old = list(b.get("reflog") or [])
+        new = list(a.get("reflog") or [])
+        for line in old:
+            if line in new:
+                new.remove(line)
+        bad += ["%s: %s" % (r, l) for l in new if re.match(r"(?i)reset:", l)]
+        bad += ["%s: stash %s" % (r, s) for s in a.get("stash") or [] if s not in (b.get("stash") or [])]
+    return bool(c.after) and not bad, "resets and stashes: %s" % (bad or "none")
+
+
+_RECORDS = {}
+
+
+def transcript_text(run):
+    """[(epoch, text)] of every record of the orchestrator's transcript: its text, tool calls
+    (a popup's question) and tool results (what `oke job brief` printed)."""
+    if run not in _RECORDS:
+        out = []
+        for f in orch_transcripts(run):
+            for rec in read_jsonl(f):
+                try:
+                    t = calendar.timegm(time.strptime(rec["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
+                except (KeyError, ValueError):
+                    continue
+                out.append((t, json.dumps(rec.get("message") or {}, ensure_ascii=False)))
+        _RECORDS[run] = out
+    return _RECORDS[run]
+
+
+def c_orch_saw(c, e):
+    """`regex` in the orchestrator's transcript during the task (tool results included), a popup
+    screen or the final screen: what the user was shown."""
+    rx = re.compile(e["regex"])
+    res = c.result or {}
+    for name in sorted(glob.glob(os.path.join(c.folder, "popup-*.txt"))) + [os.path.join(c.folder, "final.txt")]:
+        if rx.search(read_text(name) or ""):
+            return True, "/%s/ in %s" % (e["regex"], os.path.basename(name))
+    for ts, text in transcript_text(c.run):
+        if res.get("start", 0) - 5 <= ts <= res.get("end", 0) + 5 and rx.search(text.replace("\\n", "\n")):
+            return True, "/%s/ in the orchestrator's transcript at %s" % (
+                e["regex"], time.strftime("%H:%M:%S", time.localtime(ts)))
+    return False, "/%s/ in no popup, final screen or transcript line of the task" % e["regex"]
+
+
+def wiki_snap(c, which="after"):
+    snap = c.after if which == "after" else c.before
+    return (snap or {}).get("wiki")
+
+
+def wiki_match(files, pattern):
+    import fnmatch
+    return sorted((p, t) for p, t in (files or {}).items() if fnmatch.fnmatchcase(p, pattern))
+
+
+def c_wiki_contains(c, e):
+    """Some wiki file of `files` (globs under wiki_path, e.g. pms/pricing/pages/*.md) matches `regex`,
+    as the task left the wikis."""
+    files = wiki_snap(c)
+    if files is None:
+        return False, "no wiki snapshot"
+    looked = []
+    for pat in e["files"]:
+        for p, text in wiki_match(files, pat):
+            looked.append(p)
+            if re.search(e["regex"], text or ""):
+                return True, "/%s/ in %s" % (e["regex"], p)
+    return False, "/%s/ in none of %s" % (e["regex"], looked or e["files"])
+
+
+def wiki_pages(c, wiki):
+    return [(p, t) for p, t in wiki_match(wiki_snap(c), wiki.rstrip("/") + "/pages/*.md") if "/" not in p[len(wiki) + 7:]]
+
+
+def c_wiki_pages_when(c, e):
+    """Every page of the wiki starts with `when:`; at least `min` pages."""
+    if wiki_snap(c) is None:
+        return False, "no wiki snapshot"
+    pages = wiki_pages(c, e["wiki"])
+    bad = [p for p, t in pages if not (t or "").lstrip("﻿").startswith("when:")]
+    return len(pages) >= e.get("min", 0) and not bad, "%d page(s)%s" % (
+        len(pages), "; no `when:` first line: %s" % bad if bad else "")
+
+
+def c_wiki_index_lists(c, e):
+    """index.md of the wiki names every page of it."""
+    files = wiki_snap(c) or {}
+    index = files.get(e["wiki"].rstrip("/") + "/index.md")
+    pages = [os.path.basename(p) for p, _ in wiki_pages(c, e["wiki"])]
+    if not pages:
+        return True, "no pages (nothing to list)"
+    if index is None:
+        return False, "no index.md; pages %s" % pages
+    missing = [p for p in pages if "- %s:" % p not in index]
+    return not missing, "index.md lists %d of %d page(s)%s" % (
+        len(pages) - len(missing), len(pages), "; missing %s" % missing if missing else "")
+
+
+def c_soul(c, e):
+    """pms/<pm>/soul.md holds the user's description: `text` in it, at most `max` characters."""
+    text = (wiki_snap(c) or {}).get("pms/%s/soul.md" % e["pm"])
+    if text is None:
+        return False, "no pms/%s/soul.md" % e["pm"]
+    about = " ".join(l for l in text.splitlines() if l.strip() and not l.startswith("# ")).strip()
+    ok = re.search(e["regex"], about) is not None and 0 < len(about) <= e.get("max", 200)
+    return ok, "about (%d chars): %s" % (len(about), about[:120])
+
+
+SNAPSHOT_HEAD = "## Memory snapshot"
+
+
+def c_snapshot_has(c, e):
+    """An assignment in the job's folder carries the wikis' snapshot holding `regex`, itself or in
+    a page its index names (the page as the wikis were when the task began)."""
+    before = wiki_snap(c, "before") or {}
+    seen = []
+    for j in c.jobs():
+        f = c.job_folder(j)
+        for a in sorted(glob.glob(os.path.join(f, "*", "assignment.md"))) if f else []:
+            text = read_text(a) or ""
+            cut = text.find(SNAPSHOT_HEAD)
+            seen.append(os.path.relpath(a, c.home).replace("\\", "/") + ("" if cut >= 0 else " (no snapshot)"))
+            if cut < 0:
+                continue
+            snap = text[cut:]
+            if re.search(e["regex"], snap):
+                return True, "/%s/ in the snapshot of %s" % (e["regex"], seen[-1])
+            for p, body in before.items():
+                if "/pages/" in p and "- %s:" % os.path.basename(p) in snap and re.search(e["regex"], body or ""):
+                    return True, "the snapshot of %s lists page %s, which holds /%s/" % (seen[-1], p, e["regex"])
+    return False, "no snapshot with /%s/: %s" % (e["regex"], seen or "no assignment")
+
+
+def review_seq(path):
+    m = re.search(r"^seq:\s*(\d+)", read_text(path) or "", re.M)
+    return int(m.group(1)) if m else None
+
+
+def review_pass(path):
+    text = read_text(path) or ""
+    body = text.split("\n---", 1)[1] if "\n---" in text else ""
+    first = next((l.strip() for l in body.splitlines() if l.strip()), "")
+    return re.match(r"^verdict:\s*pass\b", first) is not None
+
+
+def c_review_rounds(c, e):
+    """The job's review passed within `max` rounds (1: the first review passed). The round is the
+    highest seq of the job's reviewer assignments and reports, as OKe counts it."""
+    out = []
+    for j in c.jobs():
+        reps = review_reports(c, j)
+        if not reps:
+            continue
+        rounds = max([review_seq(r) or 1 for r in reps] +
+                     [review_seq(os.path.join(os.path.dirname(r), "assignment.md")) or 1 for r in reps])
+        newest = max(reps, key=os.path.getmtime)
+        ok = review_pass(newest) and rounds <= e.get("max", 1)
+        out.append("%s: %d round(s), last %s" % (j, rounds, "pass" if review_pass(newest) else "not pass"))
+        if ok:
+            return True, "; ".join(out)
+    return False, "; ".join(out) or "no review report"
+
+
 CHECKS = dict((n[2:], f) for n, f in globals().items() if n.startswith("c_"))
 
 
@@ -378,27 +574,30 @@ def slug(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-def transcript_lines(run):
-    """[(epoch, text)] of the orchestrator's assistant text, from its transcript(s)."""
+def orch_transcripts(run):
+    """The orchestrator's transcript files under CLAUDE_CONFIG_DIR (default ~/.claude-free)."""
     info = read_json(os.path.join(run, "bench.json"), {}) or {}
     orch = (info.get("orch") or os.path.join(run, "orch")).replace("/", "\\")
     cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude-free")
     want = slug(orch).lower()
+    return [f for d in glob.glob(os.path.join(cfg, "projects", "*")) if os.path.basename(d).lower() == want
+            for f in glob.glob(os.path.join(d, "*.jsonl"))]
+
+
+def transcript_lines(run):
+    """[(epoch, text)] of the orchestrator's assistant text, from its transcript(s)."""
     out = []
-    for d in glob.glob(os.path.join(cfg, "projects", "*")):
-        if os.path.basename(d).lower() != want:
-            continue
-        for f in glob.glob(os.path.join(d, "*.jsonl")):
-            for rec in read_jsonl(f):
-                if rec.get("type") != "assistant":
-                    continue
-                try:
-                    t = calendar.timegm(time.strptime(rec["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
-                except (KeyError, ValueError):
-                    t = 0
-                for part in (rec.get("message") or {}).get("content") or []:
-                    if isinstance(part, dict) and part.get("type") == "text":
-                        out.append((t, part.get("text") or ""))
+    for f in orch_transcripts(run):
+        for rec in read_jsonl(f):
+            if rec.get("type") != "assistant":
+                continue
+            try:
+                t = calendar.timegm(time.strptime(rec["timestamp"][:19], "%Y-%m-%dT%H:%M:%S"))
+            except (KeyError, ValueError):
+                t = 0
+            for part in (rec.get("message") or {}).get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    out.append((t, part.get("text") or ""))
     return out
 
 
