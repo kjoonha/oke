@@ -789,6 +789,21 @@ test('a plain git push is allowed; a force or delete push is not, for any role',
   expect(gitDenied('git push origin --delete oke/fix-a', 'pm')).toContain('report a question')
 })
 
+test('a quoted refspec or flag is what git gets: a quoted force or delete push is denied', () => {
+  for (const bad of ['git push origin "+main"', "git push origin '+main'", 'git push "--force" origin main',
+    "git push origin '--delete' x", 'git push origin ":old"', 'git push origin "+main:main"',
+    'git -C "C:/a b/r" push origin "+main"', 'git push "-f" origin x', 'echo "a; b" && git push origin "+x"']) {
+    for (const role of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+      expect(gitDenied(bad, role)).toMatch(/^OKe blocks `git push`/)
+    }
+  }
+  for (const ok of ['git push origin "main"', "git push origin 'oke/fix-a'", 'git push "origin" "HEAD:refs/heads/x"',
+    'git commit -m "x; git push --force"', "git commit -m 'then git push -f origin +main'",
+    'git commit -m "(git push -f)"', 'git commit -m "a | git push origin :old"']) {
+    expect(gitDenied(ok, 'worker')).toBeNull()
+  }
+})
+
 test('a reviewer writes only its own folder and runs only read-only git', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p2' })

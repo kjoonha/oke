@@ -599,9 +599,12 @@ export function todoLine(jobs: { pending: string | null, phase: string, auto_pen
 const GIT_START = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:(?:then|do|else|time|command|env|exec|nohup|xargs)\s+|\w+=\S*\s+)*`
   + String.raw`(?:\S*[\\/])?git(?:\.exe)?`
   + String.raw`(?:\s+(?:-C\s+\S+|-c\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--[\w-]+(?:=\S+)?))*\s+`
+// a push that forces (`--force`, `-f`, `+ref`), deletes (`--delete`, `-d`, `:ref`), mirrors or prunes
+const PUSH = String.raw`push\b(?=[^;&|\n]*(?:\s--(?:force|delete|mirror|prune)\b|\s-[a-zA-Z0-9]*[fd][a-zA-Z0-9]*(?![\w-])|\s[+:]\S))`
+const PUSH_DENIED = new RegExp(GIT_START + `(${PUSH})`)
 const GIT_DENIED = new RegExp(
   GIT_START
-  + String.raw`(push\b(?=[^;&|\n]*(?:\s--(?:force|delete|mirror|prune)\b|\s-[a-zA-Z0-9]*[fd][a-zA-Z0-9]*(?![\w-])|\s[+:]\S))`
+  + `(${PUSH}`
   + String.raw`|reset\s[^;&|\n]*--(?:hard|merge)\b|clean\s[^;&|\n]*(?:-\w*f|--force)`
   + String.raw`|branch\s[^;&|\n]*(?:-D\b|--delete\s+--force|--force\s+--delete|-d\s+-f\b)`
   + String.raw`|checkout\s[^;&|\n]*(?:-f\b|--force)|switch\s[^;&|\n]*(?:-f\b|--force|--discard-changes)`
@@ -616,6 +619,16 @@ function unquoted(command: string): string {
     .replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\b/g, '<<_')
     .replace(/(['"])(\*|\.[\\/]?|:\/[*.]?|:\(top\)[*.]?)\1/g, '$2')
     .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
+}
+
+/** The command as the push check reads it: heredoc bodies blanked, quote characters taken off but
+ * their content kept (git gets `"+main"` as `+main`). Inside quotes, spaces and the characters that
+ * start a command become `_`: a quoted word stays one word, and a commit message that names a push
+ * is no push. */
+function pushText(command: string): string {
+  return command
+    .replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\b/g, '<<_')
+    .replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/g, (_, d, q) => String(d ?? q).replace(/[\s;&|()$\x60]/g, '_'))
 }
 
 // Workers, reviewers and every subagent also leave uncommitted work alone as a whole: the user's
@@ -647,7 +660,7 @@ export function reviewJob(e: any): string | null {
  * (a small job's work subagent) commit when the user asked for it. */
 export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
   const text = unquoted(command)
-  const m = GIT_DENIED.exec(text)
+  const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
     ?? (role === 'worker' || role === 'reviewer' || subagent ? AGENT_GIT_DENIED.exec(text) : null)
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
