@@ -928,6 +928,17 @@ def pm_dir(name):
 PM_NAME = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
 
 
+def about_problem(about):
+    """Why `about` cannot be a PM's soul.md (the user's description of it), or None."""
+    text = " ".join((about or "").split())
+    if not text:
+        return "say what this PM is for: --about \"<the user's words, at most %d characters>\"" % wiki.SOUL_CHARS
+    if len(text) > wiki.SOUL_CHARS:
+        return ("--about is %d characters; a PM's description is at most %d: shorten it with the user"
+                % (len(text), wiki.SOUL_CHARS))
+    return None
+
+
 def pm_name_problem(name):
     """Why `name` cannot name a PM, or None."""
     if not PM_NAME.match(name or ""):
@@ -1260,7 +1271,8 @@ def cmd_pm(args):
         out, best = [], (0, None)
         for name in sorted(state["pms"]):
             places = state["pms"][name].get("places") or []
-            entry = {"name": name, "places": places, "alive": pm_alive(state, name),
+            entry = {"name": name, "about": wiki.soul_about(pm_wiki_path(name)),
+                     "places": places, "alive": pm_alive(state, name),
                      "open_jobs": sorted(open_jobs(state, name)), "held_jobs": held_jobs(state, name),
                      "pm_dir": pm_dir(name).replace("\\", "/")}
             for place in places if want else []:
@@ -1283,15 +1295,34 @@ def cmd_pm(args):
                 return fail(problem)
             if args.name in state["pms"]:
                 return fail("PM %s exists already" % args.name)
+            problem = about_problem(args.about)
+            if problem:
+                return fail(problem)
+            try:
+                about = wiki.write_soul(wiki_dir(args.name), args.name, args.about)
+            except wiki.WikiError as e:
+                return fail(str(e))
             state["pms"][args.name] = {"pm": {}, "places": []}
             save_state(state)
             write_pm_assignment(state, args.name)
-            out = {"name": args.name, "pm_dir": pm_dir(args.name).replace("\\", "/"),
+            out = {"name": args.name, "about": about, "pm_dir": pm_dir(args.name).replace("\\", "/"),
                    "wiki": wiki_dir(args.name).replace("\\", "/")}
             print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.name not in state["pms"]:
             return fail("no PM %s" % args.name)
+        if args.action == "soul":
+            problem = about_problem(args.about)
+            if problem:
+                return fail(problem)
+            try:
+                about = wiki.write_soul(wiki_dir(args.name), args.name, args.about)
+            except wiki.WikiError as e:
+                return fail(str(e))
+            wiki.log(wiki_dir(args.name), "user", "soul.md: " + about)
+            # a running PM reads it at its next start (its session keeps the one it started with)
+            print(json.dumps({"name": args.name, "about": about}, ensure_ascii=False))
+            return 0
         if args.action == "rename":
             problem = pm_name_problem(args.new)
             if problem:
@@ -1320,6 +1351,9 @@ def cmd_pm(args):
                 if j.get("pm") == args.name:
                     j["pm"] = args.new
             save_state(state)
+            about = wiki.soul_about(new_wiki)
+            if about:  # its heading names the PM
+                wiki.write_soul(new_wiki, args.new, about)
             write_pm_assignment(state, args.new)
             out = {"name": args.new, "pm_dir": pm_dir(args.new).replace("\\", "/")}
             if left:
@@ -4652,6 +4686,10 @@ def job_locked(args):
                "pm_agent": args.pm,
                "wiki": wiki_dir(args.pm).replace("\\", "/"),
                "shared_wiki": shared_wiki().replace("\\", "/")}
+        if wiki.soul_about(pm_wiki_path(args.pm)) is None:
+            out["no_soul"] = ("PM %s has no soul.md (who it is). Ask the user once for a short description of what "
+                              "this PM is for (at most %d characters, their words), then `$OKE pm soul %s --about "
+                              "\"<it>\"`; the PM works without one until then" % (args.pm, wiki.SOUL_CHARS, args.pm))
         if args.research:  # older instructions: the job starts like any other
             out["note"] = ("--research is gone: every job starts the same way. A job that only answers ends "
                            "with `job answer <job>` while it plans, then its done report")
@@ -5965,7 +6003,13 @@ def build_parser():
     pm = sub.add_parser("pm", help="the PMs: named roles, each with its own wiki")
     pm_sub = pm.add_subparsers(dest="action")
     pm_sub.required = True
-    pm_sub.add_parser("add").add_argument("name")
+    pa = pm_sub.add_parser("add")
+    pa.add_argument("name")
+    pa.add_argument("--about", required=True,
+                    help="what this PM is for, in the user's words (at most 200 characters): its soul.md")
+    ps = pm_sub.add_parser("soul", help="change a PM's soul.md (only when the user asks)")
+    ps.add_argument("name")
+    ps.add_argument("--about", required=True)
     pl = pm_sub.add_parser("list")
     pl.add_argument("--path", help="mark the PM whose places hold this path as recommended")
     p = pm_sub.add_parser("rename")

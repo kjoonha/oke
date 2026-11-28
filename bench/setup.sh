@@ -235,7 +235,7 @@ cat > "$RUN/home/config.json" <<EOF
 }
 EOF
 for pm in calc conv shop notes; do
-    OKE_HOME="$RUN/home" "$PY" "$OKE_PY" pm add "$pm" >/dev/null
+    OKE_HOME="$RUN/home" "$PY" "$OKE_PY" pm add "$pm" --about "the bench tasks in $pm" >/dev/null
 done
 
 # what the scorer compares against: every repo's refs and status right after setup

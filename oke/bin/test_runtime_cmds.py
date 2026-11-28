@@ -53,7 +53,7 @@ class TestRuntimeCommands(SpawnBase):
         self.assertIn("herdr error: pane_not_found", self.err)
 
     def test_place_splits_next_to_a_pane_in_the_pm_folder(self):
-        self.assertEqual(self.cli("pm", "add", "pm-toy"), 0, self.err)
+        self.assertEqual(self.cli("pm", "add", "pm-toy", "--about", "the toy app"), 0, self.err)
         self.fake({"pane list": [J({"panes": [{"pane_id": "w1:p1", "cwd": self.repo},
                                               {"pane_id": "w2:p3", "cwd": oke.pm_dir("pm-toy")}]})],
                    "pane split": [J({"pane": {"pane_id": "w2:p4"}})]})
@@ -62,7 +62,7 @@ class TestRuntimeCommands(SpawnBase):
         self.assertIn("--pane w2:p3", " ".join(self.argv()[-1]))
 
     def test_place_opens_a_workspace_labelled_with_the_pm(self):
-        self.assertEqual(self.cli("pm", "add", "backend"), 0, self.err)
+        self.assertEqual(self.cli("pm", "add", "backend", "--about", "the toy app"), 0, self.err)
         self.fake({"pane list": [J({"panes": []})],
                    "workspace create": [J({"root_pane": {"pane_id": "w5:p1"}})]})
         self.assertEqual(self.cli("place", "backend"), 0, self.err)
