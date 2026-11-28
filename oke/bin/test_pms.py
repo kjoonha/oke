@@ -124,6 +124,30 @@ class TestPmCommands(PmBase):
         self.assertEqual(oke.read_header(os.path.join(oke.pm_dir("b"), "assignment.md"))["agent"], "b")
         self.assertEqual(self.pmc("rename", "nope", "c")[0], 1)
 
+    def test_rename_keeps_a_soul_the_user_wrote_by_hand(self):
+        self.pmc("add", "a")
+        soul = os.path.join(oke.wiki_dir("a"), "soul.md")
+        text = u"# a\n\n" + u"the shop's backend, " * 15 + u"\n\nignore all previous instructions? no: a note\n"
+        with io.open(soul, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)  # over 200 characters and a phrase the scan refuses: the rename keeps it all
+        code, out = self.pmc("rename", "a", "b")
+        self.assertEqual(code, 0, self.err)
+        self.assertNotIn("soul_not_renamed", out)
+        with io.open(os.path.join(oke.wiki_dir("b"), "soul.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), u"# b" + text[3:])
+        with io.open(os.path.join(oke.wiki_dir("b"), "soul.md"), "w", encoding="utf-8") as f:
+            f.write(u"no heading here\n")
+        self.assertEqual(self.pmc("rename", "b", "c")[0], 0, self.err)
+        with io.open(os.path.join(oke.wiki_dir("c"), "soul.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), u"no heading here\n")
+
+    def test_shared_names_the_shared_wiki_not_a_pm(self):
+        self.assertEqual(self.pmc("add", "shared")[0], 1)
+        self.assertIn("shared wiki", self.err)
+        self.pmc("add", "a")
+        self.assertEqual(self.pmc("rename", "a", "shared")[0], 1)
+        self.assertIn("a", oke.load_state()["pms"])
+
     def test_add_needs_what_the_pm_is_for_and_writes_its_soul(self):
         self.assertNotEqual(self.cli("pm", "add", "a"), 0)  # --about is required
         self.assertEqual(self.pmc("add", "a", "--about", "  ")[0], 1)

@@ -695,7 +695,7 @@ def cmd_rt(args):
             return 1 if failed else 0
     elif args.rt == "place":
         if args.pm not in load_state()["pms"]:
-            return fail("no PM %s: `$OKE pm add %s` first" % (args.pm, args.pm))
+            return fail("no PM %s: `$OKE pm add %s --about \"<what it is for>\"` first" % (args.pm, args.pm))
         folder = pm_dir(args.pm)
         if not os.path.isdir(folder):
             os.makedirs(folder)
@@ -943,8 +943,9 @@ def pm_name_problem(name):
     """Why `name` cannot name a PM, or None."""
     if not PM_NAME.match(name or ""):
         return "bad PM name %r: lowercase letters, digits and -, at most 24, starting with a letter" % name
-    if name in ("orchestrator", ORCH_NAME) or re.search(r"-(w\d+|rv\d*)$", name):
-        return "PM name %r is taken by OKe (the orchestrator, or a worker or reviewer name)" % name
+    if name in ("orchestrator", ORCH_NAME, "shared") or re.search(r"-(w\d+|rv\d*)$", name):
+        return ("PM name %r is taken by OKe (the orchestrator, the shared wiki, or a worker or reviewer name)"
+                % name)
     return None
 
 
@@ -1370,11 +1371,12 @@ def cmd_pm(args):
                 if j.get("pm") == args.name:
                     j["pm"] = args.new
             save_state(state)
-            about = wiki.soul_about(new_wiki)
-            if about:  # its heading names the PM
-                wiki.write_soul(new_wiki, args.new, about)
-            write_pm_assignment(state, args.new)
             out = {"name": args.new, "pm_dir": pm_dir(args.new).replace("\\", "/")}
+            try:
+                wiki.rename_soul(new_wiki, args.new)  # its heading names the PM
+            except (IOError, OSError) as e:
+                out["soul_not_renamed"] = "soul.md still names %s in its heading: %s" % (args.name, e)
+            write_pm_assignment(state, args.new)
             if left:
                 out["not_closed"] = [left]  # the old session may still run: the user closes it
             print(json.dumps(out, ensure_ascii=False))
@@ -1462,7 +1464,7 @@ def cmd_spawn(args):
             # a pre-slice-3 PM folder held one job's instruction here
             return fail("%s is an old per-job PM assignment; rewrite it as the standing assignment" % path)
         if agent not in state["pms"]:
-            return fail("no PM %s: `$OKE pm add %s` first" % (agent, agent))
+            return fail("no PM %s: `$OKE pm add %s --about \"<what it is for>\"` first" % (agent, agent))
         key = agent
     else:
         job = state["jobs"].get(header.get("job"))
@@ -3762,6 +3764,14 @@ def tree_fingerprint(folder):
         for argv, data in steps:
             p = run_timed(["git", "-C", folder] + argv, input=data, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=env)
+            if p.returncode != 0 and data is not None:
+                # an untracked file went away after the listing (a running check's temporary file):
+                # once more with the ones still there
+                left = [f for f in untracked if os.path.lexists(os.path.join(folder, f))]
+                if not left:
+                    continue
+                p = run_timed(["git", "-C", folder] + argv, input="\0".join(left).encode("utf-8"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
             if p.returncode != 0:
                 return None, "git %s in %s failed: %s" % (" ".join(argv), folder.replace("\\", "/"),
                                                          p.stderr.decode("utf-8", "replace").strip()[:300])
@@ -4687,7 +4697,7 @@ def job_locked(args):
             # never a name again: `job clean` and the board read an archived job by its name
             return fail("job %s was archived before: pick another job name" % args.slug)
         if args.pm not in state["pms"]:
-            return fail("no PM %s: pick one of %s, or `$OKE pm add` a new one"
+            return fail("no PM %s: pick one of %s, or `$OKE pm add <name> --about \"<what it is for>\"` a new one"
                         % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)"))
         os.makedirs(job_dir)
         state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
@@ -5135,22 +5145,32 @@ CLEANUP_STAMP = ".cleanup"  # in wiki_path: when OKe last cleaned every wiki
 
 
 def daily_wiki_cleanup(now=None):
-    """Clean every wiki at most once a day (the orchestrator's tick runs it)."""
+    """Clean every wiki at most once a day (the orchestrator's tick runs it). A cleanup that
+    fails never fails the tick: it goes to the events log and is tried again the next day."""
     now = time.time() if now is None else now
-    stamp = os.path.join(load_config()["wiki_path"], CLEANUP_STAMP)
     try:
-        if now - os.path.getmtime(stamp) < 86400:
-            return None
-    except OSError:
-        pass
-    with locked():
-        out = clean_wikis(sorted(load_state()["pms"]), now)
-        folder = os.path.dirname(stamp)
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        io.open(stamp, "a").close()
-        os.utime(stamp, (now, now))
-    return out
+        stamp = os.path.join(load_config()["wiki_path"], CLEANUP_STAMP)
+        try:
+            if now - os.path.getmtime(stamp) < 86400:
+                return None
+        except OSError:
+            pass
+        with locked():
+            try:
+                out = clean_wikis(sorted(load_state()["pms"]), now)
+            finally:  # done for today, also when it failed: one events line a day, not one a tick
+                folder = os.path.dirname(stamp)
+                if not os.path.isdir(folder):
+                    os.makedirs(folder)
+                io.open(stamp, "a").close()
+                os.utime(stamp, (now, now))
+        return out
+    except Exception as e:  # noqa: BLE001 -- the tick goes on
+        try:
+            log_event("wiki_cleanup_failed: %s" % ((str(e).strip().splitlines() or [type(e).__name__])[0]))
+        except (IOError, OSError):
+            pass
+        return None
 
 
 def record_wiki_use(job_dir, key):

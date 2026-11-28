@@ -317,6 +317,22 @@ class TestWiki(SpawnBase):
         self.assertIsNone(oke.daily_wiki_cleanup(now + 3600))  # cleaned an hour ago
         self.assertEqual(oke.daily_wiki_cleanup(now + 2 * wiki.DAY), {self.pm: ["old.md"]})
 
+    def test_a_failing_daily_cleanup_never_fails_the_tick(self):
+        real = oke.clean_wikis
+
+        def broken(*a, **kw):
+            raise ValueError("a broken .usage.json")
+        oke.clean_wikis = broken
+        try:
+            now = wiki.time.time()
+            self.assertIsNone(oke.daily_wiki_cleanup(now))
+            self.assertIsNone(oke.daily_wiki_cleanup(now + 60))  # tried again the next day, not each tick
+        finally:
+            oke.clean_wikis = real
+        with io.open(oke.events_path(), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("wiki_cleanup_failed: a broken .usage.json"), 1)
+        self.assertEqual(oke.daily_wiki_cleanup(now + 2 * wiki.DAY), {})
+
     def fill(self):
         self.assertEqual(self.memory("add", "--target", "memory", "--text", "the tests need a running redis"), 0,
                          self.err)

@@ -234,6 +234,24 @@ class TestReviewedFiles(DoneBase):
         self.assertIn("?? b.txt", status)
         self.assertEqual(oke.tree_fingerprint(self.wt), (tree, None))  # the same files, the same tree
 
+    def test_an_untracked_file_gone_after_the_listing_is_left_out(self):
+        self.put("b.txt", "b\n")
+        tree = oke.tree_fingerprint(self.wt)
+        self.put("tmp.log", "a check's temporary file\n")
+        real, gone = oke.run_timed, []
+
+        def vanish(argv, **kw):
+            if "--pathspec-from-file=-" in argv and not gone:
+                gone.append(os.path.join(self.wt, "tmp.log"))
+                os.remove(gone[0])  # between `ls-files` and `add`
+            return real(argv, **kw)
+        oke.run_timed = vanish
+        try:
+            self.assertEqual(oke.tree_fingerprint(self.wt), tree)
+        finally:
+            oke.run_timed = real
+        self.assertTrue(gone)
+
     def test_a_review_with_no_fingerprint_is_refused(self):
         self.order(self.report("fix-a-w1", 1), self.report("fix-a-rv", 1, "verdict: pass"))
         self.assertEqual(self.done(), 1)

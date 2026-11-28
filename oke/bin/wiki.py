@@ -401,6 +401,19 @@ def write_soul(wiki, name, about):
     return about
 
 
+def rename_soul(wiki, name):
+    """Put `name` in soul.md's `# <name>` heading (its first line); the rest stays as it is."""
+    path = os.path.join(wiki, "soul.md")
+    text = _read(path)
+    if text is None:
+        return False
+    first, nl, rest = text.partition("\n")
+    if not first.lstrip(u"﻿").startswith("# "):
+        return False
+    _write(path, "# %s%s%s" % (name, nl, rest))
+    return True
+
+
 def soul_about(wiki):
     """The user's description in soul.md, or None when there is no soul.md."""
     text = _read(os.path.join(wiki, "soul.md"))
