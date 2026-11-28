@@ -2972,6 +2972,7 @@ def cmd_tick(args):
             out["check_command"] = reviewer_check(record.get("job"))
             out["check_unfit"] = check_unfit(record.get("job"))  # why the mod refuses the plan's command
         if role == "orchestrator":
+            daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
             if not (state.get("orchestrator") or {}).get("ask_gate"):
                 # a mod runs here: it counts popup answers, so user-only decisions need one
@@ -4939,6 +4940,7 @@ def job_locked(args):
         # a removed PM has no wiki to count in: none is made again for it
         if key in state["pms"] and os.path.isdir(src):
             record_wiki_use(src, key)
+        cleaned = clean_wikis([key] if key in state["pms"] else [])
         if os.path.isdir(src):
             if not os.path.isdir(os.path.dirname(dst)):
                 os.makedirs(os.path.dirname(dst))
@@ -4967,6 +4969,8 @@ def job_locked(args):
             why = "for the user to merge" if info_was.get("phase") == "done" else "the cancelled job's work"
             print("kept_worktree: %s (branch %s, %s: remove it with `$OKE job clean %s` when "
                   "the user says so)" % (wt, job_branch(args.slug, info_was), why, args.slug))
+        for name, gone in sorted(cleaned.items()):  # pages nobody read for 30 days
+            print("wiki_archived: %s: %s" % (name, ", ".join(gone)))
         return 0
     return fail("unknown action")
 
@@ -5048,6 +5052,46 @@ def drop_job_mail(job, key, also=None):
         finally:
             unlock(lock)
     return dropped
+
+
+def clean_wikis(names, now=None):
+    """Hermes' curator, mechanical: in the shared wiki and the wikis of PMs `names`, pages no
+    report marked as read for 30 days go to .archive/ (pinned ones never), each with a log.md
+    line. memory.md and user.md are not aged: their caps make writers merge. Returns
+    {wiki: [archived pages]}."""
+    out = {}
+    for name, path in [("shared", shared_wiki())] + [(n, pm_wiki_path(n)) for n in names]:
+        if os.path.isdir(path):
+            try:
+                gone = wiki.prune(path, True, now)
+            except (wiki.WikiError, IOError, OSError) as e:
+                log_event("wiki_cleanup_failed %s: %s" % (name, e))
+                continue
+            if gone:
+                out[name] = gone
+    return out
+
+
+CLEANUP_STAMP = ".cleanup"  # in wiki_path: when OKe last cleaned every wiki
+
+
+def daily_wiki_cleanup(now=None):
+    """Clean every wiki at most once a day (the orchestrator's tick runs it)."""
+    now = time.time() if now is None else now
+    stamp = os.path.join(load_config()["wiki_path"], CLEANUP_STAMP)
+    try:
+        if now - os.path.getmtime(stamp) < 86400:
+            return None
+    except OSError:
+        pass
+    with locked():
+        out = clean_wikis(sorted(load_state()["pms"]), now)
+        folder = os.path.dirname(stamp)
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        io.open(stamp, "a").close()
+        os.utime(stamp, (now, now))
+    return out
 
 
 def record_wiki_use(job_dir, key):

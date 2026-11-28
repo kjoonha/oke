@@ -222,6 +222,40 @@ class TestWiki(SpawnBase):
         self.assertEqual(len(os.listdir(os.path.join(self.dir, ".archive"))), 1)
         self.assertNotIn("old.md", self.text(self.dir, "index.md"))
 
+    def age(self, wiki_dir, page, days):
+        usage = wiki.load_usage(wiki_dir)
+        usage[page]["created"] = wiki.time.time() - days * wiki.DAY
+        wiki.save_usage(wiki_dir, usage)
+
+    def test_oke_archives_unread_pages_by_itself_and_never_a_pinned_one(self):
+        for name in ("old.md", "kept.md", "quiet.md", "fresh.md"):
+            self.assertEqual(self.page(name, "when: %s\n- the fact of page %s\n" % (name, name)), 0, self.err)
+        self.assertEqual(self.cli("wiki", "pin", "kept.md", "--repo", self.repo), 0, self.err)
+        self.assertEqual(self.cli("wiki", "write", "shared-old.md", "--wiki", "shared", "--from",
+                                  self.write("s.md", "when: x\n- a shared fact nobody reads\n"), "--base", "new",
+                                  "--note", "n"), 0, self.err)
+        for name in ("old.md", "kept.md"):
+            self.age(self.dir, name, 31)
+        self.age(self.dir, "quiet.md", 15)
+        self.age(oke.shared_wiki(), "shared-old.md", 31)
+        states = dict((p["page"], p["state"]) for p in wiki.status(self.dir)["pages"])
+        self.assertEqual(states, {"old.md": "archive_due", "kept.md": "pinned", "quiet.md": "stale",
+                                  "fresh.md": "active"})
+        self.assertEqual(self.archive("fix-a"), 0, self.err)
+        self.assertIn("wiki_archived: %s: old.md" % self.pm, self.out)
+        self.assertIn("wiki_archived: shared: shared-old.md", self.out)
+        self.assertEqual(wiki.pages(self.dir), ["fresh.md", "kept.md", "quiet.md"])
+        self.assertIn("oke: archived pages/old.md: not read for 30 days", self.text(self.dir, "log.md"))
+        self.assertNotIn("old.md", self.text(self.dir, "index.md"))
+
+    def test_the_daily_cleanup_runs_at_most_once_a_day(self):
+        self.assertEqual(self.page("old.md", "when: x\n- a fact nobody reads any more\n"), 0, self.err)
+        now = wiki.time.time()
+        self.assertEqual(oke.daily_wiki_cleanup(now), {})
+        self.age(self.dir, "old.md", 31)
+        self.assertIsNone(oke.daily_wiki_cleanup(now + 3600))  # cleaned an hour ago
+        self.assertEqual(oke.daily_wiki_cleanup(now + 2 * wiki.DAY), {self.pm: ["old.md"]})
+
     def test_a_pinned_page_stays(self):
         self.assertEqual(self.page("keep.md", "when: x\n- a rule that holds for years and years\n"), 0, self.err)
         self.assertEqual(self.cli("wiki", "pin", "keep.md", "--repo", self.repo), 0, self.err)
