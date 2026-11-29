@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, reportDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1622,4 +1622,12 @@ test('a reviewer\'s answer is its review report, saved as it finishes', () => {
   expect(reviewReport('Here is the review:\n```\n' + body + '```\n')).toBe(body)
   expect(reviewReport('type: done\nseq: 2\n---\n## Summary\nno verdict\n')).toBeNull()
   expect(reviewReport('The change looks good.')).toBeNull()
+})
+
+test('a PM\'s job report carries its assignment\'s seq', () => {
+  // seen live: a PM wrote seq 2 under a seq 4 assignment, and no wait took it
+  const given = 'agent: calc\nrole: pm\nseq: 4\n---\n## Instruction\nkind: execute\n'
+  expect(reportSeqDenied('type: done\nseq: 2\n---\n', given)).toMatch(/seq: 4/)
+  expect(reportSeqDenied('type: done\nseq: 4\n---\n', given)).toBeNull()
+  expect(reportSeqDenied('no header', given)).toBeNull()
 })

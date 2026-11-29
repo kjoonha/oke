@@ -285,6 +285,15 @@ export function misplacedReport(file: string, folder: string | null, home: strin
     + '(next to that job\'s assignment.md, with its seq).'
 }
 
+/** The refusal for a PM job report whose `seq:` is not its assignment's, else null. */
+export function reportSeqDenied(report: string, assignment: string): string | null {
+  const want = /^seq:\s*(\d+)\s*$/m.exec(assignment)?.[1]
+  const got = /^seq:\s*(\d+)\s*$/m.exec(report)?.[1]
+  if (!want || !got || want === got) return null
+  return `OKe: this report says seq ${got}, but the job's assignment.md says seq ${want}: re-read the assignment `
+    + `(its Instruction may have changed), do what it says, and report with \`seq: ${want}\`.`
+}
+
 /** The folder of the file at `path`, as `reportDenied` compares folders: slashes, case, `/c/` form. */
 export function reviewFolder(path: string): string {
   return path.replace(/\\/g, '/').toLowerCase().replace(/^\/([a-z])\//, '$1:/').replace(/\/[^/]*$/, '')
@@ -1874,6 +1883,19 @@ export const register: Register = on => {
         const denied = files.map(f => reportDenied(f, sub !== undefined, type, reviewed)
           ?? (home ? misplacedReport(f, folder, home) : null)).find(Boolean)
         if (denied) return { deny: denied }
+        // a job report's seq is its assignment's: seen live, a PM wrote seq 2 under a seq 4
+        // assignment, and no wait ever took it
+        const report = e.tool === 'Write' && !sub ? String(e.file_path ?? '') : ''
+        if (/[\\/]pm[\\/]report\.md$/i.test(report)) {
+          try {
+            const local = report.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
+            const given = await $.fs.read(local.replace(/report\.md$/i, 'assignment.md'))
+            const wrong = reportSeqDenied(String(e.content ?? ''), String(given))
+            if (wrong) return { deny: wrong }
+          } catch {
+            // no assignment there: the other guards speak
+          }
+        }
       }
       if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !sub) {
         // seen live: an orchestrator only set wakeups, so nothing typed a PM's mail in or saw it idle
