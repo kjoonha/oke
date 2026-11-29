@@ -3838,7 +3838,10 @@ def review_block(job, content=True):
     job_dir = os.path.join(oke_home(), "jobs", job)
     review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
     if not review:
-        return "job %s has no review report: done comes after a passing review" % job
+        # seen live: a PM reviewed with a prompt of its own and wrote its verdict elsewhere
+        return ("job %s has no review report: done comes after a passing review, in %s/%s-rv/report.md "
+                "(the PM writes %s-rv/assignment.md and calls oke:reviewer with `Review: <that path>`)"
+                % (job, job_dir.replace("\\", "/"), job, job))
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):

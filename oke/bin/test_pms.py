@@ -813,6 +813,7 @@ class TestPendingStart(PmBase):
         self.assertEqual(self.kinds()["fix-a"]["kind"], "report_done")  # the work's own report
         # never reviewed: the item says to send it back to the PM (seen live: an orchestrator tried to commit)
         self.assertIn("has no review report", self.kinds()["fix-a"]["text"])
+        self.assertIn("/fix-a-rv/report.md", self.kinds()["fix-a"]["text"])  # where the report goes
 
     def test_a_plan_reported_in_intake_asks_the_user(self):
         # seen live: the orchestrator never set planning; the PM's plan report showed in no queue
