@@ -1997,6 +1997,9 @@ def seen_mark(header):
     return "%s:%s" % (header.get("type"), header.get("seq"))
 
 
+REVIEW_TELL_GRACE = 900  # seconds a PM told to have its job reviewed gets before the orchestrator hears
+
+
 def unreviewed_done(state, job, header):
     """Why a PM's done report for `job` comes too early, or None: the job works (an execute) and has
     no passing review saved. Seen live: a PM reported done while its reviewer still ran, never saved
@@ -2069,8 +2072,22 @@ def check_pm_once(agent, key):
         problem = None
         early = unreviewed_done(state, name, header)
         if early:
-            problem = ("bad_report %s. Save the reviewer's answer as that report.md, then write your done "
-                       "report again" % early)
+            tell = ("Job %s: your done report came before a passing review: %s. Have it reviewed (OKe saves an "
+                    "oke:reviewer's answer there as it finishes), then write your done report again" % (name, early))
+            told = state["jobs"][name].get("review_told") or [None, 0]
+            if told[0] != seq:
+                # seen live: the orchestrator passed this on as a `kind: answer` assignment, and the PM
+                # took it for an answer and wrote done again: OKe tells the PM itself, once per seq
+                with locked():
+                    current = load_state()
+                    if name in current["jobs"]:
+                        current["jobs"][name]["review_told"] = [seq, time.time()]
+                        save_state(current)
+                queue_mail(agent, "oke", tell)
+                continue
+            if time.time() - told[1] < REVIEW_TELL_GRACE:
+                continue  # told: its review takes a while (a free model's reviewer, minutes)
+            problem = "bad_report %s" % tell.split(": ", 1)[1]
         if header.get("type") == "waiting":
             problem = waiting_problem(name, header)
             if not problem:

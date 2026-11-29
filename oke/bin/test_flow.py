@@ -66,8 +66,20 @@ class TestWaitingOn(FlowWait):
         oke.save_state(s)
         self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
         self.fake({"agent get": [AGENT("idle")]})
-        out = self.wait()
-        self.assertTrue(out.startswith("bad_report fix-a job fix-a has no review report"), out)
+        grace = oke.REVIEW_TELL_GRACE
+        try:
+            # OKe tells the PM itself first, and gives it time
+            self.assertIsNone(self.wait())
+            mail = repr(oke.inbox_messages("pm-toy"))
+            self.assertIn("Job fix-a: your done report came before a passing review", mail)
+            for path, _ in oke.inbox_messages("pm-toy"):
+                os.remove(path)  # delivered
+            oke.REVIEW_TELL_GRACE = 0
+            out = self.wait()
+        finally:
+            oke.REVIEW_TELL_GRACE = grace
+        self.assertTrue(out.startswith("bad_report fix-a your done report came before a passing review: job fix-a "
+                                       "has no review report"), out)
         self.assertIn("write your done report again", out)
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
