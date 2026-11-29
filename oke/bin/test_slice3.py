@@ -589,6 +589,15 @@ class TestPmWait(InboxBase):
         self.assertEqual(self.wait(), "no_jobs")
         self.assertEqual(self.texts("pm-toy"), [])
 
+    def test_send_for_a_job_without_an_assignment_is_refused(self):
+        # seen live: the orchestrator sent "assignment updated (seq 1)" with no assignment written;
+        # the PM's report then matched no seq and the wait never returned it
+        self.fake({})
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
+        self.assertIn("has no assignment", self.err)
+        self.assertIn("assignment.md first", self.err)
+        self.assertEqual(self.texts("pm-toy"), [])
+
     def test_send_to_an_unknown_job_queues_nothing(self):
         self.fake({})
         self.assertEqual(self.cli("send", "pm-toy", "--job", "nope", "hello"), 1)

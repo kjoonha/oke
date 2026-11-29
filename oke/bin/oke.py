@@ -5553,6 +5553,11 @@ def cmd_send(args):
             if args.job not in current["jobs"]:
                 return fail("unknown job: %s" % args.job)
             seq = pm_job_report(args.job)[0]
+            if not isinstance(seq, int):
+                # no assignment: the PM's report could never match it, so no wait would see it
+                return fail("job %s has no assignment with a seq: write %s first (`seq: 1` for a new job, "
+                            "else its seq + 1), then send" % (
+                                args.job, os.path.join(pm_job_dir(args.job), "assignment.md").replace("\\", "/")))
             if current["jobs"][args.job].get("sent_seq") != seq:
                 current["jobs"][args.job].pop("warned", None)  # a nudge keeps the count
             current["jobs"][args.job]["sent_seq"] = seq
