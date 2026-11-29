@@ -1997,6 +1997,15 @@ def seen_mark(header):
     return "%s:%s" % (header.get("type"), header.get("seq"))
 
 
+def unreviewed_done(state, job, header):
+    """Why a PM's done report for `job` comes too early, or None: the job works (an execute) and has
+    no passing review saved. Seen live: a PM reported done while its reviewer still ran, never saved
+    the reviewer's answer, and the orchestrator's `job phase done` was refused."""
+    if header.get("type") != "done" or (state["jobs"].get(job) or {}).get("phase") != "working":
+        return None
+    return review_block(job, content=False)
+
+
 def check_pm_once(agent, key):
     """One look at a PM and every open job of its repository (read fresh each time,
     so a job added later counts). A final report is returned once: `seen` remembers it."""
@@ -2012,6 +2021,7 @@ def check_pm_once(agent, key):
         # a question the user could not read goes back to the PM first (below), never to the user
         return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
                       and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
+                      and not unreviewed_done(state, j[0], j[2])
                       and not (j[2].get("type") == "question" and pm_question_problem(j[0]))]
     jobs, fresh = reports()
     look = None
@@ -2057,6 +2067,10 @@ def check_pm_once(agent, key):
                 return "?%s %s %s" % (word, name, why)
             return "?idle_no_report %s" % name
         problem = None
+        early = unreviewed_done(state, name, header)
+        if early:
+            problem = ("bad_report %s. Save the reviewer's answer as that report.md, then write your done "
+                       "report again" % early)
         if header.get("type") == "waiting":
             problem = waiting_problem(name, header)
             if not problem:

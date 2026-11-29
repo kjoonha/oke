@@ -59,6 +59,20 @@ class TestWaitingOn(FlowWait):
         self.assertTrue(out.startswith("bad_report fix-a it is waiting with no `on:`"), out)
         self.assertIn("A decision from the user is a `question` report", out)
 
+    def test_a_done_before_its_review_is_a_bad_report(self):
+        # seen live: a PM reported done while its reviewer still ran and never saved the answer
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        self.fake({"agent get": [AGENT("idle")]})
+        out = self.wait()
+        self.assertTrue(out.startswith("bad_report fix-a job fix-a has no review report"), out)
+        self.assertIn("write your done report again", out)
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
+                 "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
+        self.assertEqual(self.wait(), "report done fix-a")
+
     def test_a_wait_on_something_else_is_a_bad_report(self):
         self.pm_job("fix-a", 2, WAITING(2, "the user to pick a colour"))
         self.fake({"agent get": [AGENT("idle")]})
