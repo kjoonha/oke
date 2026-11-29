@@ -616,6 +616,13 @@ class TestPmWait(InboxBase):
                  "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\nsize: small\n")
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
 
+    def test_a_wait_that_ended_says_so_in_its_mark(self):
+        # the mod refuses a second wait only while one runs: an ended one must say it ended
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.fake({"agent get": [AGENT("working")]})
+        self.wait(1)
+        self.assertTrue(oke.read_json(oke.wait_mark("pm-toy"), {}).get("ended"))
+
     def test_send_to_an_unknown_job_queues_nothing(self):
         self.fake({})
         self.assertEqual(self.cli("send", "pm-toy", "--job", "nope", "hello"), 1)

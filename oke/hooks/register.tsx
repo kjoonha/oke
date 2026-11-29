@@ -797,6 +797,8 @@ const AGENT_GIT_DENIED = new RegExp(
 export const WAKEUP_DENIED = 'OKe orchestrators wait with `$OKE wait <pm> --jobs` (Bash, run_in_background), one per PM '
   + 'with open jobs, then end the turn: the wait types the PM\'s mail in and returns its reports. A wakeup watches nothing.'
 const PM_COMMIT_DENIED =new RegExp(GIT_START + String.raw`(commit)(?![\w-])`)
+// seen live: a planning PM ran `git checkout -b` in the user's checkout: OKe makes a job's branch and worktree
+const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?:-[bB]|--orphan))(?![\w-])`)
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
 
 /** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
@@ -965,6 +967,11 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
   const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
+  const b = !m && !c && role === 'pm' && !subagent ? PM_BRANCH_DENIED.exec(text) : null
+  if (b) {
+    return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. OKe makes a job's `
+      + 'branch and worktree when its plan is approved; while it plans, only write plan.md and report done.'
+  }
   if (c) {
     return `OKe blocks \`git ${c[1]}\` here: `
       + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
@@ -982,11 +989,33 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
 
 // `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE
 const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(phase|auto)\b`)
+/** The PM a command's `oke wait <pm> --jobs` waits on, else null. */
+export function waitTarget(command: string): string | null {
+  const m = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+wait\s+([A-Za-z0-9][\w-]*)\b[^;&|\n]*--jobs\b`).exec(command)
+  return m ? m[1]! : null
+}
+
+/** Whether a wait mark (`$OKE_HOME/waits/<pm>`, written `mtimeMs`) is a wait still running at `now`:
+ * not ended, and it looked within the last 30 s (a wait looks every 2 to 10 s). */
+export function waitRunning(mark: any, mtimeMs: number, now: number): boolean {
+  return !!mark && typeof mark === 'object' && !mark.ended && now - mtimeMs < 30_000
+}
+
+// seen live: an orchestrator started a wait each time the one it replaced ended, and never ended its turn
+export const waitRunningDenied = (pm: string) => `A wait on ${pm} runs already: end your turn now. It types `
+  + `${pm}'s mail in and wakes you with its report; a new wait would only replace it.`
+
+// `oke job` actions only a PM runs
+const PM_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+answer\b`)
 
 /** The refusal for an `oke job` action only the orchestrator runs, from another role, else null.
  * oke.py refuses it as well, by who calls. */
 export function jobActionDenied(command: string, role: string | null): string | null {
-  if (role === 'orchestrator') return null
+  if (role === 'orchestrator') {
+    // seen live: an orchestrator whose PM had not reported ended a change job as an answer itself
+    return PM_JOB.test(command) ? 'Only the job\'s PM runs `oke job answer`, once it investigated the job: wait '
+      + 'for its report (`$OKE wait <pm> --jobs`, then end your turn).' : null
+  }
   const m = ORCH_JOB.exec(command)
   return m ? `Only the OKe orchestrator runs \`oke job ${m[1]}\`: report to it instead (a question for `
     + "the user's answer, or your done report)." : null
@@ -1826,6 +1855,19 @@ export const register: Register = on => {
       if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !sub) {
         // seen live: an orchestrator only set wakeups, so nothing typed a PM's mail in or saw it idle
         return { deny: WAKEUP_DENIED }
+      }
+      const waited = role === 'orchestrator' && e.tool === 'Bash' && !sub && home
+        ? waitTarget(String(e.command ?? '')) : null
+      if (waited) {
+        try {
+          const mark = `${home}/waits/${waited}`.replace(/\\/g, '/')
+          const [text, stat] = await Promise.all([$.fs.read(mark), $.fs.stat(mark)])
+          if (waitRunning(JSON.parse(String(text)), Number(stat?.mtimeMs ?? 0), Date.now())) {
+            return { deny: waitRunningDenied(waited) }
+          }
+        } catch {
+          // no mark: no wait runs on it
+        }
       }
       if (role === 'orchestrator') {
         let root: string | null = null  // asked on each write: /cd or a worktree move changes it

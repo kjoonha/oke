@@ -2139,6 +2139,22 @@ def retry_pending(marker):
 
 
 def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, jobs_key=None, max_seconds=None):
+    """`wait_body`, then the wait's mark says it ended when it is still this wait's: the mod refuses
+    a second wait only while one runs (seen live: an orchestrator started a wait each time the one it
+    replaced ended, and never ended its turn). `unwatched` still counts the mark's time."""
+    token = claim_wait(agent)
+    try:
+        return wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_key, max_seconds)
+    finally:
+        mark = read_json(wait_mark(agent), None)
+        if isinstance(mark, dict) and mark.get("token") == token:
+            try:
+                write_json_atomic(wait_mark(agent), {"token": token, "ended": True})
+            except (IOError, OSError):
+                pass
+
+
+def wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_key, max_seconds):
     """No time limit: a five hour simulation is a normal wait. A herdr state read
     right after input can be stale and a report can be mid-write, so an idle
     verdict needs IDLE_CONFIRMATIONS consecutive polls."""
@@ -2151,7 +2167,6 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
     armed = not after_blocked
     started = time.time()
     failed_deliveries = 0
-    token = claim_wait(agent)
     while max_polls is None or polls < max_polls:
         polls += 1
         if superseded(agent, token):

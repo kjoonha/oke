@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1577,4 +1577,26 @@ test('a PM saves a review only from a reviewer it started', () => {
   expect(reportDenied('C:\oke\jobs\fix-a\fix-a-rv\report.md', false, null, started)).toBeNull()
   expect(reportDenied('C:/oke/jobs/fix-a/fix-a-rv2/report.md', false, null, started)).toMatch(/a reviewer you started/)
   expect(reportDenied('C:/oke/jobs/fix-a/fix-a-w1/report.md', false, null, started)).toMatch(/worker's own report/)
+})
+
+test('an orchestrator neither answers a job itself nor starts a second wait', () => {
+  // seen live: an orchestrator ended a change job with `job answer`, and restarted its wait in a loop
+  expect(jobActionDenied('python3 "C:/p/oke/bin/oke.py" job answer fix-a', 'orchestrator')).toMatch(/Only the job's PM/)
+  expect(jobActionDenied('$OKE job phase fix-a done', 'orchestrator')).toBeNull()
+  expect(jobActionDenied('$OKE job answer fix-a', 'pm')).toBeNull()
+  expect(waitTarget('python3 "C:/p/oke/bin/oke.py" wait conv --jobs')).toBe('conv')
+  expect(waitTarget('$OKE wait calc-2 --jobs --after-blocked')).toBe('calc-2')
+  expect(waitTarget('$OKE wait fix-a-w1 --report r.md --seq 2')).toBeNull()
+  const now = 1_000_000
+  expect(waitRunning({ token: 't' }, now - 5_000, now)).toBe(true)
+  expect(waitRunning({ token: 't', ended: true }, now - 5_000, now)).toBe(false)
+  expect(waitRunning({ token: 't' }, now - 60_000, now)).toBe(false)
+})
+
+test('a PM never switches the user\'s branch', () => {
+  // seen live: a planning PM ran `git checkout -b` in the user's checkout
+  expect(gitDenied('cd /c/r && git checkout -b oke/fix-a', 'pm', false, false)).toMatch(/never switches the user's branch/)
+  expect(gitDenied('git switch main', 'pm', false, false)).toMatch(/never switches/)
+  expect(gitDenied('git checkout -- calc.py', 'pm', false, false)).toBeNull()
+  expect(gitDenied('git status --short', 'pm', false, false)).toBeNull()
 })
