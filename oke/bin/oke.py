@@ -5573,6 +5573,11 @@ def cmd_send(args):
                 return fail("job %s has no assignment with a seq: write %s first (`seq: 1` for a new job, "
                             "else its seq + 1), then send" % (
                                 args.job, os.path.join(pm_job_dir(args.job), "assignment.md").replace("\\", "/")))
+            if current["jobs"][args.job].get("phase") == "intake":
+                # seen live: a job sent in intake; its PM could not run `job answer` (planning only) and
+                # its done report matched no phase the orchestrator moves on from
+                return fail("job %s is still in intake: run `$OKE job phase %s planning` first, then send"
+                            % (args.job, args.job))
             if current["jobs"][args.job].get("phase") == "working" and assignment_kind(args.job) == "plan" \
                     and current["jobs"][args.job].get("sent_seq") == seq:
                 # seen live: after approval the plan assignment went out again; the PM's done for it

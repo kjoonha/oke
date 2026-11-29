@@ -616,6 +616,17 @@ class TestPmWait(InboxBase):
                  "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\nsize: small\n")
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
 
+    def test_a_job_in_intake_is_not_sent(self):
+        # seen live: sent in intake, its PM could not answer it and the job stuck
+        self.pm_job("fix-a", 1, sent=False)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "intake"
+        oke.save_state(s)
+        self.fake({})
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
+        self.assertIn("job phase fix-a planning", self.err)
+        self.assertEqual(self.texts("pm-toy"), [])
+
     def test_a_wait_that_ended_says_so_in_its_mark(self):
         # the mod refuses a second wait only while one runs: an ended one must say it ended
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
