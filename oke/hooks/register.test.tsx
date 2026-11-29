@@ -1399,7 +1399,9 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   expect((await call(`Review: ${path}`)).deny).toContain(`${path} does not exist`)
   existing = [path]
   expect((await call(`Review: \`${path}\``)).deny).toBeUndefined()
-  expect((await $.tool.call({ tool: 'Agent', prompt: 'look around' } as any) as any).deny).toBeUndefined()
+  // no small job works: a work subagent could change nothing (seen live: one failed after another)
+  expect((await $.tool.call({ tool: 'Agent', prompt: 'fix it' } as any) as any).deny).toMatch(/No small job of yours is in phase working/)
+  expect((await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', prompt: 'look around' } as any) as any).deny).toBeUndefined()
   existing = []
   tickRole = 'worker'
 })
