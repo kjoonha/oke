@@ -285,6 +285,15 @@ export function misplacedReport(file: string, folder: string | null, home: strin
     + '(next to that job\'s assignment.md, with its seq).'
 }
 
+/** The refusal for a PM writing its own assignment (the orchestrator's), else null: seen live, a PM
+ * changed its plan assignment to `kind: execute` and reported done on it. */
+export function ownAssignment(file: string): string | null {
+  const f = file.replace(/\\/g, '/')
+  if (!/\/(jobs\/[^/]+\/pm|pms\/[^/]+)\/assignment\.md$/i.test(f)) return null
+  return `OKe: ${file} is the orchestrator's: a PM never changes its own assignment. Do what it says now, `
+    + 'and report on it with its seq; when it should say something else, say so in your report.'
+}
+
 /** The refusal for a PM job report whose `seq:` is not its assignment's, else null. */
 export function reportSeqDenied(report: string, assignment: string): string | null {
   const want = /^seq:\s*(\d+)\s*$/m.exec(assignment)?.[1]
@@ -1881,7 +1890,7 @@ export const register: Register = on => {
           : ['Edit', 'Write'].includes(e.tool) ? [String(e.file_path ?? '')] : []
         const type = sub !== undefined && files.some(f => /report\.md$/i.test(f)) ? await subagentType($, sub) : null
         const denied = files.map(f => reportDenied(f, sub !== undefined, type, reviewed)
-          ?? (home ? misplacedReport(f, folder, home) : null)).find(Boolean)
+          ?? (home ? misplacedReport(f, folder, home) : null) ?? (sub === undefined ? ownAssignment(f) : null)).find(Boolean)
         if (denied) return { deny: denied }
         // a job report's seq is its assignment's: seen live, a PM wrote seq 2 under a seq 4
         // assignment, and no wait ever took it

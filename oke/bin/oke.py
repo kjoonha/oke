@@ -4929,6 +4929,14 @@ def job_locked(args):
                         "answers a question, its PM runs `$OKE job answer %s` and reports done (then `job phase %s "
                         "done`); if it changes something, its plan goes to the user first (`job phase %s "
                         "awaiting_approval`)" % (args.slug, now, args.slug, args.slug, args.slug))
+        if args.phase == "done" and now in ("intake", "planning") and not is_answer(info):
+            # seen live: a PM answered a question with a done report but never ran `job answer`, and the
+            # orchestrator tried every phase and gave up
+            return fail("job %s cannot go from %s to done: it never worked, and its PM ran no `job answer`. If "
+                        "the PM's done report answers a question, tell the PM (`$OKE send %s --job %s`): run "
+                        "`$OKE job answer %s`, then report done again. If it is a plan, set `job phase %s "
+                        "awaiting_approval`" % (args.slug, now, info.get("pm") or "<pm>", args.slug, args.slug,
+                                                args.slug))
         if allowed is not None and now not in allowed:
             return fail("job %s cannot go from %s to %s: allowed only from %s"
                         % (args.slug, now, args.phase, ", ".join(allowed)))

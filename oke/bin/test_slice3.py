@@ -56,6 +56,13 @@ class TestJobState(S3Base):
         self.assertEqual(job["phase"], "reviewing")
         self.assertGreater(job["phase_at"], 1.0)
 
+    def test_done_from_planning_says_how_an_answer_ends(self):
+        # seen live: a PM answered with a done report but ran no `job answer`
+        self.job("fix-a", "planning")
+        self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
+        self.assertIn("job answer fix-a", self.err)
+        self.assertIn("awaiting_approval", self.err)
+
     def test_a_planning_job_is_never_set_reviewing(self):
         # seen live: an orchestrator set a planning job reviewing to get past done's refusal
         self.job("fix-a", "planning")

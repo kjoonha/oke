@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1630,4 +1630,11 @@ test('a PM\'s job report carries its assignment\'s seq', () => {
   expect(reportSeqDenied('type: done\nseq: 2\n---\n', given)).toMatch(/seq: 4/)
   expect(reportSeqDenied('type: done\nseq: 4\n---\n', given)).toBeNull()
   expect(reportSeqDenied('no header', given)).toBeNull()
+})
+
+test('a PM never writes its own assignment', () => {
+  // seen live: a PM changed its plan assignment to `kind: execute`
+  expect(ownAssignment('C:/h/jobs/div/pm/assignment.md')).toMatch(/orchestrator/)
+  expect(ownAssignment('C:\\h\\pms\\calc\\assignment.md')).toMatch(/orchestrator/)
+  expect(ownAssignment('C:/h/jobs/div/div-w1/assignment.md')).toBeNull()
 })
