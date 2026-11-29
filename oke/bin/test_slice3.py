@@ -63,6 +63,15 @@ class TestJobState(S3Base):
         self.assertIn("job answer fix-a", self.err)
         self.assertIn("awaiting_approval", self.err)
 
+    def test_a_plan_that_changes_nothing_is_an_answer(self):
+        # seen live: a PM answered a question as a plan, and the user was asked to approve it
+        self.job("fix-a", "planning")
+        plan = os.path.join(oke.oke_home(), "jobs", "fix-a", "plan.md")
+        with io.open(plan, "w", encoding="utf-8") as f:
+            f.write(u"## Approach\nsize: small\n\n## Changes\nnone (answer only)\n")
+        self.assertEqual(self.cli("job", "phase", "fix-a", "awaiting_approval"), 1)
+        self.assertIn("job answer fix-a", self.err)
+
     def test_a_planning_job_is_never_set_reviewing(self):
         # seen live: an orchestrator set a planning job reviewing to get past done's refusal
         self.job("fix-a", "planning")

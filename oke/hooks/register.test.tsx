@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1637,4 +1637,11 @@ test('a PM never writes its own assignment', () => {
   expect(ownAssignment('C:/h/jobs/div/pm/assignment.md')).toMatch(/orchestrator/)
   expect(ownAssignment('C:\\h\\pms\\calc\\assignment.md')).toMatch(/orchestrator/)
   expect(ownAssignment('C:/h/jobs/div/div-w1/assignment.md')).toBeNull()
+})
+
+test('a plan that changes nothing is an answer', () => {
+  // seen live: a PM answered a question as a plan, and the user was asked to approve it
+  expect(noChangePlan('## Approach\nsize: small\n\n## Changes\nnone (answer only)\n')).toBe(true)
+  expect(noChangePlan('path: /x\nchange: none — the user asks\n---\n')).toBe(true)
+  expect(noChangePlan('## Steps\n1. edit calc.py\n## Questions for the user\nnone\n')).toBe(false)
 })

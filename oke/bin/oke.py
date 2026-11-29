@@ -4322,6 +4322,16 @@ SIZES = ("small", "normal", "large")
 OLD_LANES = {"trivial": "small", "small": "normal", "normal": "large", "research": "research"}
 
 
+def no_change_plan(path):
+    """True when plan.md at `path` changes nothing: a `change: none` line, a Changes or Steps section
+    that says none, or "answer only". Such a plan is an answer (`job answer`), not one to approve."""
+    with io.open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    return bool(re.search(r"(?im)^change:\s*none", text)
+                or re.search(r"(?im)^##\s*(Changes|Steps)\s*\n+\s*[-*]?\s*none\b", text)
+                or re.search(r"(?i)\banswer only\b", text))
+
+
 def is_answer(info):
     """A job that ends with the PM's answer and changes nothing: `job answer`, or a job an older OKe
     saved with size research. Such a job stops being one when its PM plans a change for it: `job size`
@@ -4923,6 +4933,14 @@ def job_locked(args):
                         "plans, it never makes the change itself: give it its planning assignment again (or, if "
                         "it already changed files, tell the user what it did and ask whether to keep it)"
                         % args.slug)
+        plan_md = os.path.join(oke_home(), "jobs", args.slug, "plan.md")
+        if args.phase == "awaiting_approval" and now != "awaiting_approval" and os.path.isfile(plan_md) \
+                and no_change_plan(plan_md):
+            # seen live: a PM answered a question as a plan, and the user was asked to approve it
+            return fail("job %s: its plan.md changes nothing, so it is an answer, not a plan to approve. Tell "
+                        "the PM (`$OKE send %s --job %s`): run `$OKE job answer %s` and report done with the "
+                        "answer; then `job phase %s done`" % (args.slug, info.get("pm") or "<pm>", args.slug,
+                                                              args.slug, args.slug))
         if args.phase == "working" and now in ("intake", "planning") and not is_answer(info):
             # the older research flow set working at once: a job works only on an approved plan
             return fail("job %s cannot go from %s to working: a job works only on an approved plan. If it only "

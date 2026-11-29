@@ -294,6 +294,21 @@ export function ownAssignment(file: string): string | null {
     + 'and report on it with its seq; when it should say something else, say so in your report.'
 }
 
+/** True when a plan.md changes nothing: a `change: none` line, `## Changes` (or Steps) saying none,
+ * or "answer only". Seen live: a PM answered a question as a plan, and the user was asked to approve it. */
+export function noChangePlan(plan: string): boolean {
+  return /^change:\s*none/im.test(plan) || /^##\s*(Changes|Steps)\s*\n+\s*[-*]?\s*none\b/im.test(plan)
+    || /\banswer only\b/i.test(plan)
+}
+
+/** The refusal for a plan.md that changes nothing, else null. */
+export function answerPlan(plan: string): string | null {
+  if (!noChangePlan(plan)) return null
+  return 'OKe: this plan changes nothing, so it is an answer, not a plan: write no plan.md. Run '
+    + '`$OKE job answer <job>`, then report `done` with the answer in its Summary, as '
+    + 'the oke:pm skill\'s references/answer.md says (no plan, approval or review).'
+}
+
 /** The refusal for a PM job report whose `seq:` is not its assignment's, else null. */
 export function reportSeqDenied(report: string, assignment: string): string | null {
   const want = /^seq:\s*(\d+)\s*$/m.exec(assignment)?.[1]
@@ -1894,6 +1909,9 @@ export const register: Register = on => {
         if (denied) return { deny: denied }
         // a job report's seq is its assignment's: seen live, a PM wrote seq 2 under a seq 4
         // assignment, and no wait ever took it
+        const plan = e.tool === 'Write' ? String(e.file_path ?? '') : ''
+        const answer = /[\\/]jobs[\\/][^\\/]+[\\/]plan\.md$/i.test(plan) ? answerPlan(String(e.content ?? '')) : null
+        if (answer) return { deny: answer }
         const report = e.tool === 'Write' && !sub ? String(e.file_path ?? '') : ''
         if (/[\\/]pm[\\/]report\.md$/i.test(report)) {
           try {
