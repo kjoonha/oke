@@ -627,6 +627,18 @@ class TestPmWait(InboxBase):
         self.assertIn("job phase fix-a planning", self.err)
         self.assertEqual(self.texts("pm-toy"), [])
 
+    def test_a_new_jobs_first_assignment_is_a_plan(self):
+        # seen live: a question job's first assignment said `kind: answer`, and the job stuck in planning
+        folder = self.pm_job("fix-a", 1, sent=False)
+        self.put(os.path.join(folder, "assignment.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: answer\n")
+        self.fake({})
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
+        self.assertIn("`kind: plan`", self.err)
+        self.put(os.path.join(folder, "assignment.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: plan\n")
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 0, self.err)
+
     def test_a_wait_that_ended_says_so_in_its_mark(self):
         # the mod refuses a second wait only while one runs: an ended one must say it ended
         self.pm_job("fix-a", 2, REPORT("waiting", 2))

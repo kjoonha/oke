@@ -5578,6 +5578,12 @@ def cmd_send(args):
                 # its done report matched no phase the orchestrator moves on from
                 return fail("job %s is still in intake: run `$OKE job phase %s planning` first, then send"
                             % (args.job, args.job))
+            if seq == 1 and assignment_kind(args.job) not in (None, "plan", "curate"):
+                # seen live: a question job's first assignment said `kind: answer`; its PM answered without
+                # `job answer` and the job sat in planning with no plan
+                return fail("job %s: a new job's first assignment is `kind: plan` (a question too: the PM "
+                            "investigates and answers it), not `kind: %s`. Rewrite it, then send"
+                            % (args.job, assignment_kind(args.job)))
             if current["jobs"][args.job].get("phase") == "working" and assignment_kind(args.job) == "plan" \
                     and current["jobs"][args.job].get("sent_seq") == seq:
                 # seen live: after approval the plan assignment went out again; the PM's done for it
