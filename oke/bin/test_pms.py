@@ -814,6 +814,21 @@ class TestPendingStart(PmBase):
         # never reviewed: the item says to send it back to the PM (seen live: an orchestrator tried to commit)
         self.assertIn("has no review report", self.kinds()["fix-a"]["text"])
 
+    def test_a_plan_reported_in_intake_asks_the_user(self):
+        # seen live: the orchestrator never set planning; the PM's plan report showed in no queue
+        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
+        self.write("home/jobs/fix-a/pm/assignment.md", "agent: a\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\n\nkind: plan\n")
+        self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 1\n---\nthe plan\n")
+        st = oke.load_state()
+        st["jobs"]["fix-a"]["sent_seq"] = 1
+        oke.save_state(st)
+        self.assertNotIn("fix-a", self.kinds())  # no plan.md: nothing to approve
+        self.write("home/jobs/fix-a/plan.md", "path: x\n---\n## Goal\nx\n")
+        item = self.kinds()["fix-a"]
+        self.assertEqual(item["kind"], "report_done")
+        self.assertIn("still in phase intake", item["text"])
+        self.assertIn("AskUserQuestion", item["text"])
+
     def test_an_approval_after_an_unanswered_peer_answer_is_still_unassigned(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
         self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 1\n---\nthe plan\n")

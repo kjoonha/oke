@@ -5832,8 +5832,10 @@ def pending_item(name, job):
     elif ruling:
         # the PMs are in the mark: a later missing answer is a new item, even after a deferral
         kind, since, mark = "peer", os.path.getmtime(peers_path(name)), "%s:%s" % (job.get("sent_seq"), ",".join(ruling))
-    elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake" and is_answer(job)):
+    elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake" and (
+            is_answer(job) or os.path.isfile(os.path.join(oke_home(), "jobs", name, "plan.md")))):
         # an older research job may report done still in intake: it is an answer too
+        # seen live: an orchestrator never set planning, so a PM's plan report asked nobody
         # an answer (`job answer`) ends with its report: no plan to show, nothing to review
         kind, since, mark = "answer" if is_answer(job) else "report_done", mtime, seq
     elif phase == "awaiting_approval":
@@ -5863,6 +5865,10 @@ def pending_item(name, job):
         item["text"] = ("PM %s reported job %s done, but %s. Never commit it yourself. Give the PM "
                         "`kind: answer`: \"Have it reviewed (the reviewer, or the review subagent for a small "
                         "job), then report done again.\"" % (job.get("pm"), name, review_block(name)))
+    if kind == "report_done" and phase == "intake" and not is_answer(job):
+        item["text"] = ("PM %s reported the plan of job %s, which is still in phase intake: `job phase %s planning`, "
+                        "check the plan, `job phase %s awaiting_approval`, then ask the user with AskUserQuestion "
+                        "(the approval popup)" % (job.get("pm"), name, name, name))
     if kind == "answer":
         item["text"] = ("job %s is answered: nothing changes. Tell the user the report's Summary, then "
                         "`job phase %s done` and `job archive %s`" % (name, name, name))
