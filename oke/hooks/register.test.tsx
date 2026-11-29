@@ -33,6 +33,7 @@ let tickFolder = '/oke/jobs/j/w1'
 let failTick = false  // oke tick prints no JSON
 let unwatchedPms: string[] = []  // PMs no wait watches (oke unwatched)
 let pendingItems: any[] = []  // oke pending
+let existing: string[] = []  // files fs.exists finds
 let smallWorking: string[] = []  // a PM's small jobs in phase working (oke tick)
 
 function answer(args: readonly string[]) {
@@ -74,7 +75,8 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('turn.complete', () => ({ text: '' }))
   on('classic.StopFailure', () => ({}))
   on('fs.exists', (_: any, e: any) => ({
-    value: /[\\/]\.new$/.test(String(e.path)) ? mailFlag : okeState && String(e.path).endsWith('state.json'),
+    value: /[\\/]\.new$/.test(String(e.path)) ? mailFlag : existing.includes(String(e.path).replace(/\\/g, '/'))
+      || okeState && String(e.path).endsWith('state.json'),
   }))
   on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
 }
@@ -1381,6 +1383,25 @@ test('a review subagent call names its job', async () => {
   expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'Review: /h/jobs/two/two-rv2/assignment.md' })).toBe('two')
   expect(reviewJob({ subagent_type: 'fork', prompt: 'Review: /h/jobs/two/two-rv/assignment.md' })).toBe(null)
   expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'look at it' })).toBe(null)
+})
+
+test('a PM\'s reviewer call must name a review assignment that exists', async ($, on) => {
+  // seen live: a PM gave oke:reviewer a prompt of its own; no -rv/report.md came and done was refused
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
+  tickRole = 'pm'
+  engine(on, [], [])
+  on('tool.call', () => ({ result: { stdout: '' } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const call = (prompt: string) => $.tool.call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt } as any) as Promise<any>
+  expect((await call('Review job fix-a. cwd: C:/r base: main')).deny).toMatch(/^OKe: an oke:reviewer subagent works from/)
+  const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
+  expect((await call(`Review: ${path}`)).deny).toContain(`${path} does not exist`)
+  existing = [path]
+  expect((await call(`Review: \`${path}\``)).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Agent', prompt: 'look around' } as any) as any).deny).toBeUndefined()
+  existing = []
+  tickRole = 'worker'
 })
 
 test('a PM\'s learning fork may run `$OKE wiki` and write its page file in OKe\'s tmp, nothing else', () => {

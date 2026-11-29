@@ -736,10 +736,20 @@ const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pi
 /** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
  * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
 export function reviewJob(e: any): string | null {
-  if (String(e?.subagent_type ?? '') !== 'oke:reviewer') return null
-  const m = /[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/][^\\/\s]*-rv\d*[\\/]assignment\.md/.exec(String(e?.prompt ?? ''))
-  return m ? m[1] : null
+  return reviewAssignment(e)?.job ?? null
 }
+
+/** The review assignment an `oke:reviewer` call's prompt names, and its job. */
+export function reviewAssignment(e: any): { job: string, path: string } | null {
+  if (String(e?.subagent_type ?? '') !== 'oke:reviewer') return null
+  const m = /[^\s`'"()]*[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/][^\\/\s]*-rv\d*[\\/]assignment\.md/.exec(String(e?.prompt ?? ''))
+  return m ? { job: m[1]!, path: m[0] } : null
+}
+
+// seen live: a PM gave its reviewer a prompt of its own, so no <job>-rv/report.md came and done was refused
+const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignment. Write '
+  + '`<job_dir>/<job>-rv/assignment.md` as the oke:pm skill says (Review subagent), then call oke:reviewer '
+  + 'with the prompt `Review: <that file\'s full path>`. Its report.md there, with `verdict: pass`, is what done needs.'
 
 // git a PM's read-only subagent runs: commands that read and change no file, index, ref or remote
 const READ_GIT = ['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'rev-list',
@@ -1768,7 +1778,17 @@ export const register: Register = on => {
         }
       }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
-        const job = reviewJob(e)
+        const review = reviewAssignment(e)
+        if (String(e.subagent_type ?? '') === 'oke:reviewer') {
+          let there = !!review
+          try {
+            if (review) there = await $.fs.exists(review.path.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'))
+          } catch {
+            // unsure: the prompt names one
+          }
+          if (!there) return { deny: review ? `${REVIEW_PROMPT} (${review.path} does not exist.)` : REVIEW_PROMPT }
+        }
+        const job = review?.job ?? null
         // done needs the files this review sees: record them now, whether or not the PM ran `job review`
         if (job) await oke($, ['job', 'review', job])
         // a work subagent starts right after an approval: know the job is working before its first write
