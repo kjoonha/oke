@@ -543,8 +543,10 @@ def start_orchestrator(b, args):
             raise SystemExit("config.json names a model that is not free-*: aborting")
         log("starting claude in pane %s (plugin %s, model %s)" % (b.pane, plugin, model))
         # typed into the probed shell only: claude gets that pane's env (the bench server's), never this process's
+        # the orchestrator's debug log (the mod's hooks and refusals) goes with the run's logs
+        debug = b.logs + "/orch-debug.txt"
         code, out, err = herdr("pane", "run", b.pane, "claude --plugin-dir '%s' --model %s "
-                               "--permission-mode bypassPermissions" % (plugin, model))
+                               "--permission-mode bypassPermissions --debug-file '%s'" % (plugin, model, debug))
         log("pane run -> %s %s" % (code, (out + err).strip()[:300]))
     deadline, popups, ready_since = time.time() + 240, Popups(b, {}), None
     dummy = {"id": "startup"}
