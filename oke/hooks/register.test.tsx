@@ -185,7 +185,8 @@ test('outside herdr the session id is the place', async ($, on) => {
   engine(on, runs, [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const place = runs[0]?.argv[runs[0].argv.indexOf('--pane') + 1]
+  const tick = runs.find(r => r.argv.includes('tick'))
+  const place = tick?.argv[tick.argv.indexOf('--pane') + 1]
   expect(place).toBe('session:sid-1')
 })
 

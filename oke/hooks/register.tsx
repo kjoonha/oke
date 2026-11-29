@@ -361,21 +361,17 @@ async function findPython($: any): Promise<string | null> {
 /** Run `oke.py <args>` and parse its JSON line; null when it failed. */
 async function oke($: any, args: string[]): Promise<any> {
   const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
-  for (const py of python ? [python] : ['python3', 'python']) {
-    try {
-      const r = await $.process.run([py, script, ...args], { timeoutMs: 300_000 })
-      // exit 9009 or similar: a launcher stub, not Python
-      if (r.exitCode > 2) continue
-      python = py
-      if (r.exitCode !== 0) return null
-      return JSON.parse(r.stdout.trim().split('\n').pop() || 'null')
-    } catch {
-      // not on PATH: try the next name. Once a name worked, a failure is a timeout:
-      // running the same call again with another name would only repeat it.
-      if (python) return null
-    }
+  // the name that runs `-c 1`: seen live, the Windows Store's python3 stub exited 1, so a name
+  // taken from oke.py's own exit made every call fail and no session knew its role
+  const py = await findPython($)
+  if (!py) return null
+  try {
+    const r = await $.process.run([py, script, ...args], { timeoutMs: 300_000 })
+    if (r.exitCode !== 0) return null
+    return JSON.parse(r.stdout.trim().split('\n').pop() || 'null')
+  } catch {
+    return null  // a timeout, or output that is no JSON
   }
-  return null
 }
 
 /** Whether OKe runs on this machine at all: without its state.json no session is an
