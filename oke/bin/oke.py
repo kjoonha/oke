@@ -2044,6 +2044,10 @@ def check_pm_once(agent, key):
             save_state(current)
             if header["type"] in ("done", "failed"):
                 end_peer_talk(name)  # the plan (or the job) is settled: nobody waits for answers now
+        if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing"):
+            # seen live: an orchestrator told the user a job was done and never ran `job phase done`
+            return "report done %s (its review passed: run `$OKE job phase %s done` now, then tell the user)" \
+                % (name, name)
         return "report %s %s" % (header["type"], name)
     if look != "idle":
         return look

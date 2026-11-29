@@ -83,7 +83,7 @@ class TestWaitingOn(FlowWait):
         self.assertIn("write your done report again", out)
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
-        self.assertEqual(self.wait(), "report done fix-a")
+        self.assertTrue(self.wait().startswith("report done fix-a"))
 
     def test_a_reviewed_jobs_done_comes_once_its_review_is_saved(self):
         # seen live: a done in phase reviewing came before the review; once it was saved no wait woke
@@ -95,7 +95,7 @@ class TestWaitingOn(FlowWait):
         self.assertIsNone(self.wait())
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
-        self.assertEqual(self.wait(), "report done fix-a")
+        self.assertTrue(self.wait().startswith("report done fix-a"))
 
     def test_a_wait_on_something_else_is_a_bad_report(self):
         self.pm_job("fix-a", 2, WAITING(2, "the user to pick a colour"))

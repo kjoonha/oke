@@ -408,7 +408,7 @@ class TestPmWait(InboxBase):
     def test_a_final_report_names_its_job_and_is_returned_once(self):
         self.pm_job("fix-a", 2, REPORT("done", 2))
         self.fake({"agent get": [AGENT("working")]})
-        self.assertEqual(self.wait(), "report done fix-a")
+        self.assertTrue(self.wait().startswith("report done fix-a"))
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["seen"], "done:2")
         self.assertIsNone(self.wait())
 
@@ -472,7 +472,7 @@ class TestPmWait(InboxBase):
             return "blocked" + NL + "Allow? 1. Yes"
         oke.look_at = blocked_then_report
         try:
-            self.assertEqual(oke.check_pm_once("pm-toy", "pm-toy"), "report done fix-a")
+            self.assertTrue(oke.check_pm_once("pm-toy", "pm-toy").startswith("report done fix-a"))
         finally:
             oke.look_at = original
 
@@ -513,7 +513,7 @@ class TestPmWait(InboxBase):
             return result
         oke.check_pm_once = newer_wait_meanwhile
         try:
-            self.assertEqual(self.wait(), "report done fix-a")
+            self.assertTrue(self.wait().startswith("report done fix-a"))
         finally:
             oke.check_pm_once = original
 
