@@ -1426,6 +1426,28 @@ test('a PM\'s learning fork may run `$OKE wiki` and write its page file in OKe\'
   expect(gitDenied('git commit -m x', 'pm', true, true)).toContain(READ_ONLY_SUBAGENT)
 })
 
+test('a PM and its read-only subagents run no inline code that writes outside their areas', () => {
+  // seen live: a subagent refused an Edit rewrote shop.py with `python -c "...open('shop.py','w')..."`
+  const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/pms/a', 'C:/oke/tmp'], memories: [] }
+  const fork = { agentId: 'f1' }
+  for (const command of [
+    `python -c "c=open('shop.py').read(); open('shop.py','w').write(c.replace('a','b'))"`,
+    `cd C:/repo && python3 - <<'EOF'\nfrom pathlib import Path\nPath("C:/repo/shop.py").write_text("x")\nEOF`,
+    `node -e "require('fs').writeFileSync('C:/repo/a.js', 'x')"`,
+    `python -c "import os; os.remove(name)"`]) {
+    expect([command, filesDenied('Bash', { command, ...fork }, dirs, 'pm', false)]).toEqual([command, expect.stringMatching(/^OKe: /)])
+    expect([command, filesDenied('Bash', { command }, dirs, 'pm', false)]).toEqual([command, expect.stringMatching(/^OKe: /)])
+  }
+  for (const command of [
+    `python -c "import json; json.dump({}, open('C:/oke/tmp/x.json', 'w'))"`,
+    `python -c "print(open('C:/repo/shop.py').read())"`,
+    'python3 "C:/p/bin/oke.py" status']) {
+    expect([command, filesDenied('Bash', { command, ...fork }, dirs, 'pm', false)]).toEqual([command, null])
+  }
+  // a small job's work subagent writes the repository
+  expect(filesDenied('Bash', { command: `python -c "open('shop.py','w').write('x')"`, ...fork }, dirs, 'pm', true)).toBeNull()
+})
+
 test('a PM\'s read-only subagents run only read-only git', () => {
   for (const ok of ['git diff main', 'git -C C:/r log --oneline -5', 'git --no-pager show HEAD:a.py',
     'cd r && git status --short && git diff --stat', 'git blame -L 1,9 a.py', 'git grep -n "def x"',

@@ -172,6 +172,24 @@ export function bashWrites(command: string): string[] {
     .filter(f => !/^\/tmp\/|\/temp\//i.test(f))
 }
 
+// inline interpreter code (python -c, python - <<EOF, node -e) and the calls in it that write files
+const INTERPRETER = /(^|[\s;&|(`$])(python3?|py|node|deno|bun|ruby|perl|php)(\.exe)?\s/i
+const SCRIPT_WRITE = new RegExp(['\\bopen\\([^)]*,\\s*(?:mode\\s*=\\s*)?[\'"][rbt]*[wax+]', '\\.write_(?:text|bytes)\\(',
+  '\\b(?:write|append)File(?:Sync)?\\(', 'WriteAll(?:Text|Bytes|Lines)\\(', '\\bos\\.(?:remove|unlink|rename|replace)\\(',
+  '\\bshutil\\.', '\\.unlink\\(', '\\bfs\\.(?:rm|unlink|rename|copyFile)'].join('|'))
+
+/** The files the inline interpreter code in a Bash command writes, null when it writes none: each
+ * path literal in it, '' when it names none or a relative one (OKe cannot tell where that is).
+ * Seen live: a PM's subagent refused an Edit rewrote the file with `python -c "...open('shop.py','w')..."`. */
+export function scriptWrites(command: string): string[] | null {
+  if (!INTERPRETER.test(command) || !SCRIPT_WRITE.test(command)) return null
+  const literals = [...command.matchAll(/'([^'\n]*)'/g), ...command.matchAll(/"([^"\n]*)"/g)].map(m => m[1]!)
+  const paths = literals.filter(l => /^[^\s()'"{}=,;<>|*]+$/.test(l) && /[\\/]|\.[A-Za-z0-9]{1,6}$/.test(l)
+    && !/^\\[nrt0]$/.test(l))
+  const abs = (f: string) => /^([A-Za-z]:)?[\\/]/.test(f)
+  return paths.length && paths.every(abs) ? [...new Set(paths)].map(f => f.replace(/\\/g, '/')) : ['']
+}
+
 /** The refusal for a Bash command that deletes a folder tree, from the orchestrator, else null.
  * Seen live: an orchestrator cancelled a job, then removed job folders in OKe's home with rm -rf. */
 export function rmDenied(command: string): string | null {
@@ -188,9 +206,16 @@ export function filesDenied(tool: string, input: any, dirs: { home: string | nul
   areas: string[], memories: string[] }, who: string | null, writer: boolean): string | null {
   const files = tool === 'Bash' ? bashWrites(String(input.command ?? ''))
     : ['Edit', 'Write', 'NotebookEdit'].includes(tool) ? [String(input.file_path ?? input.notebook_path ?? '')] : []
+  const readOnly = who === 'pm' && loopId(input) && !writer
   for (const file of files.filter(Boolean)) {
     const denied = writeDenied(file, dirs, who, writer)
-    if (denied) return who === 'pm' && loopId(input) && !writer ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
+    if (denied) return readOnly ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
+  }
+  const script = tool === 'Bash' && who === 'pm' && !writer ? scriptWrites(String(input.command ?? '')) : null
+  for (const file of script ?? []) {
+    const denied = file ? writeDenied(file, dirs, who, writer) : 'OKe: this command runs code that writes a file '
+      + 'OKe cannot place (no absolute path in it): write your own files with Write or Edit. ' + NEXT_STEP.pm
+    if (denied) return readOnly ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
   }
   return null
 }
