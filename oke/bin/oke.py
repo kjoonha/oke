@@ -5558,6 +5558,12 @@ def cmd_send(args):
                 return fail("job %s has no assignment with a seq: write %s first (`seq: 1` for a new job, "
                             "else its seq + 1), then send" % (
                                 args.job, os.path.join(pm_job_dir(args.job), "assignment.md").replace("\\", "/")))
+            if current["jobs"][args.job].get("phase") == "working" and assignment_kind(args.job) == "plan" \
+                    and current["jobs"][args.job].get("sent_seq") == seq:
+                # seen live: after approval the plan assignment went out again; the PM's done for it
+                # was already seen, so no wait ever woke
+                return fail("job %s is approved (phase working) but its assignment is still the plan (seq %d): "
+                            "write `kind: execute` with `seq: %d` and the size, then send" % (args.job, seq, seq + 1))
             if current["jobs"][args.job].get("sent_seq") != seq:
                 current["jobs"][args.job].pop("warned", None)  # a nudge keeps the count
             current["jobs"][args.job]["sent_seq"] = seq

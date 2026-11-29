@@ -598,6 +598,24 @@ class TestPmWait(InboxBase):
         self.assertIn("assignment.md first", self.err)
         self.assertEqual(self.texts("pm-toy"), [])
 
+    def test_the_plan_assignment_is_not_sent_again_once_approved(self):
+        # seen live: after approval the plan (seq 1) went out again; the PM's done for it was
+        # already seen, so no wait woke and the job sat in working
+        folder = self.pm_job("fix-a", 1, REPORT("done", 1))
+        self.put(os.path.join(folder, "assignment.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: plan\n")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        self.fake({})
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
+        self.assertIn("kind: execute", self.err)
+        self.assertIn("seq: 2", self.err)
+        self.assertEqual(self.texts("pm-toy"), [])
+        self.put(os.path.join(folder, "assignment.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\nsize: small\n")
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
+
     def test_send_to_an_unknown_job_queues_nothing(self):
         self.fake({})
         self.assertEqual(self.cli("send", "pm-toy", "--job", "nope", "hello"), 1)
