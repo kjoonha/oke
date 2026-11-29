@@ -3847,6 +3847,11 @@ def review_block(job, content=True):
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):
         return graded_block(job, review[1])
     info = load_state()["jobs"].get(job) or {}
+    gone = user_lines_gone(info) if content else None
+    if gone:
+        return ("job %s took out lines the user had in %s, uncommitted, before the job began (the user's, not "
+                "the job's): %s. Put them back; `git diff %s -- %s` shows the job's own changes only"
+                % (job, gone[0], "; ".join(repr(l) for l in gone[1][:3]), info["user_base"], gone[0]))
     folder = review_folder(info) if content else None
     if folder is None:
         return None
@@ -3873,6 +3878,39 @@ def checkout_top(info):
     """The top folder of the checkout a git job's path is in (normalized), else its path."""
     code, top = git_out(native_path(info["path"]), "rev-parse", "--show-toplevel")
     return normalize_path(top if code == 0 and top else info["path"])
+
+
+def record_user_base(info):
+    """For a git job working in place, the user's uncommitted edits as its work starts: a commit
+    `git stash create` makes (the tree is left as it is), in `user_base`; none when the tree is clean.
+    Seen live: a review read the user's own line as the job's, and the job took it out."""
+    if info.get("direct") or not info.get("path") or (info.get("worktree") or {}).get("path"):
+        return
+    code, sha = git_out(native_path(info["path"]), "stash", "create")
+    if code == 0 and re.match(r"^[0-9a-f]{7,64}$", sha):
+        info["user_base"] = sha
+
+
+def user_lines_gone(info):
+    """(file, lines) of the lines the user had added, uncommitted, before an in-place job began
+    (`user_base`) and that are no longer in the file; None when none is gone."""
+    base = info.get("user_base")
+    if not base or (info.get("worktree") or {}).get("path") or not info.get("path"):
+        return None
+    folder = native_path(info["path"])
+    code, names = git_out(folder, "diff", "--name-only", base + "^1", base)
+    for name in (names.splitlines() if code == 0 else []):
+        code, diff = git_out(folder, "diff", "-U0", base + "^1", base, "--", name)
+        added = [l[1:].strip() for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
+        try:
+            with io.open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+                now = set(l.strip() for l in f.read().splitlines())
+        except OSError:
+            now = set()
+        gone = [l for l in added if l and l not in now]
+        if gone:
+            return name, gone
+    return None
 
 
 def in_place_others(state, job):
@@ -4879,6 +4917,8 @@ def job_locked(args):
                 state["jobs"][args.slug]["start_seq"] = seq
             else:
                 state["jobs"][args.slug].pop("start_seq", None)
+        if args.phase == "working" and not info.get("worked"):
+            record_user_base(info)
         if args.phase == "working":
             info["worked"] = True  # a later re-plan does not undo the edits already made
         if args.phase not in ("intake", "planning", "awaiting_approval", "failed"):
