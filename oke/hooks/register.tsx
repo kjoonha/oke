@@ -54,6 +54,7 @@ let inTurn: boolean | null = null
 let checkCommand: string | null = null  // a reviewer's: the plan's Check command (tick)
 let checkUnfit: string | null = null  // a reviewer's: why the plan's Check command cannot be allowed (tick)
 let smallWorking: string[] = []  // a PM's small jobs in phase working (tick): their work subagent writes
+const reviewed = new Set<string>()  // the -rv folders this PM started an oke:reviewer for: it saves their reports
 const subagentTypes = new Map<string, string>()  // a subagent's id: the type it was spawned as (`fork` for a fork)
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
@@ -254,21 +255,30 @@ export const READ_ONLY_SUBAGENT = 'A PM\'s subagents read only (the planning for
  * `general-purpose`, while one of the PM's small jobs is in phase working. `type` is what it was spawned
  * as; null when unknown (then only the small job decides). */
 /** A PM pane's write of a worker's or reviewer's report.md, else null: seen live, a PM wrote its
- * worker's report and a passing review itself, so done saw a review nobody made. Only the reviewer
- * subagent writes a review (`subType` null: a subagent whose type is unknown is let through). */
-export function reportDenied(file: string, subagent: boolean, subType: string | null): string | null {
+ * worker's report and a passing review itself, so done saw a review nobody made. A review is saved
+ * by the PM only in a folder it started an oke:reviewer for (`reviewed`, folders as `reviewFolder`
+ * gives them), or by that subagent (`subType` null: a subagent whose type is unknown is let through). */
+export function reportDenied(file: string, subagent: boolean, subType: string | null,
+  reviewed: Set<string> = new Set()): string | null {
   const parts = file.replace(/\\/g, '/').toLowerCase().split('/')
   if (parts.pop() !== 'report.md') return null
-  const owner = parts.pop() ?? ''
+  const owner = parts[parts.length - 1] ?? ''
   if (/-w\d+$/.test(owner)) {
     return `OKe: ${file} is the worker's own report: a PM never writes it. A small job's work subagent answers `
       + 'in its reply; a worker pane writes its report itself.'
   }
-  if (/-rv\d*$/.test(owner) && !(subagent && (subType === null || subType === 'oke:reviewer'))) {
-    return `OKe: ${file} is the reviewer's report: only the reviewer writes it. Call the Agent tool with `
-      + '`subagent_type: oke:reviewer` and the prompt `Review: <the full path of that folder\'s assignment.md>`.'
+  const started = !subagent && reviewed.has(reviewFolder(parts.join('/') + '/report.md'))
+  if (/-rv\d*$/.test(owner) && !started && !(subagent && (subType === null || subType === 'oke:reviewer'))) {
+    return `OKe: ${file} is the reviewer's report: save in it only the answer of a reviewer you started. Call the `
+      + 'Agent tool with `subagent_type: oke:reviewer` and the prompt `Review: <the full path of that folder\'s '
+      + 'assignment.md>`, then save its answer here.'
   }
   return null
+}
+
+/** The folder of the file at `path`, as `reportDenied` compares folders: slashes, case, `/c/` form. */
+export function reviewFolder(path: string): string {
+  return path.replace(/\\/g, '/').toLowerCase().replace(/^\/([a-z])\//, '$1:/').replace(/\/[^/]*$/, '')
 }
 
 /** The PM the user's prompt hands its request to ("calc PM", "PM calc"), else null: seen live, an
@@ -1810,7 +1820,7 @@ export const register: Register = on => {
         const files = e.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
           : ['Edit', 'Write'].includes(e.tool) ? [String(e.file_path ?? '')] : []
         const type = sub !== undefined && files.some(f => /report\.md$/i.test(f)) ? await subagentType($, sub) : null
-        const denied = files.map(f => reportDenied(f, sub !== undefined, type)).find(Boolean)
+        const denied = files.map(f => reportDenied(f, sub !== undefined, type, reviewed)).find(Boolean)
         if (denied) return { deny: denied }
       }
       if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !sub) {
@@ -1850,6 +1860,7 @@ export const register: Register = on => {
             // unsure: the prompt names one
           }
           if (!there) return { deny: review ? `${REVIEW_PROMPT} (${review.path} does not exist.)` : REVIEW_PROMPT }
+          if (review) reviewed.add(reviewFolder(review.path))  // the PM saves this reviewer's answer there
         }
         const job = review?.job ?? null
         // done needs the files this review sees: record them now, whether or not the PM ran `job review`

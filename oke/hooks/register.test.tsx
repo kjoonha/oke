@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1551,7 +1551,7 @@ test('a PM never writes its worker\'s report or a review itself', () => {
   const job = 'C:/oke/jobs/fix-a'
   expect(reportDenied(`${job}/fix-a-w1/report.md`, false, null)).toMatch(/worker's own report/)
   expect(reportDenied(`${job}/fix-a-w1/report.md`, true, 'general-purpose')).toMatch(/worker's own report/)
-  expect(reportDenied(`${job}/fix-a-rv/report.md`, false, null)).toMatch(/only the reviewer writes it/)
+  expect(reportDenied(`${job}/fix-a-rv/report.md`, false, null)).toMatch(/a reviewer you started/)
   expect(reportDenied('C:\\oke\\jobs\\fix-a\\fix-a-rv2\\report.md', true, 'general-purpose')).toMatch(/oke:reviewer/)
   expect(reportDenied(`${job}/fix-a-rv/report.md`, true, 'oke:reviewer')).toBeNull()
   expect(reportDenied(`${job}/fix-a-rv/report.md`, true, null)).toBeNull()
@@ -1566,4 +1566,15 @@ test('a prompt that names a PM is handed to it', () => {
   expect(namedPm('conv-pm 이 아니라', ['conv'])).toBeNull()
   expect(namedPm('calculate the PM schedule', ['calc'])).toBeNull()
   expect(namedPm('no pm named here', ['calc'])).toBeNull()
+})
+
+test('a PM saves a review only from a reviewer it started', () => {
+  // the reviewer subagent answers with its report and the PM saves it: only for a reviewer it started
+  const file = 'C:/oke/jobs/fix-a/fix-a-rv/report.md'
+  expect(reportDenied(file, false, null, new Set())).toMatch(/a reviewer you started/)
+  const started = new Set([reviewFolder('/c/oke/jobs/fix-a/fix-a-rv/assignment.md')])
+  expect(reportDenied(file, false, null, started)).toBeNull()
+  expect(reportDenied('C:\oke\jobs\fix-a\fix-a-rv\report.md', false, null, started)).toBeNull()
+  expect(reportDenied('C:/oke/jobs/fix-a/fix-a-rv2/report.md', false, null, started)).toMatch(/a reviewer you started/)
+  expect(reportDenied('C:/oke/jobs/fix-a/fix-a-w1/report.md', false, null, started)).toMatch(/worker's own report/)
 })
