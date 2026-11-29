@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1557,4 +1557,13 @@ test('a PM never writes its worker\'s report or a review itself', () => {
   expect(reportDenied(`${job}/fix-a-rv/report.md`, true, null)).toBeNull()
   expect(reportDenied(`${job}/pm/report.md`, false, null)).toBeNull()
   expect(reportDenied(`${job}/fix-a-rv/assignment.md`, false, null)).toBeNull()
+})
+
+test('a prompt that names a PM is handed to it', () => {
+  // seen live: told "ask the calc PM", the orchestrator read the code and answered itself
+  expect(namedPm('calc PM한테 물어봐줘. div 함수는?', ['calc', 'conv'])).toBe('calc')
+  expect(namedPm('PM conv 로 README 고쳐줘', ['calc', 'conv'])).toBe('conv')
+  expect(namedPm('conv-pm 이 아니라', ['conv'])).toBeNull()
+  expect(namedPm('calculate the PM schedule', ['calc'])).toBeNull()
+  expect(namedPm('no pm named here', ['calc'])).toBeNull()
 })

@@ -271,6 +271,19 @@ export function reportDenied(file: string, subagent: boolean, subType: string | 
   return null
 }
 
+/** The PM the user's prompt hands its request to ("calc PM", "PM calc"), else null: seen live, an
+ * orchestrator told "ask the calc PM" read the code and answered itself. */
+export function namedPm(text: string, names: string[]): string | null {
+  for (const name of names) {
+    const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (new RegExp(`(^|[^\\w-])(${n}\\s*PM|PM\\s*${n})(?![\\w-])`, 'i').test(text)) return name
+  }
+  return null
+}
+
+export const NAMED_PM_NOTE = (pm: string) => `\n\n(OKe: the user named PM ${pm}. Hand this request to it with `
+  + '`$OKE job new`, a question too: do not read the code or answer it yourself.)'
+
 export function workSubagent(type: string | null, smallWorking: string[]): boolean {
   if (!smallWorking.length) return false
   return type === null || type === 'general-purpose'
@@ -1975,6 +1988,12 @@ export const register: Register = on => {
     }
     // a new assignment's seq for the status line; workers and reviewers do not tick otherwise
     if (role === 'worker' || role === 'reviewer') void tick($)
+    if (role === 'orchestrator' && pane) {
+      const text = String((e as any).text ?? '')
+      const pms = /PM/i.test(text) ? await oke($, ['pm', 'list']) : null
+      const pm = Array.isArray(pms) ? namedPm(text, pms.map((p: any) => String(p?.name ?? '')).filter(Boolean)) : null
+      if (pm) return next({ ...e, text: text + NAMED_PM_NOTE(pm) })
+    }
     return next(e)
   })
 
