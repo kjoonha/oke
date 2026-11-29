@@ -56,6 +56,7 @@ let checkUnfit: string | null = null  // a reviewer's: why the plan's Check comm
 let smallWorking: string[] = []  // a PM's small jobs in phase working (tick): their work subagent writes
 const reviewed = new Set<string>()  // the -rv folders this PM started an oke:reviewer for: it saves their reports
 const subagentTypes = new Map<string, string>()  // a subagent's id: the type it was spawned as (`fork` for a fork)
+const reviewTargets = new Map<string, string>()  // an oke:reviewer's id: the review assignment it works from
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -820,6 +821,18 @@ export function reviewAssignment(e: any): { job: string, path: string } | null {
   if (String(e?.subagent_type ?? '') !== 'oke:reviewer') return null
   const m = /[^\s`'"()]*[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/][^\\/\s]*-rv\d*[\\/]assignment\.md/.exec(String(e?.prompt ?? ''))
   return m ? { job: m[1]!, path: m[0] } : null
+}
+
+/** The review report in an oke:reviewer's answer (from its `type:` line on, fences dropped), or null
+ * when it holds none: no `type`, `seq` and `verdict` lines. Seen live: PMs left a reviewer's answer
+ * unsaved twice, and done was refused; OKe now saves it as the reviewer finishes. */
+export function reviewReport(answer: string): string | null {
+  const text = answer.replace(/^\s*```[a-z]*\s*$/gm, '')
+  const at = text.search(/^type:\s*\S/m)
+  if (at < 0) return null
+  const report = text.slice(at).trimEnd() + '\n'
+  return /^seq:\s*\d+\s*$/m.test(report) && /^---\s*$/m.test(report) && /^verdict:\s*(pass|changes)\b/m.test(report)
+    ? report : null
 }
 
 // seen live: a PM gave its reviewer a prompt of its own, so no <job>-rv/report.md came and done was refused
@@ -2034,6 +2047,8 @@ export const register: Register = on => {
   on('agent.spawn', async ($, e: any, next) => {
     const r: any = await next(e)
     if (r?.agentId) subagentTypes.set(String(r.agentId), e.fork ? 'fork' : String(e.subagentType ?? ''))
+    const review = r?.agentId ? reviewAssignment({ subagent_type: e.subagentType, prompt: e.prompt }) : null
+    if (review) reviewTargets.set(String(r.agentId), review.path)
     return r
   })
 
@@ -2070,7 +2085,21 @@ export const register: Register = on => {
   on('turn.complete', async ($, e: any, next) => {
     await logUsage($, e)  // subagents' turns too: they are part of the agent's cost
     // a subagent's turn ends with its own turn.complete: retry and compaction are the main loop's
-    if (e.agentId !== undefined) return next(e)
+    if (e.agentId !== undefined) {
+      const target = reviewTargets.get(String(e.agentId))
+      const report = target && !e.isAborted ? reviewReport(String(e.answer ?? '')) : null
+      if (target && report) {
+        // the reviewer's answer is the review report: saved here, so no PM can leave it unsaved
+        reviewTargets.delete(String(e.agentId))
+        const file = target.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/').replace(/assignment\.md$/, 'report.md')
+        try {
+          await $.fs.write(file, report)
+        } catch {
+          // the PM saves it, as its skill says
+        }
+      }
+      return next(e)
+    }
     const r = await next(e)
     if (!pane) {
       inTurn = false

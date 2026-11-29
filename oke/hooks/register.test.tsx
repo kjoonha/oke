@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, reportDenied, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, reportDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1609,4 +1609,13 @@ test('a PM\'s report goes in the job\'s folder, not its own', () => {
   expect(misplacedReport(String.raw`c:\oke\pms\conv\report.md`, 'C:/oke/pms/conv', 'C:/oke')).toMatch(/read by nobody/)
   expect(misplacedReport('C:/oke/jobs/fix-a/pm/report.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
   expect(misplacedReport('C:/oke/pms/conv/board.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
+})
+
+test('a reviewer\'s answer is its review report, saved as it finishes', () => {
+  // seen live: PMs left the reviewer's answer unsaved, and done was refused
+  const body = 'type: done\nseq: 2\n---\nverdict: pass\n## Summary\nok\n'
+  expect(reviewReport(body)).toBe(body)
+  expect(reviewReport('Here is the review:\n```\n' + body + '```\n')).toBe(body)
+  expect(reviewReport('type: done\nseq: 2\n---\n## Summary\nno verdict\n')).toBeNull()
+  expect(reviewReport('The change looks good.')).toBeNull()
 })

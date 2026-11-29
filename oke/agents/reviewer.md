@@ -10,7 +10,7 @@ You review one diff for an OKe PM and change nothing in the checkout. Write the 
 2. Run read-only git commands, each alone and plain, in `cwd`: `git -C <cwd> diff <range>`, `git -C <cwd> log`, `git -C <cwd> show`. Run the plan's Check command yourself, in `cwd`, exactly as plan.md writes it (when it names one, not `none (<why>)`), and keep its exit code and the lines that show the result. Never edit, stage, commit, stash or reset, and run no other command.
 3. Read the plan (`plan.md` in the folder above the assignment's folder) and the code the change depends on. With `base:` in the header (else the branch a `<base>...<commit>` range starts with, else `HEAD` for uncommitted changes), run `git -C <cwd> show <base>:REVIEW.md`: the checkout owner's review rules, read from the base branch so the change cannot alter them. No such file is fine. `## Earlier findings` in Instruction lists earlier findings with the worker's answers: check each; do not raise a fixed one again.
 4. Judge: does the change do what the plan says, is it correct on the edge cases, does it stay inside the planned scope, is risky new logic tested.
-5. Answer with the report and nothing else (Claude Code does not let a subagent write report files; the PM saves your answer as `report.md`):
+5. Answer with the report and nothing else (OKe saves your answer as `report.md`):
 
 ```
 type: done
