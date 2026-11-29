@@ -276,6 +276,14 @@ export function reportDenied(file: string, subagent: boolean, subType: string | 
   return null
 }
 
+/** The refusal for a PM's report.md written in its own folder (`pms/<pm>`), else null: seen live, a PM
+ * wrote its done report there, where no wait reads it. A job's report goes in `jobs/<job>/pm`. */
+export function misplacedReport(file: string, folder: string | null, home: string): string | null {
+  if (!folder || reviewFolder(file) !== reviewFolder(`${folder}/x`) || !/report\.md$/i.test(file)) return null
+  return `OKe: ${file} is read by nobody. A job's report goes in ${home.replace(/\\/g, '/')}/jobs/<job>/pm/report.md `
+    + '(next to that job\'s assignment.md, with its seq).'
+}
+
 /** The folder of the file at `path`, as `reportDenied` compares folders: slashes, case, `/c/` form. */
 export function reviewFolder(path: string): string {
   return path.replace(/\\/g, '/').toLowerCase().replace(/^\/([a-z])\//, '$1:/').replace(/\/[^/]*$/, '')
@@ -1853,7 +1861,8 @@ export const register: Register = on => {
         const files = e.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
           : ['Edit', 'Write'].includes(e.tool) ? [String(e.file_path ?? '')] : []
         const type = sub !== undefined && files.some(f => /report\.md$/i.test(f)) ? await subagentType($, sub) : null
-        const denied = files.map(f => reportDenied(f, sub !== undefined, type, reviewed)).find(Boolean)
+        const denied = files.map(f => reportDenied(f, sub !== undefined, type, reviewed)
+          ?? (home ? misplacedReport(f, folder, home) : null)).find(Boolean)
         if (denied) return { deny: denied }
       }
       if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !sub) {

@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, reportDenied, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1601,4 +1601,12 @@ test('a PM never switches the user\'s branch', () => {
   expect(gitDenied('git switch main', 'pm', false, false)).toMatch(/never switches/)
   expect(gitDenied('git checkout -- calc.py', 'pm', false, false)).toBeNull()
   expect(gitDenied('git status --short', 'pm', false, false)).toBeNull()
+})
+
+test('a PM\'s report goes in the job\'s folder, not its own', () => {
+  // seen live: a PM wrote its done report in pms/<pm>/, where no wait reads it
+  expect(misplacedReport('C:/oke/pms/conv/report.md', 'C:/oke/pms/conv', 'C:/oke')).toMatch(/jobs\/<job>\/pm\/report\.md/)
+  expect(misplacedReport(String.raw`c:\oke\pms\conv\report.md`, 'C:/oke/pms/conv', 'C:/oke')).toMatch(/read by nobody/)
+  expect(misplacedReport('C:/oke/jobs/fix-a/pm/report.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
+  expect(misplacedReport('C:/oke/pms/conv/board.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
 })
