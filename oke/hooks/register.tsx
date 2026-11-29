@@ -1156,7 +1156,8 @@ export function orchestratorDenied(tool: string, input: any,
   const why = 'OKe orchestrators never do the work: make it a job (`oke job new`) and give it to the PM.'
   if (tool === 'Agent' || tool === 'Task' || tool === 'Workflow') return `${why} No subagents either.`
   if (tool !== 'Edit' && tool !== 'Write' && tool !== 'NotebookEdit') return null
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  // a Git Bash `/c/...` form too, either case (seen live: `/C/Users/...`, refused as outside OKe's home)
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').replace(/^\/([a-zA-Z])(\/|$)/, '$1:/').toLowerCase()
   const under = (dir: string | null | undefined) => dir ? target.startsWith(norm(dir) + '/') : false
   const target = norm(String(input.file_path ?? input.notebook_path ?? ''))
   // only a canonical absolute path: `.`, `..`, `//` or a name ending in a dot or space

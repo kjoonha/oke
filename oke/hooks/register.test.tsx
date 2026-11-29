@@ -892,6 +892,9 @@ test('the orchestrator may write its own memory, not that of another project', (
   const write = (file_path: string) => orchestratorDenied('Write', { file_path }, dirs)
   expect(write('C:\\Users\\u\\.claude\\projects\\C--work-toy\\memory\\a.md')).toBeNull()
   expect(write('C:/Users/u/.claude/projects/other/memory/a.md')).toMatch(/^OKe orchestrators/)
+  // seen live: a Git Bash path with an upper-case drive, refused as outside OKe's home
+  expect(write('/C/oke/jobs/fix-a/pm/assignment.md')).toBeNull()
+  expect(write('/c/oke/jobs/fix-a/pm/assignment.md')).toBeNull()
   expect(orchestratorDenied('Write', { file_path: 'C:/Users/u/.claude/projects/C--work-toy/memory/a.md' },
     { ...dirs, root: null })).toMatch(/^OKe orchestrators/)  // no root known: refused
   // a job's plan is the PM's; its intake is the orchestrator's
