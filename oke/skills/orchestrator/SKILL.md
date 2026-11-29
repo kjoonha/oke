@@ -172,7 +172,7 @@ When it finishes, read the first line of its output. If the user speaks before i
 
 ## Queue
 
-`$OKE pending` lists what waits for you and the user, in the order to handle it: first assignments you wrote and did not send yet (`unsent`, `unassigned`: an answer you already acted on), then finished reports you act on yourself (`report_done`, `answer`) and jobs a PM split off (`split`), then blocked items (`question`, `blocked`, `failed`, `peer`), then plan approvals (`plan`); within a kind, the oldest first. It is computed from the files, so it survives compaction.
+`$OKE pending` lists what waits for you and the user, in the order to handle it: first assignments you wrote and did not send yet (`unsent`, `unassigned`: an answer you already acted on), then finished reports you act on yourself (`report_done`, `answer`) and jobs a PM split off (`split`), then blocked items (`question`, `blocked`, `failed`, `peer`), then plan approvals (`plan`); within a kind, the oldest first. It is computed from the files, so it survives compaction. An item (not deferred) still listed when your turn ends comes back to you once as a prompt from OKe.
 
 Run the queue after every wait result except `superseded`, after the start procedure, and after each answer. Act on an answer the moment it comes (phase, assignment, send), before you run `$OKE pending` again: other jobs' reports never push it back.
 

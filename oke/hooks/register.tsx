@@ -418,6 +418,22 @@ async function takeMail($: any) {
 // an orchestrator ended its turns without `oke wait`, and an idle PM was never nudged).
 const ownWaits = new Set<string>()
 const waitResults: string[] = []
+// Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
+// no popup asked the user (seen live: a plan shown in chat with "approve?" and no popup). Once each.
+const nudged = new Set<string>()
+const nudges: string[] = []
+
+async function checkPending($: any) {
+  if (role !== 'orchestrator' || !python) return
+  const out = await oke($, ['pending'])
+  for (const it of (out?.items ?? []) as any[]) {
+    const key = `${it.job}|${it.kind}|${it.key ?? it.since}`
+    if (it.deferred || nudged.has(key)) continue
+    nudged.add(key)
+    nudges.push(`- job ${it.job}, ${pendingWords({ pending: it.kind, oke_rule: it.oke_rule })}`
+      + (it.text ? `: ${it.text}` : ''))
+  }
+}
 
 async function watchPms($: any) {
   if (role !== 'orchestrator' || !python) return
@@ -448,11 +464,19 @@ async function watchPms($: any) {
 }
 
 async function flushWaits($: any) {
-  if (!waitResults.length || inTurn !== false || pending || taking) return
+  if (!(waitResults.length || nudges.length) || inTurn !== false || pending || taking) return
   if ((await $.prompt.read()).text.trim()) return  // the person is typing here
-  const text = 'OKe ran these waits for you (no wait of yours watched these PMs):\n'
-    + waitResults.join('\n') + '\nAct on each as the oke:orchestrator skill says.'
+  const parts: string[] = []
+  if (waitResults.length) {
+    parts.push('OKe ran these waits for you (no wait of yours watched these PMs):\n' + waitResults.join('\n'))
+  }
+  if (nudges.length) {
+    parts.push('Your turn ended with these still in `$OKE pending`, so no popup asked the user:\n'
+      + nudges.join('\n') + '\nAsk the user a decision only with AskUserQuestion (a popup), never in chat.')
+  }
+  const text = parts.join('\n\n') + '\nAct on each as the oke:orchestrator skill says.'
   const sent = waitResults.splice(0)
+  const sentNudges = nudges.splice(0)
   inTurn = true
   try {
     if ((await $.prompt.submit({ text }))?.drop === undefined) return
@@ -461,6 +485,7 @@ async function flushWaits($: any) {
   }
   inTurn = false
   waitResults.unshift(...sent)
+  nudges.unshift(...sentNudges)
 }
 
 let asked: Set<string> | null = null
@@ -1911,7 +1936,8 @@ export const register: Register = on => {
         inTurn = null  // the person stepped in (Esc) and may type next: only the waits deliver
       } else if (!compacting) {
         inTurn = false
-        $.clock.after(0, () => (role === 'orchestrator' ? flushWaits($) : takeMail($)))  // after this turn has settled
+        // after this turn has settled
+        $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($)) : takeMail($)))
       }
       return r
     }

@@ -32,6 +32,7 @@ let mailText: string | null = null
 let tickFolder = '/oke/jobs/j/w1'
 let failTick = false  // oke tick prints no JSON
 let unwatchedPms: string[] = []  // PMs no wait watches (oke unwatched)
+let pendingItems: any[] = []  // oke pending
 let smallWorking: string[] = []  // a PM's small jobs in phase working (oke tick)
 
 function answer(args: readonly string[]) {
@@ -46,6 +47,7 @@ function answer(args: readonly string[]) {
     return text ? { text, names: ['1.txt'] } : { text: null }
   }
   if (args[0] === 'unwatched') return { pms: unwatchedPms }
+  if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   if (args[0] === 'api-retry' && args.includes('--clear')) return { action: 'cleared' }
   if (args.includes('authentication_failed')) return { action: 'give_up', limit: 20 }
@@ -1035,6 +1037,26 @@ test('the orchestrator waits on a PM no wait of its own watches, and gets its re
   await s.clock.advance(1)
   expect(s.prompts.at(-1)).toContain('$OKE wait calc --jobs returned: report done add-mod')
   unwatchedPms = []
+  tickRole = 'worker'
+})
+
+test('an item still pending when the orchestrator ends its turn gets it a prompt, once', async ($, on) => {
+  // seen live: the orchestrator showed a plan in chat with "approve?" and ended its turn, no popup
+  const s = await mailSession($, on, 'orchestrator')
+  await $.prompt.submit({ text: 'add mod' } as any)
+  pendingItems = [{ job: 'add-mod', kind: 'report_done', key: 'k1', deferred: false, text: 'still in phase intake' },
+    { job: 'old', kind: 'question', key: 'k2', deferred: true }]
+  await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+  await s.clock.advance(1)
+  const p = s.prompts.at(-1)!
+  expect(p).toContain('job add-mod, read the PM report: still in phase intake')
+  expect(p).toContain('AskUserQuestion')
+  expect(p).not.toContain('job old')  // deferred: the user said later
+  const n = s.prompts.length
+  await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+  await s.clock.advance(1)
+  expect(s.prompts.length).toBe(n)  // the same item is nudged once
+  pendingItems = []
   tickRole = 'worker'
 })
 
