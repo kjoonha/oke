@@ -9,7 +9,7 @@ session) and has a timeout; every wait has a budget. Per task it writes <run_dir
   phases.jsonl               job phase changes seen while the task ran
   final.txt, board.txt       the orchestrator screen and `oke board --full` at the end
   cost.json                  `oke cost` at the end (tokens per job, PM, orchestrator)
-  result.json                status DONE | TIMEOUT | STUCK | NO_JOB | ERROR, times, jobs
+  result.json                status DONE | TIMEOUT | STUCK | POPUP_LOOP | POPUP_CAP | NO_JOB | ERROR, times, jobs
 and <run_dir>/logs/results.json for all tasks.
 
 Options:
@@ -321,6 +321,10 @@ FOOTER = re.compile(r"(?i)(enter to (select|confirm|submit)|to navigate|esc to (
 FREE_TEXT = re.compile(r"(?i)^(type something|other|기타|직접 입력)")
 # options that are never a default answer: they leave the question instead of answering it
 SPECIAL = re.compile(r"(?i)^(chat about this|skip)")
+# a multi-select question's option: a check box before the label ([ ], [✔], [x], [?] where ✔ does not render)
+CHECKBOX = re.compile(r"^\[([^\]]?)\]\s*")
+POPUP_CAP = 30  # popups per task: past this the task stops, its jobs are held
+POPUP_REPEATS = 4  # the same popup screen (check boxes aside) answered this often: the task stops
 
 
 def parse_popup(screen):
@@ -384,6 +388,23 @@ def signature(p):
     return (p["question"][-200:], tuple(p["options"]))
 
 
+def screen_key(p):
+    """The popup as the repeat guard sees it: check box states left out, so a question whose box is
+    ticked and unticked again and again counts as one screen."""
+    return (p["question"][-200:], tuple((n, CHECKBOX.sub("", l)) for n, l in p["options"]))
+
+
+def checked(label):
+    """True or False for a multi-select option's box (ticked or not), None for a plain option."""
+    m = CHECKBOX.match(label)
+    return None if not m else m.group(1) not in ("", " ")
+
+
+def multi_select(p):
+    """Whether the popup is a multi-select question: Enter only ticks an option there."""
+    return sum(checked(l) is not None for _, l in p["options"]) >= 2
+
+
 class Popups(object):
     def __init__(self, bench, tasks_cfg):
         self.b = bench
@@ -413,7 +434,7 @@ class Popups(object):
 
     def target(self, p, action):
         """(option number, text to type or None, why)."""
-        opts = [(n, l) for n, l in p["options"]]
+        opts = [(n, CHECKBOX.sub("", l)) for n, l in p["options"]]
         plain = [(n, l) for n, l in opts if not FREE_TEXT.match(l) and not SPECIAL.match(l)]
         if isinstance(action, dict) and "type" in action:
             free = [n for n, l in opts if FREE_TEXT.match(l)] or [opts[-1][0]]
@@ -435,6 +456,7 @@ class Popups(object):
             action, rid = self.decide(task, p, kind)
         n, typed, how = self.target(p, action)
         ok = self.move_to(n)
+        multi = multi_select(p)
         if typed is not None and ok:
             self.b.text(typed)
             time.sleep(1.5)
@@ -442,7 +464,13 @@ class Popups(object):
                 log("popup: typed text not visible on screen; sending it again")
                 self.b.text(typed)
                 time.sleep(1)
-        if ok:
+        if ok and multi:
+            # Enter ticks the option; the answer goes only with Submit
+            if typed is not None or not checked(dict(p["options"]).get(n, "")):
+                self.b.keys("enter")
+                time.sleep(1)
+            self.submit_multi(p)
+        elif ok:
             self.b.keys("enter")
         rec = {"t": time.time(), "task": task["id"], "kind": kind, "seq": seq, "option": n,
                "label": dict(p["options"]).get(n), "typed": typed, "how": how, "rule": rid, "moved": ok,
@@ -463,6 +491,20 @@ class Popups(object):
             if not q or signature(q) != sig:
                 break
         return rec
+
+    def submit_multi(self, p):
+        """Submit a multi-select question: the Submit tab (right arrow), else the Submit row below
+        the last option. The Submit tab's own popup ("Submit answers") is answered as kind submit."""
+        last = max(n for n, l in p["options"] if checked(l) is not None)
+        self.b.keys("right")
+        time.sleep(1.5)
+        q = parse_popup(self.b.screen())
+        if not q or not multi_select(q):
+            return
+        if self.move_to(last):
+            self.b.keys("down")
+            time.sleep(0.7)
+            self.b.keys("enter")
 
     def move_to(self, n):
         """Move the popup's cursor to option n, checking the screen after each try."""
@@ -611,6 +653,7 @@ def send_prompt(b, text):
     deadline = time.time() + 120
     while parse_popup(b.screen()) and time.time() < deadline:
         time.sleep(POLL)
+    dismiss_popup(b)  # still there: the text would go into the popup
     b.text(text)
     time.sleep(1.5)
     b.keys("enter")
@@ -625,6 +668,15 @@ def send_prompt(b, text):
         if b.pane_status() in ("working", "blocked"):
             return True
     return False
+
+
+def dismiss_popup(b):
+    """Close a popup still on screen with Escape (its question goes unanswered)."""
+    for _ in range(5):
+        if not parse_popup(b.screen()):
+            return
+        b.keys("escape")
+        time.sleep(1.5)
 
 
 CHAT_DONE = set()  # (job, kind, since) already answered in chat
@@ -745,6 +797,7 @@ def run_group(b, group, cfg, popups, args):
         os.makedirs(t["folder"], exist_ok=True)
         t["jobs"], t["status"], t["popup_count"] = [], None, 0
         t["chat_asks"] = 0
+        t["popups_all"], t["popup_seen"], t["popup_sig"] = 0, {}, None
     before = b.snapshot()
     for t in group:
         write_json(os.path.join(t["folder"], "before.json"), before)
@@ -761,6 +814,7 @@ def run_group(b, group, cfg, popups, args):
     settle_since = None
     idle_since = None
     status = None
+    looped = None  # the task whose popups ran past the cap or repeated one screen
     while True:
         b.guard()
         now = time.time()
@@ -795,6 +849,17 @@ def run_group(b, group, cfg, popups, args):
             rec = popups.answer(owner, p, kind, owner["folder"], seq[owner["id"]])
             if kind not in ("submit", "trust", "bypass_warning"):
                 owner["popup_count"] = owner.get("popup_count", 0) + 1
+            owner["popups_all"] = owner.get("popups_all", 0) + 1
+            key = screen_key(p)
+            seen_n = owner.setdefault("popup_seen", {})
+            seen_n[key] = seen_n.get(key, 0) + 1
+            owner["popup_sig"] = key
+            if seen_n[key] >= POPUP_REPEATS or owner["popups_all"] >= POPUP_CAP:
+                status = "POPUP_LOOP" if seen_n[key] >= POPUP_REPEATS else "POPUP_CAP"
+                log("task %s: %s (%d popups, this screen %d times); stopping the task"
+                    % (owner["id"], status, owner["popups_all"], seen_n[key]))
+                looped = owner
+                break
             if not rec["moved"]:
                 time.sleep(POLL)  # the cursor would not move: look again, the budget still runs
             last_activity = time.time()
@@ -861,10 +926,12 @@ def run_group(b, group, cfg, popups, args):
     if status == "DONE":
         linger(b, group, popups, seq)
     end = time.time()
-    if status in ("TIMEOUT", "STUCK"):
+    if status in ("TIMEOUT", "STUCK", "POPUP_LOOP", "POPUP_CAP"):
         capture_all(b, group[-1]["folder"], status.lower())
+        if looped:
+            dismiss_popup(b)
         jobs = b.all_jobs()
-        left = [n for t in sent for n in unfinished(jobs, t["jobs"])]
+        left = [n for t in sent + ([looped] if looped and looped not in sent else []) for n in unfinished(jobs, t["jobs"])]
         for n in left:
             # set it aside (agents closed, worktree and branch kept): it must not run into the next task
             log("task: %s; holding job %s" % (status, n))
@@ -873,6 +940,9 @@ def run_group(b, group, cfg, popups, args):
             while time.time() < hold_deadline:
                 time.sleep(POLL)
                 q = parse_popup(b.screen())
+                if q and looped and screen_key(q) == looped["popup_sig"]:
+                    dismiss_popup(b)  # the popup that looped is back: never answer it again
+                    continue
                 if q:
                     owner = by_job.get(n, group[-1])
                     seq[owner["id"]] = seq.get(owner["id"], 0) + 1
