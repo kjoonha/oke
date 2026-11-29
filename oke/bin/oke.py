@@ -5666,6 +5666,14 @@ def cmd_send(args):
                 return fail("job %s: a new job's first assignment is `kind: plan` (a question too: the PM "
                             "investigates and answers it), not `kind: %s`. Rewrite it, then send"
                             % (args.job, assignment_kind(args.job)))
+            if assignment_kind(args.job) == "execute" \
+                    and current["jobs"][args.job].get("phase") not in ("working", "reviewing"):
+                # seen live: an orchestrator rewrote a planning job's assignment to `kind: execute`; its PM's
+                # work subagent was refused again and again, and the job never got its approval
+                return fail("job %s is %s: `kind: execute` comes only once the user approved its plan (`job "
+                            "phase %s working` after the approval popup). While it plans, its assignment stays "
+                            "`kind: plan`: wait for the PM's plan report" % (args.job,
+                            current["jobs"][args.job].get("phase"), args.job))
             if current["jobs"][args.job].get("phase") == "working" and assignment_kind(args.job) == "plan" \
                     and current["jobs"][args.job].get("sent_seq") == seq:
                 # seen live: after approval the plan assignment went out again; the PM's done for it

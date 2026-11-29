@@ -688,6 +688,18 @@ class TestPmWait(InboxBase):
                  "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: plan\n")
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 0, self.err)
 
+    def test_execute_is_sent_only_after_the_approval(self):
+        # seen live: an orchestrator rewrote a planning job's assignment to `kind: execute`
+        folder = self.pm_job("fix-a", 2, sent=False)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "planning"
+        oke.save_state(s)
+        self.put(os.path.join(folder, "assignment.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\n")
+        self.fake({})
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 1)
+        self.assertIn("comes only once the user approved", self.err)
+
     def test_a_wait_that_ended_says_so_in_its_mark(self):
         # the mod refuses a second wait only while one runs: an ended one must say it ended
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
