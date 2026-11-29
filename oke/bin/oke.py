@@ -5391,13 +5391,13 @@ def answer_job(state, job, undo=False):
 
 def answered_by_report(info, job):
     """True when a PM's done report for `job` can only be an answer: the job plans, was never approved
-    or worked, is no answer yet, and has no plan.md that changes something."""
+    or worked, is no answer yet, and its plan.md changes nothing (no plan.md: a plan report still to come)."""
     if is_answer(info) or info.get("phase") != "planning" or info.get("held") \
             or info.get("worked") or info.get("worktree") or info.get("approved"):
         return False
     plans = [p for p in (os.path.join(oke_home(), "jobs", job, "plan.md"),
                          os.path.join(pm_job_dir(job), "plan.md")) if os.path.isfile(p)]
-    return all(no_change_plan(p) for p in plans)
+    return bool(plans) and all(no_change_plan(p) for p in plans)
 
 
 def wiki_verified(job, info, live=True):
