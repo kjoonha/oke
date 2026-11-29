@@ -280,7 +280,9 @@ export function reportDenied(file: string, subagent: boolean, subType: string | 
 /** The refusal for a PM's report.md written in its own folder (`pms/<pm>`), else null: seen live, a PM
  * wrote its done report there, where no wait reads it. A job's report goes in `jobs/<job>/pm`. */
 export function misplacedReport(file: string, folder: string | null, home: string): string | null {
-  if (!folder || reviewFolder(file) !== reviewFolder(`${folder}/x`) || !/report\.md$/i.test(file)) return null
+  // seen live: a PM wrote its report in its own folder, or in jobs/<job>/ itself
+  const jobRoot = /[\\/]jobs[\\/][^\\/]+[\\/]report\.md$/i.test(file)
+  if (!jobRoot && (!folder || reviewFolder(file) !== reviewFolder(`${folder}/x`) || !/report\.md$/i.test(file))) return null
   return `OKe: ${file} is read by nobody. A job's report goes in ${home.replace(/\\/g, '/')}/jobs/<job>/pm/report.md `
     + '(next to that job\'s assignment.md, with its seq).'
 }

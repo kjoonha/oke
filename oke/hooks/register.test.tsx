@@ -1613,6 +1613,7 @@ test('a PM\'s report goes in the job\'s folder, not its own', () => {
   expect(misplacedReport(String.raw`c:\oke\pms\conv\report.md`, 'C:/oke/pms/conv', 'C:/oke')).toMatch(/read by nobody/)
   expect(misplacedReport('C:/oke/jobs/fix-a/pm/report.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
   expect(misplacedReport('C:/oke/pms/conv/board.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
+  expect(misplacedReport('C:/oke/jobs/fix-a/report.md', 'C:/oke/pms/conv', 'C:/oke')).toMatch(/read by nobody/)
 })
 
 test('a reviewer\'s answer is its review report, saved as it finishes', () => {
