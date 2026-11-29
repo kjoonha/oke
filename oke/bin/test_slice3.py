@@ -412,6 +412,26 @@ class TestPmWait(InboxBase):
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["seen"], "done:2")
         self.assertIsNone(self.wait())
 
+    def test_a_planning_jobs_done_with_no_change_is_recorded_as_an_answer(self):
+        # seen live: a PM answered a question with a done report and never ran `job answer`
+        self.job("fix-b", "planning")
+        plan = os.path.join(oke.oke_home(), "jobs", "fix-b", "plan.md")
+        with io.open(plan, "w", encoding="utf-8") as f:
+            f.write(u"change: none — explanation only\n---\n## Approach\nsize: small\n")
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+        self.fake({"agent get": [AGENT("working")]})
+        self.assertIn("an answer", oke.check_pm_once("pm-toy", "pm-toy"))
+        self.assertTrue(oke.load_state()["jobs"]["fix-b"]["answer"])
+        self.assertEqual(self.cli("job", "phase", "fix-b", "done"), 0, self.err)
+
+    def test_a_planning_jobs_done_with_a_plan_is_no_answer(self):
+        self.job("fix-b", "planning")
+        self.planned("fix-b")
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+        self.fake({"agent get": [AGENT("working")]})
+        self.assertEqual(oke.check_pm_once("pm-toy", "pm-toy"), "report done fix-b")
+        self.assertFalse(oke.load_state()["jobs"]["fix-b"].get("answer"))
+
     def test_a_job_added_later_is_seen(self):
         self.fake({"agent get": [AGENT("working")]})
         self.assertIsNone(oke.check_pm_once("pm-toy", "pm-toy"))
@@ -421,6 +441,7 @@ class TestPmWait(InboxBase):
 
     def test_the_oldest_report_comes_first(self):
         self.job("fix-b", "planning")
+        self.planned("fix-b")
         old = self.pm_job("fix-b", 1, REPORT("done", 1))
         self.pm_job("fix-a", 1, REPORT("done", 1))
         os.utime(os.path.join(old, "report.md"), (1, 1))

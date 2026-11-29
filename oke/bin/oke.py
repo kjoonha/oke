@@ -2041,9 +2041,17 @@ def check_pm_once(agent, key):
             if name not in current["jobs"] or current["jobs"][name].get("seen") == seen_mark(header):
                 return None  # another wait returned it a moment ago
             current["jobs"][name]["seen"] = seen_mark(header)
+            # seen live, again and again: a PM answered a question with a done report (its plan, if any,
+            # changes nothing) and never ran `job answer`; the orchestrator could then end it no way
+            answered = header["type"] == "done" and answered_by_report(current["jobs"][name], name)
+            if answered:
+                current["jobs"][name]["answer"] = True
             save_state(current)
             if header["type"] in ("done", "failed"):
                 end_peer_talk(name)  # the plan (or the job) is settled: nobody waits for answers now
+        if answered:
+            return "report done %s (an answer: OKe recorded it as one; run `$OKE job phase %s done` now, " \
+                "then tell the user the answer)" % (name, name)
         if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing"):
             # seen live: an orchestrator told the user a job was done and never ran `job phase done`
             return "report done %s (its review passed: run `$OKE job phase %s done` now, then tell the user)" \
@@ -5379,6 +5387,17 @@ def answer_job(state, job, undo=False):
     save_state(state)
     print(json.dumps({"job": job, "answer": True}))
     return 0
+
+
+def answered_by_report(info, job):
+    """True when a PM's done report for `job` can only be an answer: the job plans, was never approved
+    or worked, is no answer yet, and has no plan.md that changes something."""
+    if is_answer(info) or info.get("phase") != "planning" or info.get("held") \
+            or info.get("worked") or info.get("worktree") or info.get("approved"):
+        return False
+    plans = [p for p in (os.path.join(oke_home(), "jobs", job, "plan.md"),
+                         os.path.join(pm_job_dir(job), "plan.md")) if os.path.isfile(p)]
+    return all(no_change_plan(p) for p in plans)
 
 
 def wiki_verified(job, info, live=True):
