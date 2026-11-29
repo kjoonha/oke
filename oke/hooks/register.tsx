@@ -989,6 +989,10 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
 
 // `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE
 const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(phase|auto)\b`)
+export const WORK_TOO_EARLY = 'No small job of yours is in phase working, so a work subagent (`general-purpose`) '
+  + 'could change nothing. While a job plans: write its plan.md and report done; the user approves it, then the '
+  + 'orchestrator sends `kind: execute`. To investigate, use `oke:planner`, `oke:researcher` or `Explore`.'
+
 /** The PM a command's `oke wait <pm> --jobs` waits on, else null. */
 export function waitTarget(command: string): string | null {
   const m = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+wait\s+([A-Za-z0-9][\w-]*)\b[^;&|\n]*--jobs\b`).exec(command)
@@ -1908,7 +1912,11 @@ export const register: Register = on => {
         // done needs the files this review sees: record them now, whether or not the PM ran `job review`
         if (job) await oke($, ['job', 'review', job])
         // a work subagent starts right after an approval: know the job is working before its first write
-        if (String(e.subagent_type ?? 'general-purpose') === 'general-purpose') await tick($)
+        if (String(e.subagent_type ?? 'general-purpose') === 'general-purpose') {
+          await tick($)
+          // seen live: a planning PM started work subagent after work subagent; each failed on its first write
+          if (!smallWorking.length) return { deny: WORK_TOO_EARLY }
+        }
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         if (agentName && wantsSnapshot(e)) {
           const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
