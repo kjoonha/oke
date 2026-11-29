@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, filesDenied, framesOf, gitDenied, jobActionDenied, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, reportDenied, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -1544,4 +1544,17 @@ test('a PM\'s work, review and planner subagents get the wikis\' snapshot in the
   expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: out })).toBe('fix-a')
   expect(withSnapshot(out, snap)).toBe(out)  // once
   expect(wantsSnapshot({ prompt: out })).toBe(false)
+})
+
+test('a PM never writes its worker\'s report or a review itself', () => {
+  // seen live: a PM wrote the worker's report and a passing review, so done saw a review nobody made
+  const job = 'C:/oke/jobs/fix-a'
+  expect(reportDenied(`${job}/fix-a-w1/report.md`, false, null)).toMatch(/worker's own report/)
+  expect(reportDenied(`${job}/fix-a-w1/report.md`, true, 'general-purpose')).toMatch(/worker's own report/)
+  expect(reportDenied(`${job}/fix-a-rv/report.md`, false, null)).toMatch(/only the reviewer writes it/)
+  expect(reportDenied('C:\\oke\\jobs\\fix-a\\fix-a-rv2\\report.md', true, 'general-purpose')).toMatch(/oke:reviewer/)
+  expect(reportDenied(`${job}/fix-a-rv/report.md`, true, 'oke:reviewer')).toBeNull()
+  expect(reportDenied(`${job}/fix-a-rv/report.md`, true, null)).toBeNull()
+  expect(reportDenied(`${job}/pm/report.md`, false, null)).toBeNull()
+  expect(reportDenied(`${job}/fix-a-rv/assignment.md`, false, null)).toBeNull()
 })

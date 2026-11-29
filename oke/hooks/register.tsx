@@ -253,6 +253,24 @@ export const READ_ONLY_SUBAGENT = 'A PM\'s subagents read only (the planning for
 /** Whether a PM's subagent may write a repository and commit: a small job's work subagent, spawned as
  * `general-purpose`, while one of the PM's small jobs is in phase working. `type` is what it was spawned
  * as; null when unknown (then only the small job decides). */
+/** A PM pane's write of a worker's or reviewer's report.md, else null: seen live, a PM wrote its
+ * worker's report and a passing review itself, so done saw a review nobody made. Only the reviewer
+ * subagent writes a review (`subType` null: a subagent whose type is unknown is let through). */
+export function reportDenied(file: string, subagent: boolean, subType: string | null): string | null {
+  const parts = file.replace(/\\/g, '/').toLowerCase().split('/')
+  if (parts.pop() !== 'report.md') return null
+  const owner = parts.pop() ?? ''
+  if (/-w\d+$/.test(owner)) {
+    return `OKe: ${file} is the worker's own report: a PM never writes it. A small job's work subagent answers `
+      + 'in its reply; a worker pane writes its report itself.'
+  }
+  if (/-rv\d*$/.test(owner) && !(subagent && (subType === null || subType === 'oke:reviewer'))) {
+    return `OKe: ${file} is the reviewer's report: only the reviewer writes it. Call the Agent tool with `
+      + '`subagent_type: oke:reviewer` and the prompt `Review: <the full path of that folder\'s assignment.md>`.'
+  }
+  return null
+}
+
 export function workSubagent(type: string | null, smallWorking: string[]): boolean {
   if (!smallWorking.length) return false
   return type === null || type === 'general-purpose'
@@ -1773,6 +1791,13 @@ export const register: Register = on => {
       }
       if (role === 'pm' || role === 'worker' || role === 'reviewer') {
         const denied = pathDenied(e.tool, e, writer)
+        if (denied) return { deny: denied }
+      }
+      if (role === 'pm') {
+        const files = e.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
+          : ['Edit', 'Write'].includes(e.tool) ? [String(e.file_path ?? '')] : []
+        const type = sub !== undefined && files.some(f => /report\.md$/i.test(f)) ? await subagentType($, sub) : null
+        const denied = files.map(f => reportDenied(f, sub !== undefined, type)).find(Boolean)
         if (denied) return { deny: denied }
       }
       if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !sub) {
