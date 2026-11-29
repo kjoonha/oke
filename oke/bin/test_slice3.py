@@ -56,6 +56,12 @@ class TestJobState(S3Base):
         self.assertEqual(job["phase"], "reviewing")
         self.assertGreater(job["phase_at"], 1.0)
 
+    def test_a_planning_job_is_never_set_reviewing(self):
+        # seen live: an orchestrator set a planning job reviewing to get past done's refusal
+        self.job("fix-a", "planning")
+        self.assertEqual(self.cli("job", "phase", "fix-a", "reviewing"), 1)
+        self.assertIn("cannot go from planning to reviewing", self.err)
+
     def test_spawn_of_a_worker_is_allowed_while_reviewing(self):
         # a rebase conflict at the delivery sends the worker back; a dead one must come back
         self.job("fix-a", "reviewing")

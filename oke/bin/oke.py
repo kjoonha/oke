@@ -4340,6 +4340,8 @@ def checkout_dir(info):
 PHASE_FROM = {
     "planning": ("intake", "planning", "awaiting_approval", "working", "reviewing"),
     "working": ("awaiting_approval", "working", "reviewing"),
+    # seen live: an orchestrator set a planning job reviewing to get past done's refusal; no work, no review
+    "reviewing": ("working", "reviewing"),
     "done": ("working", "reviewing", "done"),
 }
 

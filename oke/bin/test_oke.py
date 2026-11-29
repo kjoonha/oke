@@ -106,6 +106,8 @@ class Base(unittest.TestCase):
         (a clear interview first: planning needs one)."""
         if not os.path.exists(oke.interview_path(name)):
             self.assertEqual(self.cli("interview", name, "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
+        if phase == "reviewing":
+            self.advance(name, "working")  # a job is reviewed only after it worked
         if phase in ("failed", "reviewing"):
             self.assertEqual(self.cli("job", "phase", name, phase), 0, self.err)
             return
