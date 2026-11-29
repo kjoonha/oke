@@ -85,6 +85,18 @@ class TestWaitingOn(FlowWait):
                  "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
         self.assertEqual(self.wait(), "report done fix-a")
 
+    def test_a_reviewed_jobs_done_comes_once_its_review_is_saved(self):
+        # seen live: a done in phase reviewing came before the review; once it was saved no wait woke
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "reviewing"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        self.fake({"agent get": [AGENT("working")]})
+        self.assertIsNone(self.wait())
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
+                 "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
+        self.assertEqual(self.wait(), "report done fix-a")
+
     def test_a_wait_on_something_else_is_a_bad_report(self):
         self.pm_job("fix-a", 2, WAITING(2, "the user to pick a colour"))
         self.fake({"agent get": [AGENT("idle")]})

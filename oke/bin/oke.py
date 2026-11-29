@@ -2001,10 +2001,10 @@ REVIEW_TELL_GRACE = 900  # seconds a PM told to have its job reviewed gets befor
 
 
 def unreviewed_done(state, job, header):
-    """Why a PM's done report for `job` comes too early, or None: the job works (an execute) and has
-    no passing review saved. Seen live: a PM reported done while its reviewer still ran, never saved
+    """Why a PM's done report for `job` comes too early, or None: the job works or is reviewed and has
+    no passing review saved (once one is, the same report comes through). Seen live: a PM reported done while its reviewer still ran, never saved
     the reviewer's answer, and the orchestrator's `job phase done` was refused."""
-    if header.get("type") != "done" or (state["jobs"].get(job) or {}).get("phase") != "working":
+    if header.get("type") != "done" or (state["jobs"].get(job) or {}).get("phase") not in ("working", "reviewing"):
         return None
     return review_block(job, content=False)
 
