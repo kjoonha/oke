@@ -135,6 +135,24 @@ class TestRuntimeCommands(SpawnBase):
         self.assertFalse(os.path.exists(wt))
         self.assertEqual(oke.git_out(self.repo, "rev-parse", "-q", "--verify", "oke/fix-a")[0], 0)  # the branch stays
 
+    def test_worktree_opens_as_herdrs_own_worktree_workspace(self):
+        self.job("fix-a", "working")
+        self.pm_pane("w1:p3")
+        wt = self.wt_path("fix-a")
+        self.fake({"worktree open": [J({"type": "worktree_opened", "workspace": {"workspace_id": "w7"},
+                                        "root_pane": {"pane_id": "w7:p1", "workspace_id": "w7"}})],
+                   "pane list": [self.panes(("w7:t1", wt))], "workspace close": [J({})]})
+        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
+        self.assertEqual(json.loads(self.out), {"id": "w7", "path": wt, "place": "w7:p1"})
+        opened = self.argv_of("worktree", "open")[0]
+        self.assertEqual(opened[opened.index("--path") + 1], wt)
+        self.assertEqual(opened[opened.index("--label") + 1], "fix-a")
+        self.assertIn("--no-focus", opened)
+        self.assertFalse(self.argv_of("tab", "create"))
+        self.assertEqual(self.cli("worktree", "--remove", "w7", "--job", "fix-a"), 0, self.err)
+        self.assertIn(["workspace", "close", "w7"], self.argv())
+        self.assertFalse(os.path.exists(wt))
+
     def test_the_tab_opens_next_to_the_calling_pm_else_a_pm_pane_still_there(self):
         self.job("fix-a", "working")
         self.pm_pane("w1:p3")
@@ -176,7 +194,7 @@ class TestRuntimeCommands(SpawnBase):
                    "pane list": [self.panes(("w5:t1", wt))], "workspace close": [J({})]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"id": "w5", "path": wt, "place": "w5:p1"})
-        self.assertEqual([a[:2] for a in self.argv()], [["workspace", "create"]])
+        self.assertEqual([a[:2] for a in self.argv()], [["worktree", "open"], ["workspace", "create"]])
         self.assertEqual(self.cli("worktree", "--remove", "w5", "--job", "fix-a"), 0, self.err)
         self.assertEqual(self.closes(), [["workspace", "close", "w5"]])  # its own: OKe stored that id
         # the PM's pane is gone: a workspace too

@@ -27,8 +27,12 @@ export type BoardJob = {
   words?: string
   /** Where the job is, in plain words: planning, awaiting approval, working, ... */
   step?: string
-  /** The steps still to come, in plain words. */
-  left?: string[]
+  /** The first line of its intake.md `## Desired result`. */
+  summary?: string
+  /** All its steps (plan, approve, work, review; an answer: plan, answer). */
+  steps?: string[]
+  /** The index in `steps` of the one it is on. */
+  at?: number
   /** What the job waits on the user for (`oke pending` kind), null when nothing or deferred. */
   pending: string | null
   /** The user put it on hold (`oke job hold`): nothing runs for it until it is back. */
@@ -48,22 +52,6 @@ export type BoardJob = {
   oke_rule?: boolean
 }
 
-/** A finished job for the board's Done section (`oke tick` `recent`, newest first). */
-export type RecentJob = {
-  job: string
-  /** The PM it was a job of (its board section shows it). */
-  pm: string | null
-  words: string
-  phase: string
-  /** It ended with an answer, changing nothing. */
-  answer: boolean
-  /** The first line of its report's Summary. */
-  result: string
-  /** The branch it handed over for the user to merge, or null. */
-  branch: string | null
-}
-
-/** One PM: its name, its node and its jobs. */
 export type BoardPm = { name: string; key: string; pm: BoardNode | null; jobs: BoardJob[] }
 
 /** When an agent's herdr status last changed, for the elapsed time shown beside it. */
@@ -73,7 +61,6 @@ declare module 'claude-code' {
   interface PluginState {
     oke: {
       board: Shaped<BoardRepo[]>
-      recent: Shaped<RecentJob[]>
       expanded: Shaped<string[]>
       since: Shaped<Record<string, Since>>
       todos: Shaped<Todo[]>

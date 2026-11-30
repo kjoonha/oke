@@ -68,6 +68,15 @@ def oke_home():
     return home
 
 
+def path_aliases(paths):
+    """[[real path, the path OKe names], ...] for each of `paths` a symbolic link leads elsewhere."""
+    out = []
+    for p in paths:
+        if p and os.path.normcase(os.path.realpath(p)) != os.path.normcase(os.path.abspath(p)):
+            out.append([os.path.realpath(p).replace("\\", "/"), p.replace("\\", "/")])
+    return out
+
+
 def load_config():
     home = oke_home()
     config = {
@@ -2732,30 +2741,33 @@ def users_words(job_dir):
     return " ".join(words.split())
 
 
-def first_summary_line(report):
-    """The first line of a report's `## Summary`, or ""."""
-    for line in (text_section(report_body(report), "Summary") or "").splitlines():
+def job_summary(job_dir):
+    """The first line of a job's intake.md `## Desired result` ("" when there is none)."""
+    try:
+        with io.open(os.path.join(job_dir, "intake.md"), encoding="utf-8-sig") as f:
+            text = f.read()
+    except (IOError, OSError, UnicodeDecodeError):
+        return ""
+    for line in (text_section(text, "Desired result") or "").splitlines():
         if line.strip():
             return line.strip().lstrip("-* ").strip()
     return ""
 
 
-# the plain steps of a job, as the board shows them, and what each leaves to come
-STEP_LEFT = {
-    "taking the request": ["planning", "an answer, or a plan for your approval"],
-    "planning": ["an answer, or a plan for your approval"],
-    "replanning": ["your approval", "work", "review"],
-    "awaiting approval": ["your approval", "work", "review"],
-    "working": ["review"],
-    "reviewing": [],
-    "answering": [],
-    "done": [],
-    "stopped": [],
-}
+# the steps of a job, as the board shows them, and the one each plain step is on
+STEPS = ["plan", "approve", "work", "review"]
+STEP_AT = {"taking the request": 0, "planning": 0, "awaiting approval": 1, "working": 2, "reviewing": 3}
+
+
+def job_steps(step):
+    """([the job's steps], the index of the one it is on) for a plain step of job_step."""
+    if step == "answering":
+        return ["plan", "answer"], 1
+    return list(STEPS), STEP_AT.get(step, 0)
 
 
 def job_step(job, info, pm_report):
-    """(where the job is, in plain words, [what is left]) for the board."""
+    """Where the job is, in plain words, for the board."""
     phase = info.get("phase")
     if phase == "done":
         step = "done"
@@ -2774,84 +2786,7 @@ def job_step(job, info, pm_report):
         reviewing = phase == "reviewing" or on.startswith("review subagent") or bool(
             re.match(re.escape(job) + r"-rv", on))
         step = "reviewing" if reviewing else "working"
-    replan = step == "planning" and os.path.exists(os.path.join(oke_home(), "jobs", job, "plan.md"))
-    left = list(STEP_LEFT["replanning" if replan else step])  # a plan was made: an answer is past
-    return step, left
-
-
-RECENT_DONE = 5  # finished jobs the board lists
-
-
-def recent_entry(name, info, d, at):
-    """One finished job as the board's Done list shows it."""
-    code = not is_answer(info) and not info.get("direct") and info.get("phase") == "done"
-    branch = job_branch(name, info) if code and info.get("git_key") and (info.get("worktree") or {}).get("path") \
-        else None
-    if branch and git_out(info["git_key"], "show-ref", "--verify", "--quiet", "refs/heads/" + branch)[0] != 0:
-        branch = None  # merged and deleted, or `job clean` removed it: nothing left to merge
-    return {"job": name, "pm": info.get("pm"), "at": at, "words": users_words(d), "phase": info.get("phase"),
-            "answer": is_answer(info),
-            "result": first_summary_line(os.path.join(d, "pm", "report.md")), "branch": branch}
-
-
-def recent_index_path():
-    return os.path.join(oke_home(), "recent-index.json")
-
-
-def archive_index():
-    """{archive folder name: its Done entry}. An archived job never changes, so each folder's
-    files are read once, the first time a board sees it; the index keeps the entries."""
-    root = os.path.join(oke_home(), "archive")
-    try:
-        names = [n for n in os.listdir(root) if re.match(r"^(.+)-(\d{8}-\d{6})$", n)]
-    except OSError:
-        names = []
-    index = read_json(recent_index_path(), {})
-    index = index if isinstance(index, dict) else {}
-    kept = dict((n, e) for n, e in index.items() if n in names and isinstance(e, dict))
-    for n in names:
-        d = os.path.join(root, n)
-        try:
-            stamp = os.path.getmtime(os.path.join(d, "job.json"))
-        except OSError:
-            kept.pop(n, None)
-            continue  # being moved in, or not a job: looked at again next time
-        if n in kept and kept[n].get("mtime") == stamp:
-            continue  # `job clean` rewrites job.json: then it is read again
-        info = read_json(os.path.join(d, "job.json"), None)
-        if not isinstance(info, dict) or not info.get("phase"):
-            kept.pop(n, None)
-            continue
-        m = re.match(r"^(.+)-(\d{8}-\d{6})$", n)
-        try:
-            at = time.mktime(time.strptime(m.group(2), "%Y%m%d-%H%M%S"))
-        except ValueError:
-            at = 0
-        kept[n] = dict(recent_entry(m.group(1), info, d, at), mtime=stamp)
-    if kept != index:
-        try:
-            write_json_atomic(recent_index_path(), kept)
-        except OSError:
-            pass  # read again next time
-    return kept
-
-
-def recent_jobs(state, only_key=None):
-    """The newest finished jobs of each PM (RECENT_DONE each), newest first: still in state (done
-    or failed) or archived. `only_key`: that PM's only. Each entry names its PM (`pm`)."""
-    found = []
-    for name, info in state["jobs"].items():
-        if info.get("phase") in DONE_PHASES:
-            found.append(recent_entry(name, info, os.path.join(oke_home(), "jobs", name), info.get("phase_at") or 0))
-    found.extend(e for e in archive_index().values() if e.get("job") and e.get("phase"))
-    per_pm, out = {}, []
-    for entry in sorted(found, key=lambda e: -(e.get("at") or 0)):
-        if only_key and entry.get("pm") != only_key:
-            continue
-        per_pm[entry.get("pm")] = per_pm.get(entry.get("pm"), 0) + 1
-        if per_pm[entry.get("pm")] <= RECENT_DONE:
-            out.append(dict((k, v) for k, v in entry.items() if k not in ("at", "mtime")))
-    return out
+    return step
 
 
 def board_node(role, name, key, record, agents):
@@ -2904,14 +2839,16 @@ def board_tree(state, agents, only_key=None):
             waiting = pending_item(job, info)
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
             subagent = pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or "")
-            step, left = job_step(job, info, pm_report)
+            step = job_step(job, info, pm_report)
+            steps, at = job_steps(step)
             seq, _, report_at = pm_job_report(job)
             # when this step began: the PM's `waiting` report for it (planner, worker, review), else the phase
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
                 and report_at else info.get("phase_at")
             jobs.append({"since": since, "auto": bool(info.get("auto")),
                          "job": job, "phase": info.get("phase"), "agents": nodes,
-                         "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step, "left": left,
+                         "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step,
+                         "summary": job_summary(os.path.join(oke_home(), "jobs", job)), "steps": steps, "at": at,
                          "size": info.get("size"), "direct": bool(info.get("direct")),
                          "held": bool(info.get("held")), "subagent": subagent,
                          "pending": waiting["kind"] if waiting and not waiting["deferred"] else None,
@@ -2957,12 +2894,11 @@ def short_words(words, job):
     return words if len(words) <= WORDS_SHORT else words[:WORDS_SHORT].rstrip() + u"…"
 
 
-def board_lines(tree, recent=None, full=False):
-    """The board as (depth, text) lines: what waits for the user, then per PM each job in the
-    user's words, where it is and what is left (`full`: also its PM, agents, cost and tasks), and
-    the PM's last jobs done. Jobs done of a PM no longer on the board come last."""
+def board_lines(tree, full=False):
+    """The board as (depth, text) lines: what waits for the user, then per PM each open job: its
+    name and where it is, its goal, the user's words and its steps, the one it is on in brackets
+    (`full`: also its path, agents, cost and tasks)."""
     out = []
-    recent = recent or []
     cut = []  # some words were cut: one hint at the end names --full
 
     def said(words, job):
@@ -2973,16 +2909,6 @@ def board_lines(tree, recent=None, full=False):
         if shown != words:
             cut.append(job)
         return SAID + shown
-
-    def done(entries, depth):
-        out.append((depth, "Done"))
-        for r in entries:
-            mark = u"✗" if r.get("phase") == "failed" else u"✓"
-            what = "stopped" if r.get("phase") == "failed" else "answered" if r.get("answer") else "done"
-            tail = [t for t in (r.get("result"), "branch %s" % r["branch"] if r.get("branch") else "") if t]
-            out.append((depth + 1, u"%s %s  (%s, %s)%s" % (mark, said(r.get("words"), r.get("job") or "?"),
-                                                          r.get("job") or "?",
-                                                          what, ": " + " - ".join(tail) if tail else "")))
 
     def agent(n, depth):
         out.append((depth, "%s %s: %s%s%s%s" % (
@@ -3000,17 +2926,12 @@ def board_lines(tree, recent=None, full=False):
         approvals, "" if approvals == 1 else "s", questions, "" if questions == 1 else "s")))
     for repo in tree:
         open_ = [j for j in repo["jobs"] if j["phase"] not in DONE_PHASES]
-        finished = [r for r in recent if r.get("pm") == repo.get("key")]
-        if not open_ and not finished and not full:
+        if not open_ and not full:
             continue
         out.append((0, "PM %s" % repo["name"]))
         if full and repo["pm"]:
             agent(repo["pm"], 1)
         for job in open_:
-            if not job.get("words"):
-                out.append((1, "job %s" % job["job"]))  # no intake yet: its name is all there is
-            else:
-                out.append((1, u"%s  (%s)" % (said(job["words"], job["job"]), job["job"])))
             now = job.get("step") or job["phase"]
             if job.get("since"):
                 now += u" · %s" % step_elapsed(time.time() - job["since"])
@@ -3024,19 +2945,18 @@ def board_lines(tree, recent=None, full=False):
                 now += ", waiting for %s" % WAITING_WORDS[job["pending"]]
             if job.get("peer_wait"):
                 now += ", waiting for PM %s" % ", ".join(job["peer_wait"])
-            out.append((2, "now: %s" % now))
-            out.append((2, "left: %s" % (", ".join(job.get("left") or []) or "nothing")))
+            out.append((1, "job %s: %s" % (job["job"], now)))
+            if job.get("summary"):
+                out.append((2, job["summary"]))
+            if job.get("words"):  # no intake yet: its name is all there is
+                out.append((2, said(job["words"], job["job"])))
+            steps, at = job.get("steps") or STEPS, job.get("at") or 0
+            out.append((2, u" › ".join("[%s]" % s if i == at else s for i, s in enumerate(steps))))
             if full:
                 out.append((2, "at %s" % (job.get("path") or "path?")))
                 for n in job["agents"]:
                     agent(n, 2)
-        if finished:
-            done(finished, 1)
-    keys = set(repo.get("key") for repo in tree)
-    others = [r for r in recent if r.get("pm") not in keys]
-    if others:
-        done(others, 0)
-    if not jobs and not recent and not any(repo["pm"] for repo in tree):
+    if not jobs and not any(repo["pm"] for repo in tree):
         return [(0, "no OKe agents yet")]
     if cut:
         out.append((0, FULL_HINT))
@@ -3046,7 +2966,7 @@ def board_lines(tree, recent=None, full=False):
 def cmd_board(args):
     """The board for hosts that cannot draw the mod's pane (SDK hosts)."""
     state = load_state()
-    lines = board_lines(board_tree(state, list_agents()), recent_jobs(state), full=args.full)
+    lines = board_lines(board_tree(state, list_agents()), full=args.full)
     dim = sys.stdout.isatty()  # the hint is dim on a terminal, plain when a program reads it
     text = "\n".join("  " * d + ("\x1b[2m%s\x1b[0m" % t if dim and t == FULL_HINT else t)
                      for d, t in lines) + "\n"
@@ -3075,6 +2995,9 @@ def cmd_tick(args):
         config = load_config()
         out["wiki"], out["theme"] = config["wiki_path"], config["theme"]
         out["claude_dir"] = os.path.abspath(native_path(claude_config_dir()))
+        # a folder reached through a symbolic link has a second name (seen live: ~/.oke a link to
+        # another disk): the mod reads a path under either as the one above
+        out["aliases"] = path_aliases([out["home"], out["wiki"], out["claude_dir"]])
         if role in ("pm", "worker", "reviewer"):
             # where the mod lets it write under OKe's home (its own folder, tmp/, a PM's open jobs')
             out["home_areas"] = [d.replace("\\", "/") for d in home_areas(state, me)]
@@ -3115,7 +3038,6 @@ def cmd_tick(args):
                 update_record(t_role, t_key, t_name, {"session": session_of(a)})
         if args.board and role in ("orchestrator", "pm"):
             out["board"] = board_tree(state, agents, key if role == "pm" else None)
-            out["recent"] = recent_jobs(state, key if role == "pm" else None)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

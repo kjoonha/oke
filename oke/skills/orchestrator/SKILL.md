@@ -50,8 +50,8 @@ The OKe mod in every agent does this without you:
 - OKe never restarts a dead agent by itself: a dead PM reaches you as `gone` from its wait (see the `gone` row). A revive (`$OKE revive`) continues the agent in its own session. The board shows a dead agent of an open job in red ("stuck").
 - An agent whose turn ends on an API error that clears by itself (rate limit, overload, server error) resubmits the turn after 30 s, 1 m, 2 m, 4 m, then every 5 m, up to `api_retry_limit` (default 20) tries. Other API errors, and the last try, make a child or PM report `failed` with "API error" in the summary.
 - An agent that ends its turn without a report gets one nudge to continue (`idle_no_report`, below).
-- The user opens the board with `/oke-board` (type it in this pane; it is a command of the mod, not of the skill).
-- A host that draws no mod pane (an SDK host) has no `/oke-board`. There, when the user asks for the board or a job changes phase, run `$OKE board` and put its text in your reply.
+- The user opens the board with `/oke:board` (type it in this pane; it is a command of the mod, not of the skill).
+- A host that draws no mod pane (an SDK host) has no `/oke:board`. There, when the user asks for the board or a job changes phase, run `$OKE board` and put its text in your reply.
 
 ## Intake
 

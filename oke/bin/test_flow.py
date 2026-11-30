@@ -328,57 +328,43 @@ class TestBoardWords(S3Base):
         self.put(os.path.join(self.home, "jobs", job, "intake.md"),
                  u"job: %s\n---\n## Desired result\nx\n## User's words\n%s\n" % (job, words))
 
-    def test_job_step_names_where_a_job_is_and_what_is_left(self):
+    def test_job_step_names_where_a_job_is_and_its_steps(self):
         self.job("fix-a", "planning")
         info = oke.load_state()["jobs"]["fix-a"]
-        step, left = oke.job_step("fix-a", info, {})
-        self.assertEqual((step, left), ("planning", ["an answer, or a plan for your approval"]))
-        self.put(os.path.join(self.home, "jobs", "fix-a", "plan.md"), "job: fix-a\n---\n")
-        self.assertEqual(oke.job_step("fix-a", info, {}),
-                         ("planning", ["your approval", "work", "review"]))
+        self.assertEqual(oke.job_step("fix-a", info, {}), "planning")
+        self.assertEqual(oke.job_steps("planning"), (["plan", "approve", "work", "review"], 0))
         info = dict(info, phase="working")
-        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-rv"})[0], "reviewing")
-        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-w1"})[0], "working")
-        self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}), ("answering", []))
+        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-rv"}), "reviewing")
+        self.assertEqual(oke.job_steps("reviewing")[1], 3)
+        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-w1"}), "working")
+        self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}), "answering")
+        self.assertEqual(oke.job_steps("answering"), (["plan", "answer"], 1))
+        self.intake("fix-a", "x y")
+        self.assertEqual(oke.job_summary(os.path.join(self.home, "jobs", "fix-a")), "x")
 
-    def test_the_board_leads_with_what_waits_and_ends_with_the_last_done(self):
+    def test_the_board_leads_with_what_waits_then_a_card_per_job(self):
         self.job("fix-a", "awaiting_approval")
         self.intake("fix-a", u"add a subtract button to the calculator " + u"and more " * 20)
-        self.job("old", "planning")
-        self.intake("old", u"why is it slow?")
-        self.assertEqual(self.cli("job", "answer", "old"), 0, self.err)
-        self.pm_job("old", 1, "type: done\nseq: 1\n---\n## Summary\nthe cache is off\nmore\n")
-        st = oke.load_state()
-        st["jobs"]["old"]["phase"] = "done"
-        oke.save_state(st)
-        state = oke.load_state()
-        recent = oke.recent_jobs(state)
-        pm = state["jobs"]["old"]["pm"]
-        self.assertEqual(recent, [{"job": "old", "pm": pm, "words": "why is it slow?", "phase": "done",
-                                   "answer": True, "result": "the cache is off", "branch": None}])
-        mine = [{"name": "mine", "key": pm, "pm": None, "jobs": []}]  # under its PM's section
-        self.assertEqual([(d, t) for d, t in oke.board_lines(mine, recent)][1:],
-                         [(0, "PM mine"), (1, "Done"),
-                          (2, u"✓ You said: why is it slow?  (old, answered): the cache is off")])
         tree = [{"name": "toy", "key": "toy", "pm": None, "jobs": [
             {"job": "fix-a", "phase": "awaiting_approval", "agents": [], "pending": "plan",
              "words": oke.users_words(os.path.join(self.home, "jobs", "fix-a")), "step": "awaiting approval",
-             "left": ["your approval", "work"], "path": "c:/x"}]}]
-        lines = [t for _, t in oke.board_lines(tree, recent)]
+             "summary": "a subtract button", "steps": ["plan", "approve", "work", "review"], "at": 1,
+             "path": "c:/x"}]}]
+        lines = [t for _, t in oke.board_lines(tree)]
         self.assertEqual(lines[0], u"To do for you: 1 approval · 0 questions")
         self.assertEqual(lines[1], "PM toy")
-        self.assertTrue(lines[2].startswith(oke.SAID + "add a subtract button"), lines[2])
-        self.assertTrue(lines[2].endswith(u"\u2026  (fix-a)"), lines[2])
-        self.assertLessEqual(len(lines[2][len(oke.SAID):].split(u"\u2026")[0]), oke.WORDS_SHORT)
-        self.assertEqual(lines[3], "now: awaiting approval, waiting for your approval of the plan")
-        self.assertEqual(lines[4], "left: your approval, work")
-        self.assertEqual(lines[5:], ["Done", u"\u2713 You said: why is it slow?  (old, answered): the cache is off",
-                                     oke.FULL_HINT])  # something was cut: one hint names --full
-        full = [t for _, t in oke.board_lines(tree, recent, full=True)]
+        self.assertEqual(lines[2], "job fix-a: awaiting approval, waiting for your approval of the plan")
+        self.assertEqual(lines[3], "a subtract button")
+        self.assertTrue(lines[4].startswith(oke.SAID + "add a subtract button"), lines[4])
+        self.assertTrue(lines[4].endswith(u"…"), lines[4])
+        self.assertLessEqual(len(lines[4][len(oke.SAID):].split(u"…")[0]), oke.WORDS_SHORT)
+        self.assertEqual(lines[5], u"plan › [approve] › work › review")
+        self.assertEqual(lines[6:], [oke.FULL_HINT])  # something was cut: one hint names --full
+        full = [t for _, t in oke.board_lines(tree, full=True)]
         self.assertIn("at c:/x", full)
         self.assertTrue(any(t.startswith(oke.SAID + "add a subtract button") and u"\u2026" not in t for t in full))
         self.assertNotIn(oke.FULL_HINT, full)
-        nothing_cut = [t for _, t in oke.board_lines([], recent)]
+        nothing_cut = [t for _, t in oke.board_lines([])]
         self.assertNotIn(oke.FULL_HINT, nothing_cut)
 
 
@@ -463,64 +449,6 @@ class TestReviewRound1(S3Base):
         st["jobs"]["look"]["phase"] = "working"  # it started under an older OKe
         oke.save_state(st)
         self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)  # a dialog sets it again
-
-    def test_the_last_done_of_one_pm_are_found_behind_many_of_others(self):
-        for i in range(30):
-            d = os.path.join(self.home, "archive", "other%02d-20261101-1000%02d" % (i, i))
-            oke.write_json_atomic(os.path.join(d, "job.json"), {"pm": "pm-other", "phase": "done"})
-        mine = os.path.join(self.home, "archive", "mine-20261001-100000")
-        oke.write_json_atomic(os.path.join(mine, "job.json"), {"pm": "pm-toy", "phase": "done"})
-        self.assertEqual([r["job"] for r in oke.recent_jobs(oke.load_state(), "pm-toy")], ["mine"])
-        both = oke.recent_jobs(oke.load_state())  # the last ones of each PM
-        self.assertEqual(len(both), oke.RECENT_DONE + 1)
-        self.assertEqual(both[-1]["job"], "mine")
-
-    def test_an_archived_job_is_read_once(self):
-        d = os.path.join(self.home, "archive", "old-20261101-100000")
-        oke.write_json_atomic(os.path.join(d, "job.json"), {"pm": "pm-toy", "phase": "done"})
-        self.assertEqual([r["job"] for r in oke.recent_jobs(oke.load_state())], ["old"])
-        reads = []
-        real = oke.read_json
-        oke.read_json = lambda path, default=None: reads.append(path) or real(path, default)
-        try:
-            self.assertEqual([r["job"] for r in oke.recent_jobs(oke.load_state())], ["old"])
-        finally:
-            oke.read_json = real
-        self.assertFalse([r for r in reads if r.endswith("job.json")], reads)  # the index has it
-        import shutil
-        shutil.rmtree(d)  # gone from the archive: gone from the list
-        self.assertEqual(oke.recent_jobs(oke.load_state()), [])
-
-
-class TestDoneList(S3Base):
-    def archived(self, name, info):
-        d = os.path.join(self.home, "archive", name)
-        oke.write_json_atomic(os.path.join(d, "job.json"), info)
-        return os.path.join(d, "job.json")
-
-    def test_a_rewritten_archive_is_read_again_and_an_empty_one_skipped(self):
-        path = self.archived("old-20261101-100000", {"pm": "pm-toy", "phase": "done"})
-        self.archived("empty-20261101-100001", {})
-        self.archived("nophase-20261101-100002", {"pm": "pm-toy"})
-        self.assertEqual([(r["job"], r["phase"]) for r in oke.recent_jobs(oke.load_state())], [("old", "done")])
-        oke.write_json_atomic(path, {"pm": "pm-toy", "phase": "failed"})  # `job clean` rewrites it
-        os.utime(path, (time.time() + 5, time.time() + 5))
-        self.assertEqual([(r["job"], r["phase"]) for r in oke.recent_jobs(oke.load_state())], [("old", "failed")])
-
-    def test_a_branch_shows_only_while_it_exists(self):
-        key = oke.repo_key(self.repo)
-        info = {"pm": "pm-toy", "phase": "done", "output": "code", "git_key": key,
-                "worktree": {"id": None, "path": self.path("wt")}}
-        self.archived("fix-x-20261101-100000", info)
-        self.assertIsNone(oke.recent_jobs(oke.load_state())[0]["branch"])  # merged and deleted
-        oke.git_out(self.repo, "branch", "oke/fix-y")
-        self.archived("fix-y-20261101-100001", dict(info))
-        self.assertEqual(oke.recent_jobs(oke.load_state())[0]["branch"], "oke/fix-y")
-
-    def test_the_board_takes_a_broken_entry(self):
-        lines = [t for _, t in oke.board_lines([], [{"pm": None}, {"job": "x", "pm": None, "words": ""}])]
-        self.assertIn("Done", lines)
-
 
 class TestOlderInstructions(S3Base):
     def test_research_on_job_new_is_ignored_and_working_says_what_to_do(self):

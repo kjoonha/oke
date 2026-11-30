@@ -1,18 +1,17 @@
 // OKe mod: a thin shell around bin/oke.py. It ticks the watcher every 10 s
 // (orchestrator and PM only), resubmits a turn that ended on an API error after
 // the delay oke.py decides, types the agent's own inbox in once its turn ended,
-// and draws the /oke-board pane. All decisions live in oke.py, where they are
+// and draws the /oke:board pane. All decisions live in oke.py, where they are
 // tested against a fake herdr.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardJob, BoardNode, BoardPm, RecentJob, Since, Todo } from '../types'
+import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
 const UNKNOWN_EVERY = 6 // ticks: a session that is not (yet) an OKe agent is checked every 60 s
 const board = atom({ plugin: 'oke', key: 'board' } as const, [] as BoardPm[], { shape: 'board-3' })
-const recent = atom({ plugin: 'oke', key: 'recent' } as const, [] as RecentJob[], { shape: 'recent-1' })
 // open rows of the board: an agent by its name, a job as `job:<name>`
 const expanded = atom({ plugin: 'oke', key: 'expanded' } as const, [] as string[], { shape: 'expanded-1' })
 const since = atom({ plugin: 'oke', key: 'since' } as const, {} as Record<string, Since>, { shape: 'since-1' })
@@ -32,6 +31,8 @@ let folder: string | null = null
 let home: string | null = null
 let claudeDir: string | null = null
 let wiki: string | null = null
+// [real path, the path OKe names] of OKe's folders a symbolic link leads elsewhere (tick)
+let aliases: [string, string][] = []
 let theme: string | null = null  // config.json `theme`: the band's characters
 let bandId: string | null = null
 let mood: Mood = 'rest'
@@ -62,6 +63,20 @@ let naming = false  // a tick run by takeMail to learn agentName
 
 /** Whether `file` is `dir` or lies under it: slashes ignored, and as oke.py's
  * normalize_path does, case and a Git Bash `/c/...` form only on Windows. */
+/** `text` with each real path of `aliases` written as the path OKe names it: a folder reached
+ * through a symbolic link has two names, and the guards compare OKe's. */
+export function canonPaths(text: string, aliases: [string, string][]): string {
+  let out = text
+  for (const [real, shown] of [...aliases].sort((a, b) => b[0].length - a[0].length)) {
+    for (const form of new Set([real, real.replace(/\//g, '\\')])) {
+      const at = new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[\\\\/\'"\\s]|$)', 'g')
+      const to = form.includes('\\') ? shown.replace(/\//g, '\\') : shown
+      out = out.replace(at, () => to)
+    }
+  }
+  return out
+}
+
 export function underDir(file: string, dir: string | null | undefined, win = false): boolean {
   if (!dir) return false
   const norm = (p: string) => {
@@ -441,6 +456,7 @@ async function tick($: any) {
     home = out.home ?? home
     claudeDir = out.claude_dir ?? claudeDir
     wiki = out.wiki ?? wiki
+    aliases = out.aliases ?? aliases
     theme = out.theme ?? theme
     job = out.job ?? null
     seq = out.seq ?? null
@@ -465,7 +481,6 @@ async function tick($: any) {
         return next
       })
       await update($, board, () => out.board)
-      await update($, recent, () => out.recent ?? [])
       if (role === 'orchestrator') await notifyAsks($, out.board)
     }
   } finally {
@@ -765,11 +780,6 @@ export function jobWords(job: { job: string, words?: string }, full = false): st
 
 /** The frame's label for the user's own words (none before intake: the job's name is not theirs). */
 export const SAID = 'You said: '
-
-/** The user's words with their label, cut as jobWords cuts them. */
-export function saidWords(job: { job: string, words?: string }, full = false): string {
-  return `${job.words ? SAID : ''}${jobWords(job, full)}`
-}
 
 /** "To do for you: N approvals · N questions" from the board's jobs. What the orchestrator takes
  * without asking (`oke job auto`) is not the person's to do. */
@@ -1827,7 +1837,6 @@ export const register: Register = on => {
     sessionId = await $.session.id()
     pane = (await $.env.get('HERDR_PANE_ID')) || `session:${sessionId}`
     if (!pane) return r
-    await $.command.register({ name: 'oke-board', description: 'Show the OKe agents and their boards' })
     // A process that died during a backoff leaves its marker; this one starts clean.
     if (await okeRunning($)) await clearRetry($)
     if (role === null) {
@@ -1846,7 +1855,7 @@ export const register: Register = on => {
     await tick($)
     if (role === 'orchestrator') {
       const opened = await openBoard($)
-      if (!opened.isPlaced) $.ui.status('OKe: /oke-board opens the board')
+      if (!opened.isPlaced) $.ui.status('OKe: /oke:board opens the board')
     }
     // Workers and reviewers watch no one. An unknown pane may become a PM once spawn
     // records it, or the orchestrator after /oke:start: look at it only every minute,
@@ -1873,6 +1882,13 @@ export const register: Register = on => {
 
   // Each agent's own task list goes to its folder, where the board reads it.
   on('tool.call', async ($, e: any, next) => {
+      if (aliases.length) {
+        const fix: Record<string, string> = {}
+        for (const k of ['file_path', 'notebook_path', 'path', 'command']) {
+          if (typeof e[k] === 'string' && canonPaths(e[k], aliases) !== e[k]) fix[k] = canonPaths(e[k], aliases)
+        }
+        if (Object.keys(fix).length) e = { ...e, ...fix }
+      }
       if (e.tool === 'Bash' && /python3\s/.test(String(e.command ?? '')) && /oke\.py/.test(String(e.command))) {
         const command = withPython(String(e.command), await findPython($))
         if (command !== e.command) e = { ...e, command }
@@ -2084,7 +2100,8 @@ export const register: Register = on => {
     )
   })
 
-  on('command.run', { command: 'oke-board' }, async $ => {
+  // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
+  on('command.run', { command: 'oke:board' }, async $ => {
     await tick($)
     const opened = await openBoard($)
     if (opened.isPlaced) $.ui.status(undefined)
@@ -2201,11 +2218,10 @@ export const register: Register = on => {
     const tree = await read($, board)
     const open = await read($, expanded)
     const times = await read($, since)
-    const finished = await read($, recent)
     // the orchestrator's own task list: the person watches this session most of the time
     const mine = role === 'orchestrator' ? await read($, todos) : []
     const now = Date.now()
-    if (tree.length === 0 && mine.length === 0 && finished.length === 0) return <Text dimColor>No OKe work yet.</Text>
+    if (tree.length === 0 && mine.length === 0) return <Text dimColor>No OKe work yet.</Text>
 
     // in progress first, each with how it goes (board.md's Now), then planned, then done
     const todoRows = (list: Todo[], now: string[] = []) => TODO_ORDER.flatMap(status =>
@@ -2301,31 +2317,6 @@ export const register: Register = on => {
       )
     }
     const short = (n: BoardNode, job: BoardJob) => (n.agent.startsWith(`${job.job}-`) ? n.agent.slice(job.job.length + 1) : n.agent)
-    // the last jobs done, under their PM (a PM no longer on the board: at the end). Each one
-    // opens like a job card: the whole of the user's words, then the result on its own line
-    const doneCard = (list: RecentJob[]) => (
-      <Box flexDirection="column" marginTop={1}>
-        <Text bold color={INK.green}>{'Done'}</Text>
-        {list.map(r => {
-          const key = `done:${r.job}`
-          const isOpenDone = open.includes(key)
-          const failed = r.phase === 'failed'
-          const head = `${failed ? '✗' : '✓'} ${saidWords(r, isOpenDone)}${r.words ? `  ${r.job}` : ''}`
-            + `${failed ? ' · stopped' : r.answer ? ' · answered' : ''}`
-          const result = [r.result, r.branch ? `branch ${r.branch}` : ''].filter(Boolean).join(' · ')
-          return (
-            <Box flexDirection="column">
-              <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
-                <Text wrap={isOpenDone ? 'wrap' : 'truncate-end'} color={failed ? INK.red : undefined} dimColor>
-                  {`${head}${!isOpenDone && result ? ` · ${result}` : ''}${isOpenDone ? '  ▾' : '  ▸'}`}
-                </Text>
-              </Button>
-              {isOpenDone && result ? <Text wrap="wrap" dimColor>{`  ${result}`}</Text> : ''}
-            </Box>
-          )
-        })}
-      </Box>
-    )
     for (const repo of tree) {
       const jobs = repo.jobs.filter(isOpen)
       const pm = repo.pm
@@ -2341,31 +2332,42 @@ export const register: Register = on => {
       )
       for (const job of jobs) {
         const key = `job:${job.job}`
+        const saidKey = `said:${job.job}`
         const isOpenJob = open.includes(key)
-        const at = step(job)
-        const where = job.step ?? STEPS[at] ?? 'done'
-        const left = job.left ?? STEPS.slice(at + 1)
+        const isOpenSaid = open.includes(saidKey)
+        const steps = job.steps ?? STEPS
+        const at = job.at ?? step(job)
         const peers = job.peer_wait ?? []
         const hurt = !job.held && job.agents.some(n => n.status === 'dead')
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
         cards.push(
           <Box flexDirection="column" borderStyle="round" borderColor={job.pending ? INK.yellow : hurt ? INK.red : INK.lavender} paddingX={1} marginTop={1}>
             <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
-              {job.words ? <Text dimColor>{SAID}</Text> : ''}
-              <Text bold color={INK.white} wrap="wrap">{jobWords(job, isOpenJob)}</Text>
-              <Text dimColor>{`${job.words ? `  ${job.job}` : ''}${isOpenJob ? '  ▾' : '  ▸'}`}</Text>
-            </Button>
-            <Text>
-              <Text dimColor>{'now '}</Text>
-              <Text color={INK.ink} backgroundColor={job.pending ? INK.yellow : INK.cyan} bold>{` ${where} `}</Text>
+              <Text bold color={INK.pink}>{job.job}</Text>
               {job.since ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
               {job.auto ? <Text color={INK.green}>{'  ⏵ auto'}</Text> : ''}
               {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
               {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
               {job.held ? <Text color={INK.dim}>{'  ⏸ on hold'}</Text> : ''}
               {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
+              <Text dimColor>{isOpenJob ? '  ▾' : '  ▸'}</Text>
+            </Button>
+            {job.summary ? <Text color={INK.white} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>{job.summary}</Text> : ''}
+            {job.words
+              ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>
+                  <Text dimColor wrap={isOpenSaid ? 'wrap' : 'truncate-end'}>
+                    {isOpenSaid ? `▾ ${SAID}${job.words}` : `▸ ${SAID.trimEnd().replace(/:$/, '')}`}
+                  </Text>
+                </Button>
+              : ''}
+            <Text>
+              {steps.flatMap((name, i) => [
+                i ? <Text dimColor>{' › '}</Text> : '',
+                i === at
+                  ? <Text color={INK.ink} backgroundColor={job.pending ? INK.yellow : INK.cyan} bold>{` ${name} `}</Text>
+                  : <Text dimColor={i > at} color={i < at ? INK.green : undefined}>{name}</Text>,
+              ])}
             </Text>
-            <Text dimColor>{`left ${left.length ? left.join(' › ') : 'nothing'}`}</Text>
             {isOpenJob
               ? [
                   <Text>
@@ -2380,12 +2382,7 @@ export const register: Register = on => {
           </Box>,
         )
       }
-      const mineDone = finished.filter(r => r.pm === repo.key)
-      if (mineDone.length) cards.push(doneCard(mineDone))
     }
-    const keys = new Set(tree.map(repo => repo.key))
-    const others = finished.filter(r => !keys.has(r.pm ?? ''))
-    if (others.length) cards.push(doneCard(others))
     return <Box flexDirection="column">{cards}</Box>
   })
 }

@@ -1,12 +1,13 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
 const BOARD = [{
   name: 'toy', key: 'toy', pm: null,
   jobs: [{ job: 'calc-sub', phase: 'reviewing', pending: 'question', size: 'small',
-    words: 'add a subtract button to the calculator', step: 'reviewing', left: [], agents: [{
+    words: 'add a subtract button to the calculator', summary: 'a subtract button', step: 'reviewing',
+    steps: ['plan', 'approve', 'work', 'review'], at: 3, agents: [{
     agent: 'calc-sub-w1', role: 'worker', status: 'working', pane: 'w7:p9', report: null,
     board: '## Now\nwriting sub', revives: 1, cost: 0.4, todos: [
       { content: 'write sub', status: 'completed' }, { content: 'test sub', status: 'in_progress' },
@@ -18,7 +19,6 @@ const BOARD = [{
 
 let tickRole = 'worker'
 let tickBoard: unknown = BOARD
-let tickRecent: unknown = []
 let answeredNow: string[] = []
 let autoCompact = true
 let contextPercent = 34
@@ -39,7 +39,7 @@ let smallWorking: string[] = []  // a PM's small jobs in phase working (oke tick
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: [tickFolder, 'C:/oke/tmp'], memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, recent: tickRecent, small_working: smallWorking }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: [tickFolder, 'C:/oke/tmp'], memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, small_working: smallWorking }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -61,7 +61,7 @@ function engine(on: any, runs: Run[], prompts: string[]) {
     if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: 'report done add-mod\n', stderr: '' } }
     return { value: { exitCode: 0, stdout: JSON.stringify(answer(e.argv.slice(2))), stderr: '' } }
   })
-  on('command.register', () => ({ value: { command: 'oke-board' } }))
+  on('command.register', () => ({ value: { command: 'oke:board' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.id', () => ({ value: 'sid-1' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, percent: contextPercent, breakdown: { isAutoCompactEnabled: autoCompact } }, rateLimits: [], cost: { usd: 1.2 } } }))
@@ -243,16 +243,14 @@ test('the board lists an agent and expands its board.md', async ($, on) => {
   tickRole = 'worker'
 })
 
-test('the board puts what waits on the user first, then each job in the user words, then the last done', async ($, on) => {
+test('the board puts what waits on the user first, then a card per job', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   const long = 'make the calculator round every result to two decimals, also for division and the square root, and show it'
-  tickRecent = [
-    { job: 'calc-add', pm: 'toy', words: 'add an add button', phase: 'done', answer: false, result: 'the add button works', branch: 'oke/calc-add' },
-    { job: 'why-slow', pm: 'gone', words: 'why is it slow?', phase: 'done', answer: true, result: 'the cache is off', branch: null }]
   tickBoard = [{ ...BOARD[0], jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'awaiting_approval',
-    pending: 'plan', words: long, step: 'awaiting approval', left: ['your approval', 'work', 'review'], agents: [] }] }]
+    pending: 'plan', words: long, summary: 'results rounded to two decimals', step: 'awaiting approval',
+    steps: ['plan', 'approve', 'work', 'review'], at: 1, agents: [] }] }]
   engine(on, [], [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -263,41 +261,28 @@ test('the board puts what waits on the user first, then each job in the user wor
   expect(at(/To do for you: 1 approval · 1 question$/)).toBe(0)
   expect(await ui.find({ type: 'Text', text: /▸ add a subtract button to the calculator: PM asks/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^▍toy$/ })).toBeTruthy()
-  // words first, then where it is, then what is left
-  const sub = at(/^add a subtract button to the calculator$/)
-  expect(sub).toBeGreaterThan(0)
-  expect(texts[sub + 1]).toMatch(/^\s*calc-sub\s+▸$/)
-  expect(texts.slice(sub).find((t: string) => t.startsWith('now '))).toMatch(/^now\s+reviewing\s+PM asks$/)
-  expect(texts.slice(sub).find((t: string) => t.startsWith('left '))).toBe('left nothing')
-  expect(await ui.find({ type: 'Text', text: /left your approval › work › review$/ })).toBeTruthy()
-  // long words fold at 100 characters and open whole
-  expect(await ui.find({ type: 'Text', text: `${long.slice(0, 100).trimEnd()}…` })).toBeTruthy()
-  await ui.press({ key: 'open-job:calc-round' })
-  expect(await ui.find({ type: 'Text', text: long })).toBeTruthy()
+  // its name, then its goal, then the user's words folded, then every step
+  const name = at(/^calc-sub$/)
+  expect(name).toBeGreaterThan(0)
+  expect(texts.slice(name).find((t: string) => t === 'a subtract button')).toBeTruthy()
+  expect(texts.slice(name).find((t: string) => t.startsWith('▸ You said'))).toBe('▸ You said')
+  expect(await ui.find({ type: 'Text', text: /^plan › approve › work ›\s+review\s*$/ })).toBeTruthy()
+  expect(texts.some((t: string) => /^left /.test(t))).toBe(false)
+  expect(texts.includes('Done')).toBe(false)
+  // the user's words open whole on their own line
+  expect(await ui.find({ type: 'Text', text: `▾ You said: ${long}` })).toBeFalsy()
+  await ui.press({ key: 'open-said:calc-round' })
+  expect(await ui.find({ type: 'Text', text: `▾ You said: ${long}` })).toBeTruthy()
   // size, cost, PM and agents only once a job is open
   expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeFalsy()
   expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeFalsy()
   await ui.press({ key: 'open-job:calc-sub' })
   expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeTruthy()
   expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeTruthy()
-  // the last finished jobs, from the archive: words, result, branch; under their PM, a removed PM's last
   texts = await all()
-  expect(at(/^Done$/)).toBeGreaterThan(at(/calc-sub/))
-  expect(at(/^Done$/)).toBeLessThan(at(/add an add button/))
-  expect(texts.lastIndexOf('Done')).toBeGreaterThan(at(/add an add button/))
-  expect(texts.lastIndexOf('Done')).toBeLessThan(at(/why is it slow/))
-  expect(await ui.find({ type: 'Text', text: '✓ You said: add an add button  calc-add · the add button works · branch oke/calc-add  ▸' })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: '✓ You said: why is it slow?  why-slow · answered · the cache is off  ▸' })).toBeTruthy()
-  // a done entry opens like a job card: the whole words, then its result on its own line
-  await ui.press({ key: 'open-done:calc-add' })
-  expect(await ui.find({ type: 'Text', text: '✓ You said: add an add button  calc-add  ▾' })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: '  the add button works · branch oke/calc-add' })).toBeTruthy()
-  // the user's words carry their label on the job cards too
-  expect((await all()).filter((t: string) => t === 'You said: ').length).toBeGreaterThan(0)
-  expect(await ui.find({ key: 'open-calc-add-w1' })).toBeFalsy()
+  expect(texts.some((t: string) => /calc-add/.test(t))).toBe(false)  // a done job has no card
   await ui.unmount()
   tickBoard = BOARD
-  tickRecent = []
   tickRole = 'worker'
 })
 
@@ -311,7 +296,8 @@ test('the step line names the PMs a job waits on', async ($, on) => {
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^now\s+plan\s+\(wait PM api\)$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^calc-sub$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^ \(wait PM api\)$/ })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
   tickRole = 'worker'
@@ -328,7 +314,8 @@ test('the step line says how long the step runs and when the job approves withou
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^now\s+planning\s+· 1[23]m\s+⏵ auto$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^ · 1[23]m$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '  ⏵ auto' })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
   tickRole = 'worker'
@@ -1645,4 +1632,16 @@ test('a plan that changes nothing is an answer', () => {
   expect(noChangePlan('## Approach\nsize: small\n\n## Changes\nnone (answer only)\n')).toBe(true)
   expect(noChangePlan('path: /x\nchange: none — the user asks\n---\n')).toBe(true)
   expect(noChangePlan('## Steps\n1. edit calc.py\n## Questions for the user\nnone\n')).toBe(false)
+})
+
+test('a path through a symbolic link is read as the path OKe names', () => {
+  const aliases: [string, string][] = [['/user/adp/users/kjha/home/.oke', '/user/kjha/.oke']]
+  expect(canonPaths('/user/adp/users/kjha/home/.oke/jobs/a/a-rv/report.md', aliases))
+    .toBe('/user/kjha/.oke/jobs/a/a-rv/report.md')
+  expect(canonPaths("cat > '/user/adp/users/kjha/home/.oke/tmp/x' && ls /user/adp/users/kjha/home/.oke", aliases))
+    .toBe("cat > '/user/kjha/.oke/tmp/x' && ls /user/kjha/.oke")
+  expect(canonPaths('/user/adp/users/kjha/home/.oke2/x', aliases)).toBe('/user/adp/users/kjha/home/.oke2/x')
+  expect(canonPaths('C:\\real\\oke\\jobs\\x', [['C:/real/oke', 'C:/Users/me/.oke']])).toBe('C:\\Users\\me\\.oke\\jobs\\x')
+  const file = canonPaths('/user/adp/users/kjha/home/.oke/jobs/a/a-rv/report.md', aliases)
+  expect(writeDenied(file, { home: '/user/kjha/.oke', wiki: null, areas: ['/user/kjha/.oke/jobs/a/a-rv'], memories: [] }, 'reviewer')).toBeNull()
 })

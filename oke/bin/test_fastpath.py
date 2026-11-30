@@ -235,7 +235,7 @@ class TestBoardElapsed(TriageBase):
         tree = oke.board_tree(state, [])
         job = [j for repo in tree for j in repo["jobs"] if j["job"] == "fix-a"][0]
         lines = [t for _, t in oke.board_lines(tree)]
-        self.assertIn(u"now: planning · 12 min, approves without asking", lines)
+        self.assertIn(u"job fix-a: planning · 12 min, approves without asking", lines)
         self.assertTrue(job["auto"])
         self.assertEqual(oke.step_elapsed(125 * 60), "2 h 5 min")
 
