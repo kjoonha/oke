@@ -2089,7 +2089,11 @@ def check_pm_once(agent, key):
             if problem:
                 word, why = problem.split(" ", 1)
                 return "?%s %s %s" % (word, name, why)
-            return "?idle_no_report %s" % name
+            # its agents died (a crash took them with it): name them, or "continue" alone does not help
+            gone = dead_children(state, key, name)
+            return "?idle_no_report %s%s" % (name, (" its agents are gone: %s; revive each with "
+                                                    "`$OKE revive <name>`, then wait on it" % ", ".join(gone))
+                                             if gone else "")
         problem = None
         early = unreviewed_done(state, name, header)
         if early:
@@ -2359,8 +2363,35 @@ REVIVE_PROMPT = ("You were restarted after a crash. Call the Skill tool with the
                  "first, then re-read your assignment file {path} and your board.md, and continue.")
 
 
-def pm_jobs_note(state, key):
-    """The job assignments a restarted or compacted PM has to re-read."""
+def dead_children(state, key, job=None):
+    """The children of PM `key` (of `job` only, if given) whose open job still needs them and
+    that are gone: their step is not finished (no final report for their assignment's seq)."""
+    jobs = set(open_jobs(state, key))
+    out = []
+    for name, rec in sorted(read_children(key).items()):
+        if rec.get("job") not in jobs or (job and rec.get("job") != job):
+            continue
+        folder = agent_folder(rec.get("role") or "worker", name, key, rec)
+        seq = (read_header(os.path.join(folder, "assignment.md")) or {}).get("seq")
+        report = read_header(os.path.join(folder, "report.md")) or {}
+        if seq is not None and report.get("seq") == seq and report.get("type") in FINAL_TYPES:
+            continue  # it finished its step: nothing to revive
+        try:
+            if look_at(name, folder) == "gone":
+                out.append(name)
+        except HerdrError:
+            pass  # herdr is unreachable: the PM's own check decides
+    return out
+
+
+def dead_note(names):
+    return (" These agents of your open jobs are gone and their work is not finished: %s. Revive each "
+            "with `$OKE revive <name>`, then wait on it." % ", ".join(names)) if names else ""
+
+
+def pm_jobs_note(state, key, dead=False):
+    """The job assignments a restarted or compacted PM has to re-read; `dead`: also its
+    children that died with it."""
     paths = [os.path.join(pm_job_dir(j), "assignment.md").replace("\\", "/")
              for j in sorted(open_jobs(state, key))]
     paths = [p for p in paths if os.path.exists(p)]
@@ -2369,6 +2400,8 @@ def pm_jobs_note(state, key):
     if held:
         note += (" The user put these jobs on hold: %s. Do not work on them or start their agents "
                  "until a message says one is back." % ", ".join(held))
+    if dead:
+        note += dead_note(dead_children(state, key))
     return note
 
 
@@ -2553,7 +2586,7 @@ def start_again(state, role, key, name, record, folder, with_mail):
             seal_snapshot(path, key)
         prompt = REVIVE_PROMPT.format(role=role, path=path)
         if role == "pm":
-            prompt += pm_jobs_note(state, key)
+            prompt += pm_jobs_note(state, key, dead=True)
         mail = fit_mail(inbox_messages(name)) if with_mail else []
         if mail:
             prompt += "\n\nOKe inbox: " + " | ".join(t for _, t in mail)

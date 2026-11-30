@@ -197,6 +197,20 @@ class TestWaitingOn(FlowWait):
         self.assertIsNone(self.wait())  # told twice: the user sees it
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
 
+    def test_idle_no_report_names_the_agents_that_are_gone(self):
+        # seen live: a crash took a PM's worker and reviewer; revived, the PM ended its turns
+        # without reviving them, and "continue" alone never helped
+        self.child(2)
+        self.pm_job("fix-a", 2, WAITING(1, "fix-a-w1"))
+        oke.look_at = lambda agent, folder: "gone" if agent == "fix-a-w1" else "idle"
+        out = self.wait()
+        self.assertEqual(out, "idle_no_report fix-a its agents are gone: fix-a-w1; revive each with "
+                              "`$OKE revive <name>`, then wait on it")
+        self.assertIn("fix-a-w1", oke.pm_jobs_note(oke.load_state(), "pm-toy", dead=True))
+        self.assertNotIn("fix-a-w1", oke.pm_jobs_note(oke.load_state(), "pm-toy"))
+        self.child(2, "done")  # it finished its step before it died: nothing to revive
+        self.assertEqual(oke.dead_children(oke.load_state(), "pm-toy"), [])
+
     def test_a_missing_report_fixed_into_a_stuck_wait_stays_counted(self):
         self.pm_job("fix-a", 2, WAITING(1, "fix-a-w1"))
         self.fake({"agent get": [AGENT("idle")]})
