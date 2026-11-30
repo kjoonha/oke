@@ -211,6 +211,19 @@ class TestWaitingOn(FlowWait):
         self.child(2, "done")  # it finished its step before it died: nothing to revive
         self.assertEqual(oke.dead_children(oke.load_state(), "pm-toy"), [])
 
+    def test_a_dead_agent_a_newer_one_replaced_is_history(self):
+        # seen live: a crash-killed w1 kept its job red on the board while its w2 worked
+        children = {"fix-a-w1": {"agent": "fix-a-w1", "job": "fix-a", "role": "worker", "pane": "w1:p2"},
+                    "fix-a-w2": {"agent": "fix-a-w2", "job": "fix-a", "role": "worker", "pane": "w1:p3"},
+                    "fix-a-rv": {"agent": "fix-a-rv", "job": "fix-a", "role": "reviewer", "pane": "w1:p4"},
+                    "fix-a-rv2": {"agent": "fix-a-rv2", "job": "fix-a", "role": "reviewer", "pane": "w1:p5"}}
+        self.assertEqual(oke.newest_children("fix-a", children), {"fix-a-w2", "fix-a-rv2"})
+        oke.write_json_atomic(oke.children_path("pm-toy"), dict((k, children[k]) for k in ("fix-a-w1", "fix-a-w2")))
+        oke.look_at = lambda agent, folder: "gone" if agent == "fix-a-w1" else "idle"
+        self.assertEqual(oke.dead_children(oke.load_state(), "pm-toy"), [])
+        nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
+        self.assertEqual(dict((n["agent"], n["status"]) for n in nodes)["fix-a-w1"], "off")
+
     def test_a_missing_report_fixed_into_a_stuck_wait_stays_counted(self):
         self.pm_job("fix-a", 2, WAITING(1, "fix-a-w1"))
         self.fake({"agent get": [AGENT("idle")]})

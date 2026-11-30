@@ -2364,20 +2364,18 @@ REVIVE_PROMPT = ("You were restarted after a crash. Call the Skill tool with the
 
 
 def dead_children(state, key, job=None):
-    """The children of PM `key` (of `job` only, if given) whose open job still needs them and
-    that are gone: their step is not finished (no final report for their assignment's seq)."""
+    """The children of PM `key` (of `job` only, if given) that are gone while their open job
+    still needs them: the newest of their role, their step not finished."""
     jobs = set(open_jobs(state, key))
+    children = read_children(key)
     out = []
-    for name, rec in sorted(read_children(key).items()):
+    for name, rec in sorted(children.items()):
         if rec.get("job") not in jobs or (job and rec.get("job") != job):
             continue
-        folder = agent_folder(rec.get("role") or "worker", name, key, rec)
-        seq = (read_header(os.path.join(folder, "assignment.md")) or {}).get("seq")
-        report = read_header(os.path.join(folder, "report.md")) or {}
-        if seq is not None and report.get("seq") == seq and report.get("type") in FINAL_TYPES:
-            continue  # it finished its step: nothing to revive
+        if name not in newest_children(rec["job"], children) or step_finished(name, key, rec):
+            continue  # a newer agent took its place, or it finished its step: nothing to revive
         try:
-            if look_at(name, folder) == "gone":
+            if look_at(name, agent_folder(rec.get("role") or "worker", name, key, rec)) == "gone":
                 out.append(name)
         except HerdrError:
             pass  # herdr is unreachable: the PM's own check decides
@@ -2848,6 +2846,27 @@ def board_node(role, name, key, record, agents):
                       for t in todos]}
 
 
+def newest_children(job, children):
+    """The newest child of each role of `job` (`<job>-w2` after `-w1`, `-rv2` after `-rv`)."""
+    best = {}
+    for name, rec in children.items():
+        if rec.get("job") != job or not name.startswith(job + "-"):
+            continue
+        m = re.match(r"^([a-z-]*?)(\d*)$", name[len(job) + 1:])
+        kind, n = (m.group(1), int(m.group(2) or 1)) if m else (name, 1)
+        if kind not in best or n > best[kind][0]:
+            best[kind] = (n, name)
+    return set(name for _, name in best.values())
+
+
+def step_finished(name, key, rec):
+    """The child reported a final type for its assignment's seq."""
+    folder = agent_folder(rec.get("role") or "worker", name, key, rec)
+    seq = (read_header(os.path.join(folder, "assignment.md")) or {}).get("seq")
+    report = read_header(os.path.join(folder, "report.md")) or {}
+    return seq is not None and report.get("seq") == seq and report.get("type") in FINAL_TYPES
+
+
 def board_tree(state, agents, only_key=None):
     tree = []
     for key in all_keys(state):
@@ -2864,10 +2883,14 @@ def board_tree(state, agents, only_key=None):
             nodes = [board_node(rec.get("role") or "worker", name, key, rec, agents)
                      for name, rec in sorted(children.items()) if rec.get("job") == job]
             info = state["jobs"][job]
+            newest = newest_children(job, children)
             for n in nodes:
                 # the hold closed it, like the PM's "off": not hurt. Its cleared pane says so
-                # after the unhold too, until the PM revives it
-                if n["status"] == "dead" and (info.get("held") or not n["pane"]):
+                # after the unhold too, until the PM revives it. One a newer agent of its role
+                # replaced, or that finished its step, is history: not hurt either (seen live:
+                # a crash-killed w1 kept a job red while its w2 worked)
+                if n["status"] == "dead" and (info.get("held") or not n["pane"] or n["agent"] not in newest
+                                              or step_finished(n["agent"], key, children[n["agent"]])):
                     n["status"] = "off"
             waiting = pending_item(job, info)
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
