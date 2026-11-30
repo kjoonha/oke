@@ -461,8 +461,11 @@ async function tick($: any) {
     job = out.job ?? null
     seq = out.seq ?? null
     agentName = out.agent ?? null
-    homeAreas = out.home_areas ?? []
-    memoryDirs = out.memories ?? []
+    // every folder in the names the guards compare (the tool call's paths are rewritten to them):
+    // oke.py resolves some through their links (seen live: a PM refused its own job folder)
+    homeAreas = ((out.home_areas ?? []) as string[]).map(d => canonPaths(d, aliases))
+    memoryDirs = ((out.memories ?? []) as string[]).map(d => canonPaths(d, aliases))
+    if (folder) folder = canonPaths(folder, aliases)
     checkCommand = out.check_command ?? null
     checkUnfit = out.check_unfit ?? null
     smallWorking = Array.isArray(out.small_working) ? out.small_working : []

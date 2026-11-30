@@ -35,11 +35,13 @@ let unwatchedPms: string[] = []  // PMs no wait watches (oke unwatched)
 let pendingItems: any[] = []  // oke pending
 let existing: string[] = []  // files fs.exists finds
 let smallWorking: string[] = []  // a PM's small jobs in phase working (oke tick)
+let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
+let tickAreas: string[] | null = null  // oke tick home_areas, else the folder and tmp/
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: [tickFolder, 'C:/oke/tmp'], memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, small_working: smallWorking }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, small_working: smallWorking }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -1644,4 +1646,28 @@ test('a path through a symbolic link is read as the path OKe names', () => {
   expect(canonPaths('C:\\real\\oke\\jobs\\x', [['C:/real/oke', 'C:/Users/me/.oke']])).toBe('C:\\Users\\me\\.oke\\jobs\\x')
   const file = canonPaths('/user/adp/users/kjha/home/.oke/jobs/a/a-rv/report.md', aliases)
   expect(writeDenied(file, { home: '/user/kjha/.oke', wiki: null, areas: ['/user/kjha/.oke/jobs/a/a-rv'], memories: [] }, 'reviewer')).toBeNull()
+})
+
+test('a folder oke.py names by its real path takes a write by either name', async ($, on) => {
+  // seen live: ~/.oke a link; home_areas came resolved, the Write's path was rewritten to the
+  // link's name, and a PM was refused the job folder the refusal itself named
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  tickAliases = [['/real/oke', '/user/me/.oke']]
+  tickFolder = '/user/me/.oke/jobs/j/w1'
+  tickAreas = ['/real/oke/jobs/j/w1', '/real/oke/tmp']
+  engine(on, [], [])
+  on('tool.call', () => ({ result: { ok: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const file of ['/real/oke/jobs/j/w1/notes.md', '/user/me/.oke/jobs/j/w1/notes.md']) {
+    const out: any = await $.tool.call({ tool: 'Write', file_path: file, content: 'x' } as any)
+    expect(out.deny).toBeUndefined()
+  }
+  const out: any = await $.tool.call({ tool: 'Write', file_path: '/repo/x.py', content: 'x' } as any)
+  expect(out.deny).toMatch(/never changes a repository/)
+  tickRole = 'worker'
+  tickAliases = []
+  tickAreas = null
+  tickFolder = '/oke/jobs/j/w1'
 })
