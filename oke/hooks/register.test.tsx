@@ -2385,6 +2385,51 @@ test('a plan OKe approved for a job the user said not to ask about starts no orc
   }
 })
 
+test('a job OKe finished mid-conversation starts no orchestrator turn: the note and report ride along', async ($, on) => {
+  waitOut = 'finished add-mod (its review passed: OKe set it done and archived it; tell the user from its report)\n'
+    + '## Summary\nthe mod adds two numbers\n'
+  try {
+    const s = await mailSession($, on, 'orchestrator')
+    await $.prompt.submit({ text: 'add mod' } as any)
+    unwatchedPms = ['calc']
+    await s.clock.advance(10_000)
+    const n = s.prompts.length
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await s.clock.advance(1)
+    expect(s.prompts.length).toBe(n)
+    contexts = []
+    await $.prompt.submit({ text: 'thanks', origin: { kind: 'composer' } } as any)
+    const note = contexts.at(-1)?.join('\n') ?? ''
+    expect(note).toContain('OKe finished job add-mod')
+    expect(note).toContain('the mod adds two numbers')
+  } finally {
+    waitOut = 'report done add-mod\n'
+    unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
+
+test('a job OKe finished while the orchestrator is idle starts its turn to tell the user', async ($, on) => {
+  waitOut = 'finished add-mod (its review passed: OKe set it done and archived it; tell the user from its report)\n'
+    + '## Summary\nthe mod adds two numbers\n'
+  try {
+    const s = await mailSession($, on, 'orchestrator')
+    await $.prompt.submit({ text: 'add mod' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    const n = s.prompts.length
+    unwatchedPms = ['calc']
+    await s.clock.advance(10_000)
+    await s.clock.advance(1)
+    expect(s.prompts.length).toBe(n + 1)
+    expect(s.prompts.at(-1)).toContain('finished add-mod')
+    expect(s.prompts.at(-1)).toContain('the mod adds two numbers')
+  } finally {
+    waitOut = 'report done add-mod\n'
+    unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
+
 // the e2e's real reviewer answer and task notification (div-valueerror)
 const REVIEW_ANSWER = 'type: done\nseq: 1\n---\nverdict: pass\n## Check command\n`python -m pytest -q`: passed (exit 0).\n'
   + '## Acceptance criteria\n- 1: VERIFIED, div raises.\n## Summary\nas planned\n## Findings\nnone\n## Learned\nnone\n## wiki\nnone\n'

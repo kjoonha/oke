@@ -432,9 +432,10 @@ class TestPmWait(InboxBase):
             f.write(u"change: none — explanation only\n---\n## Approach\nsize: small\n")
         self.pm_job("fix-b", 1, REPORT("done", 1))
         self.fake({"agent get": [AGENT("working")]})
-        self.assertIn("an answer", oke.check_pm_once("pm-toy", "pm-toy"))
-        self.assertTrue(oke.load_state()["jobs"]["fix-b"]["answer"])
-        self.assertEqual(self.cli("job", "phase", "fix-b", "done"), 0, self.err)
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertTrue(said.startswith("finished fix-b (an answer"), said)  # OKe finished it as an answer
+        self.assertNotIn("fix-b", oke.load_state()["jobs"])
+        self.assertTrue(oke.archived_dir("fix-b"))
 
     def test_a_planning_jobs_done_with_a_plan_is_no_answer(self):
         self.job("fix-b", "planning")

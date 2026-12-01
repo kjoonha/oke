@@ -1786,7 +1786,12 @@ def check_pm_once(agent, key):
             save_state(current)
             if header["type"] in ("done", "failed"):
                 end_peer_talk(name)  # the plan (or the job) is settled: nobody waits for answers now
-        if answered:
+        if answered or (header["type"] == "done" and is_answer(state["jobs"][name])
+                         and state["jobs"][name].get("phase") not in ("done", "failed")):
+            done, text = finish_by_code(name)
+            if done:
+                return "finished %s (an answer: OKe set it done and archived it; tell the user the answer from " \
+                    "its report)\n%s" % (name, text)
             return "report done %s (an answer: OKe recorded it as one; run `$OKE job finish %s` now, " \
                 "then tell the user the answer)" % (name, name)
         if header["type"] == "done" and state["jobs"][name].get("phase") in ("intake", "planning") \
@@ -1811,6 +1816,10 @@ def check_pm_once(agent, key):
         if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing") \
                 and review_block(name, content=False) is None:
             # seen live: an orchestrator told the user a job was done and never ran `job phase done`
+            done, text = finish_by_code(name)
+            if done:
+                return "finished %s (its review passed: OKe set it done and archived it; tell the user from " \
+                    "its report)\n%s" % (name, text)
             return "report done %s (its review passed: run `$OKE job finish %s` now, then tell the user)" \
                 % (name, name)
         return "report %s %s" % (header["type"], name)
@@ -3660,6 +3669,11 @@ def cmd_job(args):
         info = load_state()["jobs"][args.slug]
         # drops its queued mail but not the hold notice job_locked queued
         return drop_mail_out(args.slug, info.get("pm"))
+    return move_job(args)
+
+
+def move_job(args):
+    """The rest of `oke job`: past the orchestrator's gate (code that finishes a job calls it itself)."""
     key = None
     if args.action in ("archive", "unhold"):
         key = (load_state()["jobs"].get(args.slug) or {}).get("pm")
@@ -3951,6 +3965,18 @@ def cmd_finish(args):
     if code:
         return code
     return cmd_job(argparse.Namespace(action="archive", slug=args.slug))
+
+
+def finish_by_code(job):
+    """A done job's `job finish`, run by OKe for the orchestrator: (True, the report's text) or
+    (False, why). Only for a job `job phase done` takes: its review passed, or it is an answer."""
+    body = report_body(os.path.join(pm_job_dir(job), "report.md")).strip()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code, _ = quietly(move_job, argparse.Namespace(action="phase", slug=job, phase="done", decision=None))
+        if code == 0:
+            code, _ = quietly(move_job, argparse.Namespace(action="archive", slug=job, decision=None))
+    return (True, body) if code == 0 else (False, err.getvalue().strip() or "refused")
 
 
 def write_pm_report(job, kind, seq, summary, on=None, wiki_lines=None, unless=None):

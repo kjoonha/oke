@@ -8,6 +8,8 @@ import unittest
 from test_fewer_turns import FewerTurnsBase
 from test_oke import SpawnBase, spawn_ok
 from test_slice3 import REPORT
+from test_flow import FlowWait
+from test_oke import AGENT
 import oke
 
 # the e2e's real answers (div-valueerror), as the mod saves them
@@ -277,6 +279,53 @@ class TestFirstJobBeforeTheStart(FewerTurnsBase):
         self.assertEqual(len(seen), 1)
         self.assertTrue(any(u"Job fix-b: assignment updated (seq 1)" in t for t in seen[0]), seen)
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["pm_started"], "spawned")
+
+
+class TestFinishedByCode(FlowWait):
+    """A PM's done report that `job finish` takes: OKe finishes the job, and the orchestrator only tells
+    the user."""
+
+    def passed(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        self.pm_job("fix-a", 3, "type: done\nseq: 3\n---\n## Summary\nfixed the sign\n")
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md"),
+                 "job: fix-a\nrole: reviewer\nseq: 1\n---\n")
+        oke.record_review_tree("fix-a")  # what the review saw, as the mod records it
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
+                 "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
+        self.fake({"agent get": [AGENT("idle")]})
+
+    def test_a_done_after_a_passing_review_is_finished_and_archived(self):
+        self.passed()
+        out = self.wait()
+        self.assertTrue(out.startswith("finished fix-a (its review passed"), out)
+        self.assertIn("fixed the sign", out)  # the report, for the orchestrator to tell the user
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
+        self.assertTrue(oke.archived_dir("fix-a"))
+
+    def test_a_refused_finish_leaves_the_orchestrator_to_run_it(self):
+        self.passed()
+        real = oke.finish_by_code
+        oke.finish_by_code = lambda job: (False, "the files changed after the review")
+        try:
+            out = self.wait()
+        finally:
+            oke.finish_by_code = real
+        self.assertTrue(out.startswith("report done fix-a (its review passed: run `$OKE job finish fix-a`"), out)
+        self.assertIn("fix-a", oke.load_state()["jobs"])
+
+    def test_an_answer_is_finished_too(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"].update({"phase": "intake", "answer": True})
+        oke.save_state(s)
+        self.pm_job("fix-a", 1, "type: done\nseq: 1\n---\n## Summary\nthe sign is computed in calc.py\n")
+        self.fake({"agent get": [AGENT("idle")]})
+        out = self.wait()
+        self.assertTrue(out.startswith("finished fix-a (an answer"), out)
+        self.assertIn("calc.py", out)
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
 
 
 if __name__ == "__main__":

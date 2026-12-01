@@ -809,6 +809,16 @@ async function watchPms($: any) {
           await keepWaits($)
           return
         }
+        const finished = /^finished (\S+)/.exec(text)
+        if (finished && (inTurn !== false || (await $.prompt.read()).text.trim())) {
+          // OKe finished a done job for the orchestrator: mid-conversation, it starts no turn of its own;
+          // a note with the report goes with the next prompt
+          approvalNotes.push(`OKe finished job ${finished[1]} (its PM reported it done; run no \`job finish\`). `
+            + `Act as the oke:orchestrator skill's Flow says for it (the shared wiki, then tell the user it is done), `
+            + `from its report:\n${text.split('\n').slice(1).join('\n')}`)
+          await keepWaits($)
+          return
+        }
         if (PAUSE.test(text)) {
           paused.set(pm, 'waiting')
           if (text.startsWith('blocked')) afterBlocked.add(pm)
