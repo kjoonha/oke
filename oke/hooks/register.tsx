@@ -194,24 +194,6 @@ export function bashWrites(command: string): string[] {
     .filter(f => !/^\/tmp\/|\/temp\//i.test(f))
 }
 
-// inline interpreter code (python -c, python - <<EOF, node -e) and the calls in it that write files
-const INTERPRETER = /(^|[\s;&|(`$])(python3?|py|node|deno|bun|ruby|perl|php)(\.exe)?\s/i
-const SCRIPT_WRITE = new RegExp(['\\bopen\\([^)]*,\\s*(?:mode\\s*=\\s*)?[\'"][rbt]*[wax+]', '\\.write_(?:text|bytes)\\(',
-  '\\b(?:write|append)File(?:Sync)?\\(', 'WriteAll(?:Text|Bytes|Lines)\\(', '\\bos\\.(?:remove|unlink|rename|replace)\\(',
-  '\\bshutil\\.', '\\.unlink\\(', '\\bfs\\.(?:rm|unlink|rename|copyFile)'].join('|'))
-
-/** The files the inline interpreter code in a Bash command writes, null when it writes none: each
- * path literal in it, '' when it names none or a relative one (OKe cannot tell where that is).
- * Seen live: a PM's subagent refused an Edit rewrote the file with `python -c "...open('shop.py','w')..."`. */
-export function scriptWrites(command: string): string[] | null {
-  if (!INTERPRETER.test(command) || !SCRIPT_WRITE.test(command)) return null
-  const literals = [...command.matchAll(/'([^'\n]*)'/g), ...command.matchAll(/"([^"\n]*)"/g)].map(m => m[1]!)
-  const paths = literals.filter(l => /^[^\s()'"{}=,;<>|*]+$/.test(l) && /[\\/]|\.[A-Za-z0-9]{1,6}$/.test(l)
-    && !/^\\[nrt0]$/.test(l))
-  const abs = (f: string) => /^([A-Za-z]:)?[\\/]/.test(f)
-  return paths.length && paths.every(abs) ? [...new Set(paths)].map(f => f.replace(/\\/g, '/')) : ['']
-}
-
 /** The refusal for a Bash command that deletes a folder tree, from the orchestrator, else null.
  * Seen live: an orchestrator cancelled a job, then removed job folders in OKe's home with rm -rf. */
 export function rmDenied(command: string): string | null {
@@ -231,12 +213,6 @@ export function filesDenied(tool: string, input: any, dirs: { home: string | nul
   const readOnly = who === 'pm' && loopId(input) && !writer
   for (const file of files.filter(Boolean)) {
     const denied = writeDenied(file, dirs, who, writer, cwd)
-    if (denied) return readOnly ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
-  }
-  const script = tool === 'Bash' && who === 'pm' && !writer ? scriptWrites(String(input.command ?? '')) : null
-  for (const file of script ?? []) {
-    const denied = file ? writeDenied(file, dirs, who, writer, cwd) : 'OKe: this command runs code that writes a file '
-      + 'OKe cannot place (no absolute path in it): write your own files with Write or Edit. ' + NEXT_STEP.pm
     if (denied) return readOnly ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
   }
   return null
@@ -295,49 +271,6 @@ export function reportDenied(file: string, subagent: boolean, subType: string | 
       + 'assignment.md>`, then save its answer here.'
   }
   return null
-}
-
-/** The refusal for a PM's report.md written in its own folder (`pms/<pm>`), else null: seen live, a PM
- * wrote its done report there, where no wait reads it. A job's report goes in `jobs/<job>/pm`. */
-export function misplacedReport(file: string, folder: string | null, home: string): string | null {
-  // seen live: a PM wrote its report in its own folder, or in jobs/<job>/ itself
-  const jobRoot = /[\\/]jobs[\\/][^\\/]+[\\/]report\.md$/i.test(file)
-  if (!jobRoot && (!folder || reviewFolder(file) !== reviewFolder(`${folder}/x`) || !/report\.md$/i.test(file))) return null
-  return `OKe: ${file} is read by nobody. A job's report goes in ${home.replace(/\\/g, '/')}/jobs/<job>/pm/report.md `
-    + '(next to that job\'s assignment.md, with its seq).'
-}
-
-/** The refusal for a PM writing its own assignment (the orchestrator's), else null: seen live, a PM
- * changed its plan assignment to `kind: execute` and reported done on it. */
-export function ownAssignment(file: string): string | null {
-  const f = file.replace(/\\/g, '/')
-  if (!/\/(jobs\/[^/]+\/pm|pms\/[^/]+)\/assignment\.md$/i.test(f)) return null
-  return `OKe: ${file} is the orchestrator's: a PM never changes its own assignment. Do what it says now, `
-    + 'and report on it with its seq; when it should say something else, say so in your report.'
-}
-
-/** True when a plan.md changes nothing: a `change: none` line, `## Changes` (or Steps) saying none,
- * or "answer only". Seen live: a PM answered a question as a plan, and the user was asked to approve it. */
-export function noChangePlan(plan: string): boolean {
-  return /^change:\s*none/im.test(plan) || /^##\s*(Changes|Steps)\s*\n+\s*[-*]?\s*none\b/im.test(plan)
-    || /\banswer only\b/i.test(plan)
-}
-
-/** The refusal for a plan.md that changes nothing, else null. */
-export function answerPlan(plan: string): string | null {
-  if (!noChangePlan(plan)) return null
-  return 'OKe: this plan changes nothing, so it is an answer, not a plan: write no plan.md. Run '
-    + '`$OKE job answer <job>`, then report `done` with the answer in its Summary, as '
-    + 'the oke:pm skill\'s references/answer.md says (no plan, approval or review).'
-}
-
-/** The refusal for a PM job report whose `seq:` is not its assignment's, else null. */
-export function reportSeqDenied(report: string, assignment: string): string | null {
-  const want = /^seq:\s*(\d+)\s*$/m.exec(assignment)?.[1]
-  const got = /^seq:\s*(\d+)\s*$/m.exec(report)?.[1]
-  if (!want || !got || want === got) return null
-  return `OKe: this report says seq ${got}, but the job's assignment.md says seq ${want}: re-read the assignment `
-    + `(its Instruction may have changed), do what it says, and report with \`seq: ${want}\`.`
 }
 
 /** The folder of the file at `path`, as `reportDenied` compares folders: slashes, case, `/c/` form. */
@@ -882,12 +815,13 @@ const AGENT_GIT_DENIED = new RegExp(
   + String.raw`(stash\b|checkout\s+${WORDS}${WHOLE_TREE}|restore\s+${WORDS}${WHOLE_TREE}|rm\s+${WORDS}${WHOLE_TREE})`,
 )
 // git commands that make or move commits: the orchestrator runs none of them, and a PM never commits
-export const WAKEUP_DENIED = 'OKe orchestrators wait with `$OKE wait <pm> --jobs` (Bash, run_in_background), one per PM '
-  + 'with open jobs, then end the turn: the wait types the PM\'s mail in and returns its reports. A wakeup watches nothing.'
 const PM_COMMIT_DENIED =new RegExp(GIT_START + String.raw`(commit)(?![\w-])`)
 // seen live: a planning PM ran `git checkout -b` in the user's checkout: OKe makes a job's branch and worktree
 const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?:-[bB]|--orphan))(?![\w-])`)
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
+// git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
+// uncommitted lines are there)
+const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(checkout|switch|restore|reset|rm|mv|apply|pull)(?![\w-])`)
 
 /** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
  * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
@@ -919,158 +853,23 @@ const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignm
   + '`<job_dir>/<job>-rv/assignment.md` as the oke:pm skill says (Review subagent), then call oke:reviewer '
   + 'with the prompt `Review: <that file\'s full path>`. Its report.md there, with `verdict: pass`, is what done needs.'
 
-// git a PM's read-only subagent runs: commands that read and change no file, index, ref or remote
-const READ_GIT = ['diff', 'log', 'show', 'status', 'blame', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'rev-list',
-  'describe', 'shortlog', 'cat-file', 'merge-base', 'name-rev', 'for-each-ref', 'show-ref', 'ls-remote',
-  'whatchanged', 'count-objects', 'check-ignore', 'check-attr', 'var', 'version', 'help', 'annotate', 'range-diff',
-  'diff-tree', 'diff-index', 'show-branch', 'cherry']
-
-/** Whether `words` only list: each a flag of `flags` (short ones combined too: `-av`; one ending in `=`
- * takes its value only so: `--color=always`), an option of `takes` with its value (`--sort=x`,
- * `--sort x`; a value never starts with `-`), or a pattern, plain or quoted, once a flag of `listing`
- * came first. Any other plain word names a branch or tag to make. */
-function listsOnly(words: string[], flags: string[], takes: string[], listing: string[]): boolean {
-  const short = (c: string) => flags.includes('-' + c) || listing.includes('-' + c)
-  let list = false
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i]!
-    if (listing.includes(w) || (listing.includes('-n') && /^-n\d+$/.test(w))) {
-      list = true
-    } else if (flags.includes(w) || flags.some(f => f.endsWith('=') && w.startsWith(f))) {
-      continue
-    } else if (takes.some(t => w.startsWith(t + '='))) {
-      continue
-    } else if (takes.includes(w)) {
-      if (i + 1 < words.length && !words[i + 1]!.startsWith('-')) i++
-    } else if (/^-\w+$/.test(w) && [...w.slice(1)].every(short)) {
-      if ([...w.slice(1)].some(c => listing.includes('-' + c))) list = true
-    } else if (w.startsWith('-') || !list) {
-      return false
-    }
-  }
-  return true
-}
-
-const FILTERS = ['--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format']
-const CONFIG_OPTS = ['--global', '--local', '--system', '--worktree', '--show-origin', '--show-scope', '--null', '-z',
-  '--name-only', '--includes', '--no-includes', '--bool', '--int', '--bool-or-int', '--path', '--expiry-date']
-const CONFIG_TAKES = ['--file', '-f', '--blob', '--type', '--default']
-const CONFIG_WRITE = /^(?:--(?:add|unset|unset-all|replace-all|rename-section|remove-section|edit|comment)|-e|set|unset|rename-section|remove-section|edit)$/
-
-/** Whether a `git config` reads only: `config get|list ...`, `--get*`, `--list`, or one key alone. */
-function configReads(words: string[]): boolean {
-  let i = 0
-  while (i < words.length) {
-    const w = words[i]!
-    if (CONFIG_OPTS.includes(w) || CONFIG_TAKES.some(t => w.startsWith(t + '='))) i++
-    else if (CONFIG_TAKES.includes(w)) i += 2
-    else break
-  }
-  const [first, ...more] = words.slice(i)
-  if (first === undefined || words.some(w => CONFIG_WRITE.test(w))) return false
-  if (['get', 'list', '--list', '-l'].includes(first) || /^--get(?:-[\w-]+)?$/.test(first)) return true
-  return !first.startsWith('-') && more.length === 0  // `git config <key> <value>` writes
-}
-
-// read only with these words only: a list, never a create, delete or move
-const READ_GIT_IF: Record<string, (words: string[]) => boolean> = {
-  branch: w => listsOnly(w, ['-a', '-r', '-v', '-i', '--all', '--remotes', '--verbose', '--show-current', '--ignore-case',
-    '--no-color', '--color', '--color=', '--column', '--column=', '--no-column', '--abbrev=', '--no-abbrev',
-    '--omit-empty'], FILTERS, ['-l', '--list']),
-  tag: w => listsOnly(w, ['-i', '--ignore-case', '--no-color', '--color', '--color=', '--column', '--column=',
-    '--no-column', '--omit-empty'], FILTERS, ['-l', '--list', '-n']),
-  remote: w => /^(?:(?:-v|--verbose)(?: |$))?(?:(?:show|get-url)\b.*)?$/.test(w.join(' ')),
-  config: configReads,
-  worktree: w => w[0] === 'list',
-  reflog: w => w.length === 0 || w[0] === 'show' || w[0]!.startsWith('-'),
-  notes: w => w[0] === 'list' || w[0] === 'show',
-  stash: w => w[0] === 'list' || w[0] === 'show',
-  // `git symbolic-ref <name>` reads; with a second name, `-d` or `-m` it changes the ref
-  'symbolic-ref': w => {
-    const names = w.filter(x => !['-q', '--quiet', '--short', '--no-short', '--recurse', '--no-recurse'].includes(x))
-    return names.length <= 1 && !names.some(x => x.startsWith('-'))
-  },
-}
-// what no read-only command gets: a file written, a diff or pager program, a program on the remote
-const READ_GIT_NEVER = /^(?:--output(?:=.*)?|--ext-diff|--open-files-in-pager(?:=.*)?|-O.*|--upload-pack(?:=.*)?|--receive-pack(?:=.*)?|--exec(?:=.*)?)$/
-// a git command: where it starts, its global options, its subcommand, and its words up to the end of
-// that command (a `)` may close it: `$(git branch --show-current)`; a `(` starts another one)
-const GIT_ANY = new RegExp(GIT_PRE + `(${GIT_OPTS})` + String.raw`\s+([\w-]+)([^;&|\n(\x60]*)`, 'g')
-// global options that only change where git looks or how it prints; `-c` only for colours and quoting
-const READ_GLOBALS = /^--(?:no-pager|paginate|bare|git-dir|work-tree|namespace|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs|no-replace-objects|no-optional-locks|no-lazy-fetch|no-advice)(?:=.*)?$/
-const READ_CONFIG = /^(?:color\.[\w.-]*|core\.quotepath)(?:=[\w.-]*)?$/i
-// git started some other way: a word `git` the matches above did not take, a path to git with words
-const GIT_LEFT = /(?:^|[\s;&|(\x60{!])(?:git(?:\.exe)?(?=$|[\s;&|)\x60])|[^\s;&|'"]*[\\/]git(?:\.exe)?\s+[\w-])/
-// a shell or interpreter that runs a string: `sh -c "..."`, `eval`, `echo ... | bash`, `python -c`
-const RUNS_TEXT = /(?:^|[\s;&|(\x60{!])(?:\S*[\\/])?(?:(?:(?:ba|z|da|k|fi)?sh|eval|pwsh|powershell|cmd)(?:\.exe)?(?=$|[\s;&|)\x60])|(?:python[\d.]*|py|node|perl|ruby)(?:\.exe)?\s+(?:-\S+\s+)*-[a-zA-Z]*[ce](?=\s|$))/i
-
-/** The words of a git command as git gets them, redirections and a closing `)` left out. */
-function gitWords(rest: string): string[] {
-  const words: string[] = []
-  const all = rest.trim().split(/\s+/).filter(Boolean)
-  for (let i = 0; i < all.length; i++) {
-    const w = all[i]!.replace(/\)+$/, '')
-    if (/^\d*(?:>>?|<)&?$/.test(w)) i++  // `> out`: the file is the next word
-    else if (w && !/^\d*(?:>>?|<)/.test(w)) words.push(w)
-  }
-  return words
-}
-
-/** The refusal for git that is not read-only, from a PM's read-only subagent, else null. */
-export function readOnlyGitDenied(command: string): string | null {
-  const text = unquoted(command)
-  const refuse = (what: string) => `OKe blocks \`git ${what}\` here: ${READ_ONLY_SUBAGENT} Read-only git only (diff, `
-    + 'log, show, status, blame, grep, ls-files, rev-parse and the like; branch, tag, stash or worktree only to list), '
-    + 'each git its own command: not through a shell string, another program or a GIT_ variable, and the word git '
-    + 'quoted in a search pattern.'
-  if (RUNS_TEXT.test(command) && /\bgit\b/i.test(command)) return refuse('in a shell string')
-  if (/(?<![\w$])GIT_\w*=|\$env:GIT_/i.test(text)) return refuse('with a GIT_ variable')
-  let left = text
-  for (const m of text.matchAll(GIT_ANY)) {
-    const [globals, sub, rest] = [m[1] ?? '', m[2]!, m[3] ?? '']
-    const g = globals.trim().split(/\s+/).filter(Boolean)
-    for (let i = 0; i < g.length; i++) {
-      if (g[i] === '-C' || /^--(?:git-dir|work-tree|namespace)$/.test(g[i]!)) i++
-      else if (g[i] === '-c' ? !READ_CONFIG.test(g[++i] ?? '') : !READ_GLOBALS.test(g[i]!)) return refuse(`${g[i - 1] === '-c' ? '-c ' : ''}${g[i]}`)
-    }
-    const words = gitWords(rest)
-    const fine = !words.some(w => READ_GIT_NEVER.test(w) || (sub === 'ls-remote' && /^-\w*u/.test(w)))
-      && (READ_GIT.includes(sub) || (READ_GIT_IF[sub]?.(words) ?? false))
-    // `xargs` adds words of its own: only to a command that reads whatever words it gets
-    const xargs = /\bxargs\b/.test(m[0].split(/(?:\S*[\\/])?git(?:\.exe)?(?=\s)/)[0]!)
-    if (!fine || (xargs && !READ_GIT.includes(sub))) return refuse(sub)
-    left = left.slice(0, m.index) + ' '.repeat(m[0].length) + left.slice(m.index! + m[0].length)
-  }
-  if (GIT_LEFT.test(left)) return refuse('started another way')
-  return null
-}
-
-/** The refusal for git in a PowerShell command, else null. A PM's read-only subagent runs git only
- * in Bash, where the read-only check reads it; every other role keeps the same git rules there. */
-export function powershellGitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
-  if (role === 'pm' && subagent && noCommit && /\bgit\b/i.test(command)) {
-    return `OKe blocks \`git\` in PowerShell here: ${READ_ONLY_SUBAGENT} Run read-only git with Bash.`
-  }
-  return gitDenied(command, role, subagent, noCommit)
-}
-
 /** The refusal for a git command an agent must not run, else null. `noCommit`: the orchestrator and a
  * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may
- * rebase; a job's work subagent commits when the user asked for it. Neither switches a branch. A
- * PM's read-only subagent runs only read-only git (`readOnlyGitDenied`). */
+ * rebase; a job's work subagent commits when the user asked for it. A PM and its subagents never
+ * switch a branch. A PM's read-only subagent also changes no file of the checkout through git. */
 export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
   const text = unquoted(command)
-  // a read-only subagent runs only the read-only git below: `git stash list` stays allowed
   const readOnly = role === 'pm' && subagent && noCommit
   const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
-    ?? (subagent && !readOnly ? AGENT_GIT_DENIED.exec(text) : null)
+    ?? (subagent ? AGENT_GIT_DENIED.exec(text) : null)
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
-  const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
-  const b = !m && !c && role === 'pm' && !noCommit ? PM_BRANCH_DENIED.exec(text) : null
+  const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) ?? (readOnly ? READ_ONLY_GIT_DENIED.exec(text) : null)
+    : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
+  const b = !m && !c && role === 'pm' ? PM_BRANCH_DENIED.exec(text) : null
   if (b) {
     return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: ` + (subagent
-      ? 'a work subagent works on the branch it finds: OKe made the job\'s branch and worktree.'
+      ? 'a PM\'s subagent works on the branch it finds: OKe made the job\'s branch and worktree.'
       : 'a PM never switches the user\'s branch. OKe makes a job\'s branch and worktree when its plan is approved; '
         + 'while it plans, only write plan.md and report done.')
   }
@@ -1078,12 +877,10 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
     return `OKe blocks \`git ${c[1]}\` here: `
       + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
         + 'it made after the review passed; the user commits their own work themselves.'
-        : role === 'pm' && subagent ? READ_ONLY_SUBAGENT
+        : readOnly ? READ_ONLY_SUBAGENT
         : 'a PM never commits. When the user asked for a commit, the job\'s work subagent commits after the review '
           + 'passed, when you tell it to.')
   }
-  const r = !m && readOnly ? readOnlyGitDenied(command) : null
-  if (r) return r
   return m ? `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work, in the checkout or on the remote. `
     + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
       : 'If you really need it, report a question instead.') : null
@@ -1940,7 +1737,7 @@ export const register: Register = on => {
       if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm')) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator' || (role === 'pm' && sub !== undefined && !writer)
-        const denied = (e.tool === 'Bash' ? gitDenied : powershellGitDenied)(String(e.command ?? ''), role,
+        const denied = gitDenied(String(e.command ?? ''), role,
           sub !== undefined, noCommit)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
@@ -1958,29 +1755,8 @@ export const register: Register = on => {
         const files = e.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
           : ['Edit', 'Write'].includes(e.tool) ? [String(e.file_path ?? '')] : []
         const type = sub !== undefined && files.some(f => /report\.md$/i.test(f)) ? await subagentType($, sub) : null
-        const denied = files.map(f => reportDenied(f, sub !== undefined, type, reviewed)
-          ?? (home ? misplacedReport(f, folder, home) : null) ?? (sub === undefined ? ownAssignment(f) : null)).find(Boolean)
+        const denied = files.map(f => reportDenied(f, sub !== undefined, type, reviewed)).find(Boolean)
         if (denied) return { deny: denied }
-        // a job report's seq is its assignment's: seen live, a PM wrote seq 2 under a seq 4
-        // assignment, and no wait ever took it
-        const plan = e.tool === 'Write' ? String(e.file_path ?? '') : ''
-        const answer = /[\\/]jobs[\\/][^\\/]+[\\/]plan\.md$/i.test(plan) ? answerPlan(String(e.content ?? '')) : null
-        if (answer) return { deny: answer }
-        const report = e.tool === 'Write' && !sub ? String(e.file_path ?? '') : ''
-        if (/[\\/]pm[\\/]report\.md$/i.test(report)) {
-          try {
-            const local = report.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
-            const given = await $.fs.read(local.replace(/report\.md$/i, 'assignment.md'))
-            const wrong = reportSeqDenied(String(e.content ?? ''), String(given))
-            if (wrong) return { deny: wrong }
-          } catch {
-            // no assignment there: the other guards speak
-          }
-        }
-      }
-      if (role === 'orchestrator' && e.tool === 'ScheduleWakeup' && !sub) {
-        // seen live: an orchestrator only set wakeups, so nothing typed a PM's mail in or saw it idle
-        return { deny: WAKEUP_DENIED }
       }
       const waited = role === 'orchestrator' && e.tool === 'Bash' && !sub && home
         ? waitTarget(String(e.command ?? '')) : null

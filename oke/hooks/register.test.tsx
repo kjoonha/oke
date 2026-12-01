@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -892,9 +892,6 @@ test('the orchestrator writes only the OKe home and starts no subagent', async (
     { tool: 'Write', file_path: 'C:/Users/u/.claude/projects/other/memory/MEMORY.md' }]) {
     expect((await call(bad)).deny).toMatch(/^OKe orchestrators/)
   }
-  // a wakeup watches nothing: the PM's wait does
-  expect((await call({ tool: 'ScheduleWakeup', delaySeconds: 120, prompt: 'oke:start', reason: 'r' })).deny)
-    .toMatch(/^OKe orchestrators wait with/)
   expect((await call({ tool: 'Bash', command: 'git -C C:/repo reset --hard' })).deny).toMatch(/^OKe blocks `git reset/)
   expect((await call({ tool: 'Bash', command: 'git push --force' })).deny).toMatch(/Tell the user to run it themselves if they want it\.$/)
   for (const ok of [{ tool: 'Write', file_path: 'C:\\oke\\jobs\\j\\pm\\assignment.md' },
@@ -1569,111 +1566,43 @@ test('a PM\'s learning fork may run `$OKE wiki` and write its page file in OKe\'
   expect(gitDenied('git commit -m x', 'pm', true, true)).toContain(READ_ONLY_SUBAGENT)
 })
 
-test('a PM and its read-only subagents run no inline code that writes outside their areas', () => {
-  // seen live: a subagent refused an Edit rewrote shop.py with `python -c "...open('shop.py','w')..."`
-  const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/pms/a', 'C:/oke/tmp'], memories: [] }
-  const fork = { agentId: 'f1' }
-  for (const command of [
-    `python -c "c=open('shop.py').read(); open('shop.py','w').write(c.replace('a','b'))"`,
-    `cd C:/repo && python3 - <<'EOF'\nfrom pathlib import Path\nPath("C:/repo/shop.py").write_text("x")\nEOF`,
-    `node -e "require('fs').writeFileSync('C:/repo/a.js', 'x')"`,
-    `python -c "import os; os.remove(name)"`]) {
-    expect([command, filesDenied('Bash', { command, ...fork }, dirs, 'pm', false)]).toEqual([command, expect.stringMatching(/^OKe: /)])
-    expect([command, filesDenied('Bash', { command }, dirs, 'pm', false)]).toEqual([command, expect.stringMatching(/^OKe: /)])
-  }
-  for (const command of [
-    `python -c "import json; json.dump({}, open('C:/oke/tmp/x.json', 'w'))"`,
-    `python -c "print(open('C:/repo/shop.py').read())"`,
-    'python3 "C:/p/bin/oke.py" status']) {
-    expect([command, filesDenied('Bash', { command, ...fork }, dirs, 'pm', false)]).toEqual([command, null])
-  }
-  // a small job's work subagent writes the repository
-  expect(filesDenied('Bash', { command: `python -c "open('shop.py','w').write('x')"`, ...fork }, dirs, 'pm', true)).toBeNull()
-})
-
-test('a PM\'s read-only subagents run only read-only git', () => {
+test('a PM\'s read-only subagents read with git, and change, stash or commit nothing through it', () => {
+  const ro = (c: string) => gitDenied(c, 'pm', true, true)
   for (const ok of ['git diff main', 'git -C C:/r log --oneline -5', 'git --no-pager show HEAD:a.py',
     'cd r && git status --short && git diff --stat', 'git blame -L 1,9 a.py', 'git grep -n "def x"',
-    'git ls-files | head', 'git rev-parse --show-toplevel', 'git branch', 'git branch -a -v',
-    'git branch --show-current', 'git branch --contains abc123', 'git tag -l',
-    'git worktree list', 'git remote -v', 'git config --get user.name', 'git log --format="%h %s" -3',
-    'git merge-base main HEAD', 'grep -n "git checkout" notes.md']) {
-    expect([ok, gitDenied(ok, 'pm', true, true)]).toEqual([ok, null])
-  }
-  for (const bad of ['git checkout other.py', 'git checkout -b x', 'git switch main', 'git restore a.py',
-    'git apply fix.patch', 'git mv a.py b.py', 'git rm a.py', 'git add a.py', 'git reset HEAD~1',
-    'git branch new-one', 'git branch -m a b', 'git tag v1', 'git fetch',
-    'git pull', 'git clean -n', 'git worktree add ../x', 'git config user.name me', 'git notes add -m x',
-    'git diff --output=x.patch', 'git status && git checkout -- a.py', 'git -C r restore --staged a.py']) {
-    expect([bad, gitDenied(bad, 'pm', true, true)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
-    expect(gitDenied(bad, 'pm', true, true)).toContain(READ_ONLY_SUBAGENT)
-  }
-  // the PM itself, and a small job's work subagent (no noCommit), keep their own rules
-  expect(gitDenied('git checkout other.py', 'pm')).toBeNull()
-  expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
-})
-
-test('a read-only subagent\'s git: a quoted or plain name never makes a branch or tag', () => {
-  const ro = (c: string) => gitDenied(c, 'pm', true, true)
-  for (const ok of ['git branch -av', 'git branch -vv', 'git branch --list "feat*"', 'git branch --list feat*',
-    'git branch -l \'oke/*\'', 'git branch -a --list "oke/*"', 'git branch --sort=-committerdate',
-    'git branch --sort committerdate --format "%(refname:short)"', 'git tag -l "v1*"', 'git tag -n',
-    'git tag -n5 "v*"', 'git tag --list v1.*', 'git tag --contains HEAD', 'git branch --contains', 'git branch -a 2>/dev/null',
-    'b=$(git branch --show-current)', 'git diff-tree --no-commit-id -r HEAD', 'git diff-index --cached HEAD',
-    'git show-branch main HEAD', 'git cherry -v main', 'git symbolic-ref HEAD', 'git symbolic-ref --short -q HEAD',
-    'git config user.name', 'git config --global user.email', 'git config get user.name', 'git config list',
-    'git config --list --show-origin', 'git config --get-regexp "^remote"', 'git stash list', 'git stash show -p stash@{0}',
-    'git -c color.ui=never log -3', 'git -c core.quotepath=false status', 'git --no-pager -C r diff',
-    'if git diff --quiet; then echo same; fi', 'timeout 30 git log -5', 'nice -n 5 git status', '! git diff --quiet',
-    '{ git status; git log -1; }', 'git ls-remote origin', 'git log --oneline | xargs echo',
-    'git ls-files | xargs git blame -s', 'cd /src/git && git status', 'grep -rn "git" docs']) {
+    'git branch -a -v', 'git worktree list', 'grep -n "git checkout" notes.md']) {
     expect([ok, ro(ok)]).toEqual([ok, null])
   }
-  for (const bad of ['git branch "x"', 'git branch -v "x"', 'git branch --sort -D "y"', "git tag 'v1'", 'git tag v1',
-    'git branch -a x', 'git branch -av newone', 'git branch --color x', 'git tag -n -d v1',
-    'git symbolic-ref HEAD refs/heads/x', 'git symbolic-ref -d HEAD', 'git symbolic-ref -m why HEAD refs/heads/x',
-    'git config user.name me', 'git config set user.name me', 'git config --unset user.name', 'git config -e',
-    'git config --get x --add y z', 'git stash', 'git stash pop', 'git stash push -m x', 'git stash drop',
-    'git -c core.pager=sh log', 'git -c "color.ui=always" log', 'git -c alias.x=!sh x', 'git --exec-path=/t log',
-    'git --config-env=core.pager=X log', 'GIT_EXTERNAL_DIFF=./x git diff', 'export GIT_PAGER=sh; git log',
-    'env GIT_DIR=/x git status', 'git ls-remote --upload-pack=evil origin', 'git ls-remote -u evil origin',
-    'git log --receive-pack=x', 'if git branch new; then :; fi', 'while git tag v2; do :; done', 'until git branch x; do :; done',
-    '! git branch x', '{ git branch x; }', 'timeout 10 git branch x', 'timeout -s KILL 10 git branch x',
-    'nice git branch x', 'nice -n 5 git branch x', 'sudo git branch x', 'sudo -u root git branch x',
-    'sh -c "git branch x"', 'bash -c \'git tag v1\'', 'echo "git branch x" | sh', 'eval "git branch x"',
-    'python -c "import os; os.system(\'git branch x\')"', 'ls | xargs git branch', 'find . -exec git add {} +',
-    'echo x | git branch x', 'which git', '(git status)(git branch x)', 'git log $(git branch x)']) {
+  for (const bad of ['git checkout other.py', 'git checkout -b x', 'git switch main', 'git restore a.py',
+    'git apply fix.patch', 'git mv a.py b.py', 'git rm a.py', 'git reset HEAD~1', 'git pull',
+    'git status && git checkout -- a.py', 'git -C r restore --staged a.py', 'git stash', 'git stash list',
+    'git commit -m x', 'git merge x', 'git rebase main', 'git checkout -- .', 'git push --force']) {
     expect([bad, ro(bad)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
   }
-  // the new start words count for the lists every role has
+  expect(ro('git restore a.py')).toContain(READ_ONLY_SUBAGENT)
+  // the start words count for the lists every role has
   for (const bad of ['if true; then git push --force; fi', 'timeout 60 git reset --hard', '! git clean -fd',
     '{ git push -f; }', 'sudo -u me git push --delete origin x', 'while :; do git stash drop; done']) {
     expect([bad, gitDenied(bad, 'pm', true)]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
   }
-  // a work subagent and the PM itself are not read-only
-  expect(gitDenied('git branch x', 'pm', true)).toBeNull()
-  expect(gitDenied('git config user.name me', 'pm')).toBeNull()
+  // the PM itself, and a working job's work subagent (no noCommit), keep their own rules
+  expect(gitDenied('git checkout other.py', 'pm')).toBeNull()
+  expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
+  expect(gitDenied('git restore a.py', 'pm', true)).toBeNull()
 })
 
-test('git in PowerShell keeps the same rules; a read-only subagent runs git only in Bash', async ($, on) => {
-  for (const bad of ['git push --force origin main', 'Set-Location r; git reset --hard', '& git push -f']) {
-    for (const role of ['orchestrator', 'pm']) {
-      expect([bad, powershellGitDenied(bad, role)]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
-    }
-  }
-  expect(powershellGitDenied('git commit -m x', 'orchestrator', false, true)).toMatch(/orchestrator never commits/)
-  expect(powershellGitDenied('git status', 'pm', true, true)).toContain('Run read-only git with Bash')
-  expect(powershellGitDenied('& "C:/Program Files/Git/cmd/git.exe" branch x', 'pm', true, true)).toContain('PowerShell')
-  expect(powershellGitDenied('Get-ChildItem src', 'pm', true, true)).toBeNull()
-  expect(powershellGitDenied('git status', 'pm', true)).toBeNull()  // a work subagent
+test('git in PowerShell keeps the same rules', async ($, on) => {
   // the hook reads PowerShell calls as it reads Bash
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   engine(on, [], [])
   on('tool.call', () => ({ result: { stdout: '' } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const out: any = await $.tool.call({ tool: 'PowerShell', command: 'git push --force origin main' } as any)
-  expect(out.deny).toMatch(/^OKe blocks `git push`/)
+  for (const bad of ['git push --force origin main', 'Set-Location r; git reset --hard', '& git push -f']) {
+    const out: any = await $.tool.call({ tool: 'PowerShell', command: bad } as any)
+    expect([bad, out.deny]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
+  }
+  expect(((await $.tool.call({ tool: 'PowerShell', command: 'git status' } as any)) as any).deny).toBeUndefined()
 })
 
 test('a PM\'s work, review and planner subagents get the wikis\' snapshot in their prompt', () => {
@@ -1743,15 +1672,6 @@ test('a PM never switches the user\'s branch', () => {
   expect(gitDenied('git status --short', 'pm', false, false)).toBeNull()
 })
 
-test('a PM\'s report goes in the job\'s folder, not its own', () => {
-  // seen live: a PM wrote its done report in pms/<pm>/, where no wait reads it
-  expect(misplacedReport('C:/oke/pms/conv/report.md', 'C:/oke/pms/conv', 'C:/oke')).toMatch(/jobs\/<job>\/pm\/report\.md/)
-  expect(misplacedReport(String.raw`c:\oke\pms\conv\report.md`, 'C:/oke/pms/conv', 'C:/oke')).toMatch(/read by nobody/)
-  expect(misplacedReport('C:/oke/jobs/fix-a/pm/report.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
-  expect(misplacedReport('C:/oke/pms/conv/board.md', 'C:/oke/pms/conv', 'C:/oke')).toBeNull()
-  expect(misplacedReport('C:/oke/jobs/fix-a/report.md', 'C:/oke/pms/conv', 'C:/oke')).toMatch(/read by nobody/)
-})
-
 test('a reviewer\'s answer is its review report, saved as it finishes', () => {
   // seen live: PMs left the reviewer's answer unsaved, and done was refused
   const body = 'type: done\nseq: 2\n---\nverdict: pass\n## Summary\nok\n'
@@ -1759,28 +1679,6 @@ test('a reviewer\'s answer is its review report, saved as it finishes', () => {
   expect(reviewReport('Here is the review:\n```\n' + body + '```\n')).toBe(body)
   expect(reviewReport('type: done\nseq: 2\n---\n## Summary\nno verdict\n')).toBeNull()
   expect(reviewReport('The change looks good.')).toBeNull()
-})
-
-test('a PM\'s job report carries its assignment\'s seq', () => {
-  // seen live: a PM wrote seq 2 under a seq 4 assignment, and no wait took it
-  const given = 'agent: calc\nrole: pm\nseq: 4\n---\n## Instruction\nkind: execute\n'
-  expect(reportSeqDenied('type: done\nseq: 2\n---\n', given)).toMatch(/seq: 4/)
-  expect(reportSeqDenied('type: done\nseq: 4\n---\n', given)).toBeNull()
-  expect(reportSeqDenied('no header', given)).toBeNull()
-})
-
-test('a PM never writes its own assignment', () => {
-  // seen live: a PM changed its plan assignment to `kind: execute`
-  expect(ownAssignment('C:/h/jobs/div/pm/assignment.md')).toMatch(/orchestrator/)
-  expect(ownAssignment('C:\\h\\pms\\calc\\assignment.md')).toMatch(/orchestrator/)
-  expect(ownAssignment('C:/h/jobs/div/div-w1/assignment.md')).toBeNull()
-})
-
-test('a plan that changes nothing is an answer', () => {
-  // seen live: a PM answered a question as a plan, and the user was asked to approve it
-  expect(noChangePlan('## Approach\nsize: small\n\n## Changes\nnone (answer only)\n')).toBe(true)
-  expect(noChangePlan('path: /x\nchange: none — the user asks\n---\n')).toBe(true)
-  expect(noChangePlan('## Steps\n1. edit calc.py\n## Questions for the user\nnone\n')).toBe(false)
 })
 
 test('a path through a symbolic link is read as the path OKe names', () => {
