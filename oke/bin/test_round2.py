@@ -367,6 +367,45 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         self.assertIn(u"size_hint: small", mail)
 
 
+class TestAutoGoesOn(FewerTurnsBase):
+    """A plan the user said not to ask about: its PM's `job planned` approves it, and the PM starts the work in
+    the same turn."""
+
+    def setUp(self):
+        FewerTurnsBase.setUp(self)
+        self.job("fix-b", "planning")
+        self.fake({"agent get": [AGENT("working")]})
+        self.pm_job("fix-b", 1)
+        self.plan("fix-b")
+
+    def auto(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-b"]["auto"] = True
+            oke.save_state(st)
+
+    def test_planned_approves_it_and_tells_the_pm_to_start_the_work(self):
+        self.auto()
+        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertTrue(out["auto"], out)
+        self.assertIn("Start the work subagent now", out["next"])
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "working")
+        self.assertIn("kind: execute", self.assignment_of("fix-b"))
+        # its message would only wake the PM again
+        self.assertFalse(any("Job fix-b:" in t for t in self.texts("pm-toy")), self.texts("pm-toy"))
+        # the orchestrator's wait says OKe approved it, once
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertTrue(said.startswith("auto_approved fix-b"), said)
+        self.assertNotEqual((oke.check_pm_once("pm-toy", "pm-toy") or "")[:13], "auto_approved")
+
+    def test_a_job_the_user_decides_waits_for_the_approval(self):
+        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertNotIn("auto", out)
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "planning")
+
+
 class TestFinishedByCode(FlowWait):
     """A PM's done report that `job finish` takes: OKe finishes the job, and the orchestrator only tells
     the user."""

@@ -1763,6 +1763,15 @@ def check_pm_once(agent, key):
         return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
                       and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
                       and not (j[2].get("type") == "question" and pm_question_problem(j[0]))]
+    for name in sorted(open_jobs(state, key)):
+        if state["jobs"][name].get("auto_note"):
+            with locked():
+                current = load_state()
+                noted = (current["jobs"].get(name) or {}).pop("auto_note", None)
+                save_state(current)
+            if noted:
+                return ("auto_approved %s (the user said not to ask for this job: OKe approved its plan and gave "
+                        "its PM the work)" % name)
     jobs, fresh = reports()
     look = None
     if not fresh:
@@ -4137,8 +4146,33 @@ def cmd_planned(args):
         summary = (plan_section(args.slug, u"Approach").splitlines() or [u"ready"])[0]
         write_pm_report(args.slug, "done", seq, u"Plan: %s" % summary, wiki_lines=args.wiki)
         out["reported"] = True
+        now = load_state()["jobs"].get(args.slug) or {}
+        if now.get("auto") and not now.get("held") and not peers_hold(load_state(), args.slug):
+            out.update(auto_now(args.slug, now.get("pm")))
     print(json.dumps(out, ensure_ascii=False))
     return 0
+
+
+def auto_now(job, key):
+    """A plan the user said not to ask about, approved as its PM reports it: the PM goes on in this turn.
+    Its execute message is taken out of the PM's inbox (it would only wake the PM again), and the
+    orchestrator's wait says OKe approved it."""
+    moved = plan_to_approval(job)
+    if moved != "auto":
+        return {}
+    if key:
+        drop_job_mail(job, key)
+    with locked():
+        state = load_state()
+        if job in state["jobs"]:
+            state["jobs"][job]["auto_note"] = True
+            save_state(state)
+    seq, header, _ = pm_job_report(job)
+    path = os.path.join(pm_job_dir(job), "assignment.md").replace("\\", "/")
+    return {"auto": True, "next": (
+        "OKe approved the plan without asking (the user said not to ask for this job) and wrote its `kind: execute` "
+        "assignment (seq %s, %s): no message comes for it. Start the work subagent now, in this turn "
+        "(kind: execute)." % (seq, path))}
 
 
 def plan_to_approval(job):
