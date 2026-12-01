@@ -4539,10 +4539,11 @@ ANCHORS = (  # (kind, pattern or function): something concrete the PM can start 
 NUMBERED_STEP = re.compile(r"^\s*\d+[.)]\s+\S", re.M)
 # only the explicit phrases: "자동으로 저장되게" or "알아서 잘" asks for a feature or for care, not for no questions
 # said to the agent: "확인 없이 삭제되는 버그" or "deletes files without asking" describes the program
-AUTO_ASKED = re.compile(u"묻지\\s*말고|물어보지\\s*말고|확인\\s*없이\\s*(?:바로\\s*)?(?:진행|해|고쳐|처리)|승인\\s*없이\\s*(?:바로\\s*)?진행|"
+AUTO_ASKED = re.compile(u"묻지\\s*말고|물어보지\\s*말고|확인\\s*없이\\s*(?:바로\\s*)?(?:진행|해|고쳐|처리)|승인\\s*없이\\s*(?:바로\\s*)?진행|자동\\s*승인|"
                         u"\\bno need to ask\\b|\\bdon[’']?t ask me\\b|\\bdo not ask me\\b|"
-                        u"\\bwithout asking me\\b", re.I)
-TRIAGE_SKIPS = ("anchored", "small")  # interview.json reasons for an interview `job triage` skipped
+                        u"\\bwithout asking me\\b|\\bauto[- ]?approve", re.I)
+# interview.json reasons for an interview `job triage` skipped
+TRIAGE_SKIPS = ("anchored", "small", "auto_asked")
 
 
 def size_hint(words):
@@ -4583,10 +4584,12 @@ def anchors_in(words):
 def triage(words):
     hint, why = size_hint(words)
     anchors = anchors_in(words)
+    auto = bool(AUTO_ASKED.search(words))
     return {"size_hint": hint, "why": why, "anchors": anchors,
-            # an interview whenever the words name nothing concrete, whatever their size
-            "interview": not anchors,
-            "auto_asked": bool(AUTO_ASKED.search(words))}
+            # an interview whenever the words name nothing concrete, whatever their size, unless
+            # they said not to ask: then nobody is there to answer, and the PM plans from the words
+            "interview": not anchors and not auto,
+            "auto_asked": auto}
 
 
 def cmd_triage(job):
@@ -4610,7 +4613,8 @@ def cmd_triage(job):
     data = read_json(interview_path(job), None)
     asked = isinstance(data, dict) and data.get("rounds")
     if not out["interview"] and not asked:
-        write_json_atomic(interview_path(job), {"rounds": [], "done": True, "reason": "anchored"})
+        write_json_atomic(interview_path(job), {"rounds": [], "done": True,
+                                                "reason": "anchored" if out["anchors"] else "auto_asked"})
     elif out["interview"] and not asked and isinstance(data, dict) and data.get("reason") in TRIAGE_SKIPS:
         os.remove(interview_path(job))  # new words that name nothing concrete: the interview runs
     print(json.dumps(out, ensure_ascii=False))

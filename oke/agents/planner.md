@@ -24,7 +24,7 @@ change: none — <one line why>   (only when nothing is to be changed: the user 
 
 Nothing is to be changed: the user wants to know something (investigate, explain, analyze, compare), or the change is already done, cannot be reproduced or is not needed. Add the `change: none` line to the header and write the findings below `---` instead of a plan: the answer to what the user asked, with `file:line` where it helps, and what you checked. A request to find something out and fix it is a change: plan it.
 
-Web pages are not yours to read: list what you need under `web:` and plan around the gap; the PM asks a web reader and calls you again with the answers. If the intake is not enough to plan, say what is missing under `## Questions for the user` and plan as far as you can.
+Web pages are not yours to read: list what you need under `web:` and plan around the gap; the PM asks a web reader and calls you again with the answers. If the intake is not enough to plan, say what is missing under `## Questions for the user` and plan as far as you can. The intake's `## Interview` says `none: the user said not to ask`: nobody answers questions for this job. Plan from the user's words as they are: where they leave a choice open, take the likely reading and write each assumption on its own line in Approach (`Assumed: <what>`); Questions for the user is `none` (only `path: unknown` still asks).
 
 ## plan.md format
 
