@@ -288,6 +288,6 @@ class TestInPlaceStaysInPlace(SpawnBase):
     def test_a_job_that_worked_in_place_gets_no_worktree(self):
         # seen live: a PM made one, and the change it reviewed was not there: it sat in the user's checkout
         self.job("fix-a", "working")
-        self.write("home/jobs/fix-a/fix-a-w1/report.md", "type: done" + chr(10) + "seq: 1" + chr(10) + "---" + chr(10))
+        self.write("home/jobs/fix-a/fix-a-w/report.md", "type: done" + chr(10) + "seq: 1" + chr(10) + "---" + chr(10))
         self.assertEqual(self.cli("worktree", "fix-a"), 1)
         self.assertIn("works in place", self.err)

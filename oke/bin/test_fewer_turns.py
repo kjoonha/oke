@@ -77,6 +77,13 @@ class TestGive(FewerTurnsBase):
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer"]), 1)
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md")))
 
+    def test_a_kind_the_phase_does_not_take_writes_nothing(self):
+        # the assignment was written before the send refused it: seq+1 sat there, unsent
+        self.job("fix-b", "intake")
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", "use tabs"]), 1)
+        self.assertIn("nothing written", self.err)
+        self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md")))
+
     def test_give_execute_keeps_the_user_gate(self):
         self.job("fix-b", "awaiting_approval")
         self.pm_job("fix-b", 1, REPORT("done", 1))  # the plan it was given
@@ -137,6 +144,33 @@ class TestApprove(FewerTurnsBase):
         now = oke.panel_plans(oke.load_state(), oke.load_config())[0]["sum"]
         self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--seen", now), 0, self.err)
 
+    def test_an_edit_past_what_the_brief_shows_is_a_new_plan_and_other_jobs_are_not(self):
+        # the fingerprint was the brief's: cut at 40 lines a section, and holding other jobs' phases
+        path = self.plan("fix-b")
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read() + u"## Steps\n" + u"".join(u"- step %d\n" % i for i in range(60))
+        self.put(path, text)
+        self.job("fix-c", "planning")  # in place in the same folder: the brief names its phase
+        self.as_user_in_panel()
+        seen = oke.panel_plans(oke.load_state(), oke.load_config())[0]["sum"]
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-c"]["phase"] = "awaiting_approval"
+            oke.save_state(st)
+        self.assertEqual([p["sum"] for p in oke.panel_plans(oke.load_state(), oke.load_config())
+                          if p["job"] == "fix-b"], [seen])
+        self.put(path, text.replace(u"- step 55\n", u"- step 55: delete the database\n"))
+        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--seen", seen), 1)
+        self.assertIn("changed since", self.err)
+
+    def test_a_second_press_waits_for_the_first(self):
+        # two quick presses: the second must see the first's hand-off, never send the work again
+        self.as_user_in_panel()
+        held = []
+        oke.pm_running = lambda pm: held.append(oke.lock_path("give-fix-b") in oke._lock_fds) or "alive"
+        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1"), 0, self.err)
+        self.assertEqual(held, [True])  # checks and hand-off under one lock
+
     def test_the_brief_says_a_direct_job_has_no_undo_and_shows_impact_first(self):
         self.plan("fix-b")
         with io.open(os.path.join(self.home, "jobs", "fix-b", "plan.md"), encoding="utf-8") as f:
@@ -179,13 +213,37 @@ class TestUserToken(FewerTurnsBase):
         self.pm_job("fix-b", 1, REPORT("done", 1))
         self.as_user_in_panel()
 
-    def tick(self, token, session):
+    def tick(self, token, session, new=False):
         os.environ[oke.USER_TOKEN_ENV] = token
         try:
             oke.take_user_token()
-            oke.register_user_token(session)
+            return oke.register_user_token(session, new=new)
         finally:
             oke._user_token[0] = None
+
+    def test_a_restarted_orchestrator_with_the_same_session_records_its_new_token(self):
+        # seen in review: `--resume` keeps the session id, the new mod has a new token, and the old hash stayed:
+        # every approval was refused from then on
+        self.assertTrue(self.tick(self.MOD_TOKEN, "s1"))
+        restarted = "restarted-mod-token-" + "r" * 30
+        self.assertFalse(self.tick(restarted, "s1"))  # a token it did not make at its start: kept out
+        self.assertTrue(self.tick(restarted, "s1", new=True))
+        self.assertEqual(oke.load_state()["orchestrator"]["user_token"]["hash"], oke.token_hash(restarted))
+        os.environ[oke.USER_TOKEN_ENV] = restarted  # the restarted mod's own calls
+        self.assertEqual(self.cli("job", "approve", "fix-b", "--pane", "w7:p1"), 0, self.err)
+        self.assertTrue(self.tick(restarted, "s1"))  # its later ticks: the same token, recorded
+
+    def test_the_tick_tells_the_mod_whether_its_token_is_recorded(self):
+        self.tick(self.MOD_TOKEN, "s1")
+        was = oke.whoami
+        self.addCleanup(setattr, oke, "whoami", was)
+        oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
+        restarted = "restarted-mod-token-" + "r" * 30
+        for new, recorded in ((False, False), (True, True)):
+            os.environ[oke.USER_TOKEN_ENV] = restarted
+            args = ["tick", "--pane", "w7:p1", "--session", "s1"] + (["--new-token"] if new else [])
+            self.assertEqual(self.cli(*args), 0, self.err)
+            self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["token"], recorded)
 
     def test_without_the_mods_token_approve_and_answered_are_refused(self):
         self.tick(self.MOD_TOKEN, "s1")
@@ -229,7 +287,7 @@ class TestUsersOwnWords(FewerTurnsBase):
         self.as_user_in_panel()
         self.job("fix-d", "intake")
         self.put(os.path.join(self.home, "jobs", "fix-d", "intake.md"),
-                 u"## User's words\nmake the page nicer, 묻지 말고 진행해\n")
+                 u"## User's words\n페이지 좀 예쁘게 해줘, 묻지 말고 진행해\n")
         with oke.locked():
             st = oke.load_state()
             st["orchestrator"]["user_token"] = {"hash": oke.token_hash(self.MOD_TOKEN), "session": None}
@@ -256,6 +314,12 @@ class TestUsersOwnWords(FewerTurnsBase):
     def test_a_phrase_the_user_typed_is_auto(self):
         self.assertEqual(self.said(u"페이지 좀 예쁘게 해줘, 묻지  말고 진행해"), 0, self.err)
         self.assertTrue(self.triage()["auto_asked"])
+
+    def test_a_phrase_said_for_an_earlier_request_does_not_count(self):
+        # the user said not to ask about another job; this request, typed next, said nothing of it
+        self.said(u"README 오타 고쳐줘, 묻지 말고 진행해")
+        self.said(u"페이지 좀 예쁘게 해줘")
+        self.assertFalse(self.triage()["auto_asked"])
 
     def test_an_old_prompt_no_longer_counts(self):
         self.said(u"그거 묻지 말고 진행해")
@@ -314,6 +378,29 @@ class TestWaiting(FewerTurnsBase):
         self.pm_job("fix-a", 2, REPORT("done", 2))
         self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "review subagent r1", *self.PM_HERE), 0, self.err)
         self.assertEqual(self.report_of("fix-a")[0]["type"], "done")
+
+    def test_a_report_with_no_wiki_section_is_replaced(self):
+        # a PM's own waiting report has no `## wiki`: OKe's write raised on it
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "work subagent w1", *self.PM_HERE), 0, self.err)
+        self.assertEqual(self.report_of("fix-a")[0]["on"], "work subagent w1")
+
+    def test_a_final_report_written_meanwhile_stays(self):
+        # the PM's done landed between OKe's look at the report and its write: it was overwritten, a stall
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        report = os.path.join(oke.pm_job_dir("fix-a"), "report.md")
+        was = oke.report_body
+        self.addCleanup(setattr, oke, "report_body", was)
+
+        def pm_writes_done(path):
+            body = was(path)
+            self.put(report, REPORT("done", 2))
+            return body
+        oke.report_body = pm_writes_done
+        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "review subagent r1", *self.PM_HERE), 0, self.err)
+        self.assertFalse(json.loads(self.out.strip().splitlines()[-1])["written"])
+        self.assertEqual(self.report_of("fix-a")[0]["type"], "done")
+        self.assertFalse(os.path.exists(report + ".tmp"))
 
     def test_on_names_a_known_kind(self):
         self.pm_job("fix-a", 2)
@@ -374,6 +461,35 @@ class TestPlanToApproval(FewerTurnsBase):
         said = oke.check_pm_once("pm-toy", "pm-toy")
         self.assertIn("waits for the user's approval", said)
         self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "awaiting_approval")
+
+    def test_a_move_that_raises_still_reaches_the_orchestrator(self):
+        # the report is marked seen before the move: a raise there left the job in planning with no word
+        self.plan("fix-b")
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+        was = oke.job_locked
+        self.addCleanup(setattr, oke, "job_locked", was)
+
+        def held(args):
+            raise oke.StateError("lock records is held by another OKe process")
+        oke.job_locked = held
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertIn("report done fix-b (OKe could not move its plan to awaiting_approval", said)
+        self.assertIn("lock records is held", said)
+
+    def test_a_plan_sent_back_that_raises_still_reaches_the_orchestrator(self):
+        path = self.plan("fix-b")
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read().replace(u"- 1: a.txt says hello", u"")
+        self.put(path, text)
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+        was = oke.give_job
+        self.addCleanup(setattr, oke, "give_job", was)
+
+        def held(*a, **kw):
+            raise OSError("assignment.md is held by another process")
+        oke.give_job = held
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertIn("OKe could not move its plan to awaiting_approval: assignment.md is held", said)
 
     def test_a_plan_that_cannot_go_comes_back_to_the_pm(self):
         path = self.plan("fix-b")
@@ -454,6 +570,24 @@ class TestReviewer(FewerTurnsBase):
             oke.save_state(st)
         self.put(os.path.join(wt, ".env.example"), u"A=1\n")
         self.assertIn(u"- .env.example", self.new_files_of())
+
+    def test_in_place_other_changed_files_are_named_for_the_reviewer(self):
+        # a file the job changed and the PM left out of --files went unreviewed, and done passed
+        self.put(os.path.join(self.repo, "b.txt"), u"b\n")
+        self.git(self.repo, "add", "b.txt")
+        self.git(self.repo, "commit", "-q", "-m", "b")
+        self.put(os.path.join(self.repo, "b.txt"), u"b changed\n")
+        self.put(os.path.join(self.repo, "a.txt"), u"a\n")
+        self.put(os.path.join(self.repo, "c.txt"), u"c\n")
+        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual(sorted(out["other_changes"]), ["b.txt", "c.txt"])
+        with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
+            text = f.read()
+        others = text.split(u"Other files changed", 1)[1]
+        self.assertIn(u"- b.txt", others)
+        self.assertIn(u"- c.txt", others)
+        self.assertNotIn(u"- a.txt", others)
 
     def test_a_round_past_the_limit_is_refused(self):
         with oke.locked():

@@ -366,11 +366,16 @@ class TestState(Base):
         info = oke.load_state()["jobs"]["j"]
         self.assertIsNone(oke.over_rounds("j", info, oke.load_config(), 5))
         self.assertIn("review round 6 is past its limit of 5", oke.over_rounds("j", info, oke.load_config(), 6))
-        self.assertEqual(self.cli("job", "rounds", "j", "15"), 0, self.err)
+        # a PM (any caller but the orchestrator) never raises its own review cap; it may read it
+        self.assertEqual(self.cli("job", "rounds", "j", "15"), 1)
+        self.assertIn("only the orchestrator", self.err)
+        self.assertNotIn("job rounds", oke.over_rounds("j", info, oke.load_config(), 6))
+        self.assertEqual(self.cli("job", "rounds", "j"), 0, self.err)
+        self.assertEqual(self.as_orchestrator(["job", "rounds", "j", "15"]), 0, self.err)
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1]), {"job": "j", "round": 11, "limit": 15})
         self.assertIsNone(oke.over_rounds("j", oke.load_state()["jobs"]["j"], oke.load_config(), 11))
-        self.assertNotEqual(self.cli("job", "rounds", "j", "0"), 0)
-        self.assertEqual(self.cli("job", "rounds", "j", "10"), 0, self.err)
+        self.assertNotEqual(self.as_orchestrator(["job", "rounds", "j", "0"]), 0)
+        self.assertEqual(self.as_orchestrator(["job", "rounds", "j", "10"]), 0, self.err)
         # the mod runs `job review` as each review subagent starts: past the limit it is refused
         self.assertEqual(self.cli("job", "review", "j"), 1)
         self.assertIn("review round 11 is past its limit of 10", self.err)
