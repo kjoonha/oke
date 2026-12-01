@@ -114,7 +114,9 @@ class TestPmCommands(PmBase):
         os.makedirs(os.path.join(oke.wiki_dir("a"), "pages"))
         with io.open(os.path.join(oke.wiki_dir("a"), "pages", "build.md"), "w", encoding="utf-8") as f:
             f.write(u"when: x\n- make\n")
+        oke.write_json_atomic(oke.board_done_path(), {"old-job": {"pm": "a", "folder": "x"}})  # a done card
         self.assertEqual(self.pmc("rename", "a", "b")[0], 0, self.err)
+        self.assertEqual(oke.board_done()["old-job"]["pm"], "b")  # its done cards carry over
         self.assertEqual(sorted(oke.load_state()["pms"]), ["b"])
         self.assertTrue(os.path.exists(os.path.join(oke.wiki_dir("b"), "pages", "build.md")))
         self.assertFalse(os.path.exists(oke.pm_wiki_path("a")))  # the wiki moved with the PM
@@ -333,6 +335,24 @@ class TestPmCommands(PmBase):
         self.write("home/jobs/fix-a/fix-a-w1/report.md", "type: done\nseq: 1\n---\n## wiki\n- used: x.md\n")
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
         self.assertFalse(os.path.exists(os.path.join(wikis, "a")))  # no wiki made for a PM that is gone
+
+    def test_remove_takes_its_done_cards_off_the_board(self):
+        self.pmc("add", "a")
+        self.pmc("add", "b")
+        oke.write_json_atomic(oke.board_done_path(), {"old-a": {"pm": "a", "folder": "x"},
+                                                      "old-b": {"pm": "b", "folder": "y"}})
+        self.assertEqual(self.pmc("remove", "a")[0], 0, self.err)
+        self.assertEqual(sorted(oke.board_done()), ["old-b"])  # a later PM a shows none of them
+
+    def test_a_done_answer_keeps_its_card_on_answer_steps(self):
+        self.pmc("add", "a")
+        self.assertEqual(self.new("why-a", "a"), 0, self.err)
+        folder = os.path.join(self.home, "archive", "why-a-20261201-120000")
+        os.makedirs(folder)
+        oke.write_json_atomic(os.path.join(folder, "job.json"), {"pm": "a", "phase": "done", "answer": True})
+        cards = oke.board_done_jobs("a", set(), {"why-a": {"pm": "a", "folder": folder}})
+        self.assertEqual([(c["steps"], c["at"]) for c in cards], [(["plan", "answer", "done"], 2)])
+        self.assertEqual(oke.board_done_jobs("a", {"why-a"}, {"why-a": {"pm": "a", "folder": folder}}), [])
 
     def test_remove_cancel_cancels_nothing_when_one_job_cannot_be_cancelled(self):
         self.pmc("add", "a")

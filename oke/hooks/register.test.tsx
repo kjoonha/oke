@@ -282,7 +282,31 @@ test('the board puts what waits on the user first, then a card per job', async (
   expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeTruthy()
   expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeTruthy()
   texts = await all()
-  expect(texts.some((t: string) => /calc-add/.test(t))).toBe(false)  // a done job has no card
+  // a done job keeps its card; the X comes once OKe archived it
+  expect(texts.includes('calc-add')).toBe(true)
+  expect(await ui.find({ key: 'clear-job:calc-add' })).toBeFalsy()
+  await ui.unmount()
+  tickBoard = BOARD
+  tickRole = 'worker'
+})
+
+test('a done card stays until the user clears it with its X', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
+    { job: 'calc-old', phase: 'done', pending: null, archived: true, step: 'done', summary: 'an old fix',
+      steps: ['plan', 'approve', 'work', 'review', 'done'], at: 4, agents: [] }] }]
+  const runs: Run[] = []
+  engine(on, runs, [])
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /✓ done/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^plan › approve › work › review ›\s+done\s*$/ })).toBeTruthy()
+  await ui.press({ key: 'clear-job:calc-old' })
+  expect(runs.some(r => r.argv.slice(2).join(' ') === 'job dismiss calc-old')).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /^calc-old$/ })).toBeFalsy()
   await ui.unmount()
   tickBoard = BOARD
   tickRole = 'worker'

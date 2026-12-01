@@ -398,6 +398,7 @@ class TestCancelledKept(DoneBase):
         self.assertIn("kept_worktree", self.out)
         self.assertNotIn("for the user to merge", self.out)
         self.assertEqual([k["done"] for k in oke.kept_worktrees()], [False])
+        self.assertFalse([j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"]])  # no done card
 
 
 class TestClean(DoneBase):
@@ -410,6 +411,23 @@ class TestClean(DoneBase):
 
     def has_branch(self):
         return self.git_out(self.repo, "branch", "--list", "oke/fix-a").strip() != ""
+
+    def test_a_done_job_stays_on_the_board_until_the_user_clears_it(self):
+        self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        key = json.loads(open(os.path.join(self.home, "board-done.json")).read())["fix-a"]["pm"]
+        card = [j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"] if j["job"] == "fix-a"]
+        self.assertEqual(len(card), 1)
+        self.assertEqual((card[0]["phase"], card[0]["archived"]), ("done", True))
+        self.assertEqual((card[0]["steps"], card[0]["at"]), (["plan", "approve", "work", "review", "done"], 4))
+        lines = [t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), []))]
+        self.assertIn("PM %s" % key, lines)
+        self.assertIn("job fix-a: done", lines)
+        self.assertIn(u"plan › approve › work › review › [done]", lines)
+        self.assertEqual(self.cli("job", "dismiss", "fix-a"), 0, self.err)
+        self.assertEqual(json.loads(self.out), {"dismissed": "fix-a"})
+        self.assertFalse([j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"]])
+        self.assertTrue(oke.archived_dir("fix-a"))  # the archive stays
+        self.assertEqual(self.cli("job", "dismiss", "fix-a"), 1)  # cleared already
 
     def test_archive_keeps_the_worktree_and_branch(self):
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)

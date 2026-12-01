@@ -50,23 +50,27 @@ PMs: say "add a PM", "rename PM <x>" or "remove PM <x>". A PM with open or held 
 
 ## The board
 
-`/oke:board` opens a live board beside the orchestrator (`oke board` prints the same in a shell; `oke board --full` with every job open). At the top, what waits on you: "To do for you: N approvals · N questions", each with its job. Then one card per open job under its PM: first its name, how long its step runs and what it waits on ("⏵ auto" for a job that approves without asking); then its goal in one line (the first line of Desired result); then "▸ You said", which opens to your words for the job; then all its steps (`plan › approve › work › review`; an answer: `plan › answer`) with the one it is on colored (in the shell, in brackets). Open the card for the job's size, the absolute path it works in, its PM, worker and reviewer, their cost and their todos. In the shell your words are cut at 100 characters, and a last line says when `oke board --full` would show more. A finished job leaves the board.
+`/oke:board` opens a live board beside the orchestrator (`oke board` prints the same in a shell; `oke board --full` with every job open). At the top, what waits on you: "To do for you: N approvals · N questions", each with its job. Then one card per job under its PM: first its name, how long its step runs and what it waits on ("⏵ auto" for a job that approves without asking); then its goal in one line (the first line of Desired result); then "▸ You said", which opens to your words for the job; then all its steps (`plan › approve › work › review › done`; an answer: `plan › answer › done`) with the one it is on colored (in the shell, in brackets). Open the card for the job's size, the absolute path it works in, its PM, worker and reviewer, their cost and their todos. In the shell your words are cut at 100 characters, and a last line says when `oke board --full` would show more. A finished job keeps its card, on `done`, until you press its ✕ (`oke job dismiss <job>` in a shell); its archive stays. A cancelled job leaves the board.
 
 ```
-╭─────────────────────────────────────────────────────────────╮
-│ ╭─────────────────────────────────────────────────────────╮ │
-│ │ ✦ To do for you: 1 approval · 0 questions               │ │
-│ │ ▸ add a CSV export to the report page: approve the plan │ │
-│ ╰─────────────────────────────────────────────────────────╯ │
-│ ▍backend PM○                                                │
-│ ╭─────────────────────────────────────────────────────────╮ │
-│ │ add a CSV export to the report page  csv-export  ▸      │ │
-│ │ now  awaiting approval  approve the plan                │ │
-│ │ left your approval › work › review                      │ │
-│ ╰─────────────────────────────────────────────────────────╯ │
-│ Done                                                        │
-│ ✓ why is the login slow?  login-slow · answered · ...       │
-╰─────────────────────────────────────────────────────────────╯
+╭───────────────────────────────────────────────────────────╮
+│ ✦ To do for you: 1 approval · 0 questions                 │
+│ ▸ add a CSV export to the report page: approve the plan   │
+╰───────────────────────────────────────────────────────────╯
+▍backend PM○
+╭───────────────────────────────────────────────────────────╮
+│ csv-export · 3m approve the plan  ▸                       │
+│ a CSV export on the report page                           │
+│ ▸ You said                                                │
+│ plan ›  approve  › work › review › done                   │
+╰───────────────────────────────────────────────────────────╯
+╭───────────────────────────────────────────────────────────╮
+│ login-slow  ✓ done  ▸                                     │
+│ why the login takes five seconds                          │
+│ ▸ You said                                                │
+│ plan › answer ›  done                                     │
+│ ✕                                                         │
+╰───────────────────────────────────────────────────────────╯
 ```
 
 ## Requirements

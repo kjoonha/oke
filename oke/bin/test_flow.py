@@ -359,13 +359,15 @@ class TestBoardWords(S3Base):
         self.job("fix-a", "planning")
         info = oke.load_state()["jobs"]["fix-a"]
         self.assertEqual(oke.job_step("fix-a", info, {}), "planning")
-        self.assertEqual(oke.job_steps("planning"), (["plan", "approve", "work", "review"], 0))
+        self.assertEqual(oke.job_steps("planning"), (["plan", "approve", "work", "review", "done"], 0))
+        self.assertEqual(oke.job_steps("done"), (["plan", "approve", "work", "review", "done"], 4))
+        self.assertEqual(oke.job_steps("done", answer=True), (["plan", "answer", "done"], 2))
         info = dict(info, phase="working")
         self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-rv"}), "reviewing")
         self.assertEqual(oke.job_steps("reviewing")[1], 3)
         self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-w1"}), "working")
         self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}), "answering")
-        self.assertEqual(oke.job_steps("answering"), (["plan", "answer"], 1))
+        self.assertEqual(oke.job_steps("answering"), (["plan", "answer", "done"], 1))
         self.intake("fix-a", "x y")
         self.assertEqual(oke.job_summary(os.path.join(self.home, "jobs", "fix-a")), "x")
 

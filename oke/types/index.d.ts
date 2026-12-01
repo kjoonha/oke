@@ -37,6 +37,8 @@ export type BoardJob = {
   pending: string | null
   /** The user put it on hold (`oke job hold`): nothing runs for it until it is back. */
   held?: boolean
+  /** A done job OKe archived: its card stays until the user clears it (`oke job dismiss`). */
+  archived?: boolean
   subagent?: boolean  // the PM waits on a background subagent for it (no pane of its own)
   /** The folder name of the job's path, or `path?` while its PM has not set it. */
   path?: string

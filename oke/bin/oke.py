@@ -1380,6 +1380,12 @@ def cmd_pm(args):
                 if j.get("pm") == args.name:
                     j["pm"] = args.new
             save_state(state)
+            done = board_done()  # its finished cards carry over too
+            if any(e.get("pm") == args.name for e in done.values()):
+                for e in done.values():
+                    if e.get("pm") == args.name:
+                        e["pm"] = args.new
+                write_json_atomic(board_done_path(), done)
             out = {"name": args.new, "pm_dir": pm_dir(args.new).replace("\\", "/")}
             try:
                 wiki.rename_soul(new_wiki, args.new)  # its heading names the PM
@@ -1431,6 +1437,9 @@ def cmd_pm(args):
         archive = sorted(j for j, i in state["jobs"].items()
                          if i.get("pm") == args.name and i.get("phase") == "failed")
         state["pms"].pop(args.name, None)
+        done = board_done()  # its done cards go with it: a later PM of this name starts clean
+        if any(e.get("pm") == args.name for e in done.values()):
+            write_json_atomic(board_done_path(), dict((j, e) for j, e in done.items() if e.get("pm") != args.name))
         save_state(state)
     out = {"removed": args.name, "cancelled": busy, "archive": archive}
     if panes:
@@ -2786,15 +2795,18 @@ def job_summary(job_dir):
 
 
 # the steps of a job, as the board shows them, and the one each plain step is on
-STEPS = ["plan", "approve", "work", "review"]
+STEPS = ["plan", "approve", "work", "review", "done"]
+ANSWER_STEPS = ["plan", "answer", "done"]
 STEP_AT = {"taking the request": 0, "planning": 0, "awaiting approval": 1, "working": 2, "reviewing": 3}
 
 
-def job_steps(step):
-    """([the job's steps], the index of the one it is on) for a plain step of job_step."""
+def job_steps(step, answer=False):
+    """([the job's steps], the index of the one it is on) for a plain step of job_step;
+    `answer`: a job that ends with its PM's answer."""
     if step == "answering":
-        return ["plan", "answer"], 1
-    return list(STEPS), STEP_AT.get(step, 0)
+        return list(ANSWER_STEPS), 1
+    steps = list(ANSWER_STEPS if answer else STEPS)
+    return steps, len(steps) - 1 if step == "done" else STEP_AT.get(step, 0)
 
 
 def job_step(job, info, pm_report):
@@ -2869,6 +2881,7 @@ def step_finished(name, key, rec):
 
 def board_tree(state, agents, only_key=None):
     tree = []
+    done = board_done()
     for key in all_keys(state):
         if only_key and key != only_key:
             continue
@@ -2896,7 +2909,7 @@ def board_tree(state, agents, only_key=None):
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
             subagent = pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or "")
             step = job_step(job, info, pm_report)
-            steps, at = job_steps(step)
+            steps, at = job_steps(step, is_answer(info))
             seq, _, report_at = pm_job_report(job)
             # when this step began: the PM's `waiting` report for it (planner, worker, review), else the phase
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
@@ -2915,11 +2928,58 @@ def board_tree(state, agents, only_key=None):
                          "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
                          if info.get("path") else "path?",
                          "peer_wait": sorted(peer_waiting(state, job))})
+        jobs.extend(board_done_jobs(key, set(state["jobs"]), done))
         node = board_node("pm", pm["agent"], key, pm, agents) if pm and pm.get("agent") else None
         if node and node["status"] == "dead" and not open_jobs(state, key):
             node["status"] = "off"  # nothing for it to do (its jobs are done or on hold): not stuck
         tree.append({"name": key, "key": key, "jobs": jobs, "pm": node})
     return tree
+
+
+def board_done_path():
+    """The finished jobs the board still shows, until the user clears them: {job: {pm, folder}}."""
+    return os.path.join(oke_home(), "board-done.json")
+
+
+def board_done():
+    done = read_json(board_done_path(), {})
+    return dict((k, v) for k, v in done.items() if isinstance(v, dict)) if isinstance(done, dict) else {}
+
+
+def board_done_jobs(key, live, done):
+    """Cards of PM `key`'s archived done jobs the user has not cleared yet, newest first.
+    `live`: the jobs in the state (a name in both is a new job: the state's wins); `done`: board_done()."""
+    out = []
+    for job, entry in done.items():
+        folder = entry.get("folder") or ""
+        if entry.get("pm") != key or job in live or not os.path.isdir(folder):
+            continue
+        info = read_json(os.path.join(folder, "job.json"), {})
+        info = info if isinstance(info, dict) else {}
+        steps, at = job_steps("done", is_answer(info))
+        out.append({"since": None, "auto": False, "job": job, "phase": "done", "agents": [],
+                    "words": users_words(folder), "step": "done", "summary": job_summary(folder),
+                    "steps": steps, "at": at, "size": info.get("size"), "direct": bool(info.get("direct")),
+                    "held": False, "subagent": False, "pending": None, "auto_pending": False,
+                    "oke_rule": False, "archived": True, "peer_wait": [],
+                    "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
+                    if info.get("path") else "path?", "_at": os.path.basename(folder)[-15:]})
+    out.sort(key=lambda j: j["_at"], reverse=True)
+    for j in out:
+        del j["_at"]
+    return out
+
+
+def dismiss_job(job):
+    """The user cleared a finished job's card (the board's X): it leaves the board; its archive stays."""
+    with locked():
+        done = board_done()
+        if job not in done:
+            return fail("job %s has no finished card on the board" % job)
+        done.pop(job)
+        write_json_atomic(board_done_path(), done)
+    print(json.dumps({"dismissed": job}))
+    return 0
 
 
 TODO_MARKS = {"completed": "v", "in_progress": ">", "pending": "o"}
@@ -2981,15 +3041,15 @@ def board_lines(tree, full=False):
     out.append((0, u"To do for you: %d approval%s · %d question%s" % (
         approvals, "" if approvals == 1 else "s", questions, "" if questions == 1 else "s")))
     for repo in tree:
-        open_ = [j for j in repo["jobs"] if j["phase"] not in DONE_PHASES]
-        if not open_ and not full:
+        shown = [j for j in repo["jobs"] if j["phase"] != "failed"]  # a done job until the user clears it
+        if not shown and not full:
             continue
         out.append((0, "PM %s" % repo["name"]))
         if full and repo["pm"]:
             agent(repo["pm"], 1)
-        for job in open_:
+        for job in shown:
             now = job.get("step") or job["phase"]
-            if job.get("since"):
+            if job.get("since") and job["phase"] != "done":
                 now += u" · %s" % step_elapsed(time.time() - job["since"])
             if job.get("auto"):
                 now += ", approves without asking"
@@ -3012,7 +3072,7 @@ def board_lines(tree, full=False):
                 out.append((2, "at %s" % (job.get("path") or "path?")))
                 for n in job["agents"]:
                     agent(n, 2)
-    if not jobs and not any(repo["pm"] for repo in tree):
+    if not any(j["phase"] != "failed" for repo in tree for j in repo["jobs"]) and not any(repo["pm"] for repo in tree):
         return [(0, "no OKe agents yet")]
     if cut:
         out.append((0, FULL_HINT))
@@ -3652,6 +3712,8 @@ def cmd_answered(args):
 
 
 def cmd_job(args):
+    if args.action == "dismiss":  # the user's click on the board's X
+        return dismiss_job(args.slug)
     if args.action == "brief":
         if args.json:  # the mod: every job awaiting approval, for the approval popup's preview
             jobs = load_state()["jobs"]
@@ -5132,6 +5194,10 @@ def job_locked(args):
                 write_json_atomic(os.path.join(dst, "job.json"), state["jobs"][args.slug])
             except (IOError, OSError):
                 pass
+            if state["jobs"][args.slug].get("phase") == "done" and key in state["pms"]:
+                done = board_done()  # the board shows it as done until the user clears it
+                done[args.slug] = {"pm": key, "folder": dst}
+                write_json_atomic(board_done_path(), done)
         info_was = state["jobs"].pop(args.slug)
         save_state(state)
         if key:  # a later job of the same name must not inherit its agents
@@ -6070,6 +6136,7 @@ def build_parser():
     phase = job_sub.add_parser("phase")
     phase.add_argument("slug")
     phase.add_argument("phase")
+    job_sub.add_parser("dismiss", help="the user cleared a finished job's card from the board").add_argument("slug")
     job_sub.add_parser("cancel", help="the user gave the job up: close it, its children and its mail").add_argument("slug")
     hold = job_sub.add_parser("hold", help="the user sets the job aside: its agents close, nothing revives them")
     hold.add_argument("slug")

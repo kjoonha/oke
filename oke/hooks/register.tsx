@@ -1232,12 +1232,12 @@ export function orchestratorDenied(tool: string, input: any,
     + 'never a wiki: use `oke wiki`) and in your own memory folder.'
 }
 
-const STEPS = ['plan', 'approve', 'work', 'review']
+const STEPS = ['plan', 'approve', 'work', 'review', 'done']
 const PHASE_STEP: Record<string, number> = {
-  intake: 0, planning: 0, awaiting_approval: 1, working: 2, reviewing: 3,
+  intake: 0, planning: 0, awaiting_approval: 1, working: 2, reviewing: 3, done: 4,
 }
 
-/** The step a job is on (done is past the last). */
+/** The step a job is on. */
 function step(job: BoardJob): number {
   return PHASE_STEP[job.phase] ?? 0
 }
@@ -2249,6 +2249,11 @@ export const register: Register = on => {
 
     const toggle = (agent: string) =>
       void update($, expanded, list => (list.includes(agent) ? list.filter(a => a !== agent) : [...list, agent]))
+    // the X of a finished job's card: it leaves the board, its archive stays
+    const dismiss = async (job: string) => {
+      if (!(await oke($, ['job', 'dismiss', job]))) return $.ui.status(`OKe: could not clear job ${job}`)
+      await update($, board, t => t.map(r => ({ ...r, jobs: r.jobs.filter(j => !(j.job === job && j.archived)) })))
+    }
     // herdr focuses the pane; a background session can only be attached by the user
     const focus = async (agent: string) => {
       const out = await oke($, ['attach', agent])
@@ -2321,7 +2326,9 @@ export const register: Register = on => {
     }
     const short = (n: BoardNode, job: BoardJob) => (n.agent.startsWith(`${job.job}-`) ? n.agent.slice(job.job.length + 1) : n.agent)
     for (const repo of tree) {
-      const jobs = repo.jobs.filter(isOpen)
+      const running = repo.jobs.filter(isOpen)
+      // a done job keeps its card until the user clears it
+      const jobs = [...running, ...repo.jobs.filter(j => j.phase === 'done')]
       const pm = repo.pm
       const [pmMark, , pmColor] = pm ? STATUS[pm.status] ?? ['·', pm.status, undefined] : ['', '', undefined]
       cards.push(
@@ -2330,7 +2337,7 @@ export const register: Register = on => {
             <Text bold color={INK.pink}>{`▍${repo.name}`}</Text>
             {pm ? <Text color={pmColor} dimColor={pm.status === 'idle'}>{` PM${pmMark}`}</Text> : ''}
           </Text>
-          {pm && !jobs.length ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
+          {pm && !running.length ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
         </Box>,
       )
       for (const job of jobs) {
@@ -2341,13 +2348,15 @@ export const register: Register = on => {
         const steps = job.steps ?? STEPS
         const at = job.at ?? step(job)
         const peers = job.peer_wait ?? []
-        const hurt = !job.held && job.agents.some(n => n.status === 'dead')
+        const done = job.phase === 'done'
+        const hurt = !done && !job.held && job.agents.some(n => n.status === 'dead')
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
         cards.push(
-          <Box flexDirection="column" borderStyle="round" borderColor={job.pending ? INK.yellow : hurt ? INK.red : INK.lavender} paddingX={1} marginTop={1}>
+          <Box flexDirection="column" borderStyle="round" borderColor={job.pending ? INK.yellow : hurt ? INK.red : done ? INK.green : INK.lavender} paddingX={1} marginTop={1}>
             <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
               <Text bold color={INK.pink}>{job.job}</Text>
-              {job.since ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
+              {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
+              {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
               {job.auto ? <Text color={INK.green}>{'  ⏵ auto'}</Text> : ''}
               {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
               {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
@@ -2367,7 +2376,7 @@ export const register: Register = on => {
               {steps.flatMap((name, i) => [
                 i ? <Text dimColor>{' › '}</Text> : '',
                 i === at
-                  ? <Text color={INK.ink} backgroundColor={job.pending ? INK.yellow : INK.cyan} bold>{` ${name} `}</Text>
+                  ? <Text color={INK.ink} backgroundColor={job.pending ? INK.yellow : done ? INK.green : INK.cyan} bold>{` ${name} `}</Text>
                   : <Text dimColor={i > at} color={i < at ? INK.green : undefined}>{name}</Text>,
               ])}
             </Text>
@@ -2378,10 +2387,15 @@ export const register: Register = on => {
                     {cost ? <Text dimColor>{`  ${usd(cost)}`}</Text> : ''}
                   </Text>,
                   job.path ? <Text color={INK.dim} wrap="wrap">{job.path}</Text> : '',
-                  ...(pm ? [agentBlock(pm, 'PM')] : []),
+                  ...(pm && !done ? [agentBlock(pm, 'PM')] : []),
                   ...job.agents.map(n => agentBlock(n, short(n, job))),
                 ]
               : []}
+            {done && job.archived
+              ? <Box flexDirection="row">
+                  <Button key={`clear-${key}`} label="✕" onPress={() => void dismiss(job.job)} />
+                </Box>
+              : ''}
           </Box>,
         )
       }

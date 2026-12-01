@@ -30,7 +30,28 @@ orchestrator 는 사용자의 말에 구체적인 것 (경로, 파일, 함수, �
 
 승인 팝업의 선택지: 승인, "승인하고 이 job 은 더 묻지 않기", PM pane 에서 상의. 바꾸고 싶은 것은 Other 에 쓴다: 바로 PM 에게 가고, PM 이 계획을 고친다. "더 묻지 않기" (`oke job auto <job>`. 요청에 "묻지 말고", "확인 없이", "don't ask", "without asking" 같은 말이 그대로 있으면 팝업으로 한 번 확인한 뒤 켠다) 를 켜면 그 job 의 그 뒤 계획 승인과 추천 선택지가 있는 PM 질문은 묻지 않고 처리하고 한 줄로 알린다. 추천 선택지가 없는 질문, 사용자 파일이나 리뷰 횟수를 묻는 질문, 권한 창, PR, 작업을 지우는 일은 여전히 묻는다.
 
-보드 (`/oke:board`, 셸에서는 `oke board`, 모두 펼치려면 `oke board --full`) 맨 위에는 사용자를 기다리는 것이 있다: "To do for you: N approvals · N questions". 그 아래 PM 별로 열린 job 마다 카드가 있다: 첫 줄은 job 이름과 지금 단계가 얼마나 됐는지, 무엇을 기다리는지 (묻지 않고 승인하는 job 은 "⏵ auto"). 둘째 줄은 job 의 목표 한 줄 (Desired result 의 첫 줄). 셋째 줄 "▸ You said" 를 누르면 사용자가 한 말이 펼쳐진다. 넷째 줄은 모든 단계 (`plan › approve › work › review`, 답변 job 은 `plan › answer`) 이고 지금 단계만 색이 칠해진다 (셸에서는 괄호). 카드를 펼치면 크기, 일하는 절대 경로, PM, worker, reviewer 와 비용, todo 가 나온다. 셸에서는 사용자가 한 말을 100 자에서 자르고, 잘린 것이 있으면 마지막 줄이 `oke board --full` 을 알려 준다. 끝난 job 은 보드에서 빠진다.
+보드 (`/oke:board`, 셸에서는 `oke board`, 모두 펼치려면 `oke board --full`) 맨 위에는 사용자를 기다리는 것이 있다: "To do for you: N approvals · N questions". 그 아래 PM 별로 job 마다 카드가 있다: 첫 줄은 job 이름과 지금 단계가 얼마나 됐는지, 무엇을 기다리는지 (묻지 않고 승인하는 job 은 "⏵ auto"). 둘째 줄은 job 의 목표 한 줄 (Desired result 의 첫 줄). 셋째 줄 "▸ You said" 를 누르면 사용자가 한 말이 펼쳐진다. 넷째 줄은 모든 단계 (`plan › approve › work › review › done`, 답변 job 은 `plan › answer › done`) 이고 지금 단계만 색이 칠해진다 (셸에서는 괄호). 카드를 펼치면 크기, 일하는 절대 경로, PM, worker, reviewer 와 비용, todo 가 나온다. 셸에서는 사용자가 한 말을 100 자에서 자르고, 잘린 것이 있으면 마지막 줄이 `oke board --full` 을 알려 준다. 끝난 job 은 `done` 단계로 카드가 남고, 카드의 ✕ 를 누르면 (셸에서는 `oke job dismiss <job>`) 보드에서 빠진다. 보관 (archive) 은 그대로 남는다. 취소한 job 은 보드에서 바로 빠진다.
+
+```
+╭───────────────────────────────────────────────────────────╮
+│ ✦ To do for you: 1 approval · 0 questions                 │
+│ ▸ add a CSV export to the report page: approve the plan   │
+╰───────────────────────────────────────────────────────────╯
+▍backend PM○
+╭───────────────────────────────────────────────────────────╮
+│ csv-export · 3m approve the plan  ▸                       │
+│ a CSV export on the report page                           │
+│ ▸ You said                                                │
+│ plan ›  approve  › work › review › done                   │
+╰───────────────────────────────────────────────────────────╯
+╭───────────────────────────────────────────────────────────╮
+│ login-slow  ✓ done  ▸                                     │
+│ why the login takes five seconds                          │
+│ ▸ You said                                                │
+│ plan › answer ›  done                                     │
+│ ✕                                                         │
+╰───────────────────────────────────────────────────────────╯
+```
 
 PM 관리: "PM 추가", "PM <x> 이름 바꿔", "PM <x> 지워" 라고 말한다. 열린 job 이나 보류 job 이 있는 PM 은 그 job 들을 취소하는 데 동의해야 지운다 (wiki 는 `pms/<name>.removed-<time>` 으로 옮겨 둔다). 이름은 열린 job 이나 보류 job 이 있는 동안에만 못 바꾼다. 끝난 job 은 새 이름을 따라간다. 셸에서는 `oke pm list` 로 본다.
 
