@@ -4586,6 +4586,100 @@ def cmd_reviewed(args):
     return 0
 
 
+def auto_review_refusal(job, state):
+    """Why OKe leaves the review of `job` to its PM as its work subagent answers, or None: then OKe starts the
+    review itself (`job autoreview`). The job needs its review: it works, not direct, not a small job with a
+    Check command, its PM waits on the work subagent, whose answer is `done` (with Check output when the plan
+    has a Check command), and its last review did not pass (a work answer after a passing review is the
+    answer to a commit)."""
+    info = state["jobs"].get(job)
+    if info is None or info.get("phase") not in ("working", "reviewing") or info.get("held"):
+        return "job %s is not working" % job
+    if info.get("direct"):
+        return "a direct job: its PM names the files to review"
+    if unreviewed(job, info):
+        return "a small job with a Check command: no review"
+    seq, header, _ = pm_job_report(job)
+    if not (header.get("seq") == seq and header.get("type") == "waiting"
+            and str(header.get("on") or "").startswith("work subagent")):
+        return "its PM's report does not wait on the work subagent"
+    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
+    if (read_header(work) or {}).get("type") != "done":
+        return "its work subagent's last answer is not done"
+    if check_spec(job)[0] == "command" and not (text_section(report_body(work), u"Check output") or u"").strip():
+        return "its work subagent's answer has no Check output"
+    rv = latest_report(os.path.join(oke_home(), "jobs", job), r"-rv\d*$")
+    if rv and review_block(job, content=False) is None:
+        return "its last review passed: the work answer is for its PM (a commit)"
+    return None
+
+
+def earlier_findings(job):
+    """The `Earlier findings:` of the job's next review round: the earlier rounds' own, the last review's
+    findings and failed criteria, and the work subagent's answer to them; empty before the first review."""
+    job_dir = os.path.join(oke_home(), "jobs", job)
+    rv = latest_report(job_dir, r"-rv\d*$")
+    if not rv:
+        return u""
+    folder = os.path.dirname(rv[1])
+    before = section_or_none(report_body(os.path.join(folder, "assignment.md")), u"Earlier findings")
+    body = report_body(rv[1])
+    found = [l.strip() for l in (text_section(body, u"Findings") or u"").splitlines()
+             if l.strip() and l.strip().lower() != u"none"]
+    found += [l.strip() for l in (text_section(body, u"Acceptance criteria") or u"").splitlines()
+              if re.search(r"\b(PARTIAL|MISSING)\b", l)]
+    answer = section_or_none(report_body(os.path.join(job_dir, job + "-w", "report.md")), u"Summary")
+    parts = [] if before == u"none" else [before]
+    parts += [u"Round %s:" % (read_header(rv[1]) or {}).get("seq")] + (found or [u"none"])
+    parts += [u"The work subagent's answer to them:", answer]
+    return u"\n".join(parts)
+
+
+def cmd_autoreview(args):
+    """`job autoreview`: the PM's mod, once a work subagent's `done` is saved. For a job that needs its review,
+    OKe writes the next review round as the PM's `Review job <job>.` call would (the files git shows the job
+    changed, the earlier findings; the round limit holds) and records the files it sees. Prints {"review":
+    true, "prompt", "seq", "files"} (the mod starts the review subagent with that prompt), else {"review":
+    false, "why"}: the work answer then goes to the PM as before."""
+    job = args.slug
+
+    def no(why):
+        print(json.dumps({"job": job, "review": False, "why": why}, ensure_ascii=False))
+        return 0
+    state = load_state()
+    why = auto_review_refusal(job, state)
+    if why:
+        return no(why)
+    info = state["jobs"][job]
+    files, why = job_files(job, info)
+    if files is None:
+        return no(why)
+    native = native_path(job_cwd(info))
+    wt = info.get("worktree") or {}
+    committed = wt.get("path") and git_out(native, "log", "--oneline", "%s..HEAD" % (
+        wt.get("start") or info.get("base") or "HEAD"))[1].strip()
+    if not files and not committed:
+        return no("the job changed no file: its PM decides (nothing needed changing?)")
+    text = u"Review job %s." % job
+    if not wt.get("path"):
+        text += u"\nFiles: %s" % u" ".join(files)
+    earlier = earlier_findings(job)
+    if earlier:
+        text += u"\nEarlier findings:\n%s" % earlier
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cmd_reviewer(argparse.Namespace(slug=job, files=None, earlier=None, prompt=text))
+    if code:
+        return no(err.getvalue().strip() or "the review assignment could not be written")
+    written = json.loads(out.getvalue().strip().splitlines()[-1])
+    _, why = record_review_tree(job)
+    if why:
+        return no(why)
+    print(json.dumps({"job": job, "review": True, "seq": written["seq"], "files": files,
+                      "prompt": u"%s\n\n%s" % (written["prompt"], text)}, ensure_ascii=False))
+    return 0
+
+
 LEARN_PROMPT = (u"Learn from job {job}. Read {root}/skills/pm/references/wiki.md and do what it says: from the "
                 u"job's reports (its folder {home}/jobs/{job}/, or {home}/archive/{job}-<time>/ once it was "
                 u"archived), their Learned and the pages they marked wrong, change your wiki only with $OKE wiki "
@@ -4645,7 +4739,7 @@ def cmd_learn(args):
 
 JOB_COMMANDS.update(give=cmd_give, approve=cmd_approve, finish=cmd_finish, waiting=cmd_waiting,
                     planned=cmd_planned, reviewer=cmd_reviewer, reviewed=cmd_reviewed,
-                    learn=cmd_learn, workbase=cmd_workbase)
+                    learn=cmd_learn, workbase=cmd_workbase, autoreview=cmd_autoreview)
 
 def latest_report(job_dir, pattern):
     """(mtime, path) of the newest report.md in the job's folders matching pattern."""
@@ -6979,6 +7073,8 @@ def build_parser():
                        "is reported done by OKe").add_argument("slug")
     job_sub.add_parser("learn", help="the PM's mod: whether a finished job learned something for the PM's "
                        "wiki, and the learning fork's prompt").add_argument("slug")
+    job_sub.add_parser("autoreview", help="the PM's mod, as a work subagent answers done: the job's next "
+                       "review round, which the mod starts itself").add_argument("slug")
     job_sub.add_parser("workbase", help="the PM's mod, as a work subagent starts: the job's folder as it is "
                        "before the job's work").add_argument("slug")
     spawn = sub.add_parser("spawn")

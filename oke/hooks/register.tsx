@@ -106,6 +106,23 @@ async function learnFrom($: any, job: string): Promise<void> {
   }
 }
 
+/** A work subagent answered done for a job that needs its review: `oke job autoreview` writes the next review
+ * round (the files git shows the job changed, the earlier findings, the round limit), and OKe starts the
+ * review subagent itself, as the PM's own call would (the agent.spawn hook runs it in the job's folder on
+ * models.reviewer and writes the PM's `waiting` report). Whether it started one. */
+async function reviewByCode($: any, job: string): Promise<boolean> {
+  const out = await oke($, ['job', 'autoreview', job])
+  if (!out?.review || typeof out.prompt !== 'string') return false
+  try {
+    const r: any = await $.agent.spawn({ prompt: out.prompt, subagentType: 'oke:reviewer', description: `Review job ${job}` })
+    if (!r || r.deny !== undefined) return false
+  } catch {
+    return false  // the PM gets the work answer and calls the review itself (the same round)
+  }
+  pmNotes.push(AUTO_REVIEW_NOTE(job, out.seq))
+  return true
+}
+
 /** The job whose PM report a Write or Edit changes (`.../jobs/<job>/pm/report.md`), else null. */
 export function pmReportJob(e: any): string | null {
   if (e?.tool !== 'Write' && e?.tool !== 'Edit') return null
@@ -1209,6 +1226,10 @@ export function reviewReport(answer: string): string | null {
 /** The note a PM gets with its next prompt once OKe reported a job done after its review passed. */
 export const REVIEWED_NOTE = (job: string) => `OKe: job ${job} is done: OKe wrote your \`done\` report `
   + `(pm/report.md) and the orchestrator has it. Nothing is left for you to do on it.`
+
+/** The note a PM gets with its next prompt once OKe started a job's review on its work subagent's done. */
+export const AUTO_REVIEW_NOTE = (job: string, seq: unknown) => `OKe: job ${job}'s work subagent answered done, so `
+  + `OKe started its review (round ${seq}) as your \`Review job ${job}.\` call would: wait for its answer.`
 
 export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
   + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
@@ -2412,11 +2433,12 @@ export const register: Register = on => {
   // what each subagent was spawned as: a PM's work subagent writes, its review subagent reviews, the
   // others read only. A work or review subagent runs in its job's folder, and OKe's state keeps its id
   on('agent.spawn', async ($, e: any, next) => {
-    const type = e.fork ? 'fork' : String(e.subagentType ?? '')
+    // a spawn of the mod's own may come with the Agent tool's field name
+    const type = e.fork ? 'fork' : String(e.subagentType ?? e.subagent_type ?? '')
     // only the PM's own main loop starts a job's work or review subagent (its Agent calls are checked); one a
     // subagent starts is never recorded as the job's
     const ownLoop = role === 'pm' && !e.resume && !e.parentAgentId
-    const review = ownLoop ? reviewAssignment({ subagent_type: e.subagentType, prompt: e.prompt }) : null
+    const review = ownLoop ? reviewAssignment({ subagent_type: type, prompt: e.prompt }) : null
     const job = ownLoop ? (review?.job ?? workJob(type, String(e.prompt ?? ''))) : null
     const named = ownLoop ? subagentJob(type, String(e.prompt ?? '')) : null
     const cwd = job ? jobInfo[job]?.cwd : null
@@ -2532,8 +2554,10 @@ export const register: Register = on => {
             if (out?.done) {
               pmNotes.push(REVIEWED_NOTE(mine.job))
               await learnFrom($, mine.job)
+              return true
             }
-            return out?.done === true
+            // a job that needs its review: OKe starts it, and the work answer needs nothing from the PM
+            return ok && mine.type === 'oke:worker' ? reviewByCode($, mine.job) : false
           }))
         }
         await saved

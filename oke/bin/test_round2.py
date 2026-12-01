@@ -409,6 +409,114 @@ class TestWorkFiles(CodeDoneBase):
         self.assertIn("before the job's work", out["why"])
 
 
+class TestReviewByCode(CodeDoneBase):
+    """A job that needs its review: as its work subagent answers done, the PM's mod has OKe write the review
+    round (`job autoreview`) and starts the review subagent itself, so the PM does not wake for the work answer."""
+
+    def setUp(self):
+        CodeDoneBase.setUp(self)
+        self.waits_on_work()
+
+    def waits_on_work(self, seq=2):
+        self.pm_job("fix-a", seq, u"type: waiting\nseq: %d\non: work subagent a4c096ed8f941cf36\n---\n## Summary\nw\n" % seq)
+
+    def auto(self):
+        self.assertEqual(self.cli("job", "autoreview", "fix-a"), 0, self.err)
+        return json.loads(self.out.strip().splitlines()[-1])
+
+    def rv_assignment(self):
+        with io.open(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_first_round_is_written_with_the_files_git_shows(self):
+        self.put(os.path.join(self.repo, "sub", "new.txt"), u"n\n")
+        out = self.auto()
+        self.assertTrue(out["review"], out)
+        self.assertEqual(out["seq"], 1)
+        self.assertEqual(sorted(out["files"]), ["a.txt", "sub/new.txt"])
+        path = os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md").replace("\\", "/")
+        self.assertTrue(out["prompt"].startswith(u"Review: %s\n\nReview job fix-a.\nFiles: " % path), out["prompt"])
+        text = self.rv_assignment()
+        self.assertIn(u"seq: 1", text)
+        self.assertIn(u"a.txt", text)
+        self.assertIn(u"sub/new.txt", text)
+        # done needs the files this review saw: recorded as it starts
+        self.assertTrue(oke.load_state()["jobs"]["fix-a"].get("review_trees"))
+
+    def test_a_later_round_carries_the_earlier_findings_and_the_work_answer(self):
+        self.reviewed(u"- [important] a.txt:1 wrong word", verdict=u"changes")
+        self.waits_on_work()
+        self.put(os.path.join(self.repo, "a.txt"), u"hello, fixed\n")
+        out = self.auto()
+        self.assertTrue(out["review"], out)
+        self.assertEqual(out["seq"], 2)
+        earlier = oke.text_section(oke.report_body(
+            os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md")), u"Earlier findings")
+        self.assertIn(u"wrong word", earlier)
+        self.assertIn(u"ValueError", earlier)  # the work subagent's answer
+
+    def test_a_job_whose_files_oke_cannot_tell_goes_to_its_pm(self):
+        self.reset_base()
+        self.put(os.path.join(self.repo, "a.txt"), u"hello again\n")
+        out = self.auto()
+        self.assertFalse(out["review"])
+        self.assertIn(u"a.txt", out["why"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md")))
+
+    def reset_base(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"].pop("work_base", None)
+            oke.save_state(st)
+        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)
+
+    def test_a_job_that_changed_no_file_goes_to_its_pm(self):
+        self.reset_base()  # a.txt is from before the work
+        out = self.auto()
+        self.assertFalse(out["review"])
+        self.assertIn(u"no file", out["why"])
+
+    def test_a_round_past_the_limit_goes_to_its_pm(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"]["review_rounds"] = 1
+            oke.save_state(st)
+        self.reviewed(u"- [important] a.txt:1 wrong word", verdict=u"changes")
+        self.waits_on_work()
+        out = self.auto()
+        self.assertFalse(out["review"])
+        self.assertIn(u"asks: review_cap", out["why"])
+
+    def test_a_small_job_is_not_reviewed(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"]["size"] = "small"
+            oke.save_state(st)
+        self.assertFalse(self.auto()["review"])
+
+    def test_a_work_answer_after_a_passing_review_goes_to_its_pm(self):
+        # the answer to a commit instruction: no new review
+        self.reviewed()
+        self.waits_on_work()
+        out = self.auto()
+        self.assertFalse(out["review"])
+        self.assertIn(u"passed", out["why"])
+
+    def test_a_pm_that_does_not_wait_on_the_work_keeps_it(self):
+        self.pm_job("fix-a", 2, REPORT("question", 2))
+        self.assertFalse(self.auto()["review"])
+
+    def test_a_work_answer_that_is_no_done_goes_to_its_pm(self):
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
+                 WORK_DONE.format(learned=u"none").replace(u"type: done", u"type: question"))
+        self.assertFalse(self.auto()["review"])
+
+    def test_a_work_answer_with_no_check_output_goes_to_its_pm(self):
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
+                 WORK_DONE.format(learned=u"none").replace(u"## Check output", u"## Other"))
+        self.assertIn(u"Check output", self.auto()["why"])
+
+
 class TestIntakeInThePlanMessage(FewerTurnsBase):
     """A plan's message holds the job's intake, path and size guess: the PM reads no file for them."""
 
