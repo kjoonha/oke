@@ -73,7 +73,7 @@ let reviewerModel: string | null = null  // `models.reviewer` (tick): every revi
 const subagentTypes = new Map<string, string>()  // a subagent's id: the type it was spawned as (`fork` for a fork)
 // a PM's work and review subagents by id: their job, type and (a reviewer's) review assignment. Kept in
 // OKe's state too (`oke job subagent`), so a reload of the mod knows them again from tick
-export type JobSubagent = { job: string, type: string, target?: string | null }
+export type JobSubagent = { job: string, type: string, target?: string | null, ended?: boolean }
 const jobSubagents = new Map<string, JobSubagent>()
 // a PM's open jobs (tick): where each works, its phase and the plan's Check command
 export type JobInfo = { cwd: string | null, phase: string, check: string | null }
@@ -108,8 +108,21 @@ async function learnFrom($: any, job: string): Promise<void> {
       // refused: try the next kind
     }
   }
-  // OKe marked the job learned: only the PM can start it now
-  pmNotes.push(LEARN_FAILED_NOTE(job, out.prompt))
+  // OKe marked the job learned: only the PM can start it now. An idle PM may get no prompt for a long time:
+  // the note starts its turn (OKe's other notes ride along)
+  const note = LEARN_FAILED_NOTE(job, out.prompt)
+  if (role === 'pm' && inTurn === false && !taking && !pending && !(await $.prompt.read()).text.trim()) {
+    inTurn = true
+    let dropped = true
+    try {
+      dropped = (await $.prompt.submit({ text: note }))?.drop !== undefined
+    } catch {
+      // dropped stays true
+    }
+    if (!dropped) return
+    inTurn = false
+  }
+  pmNotes.push(note)
 }
 
 export const LEARN_FAILED_NOTE = (job: string, prompt: string) => `OKe could not start the learning fork of job ${job}: `
@@ -138,11 +151,16 @@ async function reviewByCode($: any, job: string): Promise<boolean> {
   return true
 }
 
-/** The job whose PM report a Write or Edit changes (`.../jobs/<job>/pm/report.md`), else null. */
+/** The job whose PM report a Write, an Edit or a Bash write (`bashWrites`) changes
+ * (`.../jobs/<job>/pm/report.md`), else null. */
 export function pmReportJob(e: any): string | null {
-  if (e?.tool !== 'Write' && e?.tool !== 'Edit') return null
-  const m = /[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/]pm[\\/]report\.md$/.exec(String(e.file_path ?? ''))
-  return m ? m[1]! : null
+  const files = e?.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
+    : e?.tool === 'Write' || e?.tool === 'Edit' ? [String(e.file_path ?? '')] : []
+  for (const f of files) {
+    const m = /[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/]pm[\\/]report\.md$/.exec(f)
+    if (m) return m[1]!
+  }
+  return null
 }
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
@@ -622,7 +640,11 @@ async function tick($: any, fresh = false) {
     if (folder) folder = canonPaths(folder, aliases)
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
     for (const [id, s] of Object.entries((out.subagents ?? {}) as Record<string, any>)) {
-      if (s?.job && s?.type) jobSubagents.set(id, { job: String(s.job), type: String(s.type), target: s.target ?? null })
+      // ended: as OKe's state says, or as this mod saw it end before its `--ended` reached OKe
+      if (s?.job && s?.type) {
+        jobSubagents.set(id, { job: String(s.job), type: String(s.type), target: s.target ?? null,
+          ended: !!s.ended || !!jobSubagents.get(id)?.ended })
+      }
     }
     await keepSubagents($)
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
@@ -1256,6 +1278,10 @@ export function reviewReport(answer: string): string | null {
 /** The note a PM gets with its next prompt once OKe reported a job done after its review passed. */
 export const REVIEWED_NOTE = (job: string) => `OKe: job ${job} is done: OKe wrote your \`done\` report `
   + `(pm/report.md) and the orchestrator has it. Nothing is left for you to do on it.`
+
+/** The refusal of a review call for a job whose review subagent `id` has not answered yet. */
+export const REVIEW_RUNNING = (job: string, id: string) => `OKe: job ${job}'s review subagent ${id} has not `
+  + 'answered yet: wait for its answer (its completion notification) and start no other review of the job.'
 
 /** The note a PM gets with its next prompt once OKe started a job's review on its work subagent's done. */
 export const AUTO_REVIEW_NOTE = (job: string, seq: unknown) => `OKe: job ${job}'s work subagent answered done, so `
@@ -2283,6 +2309,10 @@ export const register: Register = on => {
           const reviewed = asked[1]!.toLowerCase()
           if (!(reviewed in jobInfo)) await tick($, true)  // a job given to this PM a moment ago
           if (!(reviewed in jobInfo)) return { deny: NOT_MY_JOB(reviewed) }
+          // one review at a time: a second reviewer would read the same round (seen in review: after a reload
+          // the PM called the review OKe had started)
+          const running = [...jobSubagents].find(([, s]) => s.job === reviewed && s.type === 'oke:reviewer' && !s.ended)
+          if (running) return { deny: REVIEW_RUNNING(reviewed, running[0]) }
           const r = await okeCall($, ['job', 'reviewer', reviewed, '--prompt', '-'],
             { stdin: String(e.prompt) })
           if (!r.ok || typeof r.out?.prompt !== 'string') {
@@ -2488,11 +2518,15 @@ export const register: Register = on => {
     let spawn = cwd ? { ...e, cwd } : e
     // every review subagent runs on `models.reviewer`, a full model id too
     if (role === 'pm' && type === 'oke:reviewer' && !e.resume && reviewerModel) spawn = { ...spawn, model: reviewerModel }
+    // a resumed subagent answers again: what OKe did with its last answer does not hold for the next
+    if (e.resume?.agentId) doneByCode.delete(String(e.resume.agentId))
     const r: any = await next(spawn)
     const id = r?.agentId ? String(r.agentId) : null
     if (id) subagentTypes.set(id, type)
+    if (id && e.resume) doneByCode.delete(id)
     const known = id && e.resume ? jobSubagents.get(id) : undefined
-    const mine: JobSubagent | null = id && job ? { job, type, target: review?.path ?? null } : known ?? null
+    const mine: JobSubagent | null = id && job ? { job, type, target: review?.path ?? null }
+      : known ? { ...known, ended: false } : null
     if (id && mine) {
       jobSubagents.set(id, mine)
       await keepSubagents($)
@@ -2521,6 +2555,7 @@ export const register: Register = on => {
       // and a learning fork's: it changes the PM's wiki alone
       if (ids.length && (await Promise.all(ids.map(id => learnForks.has(id) || (doneByCode.get(id) ?? false))))
         .every(Boolean)) {
+        for (const id of ids) doneByCode.delete(id)  // that answer's notification came: its next one is the PM's
         return { drop: 'OKe handled what the PM\'s subagent answered' }
       }
     }
@@ -2576,6 +2611,8 @@ export const register: Register = on => {
       const usage = logUsage($, e)
       let saved: Promise<boolean> = Promise.resolve(false)
       if (mine) {
+        jobSubagents.set(id, { ...mine, ended: true })
+        void keepSubagents($)
         void oke($, ['job', 'subagent', mine.job, id, '--ended'])
         // its answer is the job's work or review report: saved here, so no PM can leave it unsaved
         const answer = e.isAborted ? '' : String(e.answer ?? '')
