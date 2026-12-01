@@ -3709,6 +3709,12 @@ def give_assignment(job, kind, text):
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)
+    if text and COMMIT_WORDS.search(text):  # a commit asked for later: the PM, not OKe, finishes the job
+        with locked():
+            st = load_state()
+            if job in st["jobs"]:
+                st["jobs"][job]["commit_asked"] = True
+                save_state(st)
     return seq, path
 
 
@@ -4224,14 +4230,136 @@ def cmd_reviewer(args):
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)
     shown = path.replace("\\", "/")
+    with locked():  # the files the job changed: OKe's done report names them
+        st = load_state()
+        if args.slug in st["jobs"]:
+            st["jobs"][args.slug]["review_files"] = files
+            save_state(st)
     print(json.dumps({"job": args.slug, "assignment": shown, "seq": round_,
                       "limit": review_limit(info),
                       "prompt": "Review: %s" % shown, "other_changes": others}, ensure_ascii=False))
     return 0
 
 
+# the user asked for a commit or a push: the PM has its work subagent commit after the review
+COMMIT_WORDS = re.compile(u"\\b(?:commit|push)\\w*|\ucee4\ubc0b|\ud478\uc2dc|\ud478\uc26c", re.I)
+
+
+def commit_asked(job, info):
+    """Did the user ask for a commit or a push for `job`: in their words for it, or in an assignment of it?"""
+    return bool(info.get("commit_asked") or COMMIT_WORDS.search(users_words(os.path.join(oke_home(), "jobs", job))))
+
+
+def section_or_none(text, name):
+    found = (text_section(text, name) or u"").strip()
+    return u"none" if not found or found.lower().strip("`*. ") == "none" else found
+
+
+def where_changes(job, info):
+    """(lines, why): where a finished job's changes are, as its done report names them: the folder, the
+    branch, the files changed and whether they are committed; or (None, why) when OKe cannot say."""
+    cwd = job_cwd(info)
+    if not cwd:
+        return None, "the job has no folder"
+    native = native_path(cwd)
+    code, branch = git_out(native, "rev-parse", "--abbrev-ref", "HEAD")
+    if code:
+        return None, "%s is no git checkout" % cwd
+    wt = info.get("worktree") or {}
+    if wt.get("path"):
+        status = git_out(native, "status", "--short")[1]
+        start = wt.get("start") or info.get("base") or "HEAD"
+        commits = git_out(native, "log", "--oneline", "%s..HEAD" % start)[1]
+    else:
+        files = info.get("review_files") or []
+        status = git_out(native, "status", "--short", "--", *files)[1] if files else ""
+        commits = ""
+    status = "\n".join(l for l in status.splitlines() if not byproduct(l, load_config().get("merge_ignore_untracked")))
+    if not status.strip() and not commits.strip():
+        return None, "the job changed no file"
+    lines = [u"- folder: %s" % cwd, u"- branch: %s" % branch,
+             u"- files changed:"] + [u"  %s" % l for l in status.splitlines() if l.strip()]
+    if commits.strip():
+        lines += [u"- commits on the branch (not pushed by OKe):"] + [u"  %s" % l for l in commits.splitlines()]
+    lines.append(u"- committed: no, the job's changes are uncommitted" if status.strip() else
+                 u"- committed: yes")
+    return lines, None
+
+
+def code_done_refusal(job, state):
+    """Why OKe leaves a job whose review just answered to its PM, or None: then OKe reports it done itself."""
+    info = state["jobs"].get(job)
+    if info is None or info.get("phase") not in ("working", "reviewing") or info.get("held"):
+        return "job %s is not working" % job
+    if info.get("direct"):
+        return "a direct job: its PM finishes it"
+    seq, header, _ = pm_job_report(job)
+    if not (header.get("seq") == seq and header.get("type") == "waiting"
+            and str(header.get("on") or "").startswith("review subagent")):
+        return "its PM's report does not wait on the review"
+    if commit_asked(job, info):
+        return "the user asked for a commit or a push: the PM has it made"
+    if peers_hold(state, job):
+        return "other PMs still owe answers about it"
+    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
+    if (read_header(work) or {}).get("type") != "done":
+        return "its work subagent's last answer is not done"
+    return review_block(job)
+
+
+def cmd_reviewed(args):
+    """`job reviewed`: the PM's mod, once a review subagent's answer is saved. A passing review of a job with
+    nothing else to do (no commit asked, changes made, no peer answers owed): OKe writes the PM's `done`
+    report itself, so the PM need not wake for it. Prints {"done": true|false, "why"}."""
+    state = load_state()
+    why = code_done_refusal(args.slug, state)
+    where = None
+    if why is None:
+        where, why = where_changes(args.slug, state["jobs"][args.slug])
+    if why:
+        print(json.dumps({"job": args.slug, "done": False, "why": why}, ensure_ascii=False))
+        return 0
+    job_dir = os.path.join(oke_home(), "jobs", args.slug)
+    review = latest_report(job_dir, r"-rv\d*$")[1]
+    rv = report_body(review)
+    work = report_body(os.path.join(job_dir, args.slug + "-w", "report.md"))
+    findings = [l.strip() for l in (text_section(rv, u"Findings") or u"").splitlines()
+                if re.search(r"\[(suggest|pre-existing)\]", l, re.I)]
+    wiki = [l for l in (section_or_none(work, u"wiki").splitlines() + section_or_none(rv, u"wiki").splitlines())
+            if l.strip() and l.strip().lower() != "none"]
+    seq = pm_job_report(args.slug)[0]
+    round_ = (read_header(review) or {}).get("seq")
+    lines = [u"type: done", u"seq: %d" % seq, u"---", u"## Summary",
+             section_or_none(work, u"Summary"),
+             u"Review: passed in round %s. %s (OKe wrote this report from the work and review answers.)" % (
+                 round_, section_or_none(rv, u"Summary")),
+             u"## Check output", section_or_none(rv, u"Check command"),
+             u"## Acceptance criteria", section_or_none(rv, u"Acceptance criteria"),
+             u"## Findings", u"\n".join(findings) or u"none",
+             u"## Where the changes are"] + where + [
+             u"## Questions", u"none",
+             u"## Learned", section_or_none(work, u"Learned"),
+             u"## Learned (shared)", u"none",
+             u"## wiki", u"\n".join(wiki) or u"none"]
+    report = os.path.join(pm_job_dir(args.slug), "report.md")
+
+    def answered():
+        now, header, _ = pm_job_report(args.slug)
+        return now != seq or header.get("type") != "waiting"
+    with io.open(report + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write(u"\n".join(lines) + u"\n")
+    if answered():  # the PM wrote its own report meanwhile: that one stays
+        os.remove(report + ".tmp")
+        print(json.dumps({"job": args.slug, "done": False, "why": "its PM reported meanwhile"}))
+        return 0
+    replace_file(report + ".tmp", report)
+    log_event("reported %s done for its PM (the review passed)" % args.slug)
+    print(json.dumps({"job": args.slug, "done": True, "report": report.replace("\\", "/")}, ensure_ascii=False))
+    return 0
+
+
 JOB_COMMANDS.update(give=cmd_give, approve=cmd_approve, finish=cmd_finish, waiting=cmd_waiting,
-                    planned=cmd_planned, reviewer=cmd_reviewer)
+                    planned=cmd_planned, reviewer=cmd_reviewer, reviewed=cmd_reviewed)
 
 def latest_report(job_dir, pattern):
     """(mtime, path) of the newest report.md in the job's folders matching pattern."""
@@ -6555,6 +6683,8 @@ def build_parser():
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="+", help="the files the job changed or made (required in place)")
     jrv.add_argument("--earlier", help="the earlier findings with the work subagent's answers; - reads stdin")
+    job_sub.add_parser("reviewed", help="the PM's mod: a review answered; a passing one with nothing else to do "
+                       "is reported done by OKe").add_argument("slug")
     spawn = sub.add_parser("spawn")
     spawn.add_argument("assignment")
     where = spawn.add_mutually_exclusive_group()  # neither: next to the caller

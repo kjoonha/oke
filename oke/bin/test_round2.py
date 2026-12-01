@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""Fewer model turns, round 2: steps OKe now takes in code so the PM and the orchestrator wake less."""
+import io
+import json
+import os
+import unittest
+
+from test_fewer_turns import FewerTurnsBase
+from test_slice3 import REPORT
+import oke
+
+# the e2e's real answers (div-valueerror), as the mod saves them
+WORK_DONE = u"""type: done
+---
+## Summary
+`div(a, 0)` now raises `ValueError("division by zero")`. Uncommitted.
+- `a.txt`: says hello
+
+## Check output
+`python -m pytest -q`
+
+3 passed in 0.03s
+
+## Questions
+none
+
+## Learned
+{learned}
+
+## wiki
+none
+"""
+
+REVIEW_PASS = u"""type: done
+seq: {seq}
+---
+verdict: pass
+## Check command
+`python -m pytest -q`: passed (exit 0). Output: `3 passed in 0.03s`.
+## Acceptance criteria
+- 1: VERIFIED — a.txt says hello.
+## Summary
+The change is the one line, as planned.
+## Findings
+{findings}
+## Learned
+none
+## wiki
+none
+"""
+
+
+class CodeDoneBase(FewerTurnsBase):
+    """Job fix-a works in place in the test repository: its work subagent changed a.txt and answered done,
+    the PM started the review (its report waits on it), and the reviewer answered."""
+
+    def setUp(self):
+        FewerTurnsBase.setUp(self)
+        self.plan("fix-a")
+        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: review subagent a4c096ed8f941cf36\n---\n## Summary\nw\n")
+        self.put(os.path.join(self.repo, "a.txt"), u"hello\n")
+        self.worked()
+
+    def worked(self, learned=u"none"):
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(learned=learned))
+
+    def reviewed(self, findings=u"none", verdict=None):
+        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)  # the mod, as the reviewer starts
+        text = REVIEW_PASS.format(seq=1, findings=findings)
+        if verdict:
+            text = text.replace(u"verdict: pass", u"verdict: %s" % verdict)
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"), text)
+        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
+        return json.loads(self.out.strip().splitlines()[-1])
+
+
+class TestReviewedByCode(CodeDoneBase):
+    def test_a_passing_review_is_reported_done_by_oke(self):
+        out = self.reviewed(u"- [suggest] a.txt:1 add a newline\n- [pre-existing] b.txt:3 old typo")
+        self.assertTrue(out["done"], out)
+        header, body = self.report_of("fix-a")
+        self.assertEqual((header["type"], header["seq"]), ("done", 2))
+        self.assertIn(u"ValueError", oke.text_section(body, u"Summary"))
+        self.assertIn(u"passed in round 1", body)
+        self.assertIn(u"3 passed", oke.text_section(body, u"Check output"))
+        self.assertIn(u"1: VERIFIED", oke.text_section(body, u"Acceptance criteria"))
+        findings = oke.text_section(body, u"Findings")
+        self.assertIn(u"[suggest] a.txt:1", findings)
+        self.assertIn(u"[pre-existing] b.txt:3", findings)
+        where = oke.text_section(body, u"Where the changes are")
+        self.assertIn(self.repo.replace("\\", "/").lower(), where.lower())
+        self.assertIn(u"a.txt", where)
+        self.assertIn(u"uncommitted", where)
+        self.assertEqual(oke.report_problem(os.path.join(oke.pm_job_dir("fix-a"), "report.md"),
+                                            header), None)
+
+    def test_a_review_with_changes_leaves_the_job_to_its_pm(self):
+        out = self.reviewed(u"- [important] a.txt:1 wrong word", verdict=u"changes")
+        self.assertFalse(out["done"])
+        self.assertEqual(self.report_of("fix-a")[0]["type"], "waiting")
+
+    def test_an_important_finding_under_a_pass_leaves_the_job_to_its_pm(self):
+        self.assertFalse(self.reviewed(u"- [important] a.txt:1 wrong word")["done"])
+
+    def test_a_commit_the_user_asked_for_leaves_the_job_to_its_pm(self):
+        intake = os.path.join(self.home, "jobs", "fix-a", "intake.md")
+        self.put(intake, u"job: fix-a\n---\n## User's words\nfix a.txt and commit it\n")
+        out = self.reviewed()
+        self.assertFalse(out["done"])
+        self.assertIn("commit", out["why"])
+
+    def test_a_commit_asked_for_later_leaves_the_job_to_its_pm(self):
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-a", "answer", "--text", u"커밋해줘"]),
+                         0, self.err)
+        self.pm_job("fix-a", 3, u"type: waiting\nseq: 3\non: review subagent a1\n---\n")
+        self.assertFalse(self.reviewed()["done"])
+
+    def test_a_pm_that_does_not_wait_on_the_review_keeps_its_report(self):
+        self.pm_job("fix-a", 2, REPORT("question", 2))
+        self.assertFalse(self.reviewed()["done"])
+        self.assertEqual(self.report_of("fix-a")[0]["type"], "question")
+
+    def test_a_job_that_changed_nothing_is_its_pms(self):
+        os.remove(os.path.join(self.repo, "a.txt"))
+        out = self.reviewed()
+        self.assertFalse(out["done"])
+        self.assertIn("changed no file", out["why"])
+
+    def test_files_changed_after_the_review_leave_the_job_to_its_pm(self):
+        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
+                 REVIEW_PASS.format(seq=1, findings=u"none"))
+        self.put(os.path.join(self.repo, "a.txt"), u"hello again\n")
+        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
+        self.assertFalse(json.loads(self.out.strip().splitlines()[-1])["done"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+

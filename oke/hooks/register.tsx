@@ -82,6 +82,10 @@ let jobInfo: Record<string, JobInfo> = {}
 const waitOn = new Map<string, { job: string, kind: string }>()
 // a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns
 const usageJobs = new Map<string, string>()
+// a PM's review subagents by id, once each answered: whether OKe reported the job done itself (`oke job
+// reviewed`), so the answer's task notification starts no PM turn
+const doneByCode = new Map<string, Promise<boolean>>()
+const pmNotes: string[] = []  // what OKe did for the PM meanwhile: they go with its next prompt
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -1165,6 +1169,10 @@ export function reviewReport(answer: string): string | null {
   return /^seq:\s*\d+\s*$/m.test(report) && /^---\s*$/m.test(report) && /^verdict:\s*(pass|changes)\b/m.test(report)
     ? report : null
 }
+
+/** The note a PM gets with its next prompt once OKe reported a job done after its review passed. */
+export const REVIEWED_NOTE = (job: string) => `OKe: the review of job ${job} passed, so OKe wrote your \`done\` `
+  + `report for it (pm/report.md) and the orchestrator has it. Nothing is left for you to do on job ${job}.`
 
 export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
   + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
@@ -2385,7 +2393,18 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    if (role === 'pm' && (e as any).origin?.kind === 'task-notification') {
+      // the answer of a review whose job OKe reported done: nothing is left for the PM to do
+      const ids = [...String((e as any).text ?? '').matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => m[1]!.trim())
+      if (ids.length && ids.every(id => doneByCode.has(id))
+        && (await Promise.all(ids.map(id => doneByCode.get(id)))).every(Boolean)) {
+        return { drop: 'OKe reported the reviewed job done for the PM' }
+      }
+    }
     inTurn = true
+    if (role === 'pm' && pmNotes.length) {
+      e = { ...e, context: [...((e as any).context ?? []), pmNotes.splice(0).join('\n')] } as any
+    }
     quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
     // The person typed during a backoff: their turn replaces the retry.
     pending?.cancel()
@@ -2438,13 +2457,25 @@ export const register: Register = on => {
         const file = mine.type === 'oke:reviewer'
           ? mine.target?.replace(/assignment\.md$/, 'report.md')
           : home ? `${home}/jobs/${mine.job}/${mine.job}-w/report.md` : null
-        if (report && file) {
+        const saved = (async () => {
+          if (!report || !file) return false
           try {
             await $.fs.write(file.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'), report)
           } catch {
             // the PM has the answer all the same
           }
+          return true
+        })()
+        if (mine.type === 'oke:reviewer' && role === 'pm') {
+          // a passing review of a job with nothing else to do: OKe reports it done, no PM turn needed
+          doneByCode.set(id, saved.then(async ok => {
+            const out = ok ? await oke($, ['job', 'reviewed', mine.job]) : null
+            if (out?.done) pmNotes.push(REVIEWED_NOTE(mine.job))
+            return out?.done === true
+          }))
         }
+        await saved
+        await doneByCode.get(id)
       }
       return next(e)
     }

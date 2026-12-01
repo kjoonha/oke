@@ -50,6 +50,7 @@ let approveGate: Promise<void> | null = null  // while set, an oke job approve h
 let reviewRounds = { round: 1, limit: 5 }  // oke job rounds <job>: the job's review round and its limit
 let briefsOut: any = { briefs: [], jobs: [] }  // oke job brief --json: the plans awaiting approval, every job
 let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
+let reviewedOut: any = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }  // oke job reviewed
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -70,6 +71,7 @@ function answer(args: readonly string[]) {
   if (args[0] === 'job' && args[1] === 'rounds') return { job: args[2], round: reviewRounds.round, limit: reviewRounds.limit }
   if (args[0] === 'job' && args[1] === 'brief' && args.includes('--json')) return briefsOut
   if (args[0] === 'answered') return { counted: true }
+  if (args[0] === 'job' && args[1] === 'reviewed') return reviewedOut
   if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   if (args[0] === 'api-retry' && args.includes('--clear')) return { action: 'cleared' }
@@ -2367,6 +2369,41 @@ test('a plan OKe approved for a job the user said not to ask about starts no orc
   } finally {
     waitOut = 'report done add-mod\n'
     unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
+
+// the e2e's real reviewer answer and task notification (div-valueerror)
+const REVIEW_ANSWER = 'type: done\nseq: 1\n---\nverdict: pass\n## Check command\n`python -m pytest -q`: passed (exit 0).\n'
+  + '## Acceptance criteria\n- 1: VERIFIED, div raises.\n## Summary\nas planned\n## Findings\nnone\n## Learned\nnone\n## wiki\nnone\n'
+const NOTIFY = (id: string) => `<task-notification> <task-id>${id}</task-id> <tool-use-id>toolu_018q</tool-use-id> `
+  + `<output-file>C:/Users/u/${id}.output</output-file> <status>completed</status> </task-notification>`
+
+test('a passing review OKe reported done itself wakes no PM: its notification is dropped, a note rides along', async ($, on) => {
+  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
+  const s = await mailSession($, on, 'pm', () => on('agent.spawn', () => ({ model: 'm', agentId: 'r1' })))
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    await $.agent.spawn({ prompt: 'Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md', subagentType: 'oke:reviewer' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed', answer: REVIEW_ANSWER, agentId: 'r1' } as any)
+    expect(s.runs.some(r => r.argv.slice(2, 5).join(' ') === 'job reviewed fix-a')).toBe(true)
+    const n = s.prompts.length
+    const r: any = await $.prompt.submit({ text: NOTIFY('r1'), origin: { kind: 'task-notification' } } as any)
+    expect(r.drop).toBeDefined()
+    expect(s.prompts.length).toBe(n)
+    contexts = []
+    await $.prompt.submit({ text: 'OKe inbox: orchestrator: Job b: assignment updated (seq 1).' } as any)
+    expect(contexts.at(-1)?.join('\n')).toContain('job fix-a')
+    // a review OKe left to the PM wakes it as before
+    reviewedOut = { job: 'fix-a', done: false, why: 'the last review of job fix-a did not pass' }
+    await $.turn.complete({ ...TURN, reason: 'completed', answer: REVIEW_ANSWER, agentId: 'r1' } as any)
+    const m = s.prompts.length
+    await $.prompt.submit({ text: NOTIFY('r1'), origin: { kind: 'task-notification' } } as any)
+    expect(s.prompts.length).toBe(m + 1)
+  } finally {
+    tickJobs = {}
+    reviewedOut = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }
     tickRole = 'pm'
   }
 })
