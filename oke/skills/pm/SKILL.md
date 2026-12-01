@@ -87,6 +87,7 @@ on: <what you wait for, when type is waiting>
 
    Leave a report that already has the current `seq` and a final type alone until the job's next assignment.
 4. Write decisions into files as you make them.
+5. Batch what does not depend on each other: several tool calls in one response, or one Bash call with the commands joined by `&&`. Every response costs a turn. For example: the checkout's `git status --short`, the Check command's run and the files a small plan touches, all at once; the plan's Write together with `$OKE job planned <job>`; a report's Write together with the board's Write.
 
 ## If you were restarted or compacted
 
