@@ -55,6 +55,7 @@ let learnOut: any = { job: 'fix-a', learn: false, why: 'its reports learned noth
 let reviewedOut: any = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }  // oke job reviewed
 // oke job autoreview: as oke.py prints it when the job needs no review of OKe's
 let autoreviewOut: any = { job: 'fix-a', review: false, why: 'a small job with a Check command: no review' }
+let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -78,6 +79,7 @@ function answer(args: readonly string[]) {
   if (args[0] === 'job' && args[1] === 'reviewed') return reviewedOut
   if (args[0] === 'job' && args[1] === 'learn') return learnOut
   if (args[0] === 'job' && args[1] === 'autoreview') return autoreviewOut
+  if (args[0] === 'wiki' && args[1] === 'snapshot' && snapshotOut) return snapshotOut
   if (args[0] === 'job' && args[1] === 'reviewer') return { job: args[2], assignment: `C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, seq: 1, limit: 5, prompt: `Review: C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, other_changes: [] }
   if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
@@ -2374,19 +2376,27 @@ test('a popup the user dismissed is not "no popup asked": no nudge for what it w
       text: 'The user doesn\'t want to proceed with this tool use.' } : { result: { stdout: '' } }))
   try {
     await $.prompt.submit({ text: 'add mod' } as any)
-    pendingItems = [{ job: 'add-mod', kind: 'plan', key: 'k1', deferred: false }]
+    // as oke.py prints them: the plan awaiting approval, and every open job
+    briefsOut = { briefs: [{ job: 'add-mod', path: 'C:/r', brief: 'C:/r\n## Approach\nadd it' }], jobs: ['add-mod', 'calc-sub'] }
+    pendingItems = [{ job: 'add-mod', kind: 'plan', key: 'k1', deferred: false },
+      { job: 'calc-sub', kind: 'question', key: 'k2', deferred: false }]
     await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'C:/r: approve the plan of job add-mod?',
       header: 'Plan', options: [{ label: 'Approve' }, { label: 'Later' }], multiSelect: false }] } as any)
     const n = s.prompts.length
     await $.turn.complete({ ...TURN, reason: 'completed' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.length).toBe(n)
+    expect(s.prompts.length).toBe(n)  // right after the Esc: no nudge
     await $.prompt.submit({ text: 'what else?', origin: { kind: 'composer' } } as any)
     await $.turn.complete({ ...TURN, reason: 'completed' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.length).toBe(n + 1)  // the user's own prompt only: the plan waits in the panel
+    // the user's own prompt, then a nudge for the question the dismissed popup never asked; the plan waits in
+    // the panel
+    expect(s.prompts.length).toBe(n + 2)
+    expect(s.prompts.at(-1)).toContain('job calc-sub')
+    expect(s.prompts.at(-1)).not.toContain('job add-mod')
   } finally {
     pendingItems = []
+    briefsOut = { briefs: [], jobs: [] }
     tickRole = 'pm'
   }
 })
@@ -2412,26 +2422,55 @@ test('a plan OKe approved for a job the user said not to ask about starts no orc
   }
 })
 
-test('a job OKe finished mid-conversation starts no orchestrator turn: the note and report ride along', async ($, on) => {
+test('a job OKe finished mid-turn is told once the orchestrator\'s turn ended, not in the middle of it', async ($, on) => {
+  // seen in review: the note waited for a prompt the user might never type, so nobody heard the job was done
   waitOut = 'finished add-mod (its review passed: OKe set it done and archived it; tell the user from its report)\n'
     + '## Summary\nthe mod adds two numbers\n'
   try {
     const s = await mailSession($, on, 'orchestrator')
     await $.prompt.submit({ text: 'add mod' } as any)
+    const n = s.prompts.length
     unwatchedPms = ['calc']
     await s.clock.advance(10_000)
-    const n = s.prompts.length
+    expect(s.prompts.length).toBe(n)  // its turn still runs
+    unwatchedPms = []
     await $.turn.complete({ ...TURN, reason: 'completed' } as any)
     await s.clock.advance(1)
+    expect(s.prompts.length).toBe(n + 1)
+    const told = `${s.prompts.at(-1)}\n${contexts.at(-1)?.join('\n') ?? ''}`
+    expect(told).toContain('OKe finished job add-mod')
+    expect(told).toContain('the mod adds two numbers')
+  } finally {
+    waitOut = 'report done add-mod\n'
+    unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
+
+test('a job OKe finished while the person types rides with their prompt', async ($, on) => {
+  waitOut = 'finished add-mod (its review passed: OKe set it done and archived it; tell the user from its report)\n'
+    + '## Summary\nthe mod adds two numbers\n'
+  try {
+    const s = await mailSession($, on, 'orchestrator')
+    await $.prompt.submit({ text: 'add mod' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    draft = 'and then'
+    const n = s.prompts.length
+    unwatchedPms = ['calc']
+    await s.clock.advance(10_000)
+    unwatchedPms = []
+    await s.clock.advance(10_000)
     expect(s.prompts.length).toBe(n)
+    draft = ''
     contexts = []
-    await $.prompt.submit({ text: 'thanks', origin: { kind: 'composer' } } as any)
+    await $.prompt.submit({ text: 'and then?', origin: { kind: 'composer' } } as any)
     const note = contexts.at(-1)?.join('\n') ?? ''
     expect(note).toContain('OKe finished job add-mod')
     expect(note).toContain('the mod adds two numbers')
   } finally {
     waitOut = 'report done add-mod\n'
     unwatchedPms = []
+    draft = ''
     tickRole = 'pm'
   }
 })
@@ -2484,6 +2523,36 @@ test('a small job OKe reported done on its work subagent\'s done wakes no PM', a
   }
 })
 
+test('a subagent\'s notification that comes while its usage line is written is still OKe\'s', async ($, on) => {
+  // seen in review: turn.complete wrote the usage line first, and a notification meanwhile woke the PM
+  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
+  let release = () => {}
+  const gate = new Promise<void>(r => { release = r })
+  const s = await mailSession($, on, 'pm', () => {
+    on('agent.spawn', () => ({ model: 'm', agentId: 'w1' }))
+    on('fs.read', (_: any, e: any) => String(e.path).endsWith('usage.csv') ? gate.then(() => ({ value: '' })) : { deny: 'missing' })
+  })
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    await $.agent.spawn({ prompt: 'Job fix-a: do the plan', subagentType: 'oke:worker' } as any)
+    const ended = $.turn.complete({ ...TURN, reason: 'completed', agentId: 'w1', usage: { model: 'm', input_tokens: 1 },
+      answer: 'type: done\n---\n## Summary\nfixed\n## Check output\n`pytest -q`\n\n3 passed\nexit code: 0\n'
+        + '## Questions\nnone\n## Learned\nnone\n## wiki\nnone\n' } as any)
+    for (let i = 0; i < 50; i++) await Promise.resolve()
+    const n = s.prompts.length
+    const told = $.prompt.submit({ text: NOTIFY('w1'), origin: { kind: 'task-notification' } } as any)
+    release()
+    const r: any = await told
+    expect(r.drop).toBeDefined()
+    expect(s.prompts.length).toBe(n)
+    await ended
+  } finally {
+    release()
+    tickJobs = {}
+    tickRole = 'pm'
+  }
+})
+
 test('a passing review OKe reported done itself wakes no PM: its notification is dropped, a note rides along', async ($, on) => {
   tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
   const s = await mailSession($, on, 'pm', () => on('agent.spawn', () => ({ model: 'm', agentId: 'r1' })))
@@ -2527,7 +2596,8 @@ test('a work subagent\'s done of a job that needs its review: OKe starts the rev
   try {
     reviewedOut = { job: 'fix-a', done: false, why: 'its PM\'s report does not wait on the review' }
     autoreviewOut = { job: 'fix-a', review: true, seq: 1, files: ['calc.py'],
-      prompt: `Review: ${path}\n\nReview job fix-a.\nFiles: calc.py` }
+      prompt: `Review: ${path}\n\nReview job fix-a.\nFiles: \`calc.py\`\nWrite your answer's prose in the language of the user's words: 고쳐줘` }
+    snapshotOut = { text: '## Memory snapshot\n### user.md\n- short answers\n' }
     await $.prompt.submit({ text: 'go' } as any)
     await $.agent.spawn({ prompt: 'Job fix-a: do the plan', subagentType: 'oke:worker' } as any)
     await $.turn.complete({ ...TURN, reason: 'completed' } as any)
@@ -2536,7 +2606,9 @@ test('a work subagent\'s done of a job that needs its review: OKe starts the rev
     expect(s.runs.some(r => r.argv.slice(2, 5).join(' ') === 'job autoreview fix-a')).toBe(true)
     expect(spawned.length).toBe(2)
     expect(spawned[1].subagentType ?? spawned[1].subagent_type).toBe('oke:reviewer')
-    expect(spawned[1].prompt).toBe(autoreviewOut.prompt)
+    // as the PM's own call: the wikis' snapshot, and the language from OKe's prompt
+    expect(spawned[1].prompt).toBe(withSnapshot(autoreviewOut.prompt, snapshotOut.text))
+    expect(spawned[1].prompt).toContain('- short answers')
     expect(spawned[1].cwd).toBe('C:/repo')  // in the job's folder, on models.reviewer, as the PM's own call
     expect(spawned[1].model).toBe('opus')
     // the PM's report now waits on the review subagent, which OKe records as the job's
@@ -2571,6 +2643,44 @@ test('a work subagent\'s done of a job that needs its review: OKe starts the rev
     tickJobs = {}
     reviewedOut = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }
     autoreviewOut = { job: 'fix-a', review: false, why: 'a small job with a Check command: no review' }
+    snapshotOut = null
+    tickRole = 'pm'
+  }
+})
+
+test('a learning fork OKe cannot start goes to the PM; one OKe started is the only one', async ($, on) => {
+  // seen in review: OKe marked the job learned, both spawns failed, and nothing learned from it
+  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null },
+    'fix-b': { cwd: 'C:/repo', phase: 'working', check: null } }
+  tickAreas = ['C:/oke/pms/toy', 'C:/oke/tmp', 'C:/oke/jobs/fix-a', 'C:/oke/jobs/fix-b']
+  let refuse = true
+  const s = await mailSession($, on, 'pm', () => {
+    on('agent.spawn', () => refuse ? { deny: 'no forks here' } : { model: 'm', agentId: 'l1' })
+    on('tool.call', () => ({ result: { success: true } }))
+  })
+  const PROMPT = 'Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md'
+  const learnCall = (job: string) => $.tool.call({ tool: 'Agent', subagent_type: 'fork', prompt: `Learn from job ${job}. Read`,
+    run_in_background: true } as any) as Promise<any>
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    learnOut = { job: 'fix-a', learn: true, prompt: PROMPT }
+    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-a/pm/report.md', content: 'type: done\nseq: 3\n---\n' } as any)
+    contexts = []
+    await $.prompt.submit({ text: 'OKe inbox: orchestrator: Job b: assignment updated (seq 1).' } as any)
+    const note = contexts.at(-1)?.join('\n') ?? ''
+    expect(note).toContain('could not start the learning fork of job fix-a')
+    expect(note).toContain(PROMPT)
+    expect((await learnCall('fix-a')).deny).toBeUndefined()  // so the PM starts it
+    // a job whose fork OKe started: the PM's own is refused
+    refuse = false
+    learnOut = { job: 'fix-b', learn: true, prompt: 'Learn from job fix-b. Read' }
+    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-b/pm/report.md', content: 'type: done\nseq: 3\n---\n' } as any)
+    expect((await learnCall('fix-b')).deny).toMatch(/started the learning fork of job fix-b already/)
+    expect(s.prompts.length).toBeGreaterThan(0)
+  } finally {
+    tickJobs = {}
+    learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
+    tickAreas = null
     tickRole = 'pm'
   }
 })
@@ -2641,6 +2751,12 @@ test('a PM\'s `Review job <job>.` call gets its review assignment from OKe: no `
     const n = called.length
     const denied = (await call('Review job fix-a.\nFiles: calc.py')).deny
     expect(denied).toContain('asks: review_cap')
+    expect(called.length).toBe(n)
+    // another PM's job: refused before OKe writes a review round for it
+    reviewerErr = ''
+    const other = (await call('Review job calc-sub.\nFiles: calc.py')).deny
+    expect(other).toContain('no open job of yours')
+    expect(s.runs.some(r => r.argv[3] === 'reviewer' && r.argv[4] === 'calc-sub')).toBe(false)
     expect(called.length).toBe(n)
   } finally {
     reviewerErr = ''

@@ -86,7 +86,8 @@ const usageJobs = new Map<string, string>()
 // reviewed`), so the answer's task notification starts no PM turn
 const doneByCode = new Map<string, Promise<boolean>>()
 const pmNotes: string[] = []  // what OKe did for the PM meanwhile: they go with its next prompt
-const learnedJobs = new Set<string>()  // jobs whose learning fork OKe started
+const learnedJobs = new Set<string>()  // jobs whose learning fork OKe asked for
+const learnStarted = new Set<string>()  // those whose learning fork OKe started: the PM starts none of its own
 const learnForks = new Set<string>()  // their ids: a learning fork's answer needs nothing from the PM
 
 /** A finished job's learning: `oke job learn` says whether its reports learned anything; then OKe starts
@@ -99,12 +100,21 @@ async function learnFrom($: any, job: string): Promise<void> {
   for (const subagentType of ['fork', 'general-purpose']) {
     try {
       const r: any = await $.agent.spawn({ prompt: out.prompt, subagentType, description: `Learn from job ${job}` })
-      if (r && r.deny === undefined) return  // its id is in learnForks (agent.spawn)
+      if (r && r.deny === undefined) {
+        learnStarted.add(job)
+        return  // its id is in learnForks (agent.spawn)
+      }
     } catch {
       // refused: try the next kind
     }
   }
+  // OKe marked the job learned: only the PM can start it now
+  pmNotes.push(LEARN_FAILED_NOTE(job, out.prompt))
 }
+
+export const LEARN_FAILED_NOTE = (job: string, prompt: string) => `OKe could not start the learning fork of job ${job}: `
+  + 'start it yourself now, in the background (a fork of yourself; general-purpose where a fork is refused), with '
+  + `this prompt:\n${prompt}`
 
 /** A work subagent answered done for a job that needs its review: `oke job autoreview` writes the next review
  * round (the files git shows the job changed, the earlier findings, the round limit), and OKe starts the
@@ -113,8 +123,13 @@ async function learnFrom($: any, job: string): Promise<void> {
 async function reviewByCode($: any, job: string): Promise<boolean> {
   const out = await oke($, ['job', 'autoreview', job])
   if (!out?.review || typeof out.prompt !== 'string') return false
+  let prompt: string = out.prompt
+  if (agentName) {  // as the PM's own call gets it (tool.call): what the wikis hold now
+    const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
+    if (typeof snap?.text === 'string') prompt = withSnapshot(prompt, snap.text)
+  }
   try {
-    const r: any = await $.agent.spawn({ prompt: out.prompt, subagentType: 'oke:reviewer', description: `Review job ${job}` })
+    const r: any = await $.agent.spawn({ prompt, subagentType: 'oke:reviewer', description: `Review job ${job}` })
     if (!r || r.deny !== undefined) return false
   } catch {
     return false  // the PM gets the work answer and calls the review itself (the same round)
@@ -377,9 +392,12 @@ export function subagentJob(type: string, prompt: string): { job: string, kind: 
 
 export const JOB_FORM = 'OKe: every subagent of yours works for one job, and its prompt says which, so OKe '
   + 'writes the job\'s `waiting` report for you: start the prompt with `Plan job <job>.` (planning), '
-  + '`Job <job>:` (work, research, explore), `Learn from job <job>.` (learning), or, for oke:reviewer, '
-  + '`Review job <job>.`. A subagent for no job of yours (a peer answer\'s search) runs '
+  + '`Job <job>:` (work, research, explore), or, for oke:reviewer, `Review job <job>.`. A subagent for no job of yours (a peer answer\'s search) runs '
   + 'in the foreground (`run_in_background: false`) with no such line.'
+
+/** The refusal of a PM's own learning fork for a job whose learning fork OKe started. */
+export const LEARN_STARTED = (job: string) => `OKe: OKe started the learning fork of job ${job} already: start none `
+  + 'of your own.'
 
 /** The refusal of a subagent whose prompt names a job that is not one of this PM's open jobs. */
 export const NOT_MY_JOB = (job: string) => `OKe: job ${job} is no open job of yours, so this subagent cannot work `
@@ -704,8 +722,12 @@ async function checkPending($: any) {
     const key = `${it.job}|${it.kind}|${it.key ?? it.since}`
     // an item `job auto` takes is no question for the user: the orchestrator takes it as `auto` says
     if (it.deferred || it.auto || nudged.has(key)) continue
+    if (dismissed) {
+      // a popup did ask about the jobs it named; the others wait for the next turn's end, not right after the Esc
+      if (popupJobs.includes(it.job)) nudged.add(key)
+      continue
+    }
     nudged.add(key)
-    if (dismissed) continue
     nudges.push(`- job ${it.job}, ${pendingWords({ pending: it.kind, oke_rule: it.oke_rule })}`
       + (it.text ? `: ${it.text}` : ''))
   }
@@ -716,8 +738,9 @@ async function checkPending($: any) {
 const paused = new Map<string, 'waiting' | 'sent'>()
 const afterBlocked = new Set<string>()  // its next wait leaves the dialog just answered alone
 const PAUSE = /^(blocked|gone|deliver_failed)\b/
-// plans the user approved in the panel: the orchestrator's next prompt says so
+// plans the user approved in the panel, and jobs OKe finished: the orchestrator's next prompt says so
 const approvalNotes: string[] = []
+const FINISHED_NOTE = 'OKe finished job'
 const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no wait result goes in sooner
 let quietUntil = 0
 // lines on their way into a prompt: the file still holds them until it is written, and a read meanwhile
@@ -828,13 +851,13 @@ async function watchPms($: any) {
         }
         const finished = /^finished (\S+)/.exec(text)
         if (finished && (inTurn !== false || (await $.prompt.read()).text.trim())) {
-          // OKe finished a done job for the orchestrator: mid-conversation, it starts no turn of its own;
-          // a note with the report goes with the next prompt
-          approvalNotes.push(`OKe finished job ${finished[1]} (its PM reported it done; run no \`job finish\`). `
+          // OKe finished a done job for the orchestrator: mid-conversation, a note with the report waits for the
+          // turn's end, and goes with the person's prompt when they are typing (flushWaits)
+          approvalNotes.push(`${FINISHED_NOTE} ${finished[1]} (its PM reported it done; run no \`job finish\`). `
             + `Act as the oke:orchestrator skill's Flow says for it (the shared wiki, then tell the user it is done), `
             + `from its report:\n${text.split('\n').slice(1).join('\n')}`)
           await keepWaits($)
-          return
+          return void await flushWaits($)
         }
         if (PAUSE.test(text)) {
           paused.set(pm, 'waiting')
@@ -848,15 +871,21 @@ async function watchPms($: any) {
   }
 }
 
-/** Wait results and nudges as one orchestrator prompt once its turn ended, with the approval notes. A note
- * alone starts no turn: it goes with the next prompt, the user's own included. */
+/** Whether a prompt of its own is due: wait results, nudges, or a job OKe finished (the user is told). Another
+ * note alone starts no turn: it goes with the next prompt, the user's own included. */
+function promptDue(): boolean {
+  return !!(waitResults.length || nudges.length || approvalNotes.some(n => n.startsWith(FINISHED_NOTE)))
+}
+
+/** Wait results, nudges and finished jobs as one orchestrator prompt once its turn ended, with the approval
+ * notes; not while the person types. */
 async function flushWaits($: any) {
-  if (!(waitResults.length || nudges.length) || inTurn !== false || pending || taking) return
+  if (!promptDue() || inTurn !== false || pending || taking) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   if ((await $.prompt.read()).text.trim()) return  // the person is typing here
   // what the orchestrator would look up next: the queue, with each item's report or plan brief
   const queue = waitResults.length || approvalNotes.length ? await oke($, ['pending', '--full']) : null
-  if (inTurn !== false || !(waitResults.length || nudges.length)) return
+  if (inTurn !== false || !promptDue()) return
   const parts: string[] = []
   if (approvalNotes.length) parts.push(approvalNotes.join('\n'))
   if (waitResults.length) {
@@ -918,6 +947,7 @@ const approving = new Set<string>()  // jobs whose Approve press runs now
 // jobs the user approved in the panel whose note is not in a prompt yet: a popup about them is refused
 const panelApproved = new Set<string>()
 let shownPlans: string[] = []  // the plans the orchestrator's last popup showed
+let popupJobs: string[] = []  // the jobs the orchestrator's last popup named
 
 /** The user pressed Approve on a plan in the orchestrator's panel. */
 async function approveFromPanel($: any, job: string, sum: string) {
@@ -1393,6 +1423,13 @@ export function reviewerDenied(tool: string, input: any, own: string | null, che
  * Every request becomes a job, so plan approval and review are never skipped. It writes only OKe's home outside the wikis (those change through `oke wiki`)
  * and its own memory (<claude config>/projects/<project>/memory/). */
 export type Brief = { job: string, path: string, brief: string }
+
+/** The jobs of `jobs` a popup's questions name. */
+export function jobsNamed(questions: any[], jobs: string[]): string[] {
+  const words = questions.map(q => withoutPaths(`${q?.question ?? ''} ${q?.header ?? ''}`.toLowerCase().replace(/\\/g, '/')))
+    .join(' ')
+  return jobs.filter(j => holdsWord(words, j.toLowerCase()))
+}
 
 /** Whether `text` holds `word` whole: not inside a longer name or path. */
 function holdsWord(text: string, word: string): boolean {
@@ -2225,6 +2262,7 @@ export const register: Register = on => {
           const late = out ? approvedInPanelDenied((e as any).questions, [...panelApproved], briefs) : null
           if (late) return { deny: late }
           shownPlans = plansShown((e as any).questions, briefs, jobs)
+          popupJobs = [...new Set([...shownPlans, ...jobsNamed((e as any).questions, jobs)])]
           const questions = briefs.length ? withBriefs((e as any).questions, briefs, jobs) : null
           // not returned here: the answer below is still counted
           if (questions) e = { ...e, questions }
@@ -2241,7 +2279,11 @@ export const register: Register = on => {
         // prompt's `Files:` line and `Earlier findings:`
         const asked = /^\s*Review job\s+([a-z0-9][a-z0-9-]*)/i.exec(String(e.prompt ?? ''))
         if (asked) {
-          const r = await okeCall($, ['job', 'reviewer', asked[1]!.toLowerCase(), '--prompt', '-'],
+          // another PM's job gets no review round written for it
+          const reviewed = asked[1]!.toLowerCase()
+          if (!(reviewed in jobInfo)) await tick($, true)  // a job given to this PM a moment ago
+          if (!(reviewed in jobInfo)) return { deny: NOT_MY_JOB(reviewed) }
+          const r = await okeCall($, ['job', 'reviewer', reviewed, '--prompt', '-'],
             { stdin: String(e.prompt) })
           if (!r.ok || typeof r.out?.prompt !== 'string') {
             return { deny: `OKe: ${r.err || 'the review assignment could not be written'}` }
@@ -2273,6 +2315,7 @@ export const register: Register = on => {
         const job = review?.job ?? null
         const named = subagentJob(String(e.subagent_type ?? 'general-purpose'), String(e.prompt ?? ''))
         if (!named && !e.resume && !joblessCall(e)) return { deny: JOB_FORM }
+        if (named && named.kind === null && learnStarted.has(named.job)) return { deny: LEARN_STARTED(named.job) }
         if (named?.kind && !(named.job in jobInfo)) {
           await tick($, true)  // a job given to this PM a moment ago
           if (!(named.job in jobInfo)) return { deny: NOT_MY_JOB(named.job) }
@@ -2524,11 +2567,14 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e: any, next) => {
-    await logUsage($, e)  // subagents' turns too: they are part of the agent's cost
     // a subagent's turn ends with its own turn.complete: retry and compaction are the main loop's
     if (e.agentId !== undefined) {
       const id = String(e.agentId)
       const mine = jobSubagents.get(id)
+      // subagents' turns too: they are part of the agent's cost. Not awaited before doneByCode knows the
+      // answer: its notification may come in meanwhile
+      const usage = logUsage($, e)
+      let saved: Promise<boolean> = Promise.resolve(false)
       if (mine) {
         void oke($, ['job', 'subagent', mine.job, id, '--ended'])
         // its answer is the job's work or review report: saved here, so no PM can leave it unsaved
@@ -2537,7 +2583,7 @@ export const register: Register = on => {
         const file = mine.type === 'oke:reviewer'
           ? mine.target?.replace(/assignment\.md$/, 'report.md')
           : home ? `${home}/jobs/${mine.job}/${mine.job}-w/report.md` : null
-        const saved = (async () => {
+        saved = (async () => {
           if (!report || !file) return false
           try {
             await $.fs.write(file.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'), report)
@@ -2549,7 +2595,8 @@ export const register: Register = on => {
         if ((mine.type === 'oke:reviewer' || mine.type === 'oke:worker') && role === 'pm') {
           // a passing review (a small job: the work subagent's done) of a job with nothing else to do: OKe
           // reports it done, no PM turn needed
-          doneByCode.set(id, saved.then(async ok => {
+          // after the usage line: OKe may archive the job's folder
+          doneByCode.set(id, Promise.all([saved, usage]).then(async ([ok]) => {
             const out = ok ? await oke($, ['job', 'reviewed', mine.job]) : null
             if (out?.done) {
               pmNotes.push(REVIEWED_NOTE(mine.job))
@@ -2560,11 +2607,13 @@ export const register: Register = on => {
             return ok && mine.type === 'oke:worker' ? reviewByCode($, mine.job) : false
           }))
         }
-        await saved
-        await doneByCode.get(id)
       }
+      await usage
+      await saved
+      await doneByCode.get(id)
       return next(e)
     }
+    await logUsage($, e)
     const r = await next(e)
     if (!pane) {
       inTurn = false
