@@ -47,6 +47,9 @@ let gateHit = false  // a tick hangs on the gate
 let tickReviewerModel = 'opus'  // oke tick reviewer_model: config models.reviewer
 let tickToken = false  // oke tick token: oke.py holds the orchestrator mod's token
 let approveGate: Promise<void> | null = null  // while set, an oke job approve hangs until it resolves
+let reviewRounds = { round: 1, limit: 5 }  // oke job rounds <job>: the job's review round and its limit
+let briefsOut: any = { briefs: [], jobs: [] }  // oke job brief --json: the plans awaiting approval, every job
+let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -63,6 +66,10 @@ function answer(args: readonly string[]) {
     return text ? { text, names: ['1.txt'] } : { text: null }
   }
   if (args[0] === 'unwatched') return { pms: unwatchedPms }
+  // as oke.py prints them
+  if (args[0] === 'job' && args[1] === 'rounds') return { job: args[2], round: reviewRounds.round, limit: reviewRounds.limit }
+  if (args[0] === 'job' && args[1] === 'brief' && args.includes('--json')) return briefsOut
+  if (args[0] === 'answered') return { counted: true }
   if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   if (args[0] === 'api-retry' && args.includes('--clear')) return { action: 'cleared' }
@@ -74,6 +81,9 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
     if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: waitOut, stderr: '' } }
+    if (e.argv[2] === 'answered' && answeredExit) {
+      return { value: { exitCode: answeredExit, stdout: '', stderr: 'only OKe\'s mod runs this' } }
+    }
     if (e.argv[2] === 'job' && e.argv[3] === 'approve' && approveGate) {
       return approveGate.then(() => ({ value: { exitCode: 0, stdout: '{}', stderr: '' } }))
     }
@@ -890,6 +900,12 @@ test('a reviewer runs the plan\'s Check command exactly as written, and nothing 
   }
   expect(reviewerDenied('Bash', { command: check }, '/oke/jobs/j/j-rv', null)).toContain('does not name')
   expect(reviewerDenied('Bash', { command: 'git log -3' }, '/oke/jobs/j/j-rv', check)).toBeNull()
+  // a Check command with its own `cd`, as the plan wrote it, in the job's folder or as written
+  const cdCheck = 'cd web && npm test'
+  expect(reviewerDenied('Bash', { command: cdCheck }, '/oke/jobs/j/j-rv', cdCheck, 'C:/r')).toBeNull()
+  expect(reviewerDenied('Bash', { command: `cd C:/r && ${cdCheck}` }, '/oke/jobs/j/j-rv', cdCheck, 'C:/r')).toBeNull()
+  expect(reviewerDenied('Bash', { command: 'cd web && npm run deploy' }, '/oke/jobs/j/j-rv', cdCheck, 'C:/r'))
+    .toContain(cdCheck)
 })
 
 test('the orchestrator writes only the OKe home and starts no subagent', async ($, on) => {
@@ -1179,6 +1195,95 @@ test('a wait result not yet in a prompt survives a mod reload or a restart', asy
   } finally {
     waitOut = 'report done add-mod\n'
     unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
+
+test('a restarted orchestrator keeps the wait results it finds, though it writes the file within its first tick', async ($, on) => {
+  // seen in review: an Approve press within 10 s of a restart wrote the file from empty memory: a {"deliver"}
+  // line was lost, and the PM never got its mail
+  const deliver = '{"deliver": {"to": "calc", "text": "OKe inbox: orchestrator: Job b: assignment updated (seq 2)."}}'
+  const file = '/oke/orchestrator/waits.json'
+  const files: Record<string, string> = { [file]: JSON.stringify({ waits: [`$OKE wait calc --jobs returned: ${deliver}`], notes: [] }) }
+  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r', sum: 'b1' }]
+  try {
+    await mailSession($, on, 'orchestrator', () => {
+      const at = (path: string) => String(path).replace(/\\/g, '/').replace(/^[a-z]:/i, '')
+      on('fs.read', (_: any, e: any) => (at(e.path) in files ? { value: files[at(e.path)] } : { deny: 'missing' }))
+      on('fs.write', (_: any, e: any) => {
+        files[at(e.path)] = e.text
+        return { value: undefined }
+      })
+    })
+    const ui = await $.ui.mount(BAND)
+    tickApprovals = []
+    await ui.press({ key: 'approve-add-mod' })
+    await ui.unmount()
+    const kept = JSON.parse(files[file]!)
+    expect(kept.waits).toEqual([`$OKE wait calc --jobs returned: ${deliver}`])
+    expect(kept.notes.join('\n')).toContain('The user approved the plan of job add-mod in the OKe panel')
+  } finally {
+    tickApprovals = []
+    tickRole = 'pm'
+  }
+})
+
+test('a popup about a plan the user just approved in the panel is refused; one about a waiting plan names it', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r', sum: 'b1' }]
+  const runs: Run[] = []
+  engine(on, runs, [])
+  on('tool.call', (_: any, e: any) => e.tool === 'AskUserQuestion'
+    ? { result: { answers: { q: 'Approve' } } } : { result: { stdout: '' } })
+  const ask = (job: string) => $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: `C:/r: approve the plan of job ${job}?`,
+    header: 'Plan', options: [{ label: 'Approve' }, { label: 'Later' }], multiSelect: false }] } as any) as Promise<any>
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    // a waiting plan: the user's answer may approve it
+    briefsOut = { briefs: [{ job: 'fix-b', path: 'C:/r', brief: 'job: fix-b' }], jobs: ['add-mod', 'fix-b', 'other'] }
+    expect((await ask('fix-b')).deny).toBeUndefined()
+    expect(runs.filter(r => r.argv[2] === 'answered').at(-1)?.argv.slice(3))
+      .toEqual(['--pane', 'w7:p1', '--session', 'sid-1', '--plans', 'fix-b'])
+    // the user pressed Approve on add-mod while the orchestrator's turn ran
+    const ui = await $.ui.mount(BAND)
+    tickApprovals = []
+    await ui.press({ key: 'approve-add-mod' })
+    await ui.unmount()
+    const n = runs.filter(r => r.argv[2] === 'answered').length
+    expect((await ask('add-mod')).deny).toMatch(/approved the plan of job add-mod in the OKe panel/)
+    expect(runs.filter(r => r.argv[2] === 'answered').length).toBe(n)  // nothing was answered
+    // a question about another job is asked as usual, and names no plan
+    expect((await ask('other')).deny).toBeUndefined()
+    expect(runs.filter(r => r.argv[2] === 'answered').at(-1)?.argv.slice(3)).toEqual(['--pane', 'w7:p1', '--session', 'sid-1'])
+  } finally {
+    briefsOut = { briefs: [], jobs: [] }
+    tickApprovals = []
+    tickRole = 'pm'
+  }
+})
+
+test('a popup answer oke.py did not count shows a status line', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  engine(on, [], [])
+  const statuses: (string | undefined)[] = []
+  on('ui.status', (_: any, e: any) => {
+    statuses.push(e.text)
+    return { value: undefined }
+  })
+  on('tool.call', (_: any, e: any) => e.tool === 'AskUserQuestion'
+    ? { result: { answers: { q: 'Approve' } } } : { result: { stdout: '' } })
+  answeredExit = 1
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Which PM?', header: 'PM',
+      options: [{ label: 'a' }, { label: 'b' }], multiSelect: false }] } as any)
+    expect(statuses.join('\n')).toContain('could not record the user\'s popup answer')
+  } finally {
+    answeredExit = 0
     tickRole = 'pm'
   }
 })
@@ -1665,6 +1770,30 @@ test('a PM\'s review subagent runs on models.reviewer, whatever model the PM pas
   }
 })
 
+test('a review past the job\'s round limit is refused; the last round allowed runs', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
+  tickRole = 'pm'
+  engine(on, [], [])
+  on('tool.call', () => ({ result: { stdout: '' } }))
+  const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
+  existing = [path]
+  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'reviewing', check: null } }
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const review = () => $.tool.call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: `Review: ${path}` } as any) as Promise<any>
+    reviewRounds = { round: 6, limit: 5 }
+    expect((await review()).deny).toMatch(/job fix-a: review round 6 is past its limit of 5: .*asks: review_cap/)
+    reviewRounds = { round: 5, limit: 5 }
+    expect((await review()).deny).toBeUndefined()
+  } finally {
+    reviewRounds = { round: 1, limit: 5 }
+    existing = []
+    tickJobs = {}
+    tickRole = 'pm'
+  }
+})
+
 test('withReviewerModel sets the configured model, or drops the PM\'s when Agent cannot take it', () => {
   const call = { tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'Review: x', model: 'haiku' }
   expect(withReviewerModel(call, 'sonnet')).toEqual({ ...call, model: 'sonnet' })
@@ -1698,12 +1827,14 @@ test('a PM\'s read-only subagents read with git, and change, stash or commit not
   const ro = (c: string) => gitDenied(c, 'pm', true, true)
   for (const ok of ['git diff main', 'git -C C:/r log --oneline -5', 'git --no-pager show HEAD:a.py',
     'cd r && git status --short && git diff --stat', 'git blame -L 1,9 a.py', 'git grep -n "def x"',
-    'git branch -a -v', 'git worktree list', 'grep -n "git checkout" notes.md']) {
+    'git branch -a -v', 'git worktree list', 'grep -n "git checkout" notes.md', 'git stash list',
+    'git stash show -p stash@{0}']) {
     expect([ok, ro(ok)]).toEqual([ok, null])
   }
   for (const bad of ['git checkout other.py', 'git checkout -b x', 'git switch main', 'git restore a.py',
     'git apply fix.patch', 'git mv a.py b.py', 'git rm a.py', 'git reset HEAD~1', 'git pull',
-    'git status && git checkout -- a.py', 'git -C r restore --staged a.py', 'git stash', 'git stash list',
+    'git status && git checkout -- a.py', 'git -C r restore --staged a.py', 'git stash', 'git stash pop',
+    'git bisect start', 'git stash list && git stash pop',
     'git commit -m x', 'git merge x', 'git rebase main', 'git checkout -- .', 'git push --force',
     'git checkout-index -a -f', 'git read-tree -u --reset HEAD', 'git update-index --assume-unchanged a.py']) {
     expect([bad, ro(bad)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
