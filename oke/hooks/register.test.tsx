@@ -1727,6 +1727,30 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   tickRole = 'pm'
 })
 
+test('OKe records the job\'s folder before its work subagent starts, so it can tell the job\'s files later', async ($, on) => {
+  let started = -1
+  const s = await mailSession($, on, 'pm', () => on('tool.call', () => {
+    started = s.runs.length
+    return { result: { success: true } }
+  }))
+  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'working', check: null } }
+  try {
+    const work = (prompt: string) => $.tool.call({ tool: 'Agent', subagent_type: 'oke:worker', prompt } as any) as Promise<any>
+    expect((await work('Job fix-a: do the plan')).deny).toBeUndefined()
+    const at = s.runs.findIndex(r => r.argv.slice(2, 5).join(' ') === 'job workbase fix-a')
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(at).toBeLessThan(started)
+    // a refused call records nothing
+    tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'planning', check: null } }
+    const n = s.runs.filter(r => r.argv[3] === 'workbase').length
+    expect((await work('Job fix-a: do the plan')).deny).toMatch(/phase planning/)
+    expect(s.runs.filter(r => r.argv[3] === 'workbase').length).toBe(n)
+  } finally {
+    tickJobs = {}
+    tickRole = 'pm'
+  }
+})
+
 test('a work subagent waits for a tick in flight, then reads its job anew', async ($, on) => {
   // seen in review: a tick in flight answered the call with what it knew before the approval
   mock.clock(on)

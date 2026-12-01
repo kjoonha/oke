@@ -4417,7 +4417,11 @@ def where_changes(job, info):
         start = wt.get("start") or info.get("base") or "HEAD"
         commits = git_out(native, "log", "--oneline", "%s..HEAD" % start)[1]
     else:
-        files = info.get("review_files") or work_named_files(job, native)
+        files = info.get("review_files")
+        if not files:
+            files, why = job_files(job, info)
+            if files is None:
+                return None, why
         status = git_out(native, "status", "--short", "--", *files)[1] if files else ""
         commits = ""
     status = "\n".join(l for l in status.splitlines() if not byproduct(l, load_config().get("merge_ignore_untracked")))
@@ -4432,16 +4436,63 @@ def where_changes(job, info):
     return lines, None
 
 
-def work_named_files(job, native):
-    """The changed files of an in-place job's folder that its work subagent's answer names (a job with no
-    review has no `Files:` list): the folder's other changes may be the user's own."""
-    said = report_body(os.path.join(oke_home(), "jobs", job, job + "-w", "report.md"))
-    found = []
-    for line in git_out(native, "status", "--short")[1].splitlines():
-        path = line[3:].strip().split(" -> ")[-1].strip('"')
-        if path and path in said:
-            found.append(path)
-    return found
+def file_marks(native, files):
+    """{file: the hash of its content, or "-" when it is gone} for `files`, paths from the folder `native`."""
+    marks = {}
+    for f in files:
+        try:
+            with open(os.path.join(native, f), "rb") as fh:
+                marks[f] = hashlib.sha1(fh.read()).hexdigest()
+        except (IOError, OSError):
+            marks[f] = "-"
+    return marks
+
+
+def cmd_workbase(args):
+    """`job workbase`: the PM's mod, as a work subagent of the job starts. For a job that works in place,
+    OKe records the folder's changed files as they are before the job's work (the first record stays), so
+    it can tell the job's files from the user's own later (`job_files`)."""
+    with locked():
+        state = load_state()
+        info = state["jobs"].get(args.slug)
+        if info is None:
+            return fail("unknown job: %s" % args.slug)
+        cwd = job_cwd(info)
+        if not cwd or info.get("direct") or (info.get("worktree") or {}).get("path"):
+            print(json.dumps({"job": args.slug, "recorded": False, "why": "the job does not work in place"}))
+            return 0
+        if (info.get("work_base") or {}).get("cwd") == cwd:
+            print(json.dumps({"job": args.slug, "recorded": False, "why": "recorded as its work started"}))
+            return 0
+        native = native_path(cwd)
+        info["work_base"] = {"cwd": cwd, "files": file_marks(native, changed_files(native))}
+        save_state(state)
+    print(json.dumps({"job": args.slug, "recorded": True}))
+    return 0
+
+
+def job_files(job, info):
+    """(files, None): the files job `job` changed, as paths from its folder: in its own worktree every
+    changed one, in place those git shows changed since its work started (`job workbase`) and not changed
+    before it; or (None, why) when OKe cannot tell: no record from before the work, or a file the user had
+    changed before the job changed again."""
+    cwd = job_cwd(info)
+    if not cwd or info.get("direct"):
+        return None, "the job has no git folder"
+    native = native_path(cwd)
+    if (info.get("worktree") or {}).get("path"):
+        return changed_files(native), None
+    base = info.get("work_base") or {}
+    if base.get("cwd") != cwd:
+        return None, "OKe has no record of %s from before the job's work" % cwd
+    now = changed_files(native)
+    marks = file_marks(native, now)
+    before = base.get("files") or {}
+    again = sorted(f for f, mark in before.items() if marks.get(f, "clean") != mark)
+    if again:
+        return None, ("files changed before the job's work changed again since (the user's or the job's): %s"
+                      % ", ".join(again))
+    return [f for f in now if f not in before], None
 
 
 def unreviewed(job, info):
@@ -4473,8 +4524,9 @@ def code_done_refusal(job, state):
     if (read_header(work) or {}).get("type") != "done":
         return "its work subagent's last answer is not done"
     if small:
-        return None if (text_section(report_body(work), u"Check output") or u"").strip() else \
-            "its work subagent's answer has no Check output"
+        if not (text_section(report_body(work), u"Check output") or u"").strip():
+            return "its work subagent's answer has no Check output"
+        return None if (info.get("worktree") or {}).get("path") else job_files(job, info)[1]
     return review_block(job)
 
 
@@ -4593,7 +4645,7 @@ def cmd_learn(args):
 
 JOB_COMMANDS.update(give=cmd_give, approve=cmd_approve, finish=cmd_finish, waiting=cmd_waiting,
                     planned=cmd_planned, reviewer=cmd_reviewer, reviewed=cmd_reviewed,
-                    learn=cmd_learn)
+                    learn=cmd_learn, workbase=cmd_workbase)
 
 def latest_report(job_dir, pattern):
     """(mtime, path) of the newest report.md in the job's folders matching pattern."""
@@ -6927,6 +6979,8 @@ def build_parser():
                        "is reported done by OKe").add_argument("slug")
     job_sub.add_parser("learn", help="the PM's mod: whether a finished job learned something for the PM's "
                        "wiki, and the learning fork's prompt").add_argument("slug")
+    job_sub.add_parser("workbase", help="the PM's mod, as a work subagent starts: the job's folder as it is "
+                       "before the job's work").add_argument("slug")
     spawn = sub.add_parser("spawn")
     spawn.add_argument("assignment")
     where = spawn.add_mutually_exclusive_group()  # neither: next to the caller

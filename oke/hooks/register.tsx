@@ -2269,6 +2269,9 @@ export const register: Register = on => {
           await tick($, true)
           const denied = workCallDenied(String(e.prompt ?? ''), jobInfo)
           if (denied) return { deny: denied }
+          // the job's folder as it is before its work: OKe tells the job's files from the user's own by it
+          const working = workJob('oke:worker', String(e.prompt ?? ''))
+          if (working && !e.resume) await oke($, ['job', 'workbase', working])
         }
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         if (agentName && wantsSnapshot(e)) {

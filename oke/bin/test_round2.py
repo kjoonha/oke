@@ -61,6 +61,7 @@ class CodeDoneBase(FewerTurnsBase):
         FewerTurnsBase.setUp(self)
         self.plan("fix-a")
         self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: review subagent a4c096ed8f941cf36\n---\n## Summary\nw\n")
+        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)  # the mod, as the work subagent starts
         self.put(os.path.join(self.repo, "a.txt"), u"hello\n")
         self.worked()
 
@@ -335,6 +336,77 @@ class TestSmallByCode(CodeDoneBase):
         out = self.reported()
         self.assertFalse(out["done"])
         self.assertIn("Check output", out["why"])
+
+
+class TestWorkFiles(CodeDoneBase):
+    """The files an in-place job changed: what git shows changed in its folder since its work started, the
+    folder's changes from before left out."""
+
+    def again(self):
+        """The folder as the work starts again from now: a.txt counts as from before the job."""
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"].pop("work_base", None)
+            oke.save_state(st)
+        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)
+
+    def files(self):
+        return oke.job_files("fix-a", oke.load_state()["jobs"]["fix-a"])
+
+    def test_the_files_changed_since_the_work_started(self):
+        self.assertEqual(self.files(), (["a.txt"], None))
+        self.again()
+        self.put(os.path.join(self.repo, "sub", "c.txt"), u"new\n")
+        self.assertEqual(self.files(), (["sub/c.txt"], None))
+
+    def test_the_first_record_stays(self):
+        self.put(os.path.join(self.repo, "b.txt"), u"b\n")
+        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)  # a second work subagent
+        self.assertEqual(sorted(self.files()[0]), ["a.txt", "b.txt"])
+
+    def test_a_file_changed_before_the_job_that_changes_again_is_unsure(self):
+        self.again()
+        self.put(os.path.join(self.repo, "a.txt"), u"hello again\n")
+        files, why = self.files()
+        self.assertIsNone(files)
+        self.assertIn("a.txt", why)
+
+    def test_no_record_no_files(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"].pop("work_base", None)
+            oke.save_state(st)
+        files, why = self.files()
+        self.assertIsNone(files)
+        self.assertIn("before the job's work", why)
+
+    def test_a_small_jobs_done_report_names_its_files_not_one_a_name_contains(self):
+        # seen in review: the work answer's "data.txt" took in the user's own "a.txt"
+        self.again()  # a.txt is the user's
+        self.put(os.path.join(self.repo, "data.txt"), u"d\n")
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
+                 WORK_DONE.format(learned=u"none").replace(u"`a.txt`", u"`data.txt`"))
+        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent a4c\n---\n## Summary\nw\n")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["size"] = "small"
+        oke.save_state(s)
+        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
+        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["done"])
+        where = oke.text_section(self.report_of("fix-a")[1], u"Where the changes are")
+        self.assertIn(u"data.txt", where)
+        self.assertNotIn(u" a.txt", where)
+
+    def test_a_small_job_whose_files_oke_cannot_tell_goes_to_its_pm(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"].pop("work_base", None)
+            st["jobs"]["fix-a"]["size"] = "small"
+            oke.save_state(st)
+        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent a4c\n---\n## Summary\nw\n")
+        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertFalse(out["done"])
+        self.assertIn("before the job's work", out["why"])
 
 
 class TestIntakeInThePlanMessage(FewerTurnsBase):

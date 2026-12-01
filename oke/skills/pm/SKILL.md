@@ -175,7 +175,7 @@ The plan's Check command is run by the work subagent and again by the reviewer, 
 2. Call Agent in the background with `subagent_type: oke:worker` and a prompt that starts `Job <job>:`, then holds: the intake's `## User's words` as they are, the path `$OKE_HOME/jobs/<job>/plan.md`, `cwd: <the worktree path, or the job's path>`, the language, and what to do now ("Do the plan."; later: the review's findings, a commit, an answer to its question). OKe runs it in `cwd` and adds the wikis' snapshot to the prompt. It runs on your model; pass `model` (`sonnet`, `haiku`) only when this job needs a cheaper one.
 3. End your turn.
 
-When it finishes, OKe saves its answer as `$OKE_HOME/jobs/<job>/<job>-w/report.md`. A `done` of a `small` job with a Check command, with Check output, and nothing else to do (no commit or push asked, changes made, no peer answers owed): OKe writes your `done` report itself and you get no turn for it, only a note with your next prompt. Otherwise act on its `type:` line:
+When it finishes, OKe saves its answer as `$OKE_HOME/jobs/<job>/<job>-w/report.md`. A `done` of a `small` job with a Check command, with Check output, and nothing else to do (no commit or push asked, changes made, no peer answers owed), when OKe can tell the job's files: OKe writes your `done` report itself and you get no turn for it, only a note with your next prompt. Otherwise act on its `type:` line:
 
 | Answer | Do |
 |---|---|
