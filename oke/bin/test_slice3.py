@@ -392,6 +392,13 @@ QUESTION_BLOCK = NL.join(["## Questions", "job: add a subtract button", "decide:
                           "options:", "- minus: the button shows -", "- word: the button shows sub", ""])
 
 
+def take_nudge(test):
+    """The PM takes OKe's nudge (its inbox typed in) and goes idle again without a report."""
+    test.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
+    oke.deliver("pm-toy")
+    test.fake({"agent get": [AGENT("idle")]})
+
+
 def REPORT(kind, seq):
     """A PM report in the required form: a `waiting` one names what it waits on, a `question` one
     asks one question."""
@@ -434,7 +441,7 @@ class TestPmWait(InboxBase):
         self.planned("fix-b")
         self.pm_job("fix-b", 1, REPORT("done", 1))
         self.fake({"agent get": [AGENT("working")]})
-        self.assertEqual(oke.check_pm_once("pm-toy", "pm-toy"), "report done fix-b")
+        self.assertTrue(oke.check_pm_once("pm-toy", "pm-toy").startswith("report done fix-b"))
         self.assertFalse(oke.load_state()["jobs"]["fix-b"].get("answer"))
 
     def test_a_job_added_later_is_seen(self):
@@ -451,12 +458,15 @@ class TestPmWait(InboxBase):
         self.pm_job("fix-a", 1, REPORT("done", 1))
         os.utime(os.path.join(old, "report.md"), (1, 1))
         self.fake({"agent get": [AGENT("working")]})
-        self.assertEqual(self.wait(), "report done fix-b")
+        self.assertTrue(self.wait().startswith("report done fix-b"))
 
-    def test_an_idle_pm_owing_a_report_names_the_job(self):
+    def test_an_idle_pm_owing_a_report_is_told_by_oke_then_named(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "idle_no_report fix-a")
+        self.assertIsNone(self.wait())  # OKe nudges the PM itself first
+        self.assertIn("oke: Job fix-a: continue", self.texts("pm-toy"))
+        take_nudge(self)
+        self.assertEqual(self.wait(), "idle_no_report again fix-a")
 
     def test_a_job_without_a_pm_assignment_is_not_owed(self):
         self.job("fix-b", "intake")
@@ -475,7 +485,10 @@ class TestPmWait(InboxBase):
     def test_a_bad_report_names_the_job(self):
         self.pm_job("fix-a", 2, "garbage")
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertTrue(self.wait().startswith("bad_report fix-a "))
+        self.assertIsNone(self.wait())  # OKe tells the PM what to rewrite itself first
+        self.assertTrue([t for t in self.texts("pm-toy") if t.startswith("oke: Job fix-a: rewrite ")])
+        take_nudge(self)
+        self.assertTrue(self.wait().startswith("bad_report again fix-a "))
 
     def test_the_pm_retry_marker_holds_the_wait(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
@@ -548,7 +561,9 @@ class TestPmWait(InboxBase):
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
         self.assertEqual(oke.unwatched(oke.load_state()), ["pm-toy"])
         self.fake({"agent get": [AGENT("working")]})
-        self.wait(1)  # a wait looks at it
+        self.wait(1)  # a wait looked at it, and ended: it watches nothing now
+        self.assertEqual(oke.unwatched(oke.load_state()), ["pm-toy"])
+        oke.write_json_atomic(oke.wait_mark("pm-toy"), {"token": "t"})  # a wait that runs
         self.assertEqual(oke.unwatched(oke.load_state()), [])
         old = time.time() - oke.WAIT_STALE - 1
         os.utime(oke.wait_mark("pm-toy"), (old, old))  # that wait ended long ago
@@ -563,7 +578,8 @@ class TestPmWait(InboxBase):
     def test_a_job_still_silent_after_a_nudge_is_reported_again_then_left(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "idle_no_report fix-a")
+        self.assertIsNone(self.wait())  # OKe nudged the PM itself
+        take_nudge(self)
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
         self.assertIsNone(self.wait(8))  # the user was told; no endless wake-ups
 
@@ -592,7 +608,7 @@ class TestPmWait(InboxBase):
         # the orchestrator's nudge uses send --job too: it must not reset the count
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "idle_no_report fix-a")
+        self.assertIsNone(self.wait())  # OKe's nudge
         self.fake({})
         self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: re-read your assignment")
         self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
@@ -609,7 +625,8 @@ class TestPmWait(InboxBase):
         self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 4)")
         self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
         oke.deliver("pm-toy")
-        self.assertEqual(self.wait(), "idle_no_report fix-a")
+        self.assertIsNone(self.wait())  # counted from one again: OKe nudges first
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["warned"][0], 4)
 
     def test_a_pm_without_open_jobs_ends_the_wait(self):
         self.advance("fix-a", "done")
@@ -820,6 +837,7 @@ class TestPendingUnsent(InboxBase):
         self.pm_job("fix-a", 3, REPORT("progress", 3))
         self.fake({"agent get": [AGENT("idle")]})
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
+        take_nudge(self)
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
         self.cli("pending")
         items = json.loads(self.out)["items"]
@@ -829,6 +847,7 @@ class TestPendingUnsent(InboxBase):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
+        take_nudge(self)
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
         self.cli("pending")
         items = json.loads(self.out)["items"]
@@ -855,6 +874,9 @@ class TestPending(S3Base):
         self.pm_job("q", 2, REPORT("question", 2))
         self.job("d", "planning")
         self.pm_job("d", 1, REPORT("done", 1))
+        s = oke.load_state()
+        s["jobs"]['d']["seen"] = "done:1"  # the wait looked at it and could not move it on
+        oke.save_state(s)
         self.assertEqual(self.cli("job", "new", "w", "--repo", self.repo), 0)
         with open(os.path.join(oke.oke_home(), "jobs", "w", "plan.md"), "w") as f:
             f.write("job: w\n---\n## Workspace\nnew worktree (branch oke/w)\n")  # q works in the checkout itself

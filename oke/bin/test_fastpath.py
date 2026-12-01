@@ -243,6 +243,9 @@ class TestQueueOrder(TriageBase):
     def test_an_approval_acted_on_comes_before_older_reports(self):
         self.job("old", "planning")
         self.pm_job("old", 1, REPORT("done", 1))
+        s = oke.load_state()
+        s["jobs"]['old']["seen"] = "done:1"  # the wait looked at it and could not move it on
+        oke.save_state(s)
         report = os.path.join(self.home, "jobs", "old", "pm", "report.md")
         os.utime(report, (time.time() - 600, time.time() - 600))
         self.job("new", "awaiting_approval")

@@ -814,7 +814,7 @@ class TestPendingStart(PmBase):
         self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)  # approved: phase first
         item = self.kinds()["fix-a"]  # compacted here: the plan report must not read as work done
         self.assertEqual(item["kind"], "unassigned")
-        self.assertIn("was never written", item["text"])
+        self.assertIn("was never given", item["text"])
         self.write("home/jobs/fix-a/pm/assignment.md", "agent: a\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\n\nkind: execute\n")
         self.assertEqual(self.kinds()["fix-a"]["kind"], "unsent")  # written, not yet sent: the next step
         st = oke.load_state()
@@ -842,10 +842,13 @@ class TestPendingStart(PmBase):
         oke.save_state(st)
         self.assertNotIn("fix-a", self.kinds())  # no plan.md: nothing to approve
         self.write("home/jobs/fix-a/plan.md", "path: x\n---\n## Goal\nx\n")
+        self.assertNotIn("fix-a", self.kinds())  # the wait moves it on first
+        st = oke.load_state()
+        st["jobs"]["fix-a"]["seen"] = "done:1"  # the wait looked at it and could not
+        oke.save_state(st)
         item = self.kinds()["fix-a"]
         self.assertEqual(item["kind"], "report_done")
-        self.assertIn("still in phase intake", item["text"])
-        self.assertIn("AskUserQuestion", item["text"])
+        self.assertIn("set `planning` first if it is in intake", item["text"])
 
     def test_an_approval_after_an_unanswered_peer_answer_is_still_unassigned(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
@@ -866,7 +869,7 @@ class TestPendingStart(PmBase):
         self.started("look", start_seq=oke.pm_job_report("look")[0])  # curate.md: phase first, then cut
         item = self.kinds()["look"]
         self.assertEqual(item["kind"], "unassigned")
-        self.assertIn("was never written", item["text"])
+        self.assertIn("was never given", item["text"])
 
     def research_sent(self, seq, kind):
         self.write("home/jobs/look/pm/assignment.md",

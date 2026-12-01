@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from test_oke import AGENT
-from test_slice3 import InboxBase, REPORT, S3Base, NL
+from test_slice3 import InboxBase, REPORT, S3Base, NL, take_nudge
 from test_done import DoneBase
 import oke
 
@@ -123,8 +123,9 @@ class TestQuestionForm(FlowWait):
     def test_a_question_out_of_form_goes_back_to_the_pm_not_to_the_user(self):
         self.pm_job("fix-a", 2, QUESTION(2, "blue or red?"))
         self.fake({"agent get": [AGENT("idle")]})
-        out = self.wait()
-        self.assertTrue(out.startswith("bad_report fix-a its Questions section holds no question"), out)
+        self.assertIsNone(self.wait())  # OKe sends it back to the PM itself
+        out = [t for t in self.texts("pm-toy") if "rewrite" in t][-1]
+        self.assertIn("its Questions section holds no question", out)
         self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
         self.pm_job("fix-a", 2, QUESTION(2, GOOD_Q))
         self.assertEqual(self.wait(), "report question fix-a")
@@ -139,12 +140,15 @@ class TestAnswerPending(S3Base):
         item = oke.pending_item("look", oke.load_state()["jobs"]["look"])
         self.assertEqual(item["kind"], "answer")
         self.assertIn("nothing changes", item["text"])
-        self.assertIn("`job phase look done`", item["text"])
+        self.assertIn("`job finish look`", item["text"])
         self.assertEqual(oke.PENDING_RANKS["answer"], oke.PENDING_RANKS["report_done"])
 
     def test_a_plan_report_of_a_job_still_planning_is_no_answer(self):
         self.job("fix", "planning")
         self.pm_job("fix", 1, REPORT("done", 1))
+        s = oke.load_state()
+        s["jobs"]['fix']["seen"] = "done:1"  # the wait looked at it and could not move it on
+        oke.save_state(s)
         self.assertEqual(oke.pending_item("fix", oke.load_state()["jobs"]["fix"])["kind"], "report_done")
 
 
@@ -406,7 +410,8 @@ class TestWarnings(FlowWait):
     def test_a_valid_wait_after_two_warnings_is_not_silent(self):
         self.pm_job("fix-a", 2, WAITING(1, "work subagent a1"))  # no report for seq 2
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "idle_no_report fix-a")
+        self.assertIsNone(self.wait())  # OKe nudged the PM itself
+        take_nudge(self)
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
         self.rewrite(WAITING(2, "work subagent a1"))  # the PM wrote a right report at last
@@ -416,7 +421,8 @@ class TestWarnings(FlowWait):
     def test_a_bad_report_rewritten_bad_stays_counted(self):
         self.pm_job("fix-a", 2, "type: oops\nseq: 2\n---\n")
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertTrue(self.wait().startswith("bad_report fix-a"))
+        self.assertIsNone(self.wait())  # OKe told the PM what to rewrite
+        take_nudge(self)
         self.rewrite("type: what\nseq: 2\n---\n")
         self.assertTrue(self.wait().startswith("bad_report again fix-a"))
 
