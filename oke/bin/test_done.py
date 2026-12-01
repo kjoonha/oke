@@ -300,22 +300,15 @@ class TestReviewedInPlace(DoneBase):
         self.assertEqual(self.done(), 1)
         self.assertIn("changed after the review", self.err)
 
-    def test_the_users_own_uncommitted_lines_must_still_be_there(self):
-        # seen live: the review read the user's NOTE line as the job's change, and the job took it out
-        self.commit_in(self.repo, "notes.md", "# Notes\nteh typo\n", "notes")
-        self.put("notes.md", "# Notes\nteh typo\nNOTE(user): rename this later.\n")  # the user's, uncommitted
+    def test_a_job_may_take_out_lines_that_were_uncommitted_before_it(self):
+        # seen live: a job that replaced an earlier job's uncommitted option could never be done
+        self.commit_in(self.repo, "run.toml", "[run]\n", "run")
+        self.put("run.toml", "[run]\nenv = {FSDB_DUMP_LEVEL = \"INDAGO\"}\n")  # uncommitted before the job
         self.job("fix-u", "working")
-        base = oke.load_state()["jobs"]["fix-u"]["user_base"]
-        self.assertEqual(self.git_out(self.repo, "status", "--short").strip(), "M notes.md")  # left as it was
-        self.put("notes.md", "# Notes\nthe typo\n")  # the job's fix, and the user's line gone
+        self.assertNotIn("user_base", oke.load_state()["jobs"]["fix-u"])  # OKe records no snapshot
+        self.put("run.toml", "[run]\nenv = {DUMP = \"indago\"}\n")
         self.set_plan("`true` passes", job="fix-u")
         self.reviewed(job="fix-u")
-        self.assertEqual(self.done("fix-u"), 1)
-        self.assertIn("took out lines the user had in notes.md", self.err)
-        self.assertIn("NOTE(user): rename this later.", self.err)
-        self.assertIn("git diff %s -- notes.md" % base, self.err)
-        self.put("notes.md", "# Notes\nthe typo\nNOTE(user): rename this later.\n")
-        self.reviewed(2, job="fix-u")
         self.assertEqual(self.done("fix-u"), 0, self.err)
 
     def test_a_deleted_file_blocks_done(self):
