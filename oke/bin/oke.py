@@ -1769,6 +1769,12 @@ def check_pm_once(agent, key):
                 return None  # the PM has its plan back with the reasons: nothing for the orchestrator
             if moved == "approval":
                 return "report done %s (its plan waits for the user's approval)" % name
+            if moved == "auto":
+                return ("auto_approved %s (the user said not to ask for this job: OKe approved its plan and gave "
+                        "its PM the work)" % name)
+            if moved.startswith("auto_failed: "):
+                return ("report done %s (the user said not to ask for this job, but OKe could not give its PM the "
+                        "work: %s)" % (name, moved[len("auto_failed: "):]))
             return "report done %s (OKe could not move its plan to awaiting_approval: %s)" % (name, moved)
         if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing") \
                 and review_block(name, content=False) is None:
@@ -2557,9 +2563,10 @@ def board_node(role, name, key, record, agents):
                       for t in todos]}
 
 
-def subagent_nodes(job, info):
+def subagent_nodes(job, info, folder=None):
     """The board's nodes for a job's work and review subagents: each one running, and the last
-    of each type that ended (its answer is the job's newest of that kind)."""
+    of each type that ended (its answer is the job's newest of that kind). `folder`: an archived job's
+    folder, where its reports are now (its subagents all ended with it)."""
     subs = [(r.get("at") or 0, i, r) for i, r in (info.get("subagents") or {}).items() if isinstance(r, dict)]
     last = {}
     for at, sid, rec in sorted(subs):
@@ -2571,10 +2578,13 @@ def subagent_nodes(job, info):
         worker = rec.get("type") == "oke:worker"
         report = (os.path.join(oke_home(), "jobs", job, job + "-w", "report.md") if worker else
                   os.path.join(os.path.dirname(native_path(rec["target"])), "report.md") if rec.get("target") else None)
+        if folder and report:  # archived: the same file in the job's archive folder
+            report = os.path.join(folder, os.path.basename(os.path.dirname(report)), "report.md")
+        ended = rec.get("ended") or folder
         nodes.append({"agent": "%s-%s-%s" % (job, "worker" if worker else "reviewer", sid[:6]),
                       "role": "worker" if worker else "reviewer", "id": sid,
-                      "status": "off" if rec.get("ended") else "working", "pane": None,
-                      "report": (read_header(report) or {}).get("type") if report and rec.get("ended") else None,
+                      "status": "off" if ended else "working", "pane": None,
+                      "report": (read_header(report) or {}).get("type") if report and ended else None,
                       "board": "", "overdue": None, "revives": 0, "cost": None, "todos": []})
     return nodes
 
@@ -2647,7 +2657,8 @@ def board_done_jobs(key, live, done):
         info = read_json(os.path.join(folder, "job.json"), {})
         info = info if isinstance(info, dict) else {}
         steps, at = job_steps("done", is_answer(info))
-        out.append({"since": None, "auto": False, "job": job, "phase": "done", "agents": [],
+        out.append({"since": None, "auto": False, "job": job, "phase": "done",
+                    "agents": subagent_nodes(job, info, folder),
                     "words": users_words(folder), "step": "done", "summary": job_summary(folder),
                     "steps": steps, "at": at, "size": info.get("size"), "direct": bool(info.get("direct")),
                     "held": False, "subagent": False, "pending": None, "auto_pending": False,
@@ -3741,8 +3752,27 @@ def give_job(job, kind, text, gated=True):
         return give_job_locked(job, kind, text, gated)
 
 
-def give_job_locked(job, kind, text, gated=True):
-    """give_job, its caller holding give_lock(job)."""
+INSTRUCTION_IN_MESSAGE = 300  # characters of an assignment's Instruction its message carries itself
+
+
+def hand_off_message(job, seq, path, kind, text):
+    """The PM's message for a new assignment. A short Instruction rides in it, so a PM it is typed into
+    (no files below it) need not read the assignment for it."""
+    message = "Job %s: assignment updated (seq %d). Re-read %s." % (job, seq, path)
+    try:
+        with io.open(native_path(path), encoding="utf-8-sig") as f:
+            instruction = text_section(f.read(), u"Instruction") or u""
+    except (IOError, OSError, ValueError):
+        return message
+    flat = u"; ".join(" ".join(line.split()) for line in instruction.splitlines() if line.strip())
+    if flat.startswith(u"kind: %s" % kind) and len(flat) <= INSTRUCTION_IN_MESSAGE:
+        message += u" Its Instruction: %s" % flat
+    return message
+
+
+def give_job_locked(job, kind, text, gated=True, session=None):
+    """give_job, its caller holding give_lock(job). `session`: the caller's Claude session, when the mod
+    runs it (the message names who sent it)."""
     state = load_state()
     info = state["jobs"].get(job)
     if info is None:
@@ -3770,15 +3800,18 @@ def give_job_locked(job, kind, text, gated=True):
                 code = job_locked(argparse.Namespace(action="phase", slug=job, phase=phase))
         if code:
             return code  # refused (the reason is on stderr): nothing written
+    if kind == "execute" and "approved the plan" not in (text or ""):
+        # every execute follows an approval: the PM reads who gave it
+        text = approval_line(info) + ("\n" + text.strip() if text and text.strip() else "")
     seq, path = give_assignment(job, kind, text)
     shown = path.replace("\\", "/")
-    message = "Job %s: assignment updated (seq %d). Re-read %s." % (job, seq, shown)
+    message = hand_off_message(job, seq, shown, kind, text)
     try:
         started = pm_running(info["pm"])
     except (StateError, HerdrError, DialogError) as e:
         return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once the PM runs: "
                     "`$OKE send %s --job %s \"%s\"`" % (job, seq, e, info["pm"], job, message))
-    code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message]))
+    code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=session))
     if code:
         return code
     print(json.dumps({"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
@@ -3825,7 +3858,7 @@ def approve_locked(args):
         if now != args.seen:
             return fail("the plan of job %s changed since the panel showed it: read it again in the panel"
                         % args.slug)
-    code = give_job_locked(args.slug, "execute", "The user approved the plan.", gated=False)
+    code = give_job_locked(args.slug, "execute", "The user approved the plan.", gated=False, session=args.session)
     if code == 0:
         log_event("approved %s in the panel" % args.slug)
     return code
@@ -4011,8 +4044,9 @@ def cmd_planned(args):
 
 def plan_to_approval(job):
     """A planning job's PM reported its plan done: OKe moves the job to awaiting_approval, or, when the plan
-    cannot go to the user, gives the PM its plan back with the reasons. Returns "approval", "back", or why
-    it did neither."""
+    cannot go to the user, gives the PM its plan back with the reasons. A job the user said not to ask about
+    (`job auto`, not held) then goes to work at once, its PM given the work as an approval does. Returns
+    "approval", "auto", "auto_failed: <why>", "back", or why it did neither."""
     info = load_state()["jobs"].get(job) or {}
     problems = plan_problems(job, load_state())
     err = io.StringIO()
@@ -4028,7 +4062,31 @@ def plan_to_approval(job):
                 code = job_locked(argparse.Namespace(action="phase", slug=job, phase="planning"))
             if code == 0:
                 code = job_locked(argparse.Namespace(action="phase", slug=job, phase="awaiting_approval"))
-    return "approval" if code == 0 else err.getvalue().strip() or "refused"
+        if code:
+            return err.getvalue().strip() or "refused"
+        now = load_state()["jobs"].get(job) or {}
+        if not now.get("auto") or now.get("held"):
+            return "approval"
+        err.truncate(0)
+        err.seek(0)
+        code, _ = quietly(lambda a: give_job(job, "execute", AUTO_APPROVED, gated=False), None)
+    if code:
+        return "auto_failed: %s" % (err.getvalue().strip().splitlines() or ["refused"])[-1]
+    log_event("approved %s without asking (the user said not to ask for this job)" % job)
+    return "auto"
+
+
+# the execute assignment of a job the user said not to ask about: its plan was approved in advance
+AUTO_APPROVED = "The user approved the plan: they said not to ask for this job."
+
+
+def approval_line(info):
+    """The line an execute assignment starts its Instruction with: who approved the plan."""
+    if info.get("auto"):
+        return AUTO_APPROVED
+    if load_config().get("autonomy") == "full":
+        return "OKe approved the plan without asking (autonomy full)."
+    return "The user approved the plan."
 
 
 def new_with_intake(args):
@@ -5874,6 +5932,28 @@ def send_kinds(phase, seq, sent_seq):
     return SEND_KINDS.get("new" if seq == 1 and phase != "intake" and sent_seq != 1 else phase)
 
 
+def sender_name(state, session=None):
+    """Who sends mail from here: the OKe agent of this Claude session (`session`, which the mod passes for its
+    own runs, else the session this command runs in), else of this runtime place; the orchestrator also when
+    herdr knows no session for its pane (a clean config), as `job give` takes it; `user` outside any place.
+    A place OKe does not know is not proof of the user: `unverified (pane <id>)`, never `user`."""
+    sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if sid:
+        for r in records(state):
+            if r[3].get("session") == sid or r[3].get("pane") == "session:" + sid:
+                return r[1]
+    pane = runtime().whoami()
+    if not pane:
+        return "user"
+    try:
+        me, _ = whoami(state, pane, sid)
+        if me is None and caller_is_orchestrator(state, save=False):
+            me = records(state)[0]
+    except HerdrError:
+        me = None
+    return me[1] if me else "unverified (pane %s)" % pane
+
+
 def cmd_send(args):
     text = " ".join(" ".join(args.text).split())
     if not text:
@@ -5886,15 +5966,7 @@ def cmd_send(args):
         return fail(never_started(state, args.agent) or "unknown agent: %s" % args.agent)
     if found[0] == "orchestrator":
         return fail("the orchestrator has no inbox: a PM reports to it instead")
-    sender = "user"
-    pane = runtime().whoami()
-    if pane:
-        try:
-            me, _ = whoami(state, pane)
-        except HerdrError:
-            me = None
-        # a pane OKe does not know is not proof of the user: say so, never "user"
-        sender = me[1] if me else "unverified (pane %s)" % pane
+    sender = sender_name(state, getattr(args, "session", None))
     if args.job:
         # From now on the PM owes this job a report for this seq (see check_pm_once).
         # Recorded before the message: a crash in between leaves an idle_no_report

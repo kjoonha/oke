@@ -9,7 +9,7 @@ import os
 import unittest
 
 from test_slice3 import InboxBase, REPORT
-from test_oke import AGENT, J
+from test_oke import AG, AGENT, J
 import oke
 
 
@@ -692,6 +692,150 @@ class TestPendingFull(FewerTurnsBase):
         items = json.loads(self.out)["items"]
         item = [i for i in items if i["job"] == "fix-b"][0]
         self.assertIn("## Questions", item["report"])
+
+
+class TestAutoApproval(FewerTurnsBase):
+    """A job the user said not to ask about goes from its plan to its work in code, with no orchestrator turn."""
+
+    def setUp(self):
+        FewerTurnsBase.setUp(self)
+        self.job("fix-b", "planning")
+        self.fake({"agent get": [AGENT("working")]})
+        self.plan("fix-b")
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+
+    def auto(self, on=True):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-b"]["auto"] = on
+            oke.save_state(st)
+
+    def test_an_auto_jobs_plan_goes_to_work_with_the_users_approval_line(self):
+        self.auto()
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertTrue(said.startswith("auto_approved fix-b"), said)
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "working")
+        text = self.assignment_of("fix-b")
+        self.assertIn("kind: execute", text)
+        self.assertIn("The user approved the plan", text)
+        self.assertIn("seq: 2", text)
+        self.assertTrue(any("Job fix-b: assignment updated (seq 2)" in t for t in self.texts("pm-toy")))
+        self.assertIsNone(oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"]))
+
+    def test_a_job_the_user_decides_still_waits_for_the_approval(self):
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertIn("waits for the user's approval", said)
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "awaiting_approval")
+
+    def test_a_held_auto_job_is_not_handed_over(self):
+        self.auto()
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-b"]["held"] = True
+            oke.save_state(st)
+        oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertNotIn("kind: execute", self.assignment_of("fix-b"))
+
+    def test_a_hand_off_that_fails_leaves_the_plan_to_the_orchestrator(self):
+        self.auto()
+
+        def down(pm):
+            raise oke.StateError("the PM cannot start")
+        oke.pm_running = down
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertTrue(said.startswith("report done fix-b"), said)
+        self.assertIn("could not give its PM the work", said)
+        self.assertIn("the PM cannot start", said)
+
+
+class TestSender(FewerTurnsBase):
+    """The orchestrator's mail is its own, also where herdr knows no Claude session (a clean config)."""
+
+    def setUp(self):
+        FewerTurnsBase.setUp(self)
+        with oke.locked():
+            st = oke.load_state()
+            st["orchestrator"].update(session="s-orch")
+            oke.save_state(st)
+        os.environ["HERDR_PANE_ID"] = "w7:p1"
+        # herdr knows an agent in the orchestrator's pane, with no name and no session
+        self.fake({"agent list": [J({"agents": [AG(None, pane="w7:p1", session=None)]})]})
+
+    def test_the_orchestrators_bash_sends_as_the_orchestrator(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-orch"
+        self.assertEqual(self.cli("send", "pm-toy", "hi"), 0, self.err)
+        self.assertEqual(self.texts("pm-toy"), ["orchestrator: hi"])
+
+    def test_the_orchestrators_pane_without_a_session_sends_as_the_orchestrator(self):
+        # the mod's own runs (a wait, a panel press) carry no CLAUDE_CODE_SESSION_ID
+        self.assertEqual(self.cli("send", "pm-toy", "hi"), 0, self.err)
+        self.assertEqual(self.texts("pm-toy"), ["orchestrator: hi"])
+
+    def test_the_panels_approval_reaches_the_pm_from_the_orchestrator(self):
+        self.job("fix-b", "awaiting_approval")
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+        self.plan("fix-b")
+        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--session", "s-orch"), 0, self.err)
+        mail = [t for t in self.texts("pm-toy") if "assignment updated" in t]
+        self.assertTrue(mail and mail[-1].startswith("orchestrator: Job fix-b: assignment updated (seq 2)"), mail)
+
+    def test_another_pane_is_still_unverified(self):
+        os.environ["HERDR_PANE_ID"] = "w1:p9"
+        self.fake({"agent list": [J({"agents": []})]})
+        self.cli("send", "pm-toy", "hi")
+        self.assertEqual(self.texts("pm-toy"), ["unverified (pane w1:p9): hi"])
+
+
+class TestHandOffMessage(FewerTurnsBase):
+    def test_a_short_instruction_rides_in_the_message(self):
+        # seen live: typed in by a wait (no files below it), the PM read the assignment again only for its Instruction
+        self.job("fix-b", "awaiting_approval")
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "execute"]), 0, self.err)
+        mail = [t for t in self.texts("pm-toy") if "assignment updated" in t][-1]
+        self.assertIn("Re-read ", mail)
+        self.assertIn("Its Instruction: kind: execute; size: ", mail)
+        self.assertTrue(mail.endswith("The user approved the plan."), mail)
+        self.assertIn("kind: execute", oke.with_files(mail.split(": ", 1)[1]))  # the file still rides too
+
+    def test_a_long_instruction_stays_in_the_file(self):
+        self.job("fix-b", "working")
+        self.pm_job("fix-b", 1, REPORT("done", 1))
+        long = u"use tabs " * 80
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", long]), 0, self.err)
+        mail = [t for t in self.texts("pm-toy") if "assignment updated" in t][-1]
+        self.assertNotIn("Its Instruction", mail)
+        self.assertTrue(mail.endswith("assignment.md."), mail)
+
+
+class TestDoneCard(FewerTurnsBase):
+    def test_a_done_card_shows_the_jobs_work_and_review_subagents(self):
+        folder = os.path.join(self.home, "archive", "fix-b-20261202-020731")
+        self.put(os.path.join(folder, "fix-b-w", "report.md"), u"type: done\n---\n## Summary\nfixed\n")
+        self.put(os.path.join(folder, "fix-b-rv", "report.md"), u"type: done\nseq: 1\n---\nverdict: pass\n")
+        # as `job archive` writes it: the state's record, the reviewer's target still in jobs/
+        oke.write_json_atomic(os.path.join(folder, "job.json"), {
+            "pm": "k", "phase": "done", "path": self.repo, "subagents": {
+                "a4fca8ba99486ecac": {"job": "fix-b", "type": "oke:worker", "at": 1, "ended": True},
+                "a4c096ed8f941cf36": {"job": "fix-b", "type": "oke:reviewer", "at": 2, "ended": True,
+                                      "target": os.path.join(self.home, "jobs", "fix-b", "fix-b-rv",
+                                                             "assignment.md").replace("\\", "/")}}})
+        cards = oke.board_done_jobs("k", set(), {"fix-b": {"pm": "k", "folder": folder}})
+        nodes = dict((n["agent"], (n["role"], n["status"], n["report"])) for n in cards[0]["agents"])
+        self.assertEqual(nodes, {"fix-b-worker-a4fca8": ("worker", "off", "done"),
+                                 "fix-b-reviewer-a4c096": ("reviewer", "off", "done")})
+
+
+class TestCost(FewerTurnsBase):
+    def test_a_jobs_cost_counts_its_subagents_turns_archived_too(self):
+        # the PM's mod writes a job subagent's turn into the job's folder (archived with it)
+        head = "time,model,input,output,cache_read,cache_write\n"
+        self.put(os.path.join(self.home, "jobs", "fix-b", "usage.csv"), head + "t,sonnet,1,2,3,4\n")
+        self.put(os.path.join(self.home, "archive", "fix-c-20261202-020731", "usage.csv"), head + "t,opus,5,5,5,5\n")
+        self.assertEqual(self.cli("cost", "fix-b"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["jobs/fix-b"]["input"], 1)
+        self.assertEqual(self.cli("cost", "fix-c"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["archive/fix-c-20261202-020731"]["turns"], 1)
 
 
 if __name__ == "__main__":
