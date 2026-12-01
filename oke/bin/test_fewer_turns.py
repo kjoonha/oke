@@ -643,7 +643,7 @@ class TestMailCarriesFiles(FewerTurnsBase):
         full = oke.with_files(mail)
         self.assertIn("kind: plan", full)
         self.assertIn("fix it", full)  # the intake of a plan
-        self.assertIn("job fix-b in `$OKE status`", full)
+        self.assertIn("Its path: ", full)  # the plan's mail carries path and size itself
 
     def test_an_intake_that_is_no_utf8_leaves_the_mail_as_it_is(self):
         # the mail is marked read before it is built: an error here would lose it

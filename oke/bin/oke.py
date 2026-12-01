@@ -3805,6 +3805,7 @@ def give_job(job, kind, text, gated=True):
 
 
 INSTRUCTION_IN_MESSAGE = 300  # characters of an assignment's Instruction its message carries itself
+INTAKE_IN_MESSAGE = 1500  # characters of a plan's intake its message carries itself
 
 
 def hand_off_message(job, seq, path, kind, text):
@@ -3819,7 +3820,31 @@ def hand_off_message(job, seq, path, kind, text):
     flat = u"; ".join(" ".join(line.split()) for line in instruction.splitlines() if line.strip())
     if flat.startswith(u"kind: %s" % kind) and len(flat) <= INSTRUCTION_IN_MESSAGE:
         message += u" Its Instruction: %s" % flat
+    if kind == "plan":
+        message += intake_in_message(job)
     return message
+
+
+def intake_in_message(job):
+    """What a plan's message says of the job's intake, path and size guess: the intake itself when short
+    (the planner needs it first), else where it is."""
+    intake = os.path.join(oke_home(), "jobs", job, "intake.md")
+    try:
+        with io.open(intake, encoding="utf-8-sig") as f:
+            text = f.read()
+    except (IOError, OSError, ValueError):
+        text = None
+    # below its header, when it has one
+    body = None if text is None else (report_body(intake) if re.search(r"^---\s*$", text, re.M) else text)
+    info = load_state()["jobs"].get(job) or {}
+    known = u" Its path: %s; direct: %s; size_hint: %s." % (
+        (info.get("path") or "none").replace("\\", "/"), bool(info.get("direct")), info.get("size_hint") or "none")
+    if body is None:
+        return known
+    flat = u"; ".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
+    if len(flat) <= INTAKE_IN_MESSAGE:
+        return u" Its intake: %s." % flat + known
+    return u" Its intake is long: read %s." % intake.replace("\\", "/") + known
 
 
 def give_job_locked(job, kind, text, gated=True, session=None):
@@ -6530,7 +6555,8 @@ def with_files(text):
             continue
         parts.append(u"--- %s ---\n%s" % (path, body))
         job = (read_header(native) or {}).get("job")
-        if re.search(r"^kind:\s*plan\b", body, re.M) and job:
+        if re.search(r"^kind:\s*plan\b", body, re.M) and job \
+                and not re.search(r"Job %s: [^\n|]*? Its path: " % re.escape(job), text):
             intake = os.path.join(oke_home(), "jobs", job, "intake.md")
             try:  # the mail is taken already: a file it cannot read stays out, the mail goes as it is
                 with io.open(intake, encoding="utf-8-sig") as f:

@@ -337,6 +337,36 @@ class TestSmallByCode(CodeDoneBase):
         self.assertIn("Check output", out["why"])
 
 
+class TestIntakeInThePlanMessage(FewerTurnsBase):
+    """A plan's message holds the job's intake, path and size guess: the PM reads no file for them."""
+
+    def plan_mail(self, words):
+        self.job("fix-b", "intake")
+        self.put(os.path.join(self.home, "jobs", "fix-b", "intake.md"),
+                 u"job: fix-b\n---\n## User's words\n%s\n\n## Interview\nnone: the user said not to ask\n" % words)
+        s = oke.load_state()
+        s["jobs"]["fix-b"].update({"path": self.repo, "size_hint": "small"})
+        oke.save_state(s)
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
+        return [t for t in self.texts("pm-toy") if "assignment updated" in t][-1]
+
+    def test_a_short_intake_rides_in_the_message(self):
+        mail = self.plan_mail(u"div(a, 0) raises ValueError \ub300\uc2e0")
+        self.assertIn(u"Its intake: ## User's words; div(a, 0) raises ValueError \ub300\uc2e0", mail)
+        self.assertIn(u"none: the user said not to ask", mail)
+        self.assertIn(u"path: %s" % self.repo.replace("\\", "/"), mail)
+        self.assertIn(u"size_hint: small", mail)
+        # delivered by the mod, the files below it do not bring the intake twice
+        full = oke.with_files(mail.split(": ", 1)[1])
+        self.assertEqual(full.count(u"none: the user said not to ask"), 1, full)
+
+    def test_a_long_intake_stays_in_its_file(self):
+        mail = self.plan_mail(u"change the parser " * 200)
+        self.assertNotIn(u"change the parser", mail)
+        self.assertIn(u"Its intake is long: read %s/jobs/fix-b/intake.md" % self.home.replace("\\", "/"), mail)
+        self.assertIn(u"size_hint: small", mail)
+
+
 class TestFinishedByCode(FlowWait):
     """A PM's done report that `job finish` takes: OKe finishes the job, and the orchestrator only tells
     the user."""
