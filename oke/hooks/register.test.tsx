@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -37,6 +37,7 @@ let existing: string[] = []  // files fs.exists finds
 let smallWorking: string[] = []  // a PM's small jobs in phase working (oke tick)
 let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
 let tickAreas: string[] | null = null  // oke tick home_areas, else the folder and tmp/
+let waitOut = 'report done add-mod\n'  // what an oke wait prints
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -60,7 +61,7 @@ function answer(args: readonly string[]) {
 function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv })
-    if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: 'report done add-mod\n', stderr: '' } }
+    if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: waitOut, stderr: '' } }
     return { value: { exitCode: 0, stdout: JSON.stringify(answer(e.argv.slice(2))), stderr: '' } }
   })
   on('command.register', () => ({ value: { command: 'oke:board' } }))
@@ -900,6 +901,46 @@ test('the orchestrator writes only the OKe home and starts no subagent', async (
   tickRole = 'worker'
 })
 
+test('only the user records a decision: no model runs oke answered or oke job approve', () => {
+  for (const c of ['python /p/oke.py answered --pane w1:p1', '"$OKE" answered', '${OKE} answered --session s',
+    '$OKE job approve j --by-user', 'python3 "C:/plug/bin/oke.py" job  approve j', '& $env:OKE answered',
+    'cd /x && oke answered', 'OKE.PY Answered']) {
+    expect([c, userOnlyDenied(c)]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
+  }
+  for (const c of ['$OKE pending', '$OKE job answer j --text "x"', '$OKE job brief j', 'echo answered',
+    'grep -n answered oke/bin/test_oke.py']) {
+    expect([c, userOnlyDenied(c)]).toEqual([c, null])
+  }
+})
+
+test('a model\'s oke answered is refused in every role; the mod still counts a popup the user answered', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p1' })
+  const runs: Run[] = []
+  engine(on, runs, [])
+  on('tool.call', (_: any, e: any) => e.tool === 'AskUserQuestion'
+    ? { result: { answers: { 'Approve the plan?': 'Approve' } } } : { result: { stdout: '' } })
+  try {
+    for (const as of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+      tickRole = as
+      await $.session.start({ cwd: 'C:/work/toy', surface: 'terminal', isInteractive: true })
+      for (const tool of ['Bash', 'PowerShell']) {
+        const r: any = await $.tool.call({ tool, command: '$OKE answered --pane w1:p1' } as any)
+        expect([as, tool, r.deny]).toEqual([as, tool, expect.stringMatching(/records the user's own decision/)])
+      }
+    }
+    tickRole = 'orchestrator'
+    await $.session.start({ cwd: 'C:/work/toy', surface: 'terminal', isInteractive: true })
+    expect(runs.some(r => r.argv[2] === 'answered')).toBe(false)
+    const r: any = await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Approve the plan?',
+      header: 'Plan', options: [{ label: 'Approve' }, { label: 'Change' }], multiSelect: false }] } as any)
+    expect(r.deny).toBeUndefined()
+    expect(runs.find(r => r.argv[2] === 'answered')?.argv.slice(3)).toEqual(['--pane', 'w1:p1', '--session', 'sid-1'])
+  } finally {
+    tickRole = 'worker'
+  }
+})
+
 test('the orchestrator may write its own memory, not that of another project', () => {
   const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', claude: 'C:\\Users\\u\\.claude', root: 'C:\\work\\toy' }
   const write = (file_path: string) => orchestratorDenied('Write', { file_path }, dirs)
@@ -1057,6 +1098,25 @@ test('the orchestrator waits on a PM no wait of its own watches, and gets its re
   expect(s.prompts.at(-1)).toContain('$OKE wait calc --jobs returned: report done add-mod')
   unwatchedPms = []
   tickRole = 'worker'
+})
+
+test('mail the mod-run wait took for a background PM goes to the orchestrator to send', async ($, on) => {
+  // the background runtime cannot type: the wait hands the mail out (already moved to read/)
+  const deliver = '{"deliver": {"to": "calc", "text": "OKe inbox: orchestrator: Job b: assignment updated (seq 2)."}}'
+  waitOut = deliver + '\n'
+  try {
+    const s = await mailSession($, on, 'orchestrator')
+    await $.prompt.submit({ text: 'add mod' } as any)
+    unwatchedPms = ['calc']
+    await s.clock.advance(10_000)
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await s.clock.advance(1)
+    expect(s.prompts.at(-1)).toContain(`$OKE wait calc --jobs returned: ${deliver}`)
+  } finally {
+    waitOut = 'report done add-mod\n'
+    unwatchedPms = []
+    tickRole = 'worker'
+  }
 })
 
 test('an item still pending when the orchestrator ends its turn gets it a prompt, once', async ($, on) => {

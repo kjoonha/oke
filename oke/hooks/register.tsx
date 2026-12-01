@@ -578,9 +578,9 @@ async function watchPms($: any) {
       } finally {
         ownWaits.delete(pm)
       }
-      // nothing yet, mail it typed in, or a newer wait took over: nothing for the orchestrator to do
-      if (!text || text === 'still' || text.startsWith('superseded') || text === 'no_jobs'
-        || text.startsWith('{"deliver"')) return
+      // nothing yet, or a newer wait took over: nothing for the orchestrator to do. A `{"deliver"}`
+      // (a background PM) carries mail already marked read: only the orchestrator's SendMessage sends it
+      if (!text || text === 'still' || text.startsWith('superseded') || text === 'no_jobs') return
       waitResults.push(`$OKE wait ${pm} --jobs returned: ${text}`)
       await flushWaits($)
     })()
@@ -1088,6 +1088,17 @@ export function jobActionDenied(command: string, role: string | null): string | 
   const m = ORCH_JOB.exec(command)
   return m ? `Only the OKe orchestrator runs \`oke job ${m[1]}\`: report to it instead (a question for `
     + "the user's answer, or your done report)." : null
+}
+
+// `oke` commands that record the user's own decision: only the mod runs them, on the user's answer
+const USER_ONLY = new RegExp(String.raw`(?:\boke(?:\.py)?|\$\{?(?:env:)?OKE\}?)["']?\s+(answered|job\s+approve)\b`, 'i')
+
+/** The refusal for a model's command that would record a decision as the user's, else null. Any
+ * role, subagents too: only the user's answer in a popup (the mod then runs it) counts. */
+export function userOnlyDenied(command: string): string | null {
+  const m = USER_ONLY.exec(command)
+  return m ? `\`oke ${m[1]!.replace(/\s+/g, ' ')}\` records the user's own decision: OKe runs it when the user `
+    + 'answers. Ask the user with AskUserQuestion (the orchestrator), or report a question.' : null
 }
 
 // no `-c`: `-c core.pager=<cmd>` and the like run commands
@@ -1900,6 +1911,10 @@ export const register: Register = on => {
       // a PM's subagent writes and commits only as a small job's work subagent; the others read only
       const writer = role === 'pm' && sub !== undefined
         && workSubagent(await subagentType($, sub), smallWorking)
+      if (e.tool === 'Bash' || e.tool === 'PowerShell') {
+        const denied = userOnlyDenied(String(e.command ?? ''))
+        if (denied) return { deny: denied }
+      }
       if ((e.tool === 'Bash' || e.tool === 'PowerShell')
         && (role === 'orchestrator' || role === 'pm' || role === 'worker' || role === 'reviewer')) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
