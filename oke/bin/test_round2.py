@@ -211,6 +211,18 @@ class TestLearn(CodeDoneBase):
         self.assertFalse(out["learn"])
         self.assertIn("not finished", out["why"])
 
+    def test_a_direct_jobs_done_before_its_review_passed_is_no_finished_job(self):
+        # seen in review: any done report of a direct job counted as finished
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"]["direct"] = True
+            oke.save_state(st)
+        self.worked(learned=u"- something")
+        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nok\n")
+        out = self.learn()
+        self.assertFalse(out["learn"])
+        self.assertIn("not finished", out["why"])
+
     def test_an_archived_job_is_read_from_its_own_archive(self):
         # seen in review: `fix-z` read the archive of `fix-z-docs`, whose name starts so
         arch = os.path.join(self.home, "archive")
@@ -428,7 +440,37 @@ class TestSmallByCode(CodeDoneBase):
             out = self.reported()
             self.assertFalse(out["done"], output)
             self.assertIn("exit code: 0", out["why"])
-        self.assertIsNone(oke.review_block("fix-a"))  # the PM may still report it done
+            # a check that did not pass is no done with no review: the PM has the job reviewed
+            self.assertIn("exit code: 0", oke.review_block("fix-a"))
+
+    def test_a_check_command_removed_after_the_approval_has_it_reviewed(self):
+        # seen in review: the PM set the Check command to none, the work subagent "checked by hand", and the
+        # PM's done was archived with no review
+        self.no_check()
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(
+            learned=u"none").replace(u"`python -m pytest -q`\n\n3 passed in 0.03s\nexit code: 0\n", u"checked by hand\n"))
+        self.assertFalse(self.reported()["done"])
+        self.assertIn("no review report", oke.review_block("fix-a"))
+        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
+
+    def test_a_check_command_changed_after_the_approval_has_it_reviewed(self):
+        plan = os.path.join(self.home, "jobs", "fix-a", "plan.md")
+        with io.open(plan, encoding="utf-8") as f:
+            text = f.read()
+        self.put(plan, text.replace(u"`python -m pytest`", u"`true`"))
+        self.assertFalse(self.reported()["done"])
+        self.assertIn("no review report", oke.review_block("fix-a"))
+
+    def test_a_small_size_the_approved_plan_does_not_say_has_it_reviewed(self):
+        # seen in review: `job size small` while the plan waited for the user, whose plan said normal
+        plan = os.path.join(self.home, "jobs", "fix-a", "plan.md")
+        with io.open(plan, encoding="utf-8") as f:
+            text = f.read()
+        self.put(plan, text.replace(u"size: small", u"size: normal"))
+        self.made_small()
+        self.assertFalse(self.reported()["done"])
+        self.assertIn("no review report", oke.review_block("fix-a"))
 
     def test_a_work_answer_that_no_change_was_needed_goes_to_its_pm(self):
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(
@@ -536,6 +578,36 @@ class TestWorkFiles(CodeDoneBase):
     def test_another_open_job_in_place_in_the_same_checkout_makes_it_unsure(self):
         self.job("fix-c", "working")  # works in place in the same checkout, since after fix-a's work started
         self.put(os.path.join(self.repo, "c.txt"), u"fix-c's\n")
+        files, why = self.files()
+        self.assertIsNone(files)
+        self.assertIn("fix-c", why)
+
+    def finished(self, job):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"][job]["phase"] = "done"
+            oke.save_state(st)
+
+    def test_another_job_that_worked_in_place_since_and_finished_first_makes_it_unsure(self):
+        # seen in review: fix-c's files counted as fix-a's once fix-c was done
+        self.job("fix-c", "working")
+        self.assertEqual(self.cli("job", "workbase", "fix-c"), 0, self.err)  # the mod, as fix-c's worker starts
+        self.put(os.path.join(self.repo, "c.txt"), u"fix-c's\n")
+        self.finished("fix-c")
+        files, why = self.files()
+        self.assertIsNone(files)
+        self.assertIn("fix-c", why)
+
+    def test_a_job_working_in_place_as_the_record_is_made_makes_it_unsure(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"].pop("work_base", None)
+            oke.save_state(st)
+        os.remove(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"))
+        self.job("fix-c", "working")
+        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)
+        self.put(os.path.join(self.repo, "c.txt"), u"fix-c's\n")
+        self.finished("fix-c")
         files, why = self.files()
         self.assertIsNone(files)
         self.assertIn("fix-c", why)
@@ -769,11 +841,73 @@ class TestAutoGoesOn(FewerTurnsBase):
     def test_an_orchestrators_wait_that_sees_the_report_late_gives_no_second_execute(self):
         # seen in review: `job planned` approved it, and a wait that read the phase before did it again
         self.auto()
-        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
-        seq = oke.pm_job_report("fix-b")[0]
-        self.assertEqual(oke.plan_to_approval("fix-b"), "moved")
-        self.assertEqual(oke.pm_job_report("fix-b")[0], seq)
+        real = oke.plan_to_approval
+        late = []
+
+        def planned_meanwhile(job):
+            # the wait read the plan's done report as planning; `job planned` approves it before the wait moves it
+            if not late:
+                late.append(job)
+                self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+            return real(job)
+        oke.plan_to_approval = planned_meanwhile
+        self.addCleanup(setattr, oke, "plan_to_approval", real)
+        self.pm_job("fix-b", 1, u"type: done\nseq: 1\n---\n## Summary\nPlan: size: small\n")
+        self.assertIsNone(oke.check_pm_once("pm-toy", "pm-toy"))
+        self.assertEqual(late, ["fix-b"])
+        self.assertEqual(oke.pm_job_report("fix-b")[0], 2)  # one execute
         self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "working")
+
+    def test_an_assignment_given_after_the_plans_done_is_not_written_over(self):
+        # seen in review: the orchestrator's `job give answer` landed between the plan's done report and its
+        # approval: the execute was written over the answer
+        self.auto()
+        self.pm_job("fix-b", 1, u"type: done\nseq: 1\n---\n## Summary\nPlan: size: small\n")
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", "also b.txt"]), 0,
+                         self.err)
+        self.assertNotEqual(oke.plan_to_approval("fix-b"), "auto")
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "planning")
+        self.assertIn("also b.txt", self.assignment_of("fix-b"))
+
+    def test_an_approval_oke_could_not_hand_over_says_why(self):
+        self.auto()
+        real = oke.give_job_locked
+
+        def refused(job, kind, text, gated=True, **kw):
+            if kind == "execute":
+                oke.sys.stderr.write("oke: the PM cannot start\n")
+                return 1
+            return real(job, kind, text, gated, **kw)
+        oke.give_job_locked = refused
+        self.addCleanup(setattr, oke, "give_job_locked", real)
+        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertTrue(out["reported"], out)
+        self.assertNotIn("next", out)
+        self.assertIn("the PM cannot start", out["auto_failed"])
+        # and the orchestrator's wait, which hands the work over
+        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.assertTrue(said.startswith("report done fix-b (the user said not to ask for this job, but OKe could "
+                                        "not give its PM the work: oke: the PM cannot start"), said)
+
+    def test_a_cancelled_jobs_mail_leaves_the_inbox_while_its_pm_starts(self):
+        # seen in review: a PM's start holds its delivery lock through its dialogs, and a drop gave up after 5 s
+        oke.queue_mail("pm-toy", "orchestrator", "Job fix-b: assignment updated (seq 1). Re-read it.")
+        self.assertTrue(oke.try_lock("deliver-pm-toy"))  # the start, as spawn holds it
+        self.addCleanup(oke.unlock, "deliver-pm-toy")
+        real = oke.time.sleep
+        oke.time.sleep = lambda s: None
+        self.addCleanup(setattr, oke.time, "sleep", real)
+        self.assertEqual(oke.drop_job_mail("fix-b", "pm-toy"), 1)
+        self.assertEqual([t for t in self.texts("pm-toy") if "Job fix-b" in t], [])
+
+    def test_only_the_execute_message_leaves_the_inbox_as_the_pm_goes_on(self):
+        self.auto()
+        oke.queue_mail("pm-toy", "orchestrator", "Job fix-c: assignment updated (seq 1). Re-read it.")
+        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["auto"])
+        self.assertEqual([t for t in self.texts("pm-toy") if "assignment updated" in t],
+                         ["orchestrator: Job fix-c: assignment updated (seq 1). Re-read it."])
 
     def test_a_job_the_user_decides_waits_for_the_approval(self):
         self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)

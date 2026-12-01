@@ -1765,7 +1765,13 @@ def check_pm_once(agent, key):
             with locked():
                 current = load_state()
                 noted = (current["jobs"].get(name) or {}).pop("auto_note", None)
+                failed = isinstance(noted, str) and noted.startswith("auto_failed: ")
+                if failed:  # this says the plan's done report: no second word of it
+                    current["jobs"][name]["seen"] = seen_mark(pm_job_report(name)[1])
                 save_state(current)
+            if failed:
+                return ("report done %s (the user said not to ask for this job, but OKe could not give its PM the "
+                        "work: %s)" % (name, noted[len("auto_failed: "):]))
             if noted:
                 return ("auto_approved %s (the user said not to ask for this job: OKe approved its plan and gave "
                         "its PM the work)" % name)
@@ -1808,9 +1814,10 @@ def check_pm_once(agent, key):
             except (StateError, HerdrError, DialogError, IOError, OSError) as e:
                 # the report is marked seen: this answer is the only word of it the orchestrator gets
                 moved = str(e) or e.__class__.__name__
-            if moved in ("back", "moved"):
+            if moved in ("back", "moved", "given"):
                 # the PM has its plan back with the reasons, or its own `job planned` moved it a moment ago
-                # (an approval it took says so on the next wait): nothing for the orchestrator
+                # (an approval it took says so on the next wait), or the orchestrator gave it something new
+                # meanwhile: nothing for the orchestrator
                 return None
             if moved == "approval":
                 return "report done %s (its plan waits for the user's approval)" % name
@@ -4173,6 +4180,14 @@ def auto_now(job, key):
     Its execute message is taken out of the PM's inbox (it would only wake the PM again), and the
     orchestrator's wait says OKe approved it."""
     moved = plan_to_approval(job)
+    if moved.startswith("auto_failed: "):
+        # the plan waits as approved with no work given: the orchestrator's wait says why, and it hands it over
+        with locked():
+            state = load_state()
+            if job in state["jobs"]:
+                state["jobs"][job]["auto_note"] = moved
+                save_state(state)
+        return {"auto_failed": moved[len("auto_failed: "):]}
     if moved != "auto":
         return {}
     if key:
@@ -4195,7 +4210,8 @@ def plan_to_approval(job):
     cannot go to the user, gives the PM its plan back with the reasons. A job the user said not to ask about
     (`job auto`, not held) then goes to work at once, its PM given the work as an approval does. Returns
     "approval", "auto", "auto_failed: <why>", "back", "moved" (another caller moved it a moment ago: the
-    job is past planning), or why it did neither."""
+    job is past planning), "given" (the PM's done is no longer its report on its newest assignment: the
+    orchestrator gave it something new meanwhile), or why it did neither."""
     with give_lock(job):  # `job planned` and an orchestrator's wait may both see the plan's done report
         return plan_to_approval_locked(job)
 
@@ -4204,6 +4220,9 @@ def plan_to_approval_locked(job):
     info = load_state()["jobs"].get(job) or {}
     if info.get("phase") not in ("intake", "planning"):
         return "moved"
+    seq, header, _ = pm_job_report(job)
+    if header.get("seq") != seq or header.get("type") != "done":
+        return "given"
     problems = plan_problems(job, load_state())
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
@@ -4501,10 +4520,24 @@ def workbase_refusal(job, info):
 def cmd_workbase(args):
     """`job workbase`: the PM's mod, as a work subagent of the job starts. For a job that works in place,
     OKe records the folder's changed files as they are before the job's work (the first record stays; none
-    for a job that worked already), so it can tell the job's files from the user's own later (`job_files`)."""
-    info = load_state()["jobs"].get(args.slug)
+    for a job that worked already), so it can tell the job's files from the user's own later (`job_files`).
+    The other jobs in place in the same checkout that work while it does are recorded with each one's record:
+    their edits are in the same folder, also once they are finished."""
+    state = load_state()
+    info = state["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
+    # the other jobs in place in the same checkout (read outside the lock: git takes long): from now on this
+    # job's edits there are in their folder too, and theirs in this job's
+    others = in_place_others(state, args.slug)
+    with locked():
+        state = load_state()
+        marked = [base for base in ((state["jobs"].get(o) or {}).get("work_base") for o in others)
+                  if base and args.slug not in (base.get("shared") or [])]
+        for base in marked:
+            base["shared"] = sorted(set(base.get("shared") or []) | {args.slug})
+        if marked:
+            save_state(state)
     why = workbase_refusal(args.slug, info)
     if why is None:
         cwd = job_cwd(info)
@@ -4518,6 +4551,9 @@ def cmd_workbase(args):
             why = workbase_refusal(args.slug, now) or (None if job_cwd(now) == cwd else "the job's folder changed")
             if why is None:
                 now["work_base"] = {"cwd": cwd, "files": files}
+                working = [o for o in others if (state["jobs"].get(o) or {}).get("phase") in ("working", "reviewing")]
+                if working:  # their edits since are in the same folder
+                    now["work_base"]["shared"] = working
                 save_state(state)
     if why:
         print(json.dumps({"job": args.slug, "recorded": False, "why": why}))
@@ -4529,8 +4565,9 @@ def cmd_workbase(args):
 def job_files(job, info):
     """(files, None): the files job `job` changed, as paths from its folder: in its own worktree every
     changed one, in place those git shows changed since its work started (`job workbase`) and not changed
-    before it; or (None, why) when OKe cannot tell: another open job works in place in the same checkout, no
-    record from before the work, or a file the user had changed before the job changed again."""
+    before it; or (None, why) when OKe cannot tell: another open job works in place in the same checkout (or
+    one worked there since its work started), no record from before the work, or a file the user had changed
+    before the job changed again."""
     cwd = job_cwd(info)
     if not cwd or info.get("direct"):
         return None, "the job has no git folder"
@@ -4543,6 +4580,9 @@ def job_files(job, info):
     base = info.get("work_base") or {}
     if base.get("cwd") != cwd:
         return None, "OKe has no record of %s from before the job's work" % cwd
+    if base.get("shared"):  # finished since, perhaps: their edits are still in the folder
+        return None, "other jobs worked in place in %s too since the job's work started: %s" % (
+            cwd, ", ".join(base["shared"]))
     now = changed_files(native)
     marks = file_marks(native, now)
     before = base.get("files") or {}
@@ -4564,22 +4604,27 @@ def work_mark(job):
 
 def unreviewed(job, info):
     """A job that is done with no review: one recorded as it went to work as a small job (not direct) whose
-    plan has a Check command (the work subagent runs it), while no review of it started."""
+    plan has a Check command (the work subagent runs it), while that Check command is still the plan's and no
+    review of it started."""
     return (bool(info.get("no_review")) and not info.get("direct")
+            and list(check_spec(job)) == (info.get("no_review") or {}).get("check")
             and not latest_report(os.path.join(oke_home(), "jobs", job), r"-rv\d*$")
             and not os.path.isdir(os.path.join(oke_home(), "jobs", job, job + "-rv")))
 
 
 def small_work_problem(job, info):
-    """Why a small job with no review is not done yet, or None: its work subagent answered `done`, with Check
-    output, since the job went to work."""
+    """Why a small job with no review is not done yet, or None: its work subagent answered `done` since the
+    job went to work, with Check output that shows the command passing."""
     work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
     if (read_header(work) or {}).get("type") != "done":
         return "its work subagent's last answer is not done"
     if work_mark(job) == (info.get("no_review") or {}).get("work"):
         return "its work subagent has not answered since the job went to work"
-    if not (text_section(report_body(work), u"Check output") or u"").strip():
+    output = text_section(report_body(work), u"Check output") or u""
+    if not output.strip():
         return "its work subagent's answer has no Check output"
+    if not check_passed(output):
+        return "its work subagent's Check output does not show the command passing (`exit code: 0`)"
     return None
 
 
@@ -4622,8 +4667,6 @@ def code_done_refusal(job, state):
         problem = small_work_problem(job, info)
         if problem:
             return problem
-        if not check_passed(text_section(report_body(work), u"Check output")):
-            return "its work subagent's Check output does not show the command passing (`exit code: 0`)"
         return None if (info.get("worktree") or {}).get("path") else job_files(job, info)[1]
     return review_block(job)
 
@@ -4838,7 +4881,7 @@ def cmd_learn(args):
         header = read_header(os.path.join(job_dir, "pm", "report.md")) or {}
         # a done report while it works counts once its review passed (a small job: its work answered done)
         finished = header.get("type") == "done" and (
-            is_answer(info) or info.get("direct") or info.get("phase") == "done"
+            is_answer(info) or info.get("phase") == "done"
             or (info.get("phase") in ("working", "reviewing") and job in state["jobs"]
                 and review_block(job, content=False) is None))
         if not finished:
@@ -6017,11 +6060,12 @@ def job_locked(args):
                 state["jobs"][args.slug]["start_seq"] = seq
             else:
                 state["jobs"][args.slug].pop("start_seq", None)
-            # a small job with a Check command has no review: decided by the plan as approved, never by a
-            # size or a Check command written later. Its work subagent's answer from before does not count
+            # a small job with a Check command has no review: decided by the plan as approved (its size and
+            # its Check command, which must stay the same), never by a size or a Check command written later.
+            # Its work subagent's answer from before does not count
             if not is_answer(info) and not info.get("direct") and info.get("size") == "small" \
-                    and check_spec(args.slug)[0] == "command":
-                info["no_review"] = {"work": work_mark(args.slug)}
+                    and plan_size(args.slug) == "small" and check_spec(args.slug)[0] == "command":
+                info["no_review"] = {"work": work_mark(args.slug), "check": list(check_spec(args.slug))}
             else:
                 info.pop("no_review", None)
         if args.phase == "working":
@@ -6208,12 +6252,15 @@ def drop_job_mail(job, key, also=None, only=None):
     mark = (only,) if only else ("Job %s:" % job,) + ((also,) if also else ())
     dropped = 0
     lock = "deliver-" + key
+    held = False
     for _ in range(50):
-        if try_lock(lock):
+        held = try_lock(lock)
+        if held:
             break
         time.sleep(0.1)
-    else:
-        return dropped  # a delivery holds it: what it delivers is gone from the inbox anyway
+    # still held (a PM's start holds it through its dialogs): drop them all the same. What a delivery or
+    # the start took already goes in anyway (it finds its file moved and counts it delivered); the rest
+    # would come later, for a job that is closed
     try:
         for path, text in inbox_messages(key):
             if text.split(": ", 1)[-1].startswith(mark):
@@ -6225,7 +6272,8 @@ def drop_job_mail(job, key, also=None, only=None):
                 except OSError:
                     pass  # delivered a moment ago
     finally:
-        unlock(lock)
+        if held:
+            unlock(lock)
     return dropped
 
 
