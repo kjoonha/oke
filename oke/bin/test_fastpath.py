@@ -272,12 +272,12 @@ class TestQuestionChecks(TriageBase):
 
 
 class TestRoundCap(TriageBase):
-    def test_reviews_stop_after_three_rounds_by_default(self):
-        self.assertEqual(oke.load_config()["max_review_rounds"], 3)
+    def test_reviews_stop_after_five_rounds_by_default(self):
+        self.assertEqual(oke.load_config()["max_review_rounds"], 5)
         self.job("fix-a", "working")
         info = oke.load_state()["jobs"]["fix-a"]
-        self.assertIsNone(oke.over_rounds("fix-a", info, oke.load_config(), 3))
-        self.assertIn("past its limit of 3", oke.over_rounds("fix-a", info, oke.load_config(), 4))
+        self.assertIsNone(oke.over_rounds("fix-a", info, oke.load_config(), 5))
+        self.assertIn("past its limit of 5", oke.over_rounds("fix-a", info, oke.load_config(), 6))
 
 
 if __name__ == "__main__":

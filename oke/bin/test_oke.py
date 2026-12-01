@@ -356,8 +356,8 @@ class TestState(Base):
             f.write("agent: j-rv\nrole: reviewer\nseq: 11\n---\n")
         self.assertEqual(oke.review_round("j"), 11)
         info = oke.load_state()["jobs"]["j"]
-        self.assertIsNone(oke.over_rounds("j", info, oke.load_config(), 3))
-        self.assertIn("review round 4 is past its limit of 3", oke.over_rounds("j", info, oke.load_config(), 4))
+        self.assertIsNone(oke.over_rounds("j", info, oke.load_config(), 5))
+        self.assertIn("review round 6 is past its limit of 5", oke.over_rounds("j", info, oke.load_config(), 6))
         self.assertEqual(self.cli("job", "rounds", "j", "15"), 0, self.err)
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1]), {"job": "j", "round": 11, "limit": 15})
         self.assertIsNone(oke.over_rounds("j", oke.load_state()["jobs"]["j"], oke.load_config(), 11))

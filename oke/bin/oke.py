@@ -84,7 +84,7 @@ def load_config():
         "wiki_path": os.path.join(home, "wiki"),
         "models": {"pm": "opus", "worker": "opus", "reviewer": "opus"},
         "lean_launch": True,  # children skip the user's plugins, hooks and MCP servers
-        "max_review_rounds": 3,  # a job's reviews stop there and the PM asks the user; null: no limit
+        "max_review_rounds": 5,  # a job's reviews stop there and the PM asks the user; null: no limit
         "merge_ignore_untracked": [".omc/"],  # other tools' untracked folders: never the job's work
         # effortLevel per role ("low" .. "max"); a lean child of a role left out uses the default
         "effort": {},
@@ -832,7 +832,8 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort`
 def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header=None, extra_dirs=()):
     """`header` is the agent's assignment header: its `tools:`, `mcp:` and `plugins:`
     (comma separated) are what the PM switched on for this job."""
-    model = (header or {}).get("model") or config["models"].get(role, "opus")
+    # a reviewer always runs on its role's model: a job may not review with a weaker one
+    model = (None if role == "reviewer" else (header or {}).get("model")) or config["models"].get(role, "opus")
     allowed = [m for m in config.get("allowed_models") or [] if isinstance(m, str)]
     if allowed and model not in allowed:
         model = config["models"].get(role, "opus")  # a header's model outside the list: the role's own
@@ -3125,6 +3126,7 @@ def cmd_tick(args):
             out["small_working"] = sorted(n for n in open_jobs(state, key)
                                           if state["jobs"][n].get("size") == "small"
                                           and state["jobs"][n].get("phase") == "working")
+            out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
         if role in ("worker", "reviewer"):  # for the status line
             out["job"] = record.get("job")
             out["seq"] = (read_header(os.path.join(out["folder"], "assignment.md")) or {}).get("seq") \
@@ -4007,7 +4009,27 @@ def review_verdict(path):
         return None
     if m.group(1) == "pass" and any(g not in PASS_GRADES for g in review_grades(path).values()):
         return "changes"  # a criterion PARTIAL, MISSING or fail is never a pass
+    if m.group(1) == "pass" and important_findings(body):
+        return "changes"  # an [important] finding must be fixed: a [suggest] or [pre-existing] one may stay
     return "pass" if m.group(1) == "pass" else "changes"
+
+
+# a finding line under `## Findings`: `[important]`, `[suggest]` or `[pre-existing]` first, after a
+# list mark and bold or backticks
+FINDING_LINE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_`]*\[(important|suggest|pre-existing)\]", re.I)
+
+
+def important_findings(body):
+    """The `[important]` lines of a review body's `## Findings` section."""
+    out, inside = [], False
+    for line in body:
+        if re.match(r"^\s*#+\s", line):
+            inside = re.match(r"^\s*#+\s*Findings(?![\w-])", line, re.I) is not None
+            continue
+        m = FINDING_LINE.match(line) if inside else None
+        if m and m.group(1).lower() == "important":
+            out.append(line.strip())
+    return out
 
 
 # a review's `## Acceptance criteria` lines: `- <n>: VERIFIED | PARTIAL | MISSING — <evidence>`

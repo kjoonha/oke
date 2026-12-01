@@ -237,7 +237,7 @@ Commit and push only when the user asked (in their words for the job, or later w
 Kept worktrees: `$OKE status` lists `kept_worktrees` (`{job, path, branch, done}`: finished jobs' branches for the user to merge, and cancelled jobs' work). When the user says to remove one: `$OKE job clean <job>`. It refuses a branch the base branch does not hold yet (not merged) and a worktree with uncommitted files: tell the user, and only on their word run it again with `--force`, which deletes them. `already clean`: nothing was left. A `branch_left` in its output: tell the user the branch stays.
 
 
-A job's reviews stop after 3 rounds (`max_review_rounds` in `$OKE_HOME/config.json`), or sooner when the same finding comes back; the PM then asks with the open findings. When the user allows more, run `$OKE job rounds <job> <n>` before you give the PM the answer.
+A job's reviews stop after 5 rounds (`max_review_rounds` in `$OKE_HOME/config.json`), or sooner when the same finding comes back; the PM then asks with the open findings. When the user allows more, run `$OKE job rounds <job> <n>` before you give the PM the answer.
 
 ## Shared wiki
 

@@ -55,6 +55,7 @@ let inTurn: boolean | null = null
 let checkCommand: string | null = null  // a reviewer's: the plan's Check command (tick)
 let checkUnfit: string | null = null  // a reviewer's: why the plan's Check command cannot be allowed (tick)
 let smallWorking: string[] = []  // a PM's small jobs in phase working (tick): their work subagent writes
+let reviewerModel: string | null = null  // `models.reviewer` (tick): every review subagent runs on it
 const reviewed = new Set<string>()  // the -rv folders this PM started an oke:reviewer for: it saves their reports
 const subagentTypes = new Map<string, string>()  // a subagent's id: the type it was spawned as (`fork` for a fork)
 const reviewTargets = new Map<string, string>()  // an oke:reviewer's id: the review assignment it works from
@@ -469,6 +470,7 @@ async function tick($: any) {
     checkCommand = out.check_command ?? null
     checkUnfit = out.check_unfit ?? null
     smallWorking = Array.isArray(out.small_working) ? out.small_working : []
+    reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
@@ -1088,6 +1090,17 @@ export function jobActionDenied(command: string, role: string | null): string | 
   const m = ORCH_JOB.exec(command)
   return m ? `Only the OKe orchestrator runs \`oke job ${m[1]}\`: report to it instead (a question for `
     + "the user's answer, or your done report)." : null
+}
+
+// the models the Agent tool's `model` takes
+const AGENT_MODELS = ['opus', 'sonnet', 'haiku']
+
+/** A PM's `oke:reviewer` Agent call with the model `models.reviewer` names, whatever the PM passed:
+ * a PM never reviews with a weaker model. A configured model the Agent tool cannot take (a full
+ * model name): the PM's own `model` is dropped, so the subagent runs on the PM's model. */
+export function withReviewerModel(e: any, configured: string | null): any {
+  const { model: _, ...rest } = e
+  return configured && AGENT_MODELS.includes(configured) ? { ...rest, model: configured } : rest
 }
 
 // `oke` commands that record the user's own decision: only the mod runs them, on the user's answer
@@ -2011,6 +2024,7 @@ export const register: Register = on => {
           }
           if (!there) return { deny: review ? `${REVIEW_PROMPT} (${review.path} does not exist.)` : REVIEW_PROMPT }
           if (review) reviewed.add(reviewFolder(review.path))  // the PM saves this reviewer's answer there
+          e = withReviewerModel(e, reviewerModel)
         }
         const job = review?.job ?? null
         // done needs the files this review sees: record them now, whether or not the PM ran `job review`

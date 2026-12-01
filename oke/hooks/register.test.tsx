@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withReviewerModel, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -42,7 +42,7 @@ let waitOut = 'report done add-mod\n'  // what an oke wait prints
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, small_working: smallWorking }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, small_working: smallWorking, reviewer_model: 'opus' }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -1481,6 +1481,38 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   expect((await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', prompt: 'look around' } as any) as any).deny).toBeUndefined()
   existing = []
   tickRole = 'worker'
+})
+
+test('a PM\'s review subagent runs on models.reviewer, whatever model the PM passed', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
+  tickRole = 'pm'
+  engine(on, [], [])
+  const seen: any[] = []
+  on('tool.call', (_: any, e: any) => {
+    seen.push(e)
+    return { result: { stdout: '' } }
+  })
+  const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
+  existing = [path]
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    for (const model of ['haiku', 'sonnet', undefined]) {
+      const r: any = await $.tool.call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: `Review: ${path}`, model } as any)
+      expect(r.deny).toBeUndefined()
+      expect(seen.at(-1)?.model).toBe('opus')
+    }
+  } finally {
+    existing = []
+    tickRole = 'worker'
+  }
+})
+
+test('withReviewerModel sets the configured model, or drops the PM\'s when Agent cannot take it', () => {
+  const call = { tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'Review: x', model: 'haiku' }
+  expect(withReviewerModel(call, 'sonnet')).toEqual({ ...call, model: 'sonnet' })
+  expect(withReviewerModel(call, 'claude-opus-4-1')).toEqual({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'Review: x' })
+  expect(withReviewerModel(call, null)).not.toHaveProperty('model')
 })
 
 test('a PM\'s learning fork may run `$OKE wiki` and write its page file in OKe\'s tmp, nothing else', () => {

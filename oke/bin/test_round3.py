@@ -92,6 +92,16 @@ class TestAllowedModels(SpawnBase):
         self.assertEqual(self.args({"model": "sonnet"}, []), "sonnet")  # empty: any
         self.assertEqual(oke.load_config()["allowed_models"], [])
 
+    def test_a_reviewer_runs_on_its_role_model_whatever_its_header_says(self):
+        config = oke.load_config()
+        self.assertEqual(config["models"]["reviewer"], "opus")
+        config.update(lean_launch=False)
+        argv = oke.launch_args("reviewer", config, self.home, self.home, header={"model": "haiku"})
+        self.assertEqual(argv[argv.index("--model") + 1], "opus")
+        config["models"]["reviewer"] = "sonnet"  # the user's config.json may pick another
+        argv = oke.launch_args("reviewer", config, self.home, self.home, header={"model": "haiku"})
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+
 
 class TestRunTimed(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "process groups are POSIX")

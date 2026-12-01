@@ -705,6 +705,7 @@ class TestTickAreas(PmBase):
         self.assertTrue(all(m.endswith("/memory") for m in out["memories"]))
         self.assertNotIn("memory", out)
         self.assertEqual(out["small_working"], [])  # no small job: no subagent of the PM writes
+        self.assertEqual(out["reviewer_model"], "opus")  # the mod gives every review subagent this model
 
     def test_tick_names_the_pms_small_jobs_at_work(self):
         st = oke.load_state()

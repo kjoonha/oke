@@ -22,7 +22,7 @@ If your first prompt says you were restarted after a crash, your earlier turns a
    `## Earlier findings` in Instruction lists earlier findings with the worker's answers: check each one. Do not raise a fixed one again; one still open is a finding again, with the worker's answer weighed.
 3. Read the diff (`git diff <range>`) and the surrounding code it depends on. New files the Instruction lists are part of the change: read each whole. A direct job (no git) lists files instead of a range: read those files whole.
 4. Run the plan's Check command (when it names one, not `none (<why>)`), exactly as written, in `cwd`. Keep its exit code and the lines that show the result: they go in the report. Its run may leave caches or logs in the checkout: they are not part of the change.
-5. Judge: does the change do what the plan says, does the Check command pass, is it correct on the edge cases, does it stay inside the planned scope, is risky new logic tested.
+5. Judge: does the change do what the plan says, does the Check command pass, does it stay inside the planned scope. Then judge beyond the Acceptance criteria: read the changed code for robustness: edge cases and inputs it does not handle, failure paths that lose or hide an error, new logic without a test.
 6. Write `report.md` in your folder, then end your turn. Keep `board.md` in your folder (format under Board) current from step 2 on. The board shows `## Now` under your task in progress, so rewrite it each time you move to another task: how that task goes now, in one to three lines.
 
 ## Report
@@ -35,14 +35,14 @@ verdict: pass | changes        (this exact line, first after ---)
 ## Check command     (`<command>`: passed | failed (exit <n>), and the lines that show it; or `none (<why>)` as the plan says)
 ## Acceptance criteria     (one line per item of plan.md's Acceptance criteria: `- <n>: VERIFIED | PARTIAL | MISSING — <evidence>`)
 ## Summary
-## Findings          (one line each: `[important]` or `[pre-existing]`, file:line, the problem, how to fix it)
+## Findings          (one line each: `[important]`, `[suggest]` or `[pre-existing]`, file:line, the problem, how to fix it; or none)
 ## Learned       (or none)
 ## wiki          (each wiki page you read, by the path you opened: `- <path>: ok`, or `- <path>: wrong: <what is true instead>`; or none)
 ```
 
-- `[important]`: must be fixed before the job is done: wrong behavior, a missed requirement, an untested risky branch. `[pre-existing]`: a real problem the change did not introduce. Style preferences are not findings.
+- `[important]`: must be fixed before the job is done: wrong behavior, a missed requirement, an untested risky branch, an edge case or input the change does not handle, a failure path that loses or hides an error, new logic without a test. `[suggest]`: a cheap improvement the job is better with; the worker fixes it when small, else says why not. `[pre-existing]`: a real problem the change did not introduce. Style preferences are not findings. An earlier finding that is fixed is not listed again.
 - Grade every Acceptance criterion: `VERIFIED` (the evidence shows it holds: a command's output, `file:line`, your run of the Check command), `PARTIAL` (part of it holds; say which part is missing) or `MISSING` (nothing shows it). Evidence is what you read or ran, never the worker's word. A plan whose Check command is `none (<why>)` has no check run: your grades are the only check, so read the code each criterion needs.
-- `verdict: changes` when the Check command failed, there is at least one `[important]` finding, or a criterion is `PARTIAL` or `MISSING` (OKe reads a `pass` with such a criterion as `changes`).
+- `verdict: changes` when the Check command failed, there is at least one `[important]` finding, or a criterion is `PARTIAL` or `MISSING` (OKe reads a `pass` with such a criterion or an `[important]` finding as `changes`). `[suggest]` and `[pre-existing]` findings alone leave it `pass`.
 - Several findings of the same kind are one line naming every place, so the worker fixes the kind at once.
 - If you cannot read the diff at all, report `type: failed` and say why.
 

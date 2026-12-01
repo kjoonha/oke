@@ -168,6 +168,21 @@ class TestVerdict(SpawnBase):
         self.assertEqual(oke.review_verdict(self.report("seq: 1\n---\nverdict: pass (no findings)\n")), "pass")
         self.assertIsNone(oke.review_verdict(self.report("seq: 1\n---\nverdict: passed\n")))
 
+    def test_a_pass_may_carry_suggest_findings_never_an_important_one(self):
+        head = "type: done\nseq: 1\n---\nverdict: pass\n## Summary\nok\n## Findings\n"
+        suggest = "- [suggest] calc.py:3: name the constant\n- [pre-existing] io.py:9: leaks a handle\n"
+        self.assertEqual(oke.review_verdict(self.report(head + suggest + "## Learned\nnone\n")), "pass")
+        for line in ("- [important] calc.py:7: divides by zero on an empty list\n",
+                     "1. **[important]** calc.py:7: no test for the empty list\n",
+                     "[Important] calc.py:7: the error is swallowed\n"):
+            self.assertEqual(oke.review_verdict(self.report(head + suggest + line)), "changes", line)
+        # only the Findings section counts: a summary may name the word
+        quoted = "type: done\nseq: 1\n---\nverdict: pass\n## Summary\n- [important] ones were fixed\n" \
+                 "## Findings\nnone\n"
+        self.assertEqual(oke.review_verdict(self.report(quoted)), "pass")
+        self.assertEqual(oke.important_findings(["## Findings", "- [important] a", "- [suggest] b",
+                                                 "## Learned", "- [important] c"]), ["- [important] a"])
+
 
 class TestReviewerPermissions(unittest.TestCase):
     def test_the_reviewer_may_not_write_through_git_output(self):
