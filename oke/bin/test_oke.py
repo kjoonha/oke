@@ -834,7 +834,7 @@ class TestSpawn(SpawnBase):
 
     def test_spawn_does_not_take_an_earlier_copy_of_the_prompt_for_this_one(self):
         a = self.assignment("pm-toy", "pm")
-        prompt = oke.FIRST_PROMPT.format(role="pm", path=os.path.abspath(a))
+        prompt = oke.FIRST_PROMPT.format(agent="pm-toy", role="pm", path=os.path.abspath(a))
         s = spawn_ok()
         s["agent read"] = [{"stdout": " > " + prompt + "\n", "exit": 0}]  # a resumed session's old one
         s["agent get"] = [AGENT("working"), AGENT("idle")]
@@ -853,7 +853,7 @@ class TestSpawn(SpawnBase):
 
     def test_spawn_types_a_first_prompt_on_screen_once(self):
         a = self.assignment("pm-toy", "pm")
-        prompt = oke.FIRST_PROMPT.format(role="pm", path=os.path.abspath(a))
+        prompt = oke.FIRST_PROMPT.format(agent="pm-toy", role="pm", path=os.path.abspath(a))
         s = spawn_ok()
         # claude wraps the prompt over lines on a narrow pane
         s["agent read"] = [{"stdout": " Claude Code\n", "exit": 0},  # before it is typed

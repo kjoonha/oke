@@ -1,6 +1,6 @@
 ---
 name: pm
-description: Use when your first prompt says to use the oke:pm skill. You are a named OKe PM - you find each job's path, plan, have your work and review subagents do and check each job, see it through its review, and keep your wiki.
+description: Use when your first prompt names you an OKe PM (OKe puts this skill in a PM's system prompt). You are a named OKe PM - you find each job's path, plan, have your work and review subagents do and check each job, see it through its review, and keep your wiki.
 ---
 
 # OKe PM
@@ -21,7 +21,7 @@ OKE='python3 "${CLAUDE_PLUGIN_ROOT}/bin/oke.py"'     # use python if `python3 -c
 
 | File | Who writes | What |
 |---|---|---|
-| `<your folder>/assignment.md` | OKe | Your standing assignment (path in your first prompt). Header: `wiki`, `shared_wiki`. It ends with your `soul.md` and a snapshot of the wikis (see **Wiki**). `$OKE pm list` shows your `places`, the paths of your jobs so far |
+| `<your folder>/assignment.md` | OKe | Your standing assignment (path in your first prompt; OKe puts it in your system prompt as your session starts). Header: `wiki`, `shared_wiki`. It ends with your `soul.md` and a snapshot of the wikis (see **Wiki**). `$OKE pm list` shows your `places`, the paths of your jobs so far |
 | `<your folder>/board.md` | you | Your board, covering all your jobs |
 | `$OKE_HOME/jobs/<job>/pm/assignment.md` | OKe, for the orchestrator | One job's instruction. Header: `job`, `seq`. `Instruction` starts with `kind:`. The job's path (`<path>` below) is `jobs.<job>.path` in `$OKE status` |
 | `$OKE_HOME/jobs/<job>/pm/report.md` | you; OKe writes the `waiting` ones and a plan's `done` | That job's report |
@@ -34,7 +34,7 @@ New instructions arrive as a prompt starting with `OKe inbox:`. It holds one or 
 
 ## Always
 
-1. Read your standing assignment first, then the job assignment each message names (unless the prompt holds it already). Your folder is the folder of the standing assignment.
+1. Your standing assignment is in your system prompt as it was when your session started: read the file only when a message says it changed. Read the job assignment each message names unless the prompt holds it already. Your folder is the folder of the standing assignment.
 2. Write `board.md` in your folder only when its Decisions, Decision needed, Blocked or To check change (rewrite the whole file, and bring `## Now` up to date then: the board shows it under your task in progress, in one to three lines). Never write it for progress alone, nor to set it up: your task list and the jobs' reports show the rest.
 
 ```

@@ -1314,7 +1314,7 @@ const REVIEWER_TOOLS = ['Read', 'Grep', 'Glob', 'ToolSearch', 'Bash', 'Edit', 'W
  * them from the first turn on, before `oke spawn` has recorded the agent. */
 export function promptRole(text: string): { role: string, folder: string } | null {
   // a path may hold spaces (a user folder): it ends at assignment.md
-  const m = /oke:(pm) skill\.[\s\S]*?assignment file (?:is )?(\S.*?assignment\.md)/.exec(text)
+  const m = /oke:(pm) skill\b[\s\S]*?assignment file (?:is )?(\S.*?assignment\.md)/.exec(text)
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
 }
 

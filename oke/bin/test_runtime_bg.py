@@ -189,7 +189,7 @@ class TestSpawnInBg(BgBase):
         os.environ["OKE_RUNTIME"] = "bg"
         a = self.assignment("pm-toy", "pm")
         os.makedirs(oke.pm_dir("pm-toy"))  # where the PM runs
-        prompt = oke.FIRST_PROMPT.format(role="pm", path=a.replace("\\", "/"))
+        prompt = oke.FIRST_PROMPT.format(agent="pm-toy", role="pm", path=a.replace("\\", "/"))
         self.fake({"agents --json": [OUT("[]"), OUT("[]"), OUT(json.dumps(ROWS))],
                    prompt: [OUT("started")]})
         self.assertEqual(self.cli("spawn", a), 0, self.err)

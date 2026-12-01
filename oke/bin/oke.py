@@ -391,8 +391,27 @@ def list_agents():
 
 AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # "Call the Skill tool" outright: seen live, a model told only "use the skill" read files and did the job itself
-FIRST_PROMPT = ("Call the Skill tool with the oke:{role} skill. Do that first: read or change nothing before it. "
-                "Your assignment file is {path}: then read it and follow it as the skill says.")
+FIRST_PROMPT = ("You are OKe PM {agent}. Your oke:{role} skill and your standing assignment file {path} are in "
+                "your system prompt already: do not load the skill or read that file. Act on the OKe inbox "
+                "messages in this prompt as the skill says; with none, end your turn.")
+
+
+def pm_system_prompt(folder):
+    """The file a PM session's system prompt gets (`--append-system-prompt-file`): the oke:pm skill, with
+    the plugin's folder written in, and the standing assignment as it is now. Rewritten at each start."""
+    with io.open(os.path.join(plugin_root(), "skills", "pm", "SKILL.md"), encoding="utf-8") as f:
+        skill = f.read().replace(u"\r\n", u"\n")
+    if skill.startswith(u"---\n"):
+        skill = skill.split(u"\n---\n", 1)[-1]  # the frontmatter is for the Skill tool
+    skill = skill.replace(u"${CLAUDE_PLUGIN_ROOT}", plugin_root().replace("\\", "/")).strip()
+    standing = os.path.join(folder, "assignment.md")
+    with io.open(standing, encoding="utf-8") as f:
+        assignment = f.read().strip()
+    path = os.path.join(folder, "system.md")
+    with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write(u"%s\n\n# Your standing assignment (%s)\n\n%s\n" % (skill, standing.replace("\\", "/"), assignment))
+    replace_file(path + ".tmp", path)
+    return path
 
 
 def folder_cost(folder):
@@ -426,7 +445,11 @@ def agent_command(role, config, home, plugin_dir, folder, resume=None):
     extra = []
     if role == "pm" and header and header.get("agent"):
         extra = fs_roots()
-    return launch_args(role, config, home, plugin_dir, resume, folder, header, extra)
+    args = launch_args(role, config, home, plugin_dir, resume, folder, header, extra)
+    if role == "pm" and header and header.get("agent"):
+        # the skill and the standing assignment in its system prompt: no turn to load them
+        args = ["--append-system-prompt-file", pm_system_prompt(folder).replace("\\", "/")] + args
+    return args
 
 
 # The mod's GIT_DENIED as permission rules, which Claude Code enforces itself (the mod's
@@ -1444,13 +1467,19 @@ def cmd_spawn(args):
             return False
 
     cli_args = agent_command(role, config, oke_home(), plugin_root(), os.path.dirname(path), args.resume)
+    lock = "deliver-" + agent
+    with_mail = try_lock(lock)  # else a delivery runs: the mail is its
     try:
-        prompt = FIRST_PROMPT.format(role=role, path=path)
+        prompt = FIRST_PROMPT.format(agent=agent, role=role, path=path)
         held = held_jobs(state, key)
         if held:  # a fresh PM never saw the hold notices of an earlier one
             prompt += (" The user put these jobs on hold: %s. Do not work on them until a message "
                        "says one is back." % ", ".join(held))
+        mail = fit_mail(inbox_messages(agent)) if with_mail else []
+        if mail:  # its first job (queued before it started): this turn works on it
+            prompt += " OKe inbox: " + " | ".join(t for _, t in mail)
         info = runtime().start(agent, pane, cli_args, prompt, trusted_folder, save_record)
+        mark_read(agent, mail)
     except DialogError as e:
         # The record stays (the user may answer the dialog); a revive closes the old
         # pane only when it knows this terminal.
@@ -1462,6 +1491,9 @@ def cmd_spawn(args):
         if e.code == "herdr_unavailable":
             raise
         return fail("spawn of %s failed in pane %s: %s" % (agent, pane, e))
+    finally:
+        if with_mail:
+            unlock(lock)
     record["pane"] = info.get("pane_id", pane)
     record["session"] = session_of(info)
     record["terminal"] = runtime().place_id(record["pane"])  # lets a revive close this pane safely
@@ -2045,8 +2077,8 @@ def wait_said(agent, result):
 DONE_PHASES = ("done", "failed")
 GONE_CONFIRMATIONS = 3  # one failed look (a CLI hiccup) is not a death
 ORCH_NAME = "oke-orch"
-REVIVE_PROMPT = ("You were restarted after a crash. Call the Skill tool with the oke:{role} skill. Do that "
-                 "first, then re-read your assignment file {path} and your board.md, and continue.")
+REVIVE_PROMPT = ("You were restarted after a crash. Your oke:{role} skill and your standing assignment file {path} "
+                 "are in your system prompt already: do not load the skill. Re-read your board.md, and continue.")
 
 
 def pm_jobs_note(state, key, dead=False):
@@ -3812,14 +3844,24 @@ def give_job_locked(job, kind, text, gated=True, session=None):
     seq, path = give_assignment(job, kind, text)
     shown = path.replace("\\", "/")
     message = hand_off_message(job, seq, shown, kind, text)
+    first = never_started(load_state(), info["pm"]) is not None
+    if first:  # queued before it starts: its first prompt carries it
+        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=session,
+                                                       unstarted=True))
+        if code:
+            return code
     try:
         started = pm_running(info["pm"])
     except (StateError, HerdrError, DialogError) as e:
+        if first:
+            return fail("job %s's assignment is written (seq %d) and its message waits in PM %s's inbox, but %s. "
+                        "Tell the user; the PM gets it as it starts" % (job, seq, info["pm"], e))
         return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once the PM runs: "
                     "`$OKE send %s --job %s \"%s\"`" % (job, seq, e, info["pm"], job, message))
-    code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=session))
-    if code:
-        return code
+    if not first:
+        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=session))
+        if code:
+            return code
     print(json.dumps({"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
                       "pm": info["pm"], "pm_started": started, "assignment": shown}, ensure_ascii=False))
     return 0
@@ -6170,6 +6212,8 @@ def cmd_send(args):
         return fail("a message must not start with '/': Git Bash rewrites it into a Windows path")
     state = load_state()
     found = find_target(state, args.agent)
+    if found is None and getattr(args, "unstarted", False) and never_started(state, args.agent):
+        found = ("pm", args.agent, args.agent, {})  # a job given to a PM before it starts: its first prompt
     if found is None:
         return fail(never_started(state, args.agent) or "unknown agent: %s" % args.agent)
     if found[0] == "orchestrator":

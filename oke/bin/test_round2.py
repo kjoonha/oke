@@ -6,6 +6,7 @@ import os
 import unittest
 
 from test_fewer_turns import FewerTurnsBase
+from test_oke import SpawnBase, spawn_ok
 from test_slice3 import REPORT
 import oke
 
@@ -222,6 +223,60 @@ class TestReviewerFromPrompt(CodeDoneBase):
                  REVIEW_PASS.format(seq=1, findings=u"- [important] a.txt:1 x"))
         self.assertEqual(self.from_prompt(u"Review job fix-a.\nFiles: a.txt"), 1)
         self.assertIn(u"review_cap", self.err)
+
+
+class TestPmStart(SpawnBase):
+    """A PM starts with its skill and standing assignment in its system prompt, and its first job in its first
+    prompt: no Skill call, no Read of the assignment, no turn to set up."""
+
+    def started(self, mail=()):
+        self.assignment("pm-toy", "pm")  # the PM OKe knows
+        a = oke.write_pm_assignment(oke.load_state(), "pm-toy")  # its standing assignment, in its folder
+        for text in mail:
+            oke.queue_mail("pm-toy", "orchestrator", text)
+        self.fake(spawn_ok())
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
+        return a, self.argv_of("agent", "start")[0], self.argv_of("agent", "prompt")[0][3]
+
+    def test_the_skill_and_standing_assignment_are_in_the_system_prompt(self):
+        a, start, prompt = self.started()
+        path = start[start.index("--append-system-prompt-file") + 1]
+        with io.open(oke.native_path(path), encoding="utf-8") as f:
+            system = f.read()
+        self.assertIn(u"# OKe PM", system)  # the skill, without its frontmatter
+        self.assertNotIn(u"name: pm", system.split(u"# OKe PM")[0])
+        self.assertNotIn(u"${CLAUDE_PLUGIN_ROOT}", system)
+        self.assertIn(oke.plugin_root().replace("\\", "/") + u"/bin/oke.py", system)
+        self.assertIn(u"agent: pm-toy", system)  # the standing assignment
+        self.assertNotIn(u"Call the Skill tool", prompt)
+        self.assertIn(a.replace("\\", "/"), prompt)  # the mod reads the PM's role and folder from it
+
+    def test_the_first_job_rides_in_the_first_prompt(self):
+        message = u"Job fix-a: assignment updated (seq 1). Re-read C:/oke/jobs/fix-a/pm/assignment.md."
+        _, _, prompt = self.started([message])
+        self.assertIn(u"OKe inbox: orchestrator: " + message, prompt)
+        self.assertEqual(oke.inbox_messages("pm-toy"), [])  # delivered: no second turn for it
+
+
+class TestFirstJobBeforeTheStart(FewerTurnsBase):
+    def test_a_never_started_pms_first_job_is_queued_before_it_starts(self):
+        state = oke.load_state()
+        state["pms"]["pm-toy"]["pm"] = {}  # never started
+        oke.save_state(state)
+        seen = []
+
+        def start(pm):
+            seen.append([t for _, t in oke.inbox_messages(pm)])
+            state = oke.load_state()
+            state["pms"][pm]["pm"] = {"agent": pm, "pane": "w1:p9", "session": "s-2"}
+            oke.save_state(state)
+            return "spawned"
+        oke.pm_running = start
+        self.job("fix-b", "intake")
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(any(u"Job fix-b: assignment updated (seq 1)" in t for t in seen[0]), seen)
+        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["pm_started"], "spawned")
 
 
 if __name__ == "__main__":

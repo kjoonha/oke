@@ -1029,6 +1029,11 @@ test('the first or revive prompt names the role and folder', () => {
   expect(promptRole('You were restarted after a crash. Call the Skill tool with the oke:worker skill. Do that first, '
     + 'then re-read your assignment file /h/jobs/j/j-w1/assignment.md and your board.md, and continue.')).toBeNull()
   expect(promptRole('please use the oke skill')).toBeNull()
+  // a PM started with its skill and standing assignment in its system prompt, its first job in the prompt
+  expect(promptRole('You are OKe PM calc. Your oke:pm skill and your standing assignment file '
+    + 'C:/Users/A B/.oke/pms/calc/assignment.md are in your system prompt already: do not load the skill or read '
+    + 'that file. OKe inbox: orchestrator: Job fix-a: assignment updated (seq 1). Re-read '
+    + 'C:/Users/A B/.oke/jobs/fix-a/pm/assignment.md.')).toEqual({ role: 'pm', folder: 'C:/Users/A B/.oke/pms/calc' })
 })
 
 test('the orchestrator notifies once when a new item waits on the person', async ($, on) => {
