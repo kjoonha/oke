@@ -106,7 +106,7 @@ class TestRevive(ReviveBase):
         s["jobs"]["fix-a"]["subagents"] = {"a1": {"type": "oke:worker", "at": 1.0},
                                            "r1": {"type": "oke:reviewer", "at": 2.0, "ended": 3.0}}
         oke.save_state(s)
-        self.assertEqual(sorted(oke.live_subagents(oke.load_state(), self.pm)), ["a1"])
+        self.assertEqual(sorted(oke.job_subagents(oke.load_state(), self.pm)), ["a1", "r1"])
         self.revive_scenario()
         self.assertEqual(oke.revive("pm-toy"), "revived")
         subs = oke.load_state()["jobs"]["fix-a"]["subagents"]
@@ -114,7 +114,8 @@ class TestRevive(ReviveBase):
         self.assertTrue(subs["a1"]["gone"])
         self.assertEqual(subs["r1"]["ended"], 3.0)  # ended before: left as it was
         self.assertNotIn("gone", subs["r1"])
-        self.assertEqual(oke.live_subagents(oke.load_state(), self.pm), {})
+        self.assertEqual(oke.job_subagents(oke.load_state(), self.pm), {"r1": {
+            "job": "fix-a", "type": "oke:reviewer", "target": None, "ended": True}})  # a1 went with the session
         prompt = self.argv_of("agent", "prompt")[0][3]
         self.assertIn("Your work and review subagents ended with your old session (jobs fix-a)", prompt)
 

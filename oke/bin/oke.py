@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -2088,18 +2089,6 @@ def job_cwd(info):
     return native_path(where).replace("\\", "/") if where else None
 
 
-def live_subagents(state, key):
-    """{id: {job, type, target}} of PM `key`'s work and review subagents still running."""
-    out = {}
-    for job, info in state["jobs"].items():
-        if not pm_owns(info, key) or info.get("phase") in DONE_PHASES:
-            continue
-        for sid, rec in (info.get("subagents") or {}).items():
-            if isinstance(rec, dict) and not rec.get("ended"):
-                out[sid] = {"job": job, "type": rec.get("type"), "target": rec.get("target")}
-    return out
-
-
 def job_subagents(state, key):
     """{id: {job, type, target[, ended]}} of PM `key`'s work and review subagents in its open jobs, for its
     mod: an ended one too (SendMessage resumes it, and after a mod reload only OKe knows whose it is), but
@@ -3283,6 +3272,21 @@ def brief_lines(text):
     return out
 
 
+def calling_agent(state):
+    """(role, name, key, record) of the OKe agent running this command (its Claude Code session, else its
+    runtime place), or None: the user's own terminal, or a runtime that does not answer."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if sid:
+        for r in records(state):
+            if r[3].get("session") == sid or r[3].get("pane") == "session:" + sid:
+                return r
+    try:
+        pane = runtime().whoami()
+        return whoami(state, pane, sid)[0] if pane else None
+    except HerdrError:
+        return None
+
+
 def caller_is_orchestrator(state, save=True):
     """Is the caller the orchestrator OKe recorded: its Claude Code session, or the runtime's place of
     its record? A new session in the recorded pane (Claude Code restarted there, or /clear) is the
@@ -3330,11 +3334,20 @@ ORCHESTRATOR_ACTIONS = {
 }
 
 
+def review_limit(info):
+    """A job's review round limit: its own, else the config's."""
+    return info.get("review_rounds", load_config().get("max_review_rounds"))
+
+
 def user_decision(state, args):
     """The user-only decision this `oke job` call records, or None: plan approval (`phase working`
     from awaiting_approval, unless the job is auto or autonomy is full), `phase failed` (giving the
-    job up, as `job cancel`) and `auto` on."""
+    job up, as `job cancel`), `auto` on and a review round limit raised (`rounds`)."""
     info = state["jobs"].get(getattr(args, "slug", None) or "") or {}
+    if args.action == "rounds":
+        # more review rounds than the job has: the user allowed them (`asks: review_cap`)
+        limit = review_limit(info)
+        return "rounds" if args.n is not None and limit is not None and args.n > limit else None
     if args.action == "phase":
         if args.phase == "failed":
             # giving a job up, as `job cancel` (seen live: refused a cancel, an orchestrator set failed)
@@ -3352,10 +3365,22 @@ def user_decision(state, args):
 def user_answer_missing(state, slug, decision):
     """The refusal when the orchestrator records a user's decision with no popup answer for it, or
     None. Seen live: an orchestrator approved plans without asking. The mod counts AskUserQuestion answers (`oke answered`); without a mod
-    (`ask_gate` never set) nothing is checked. One answer covers the calls of one kind for one job."""
+    (`ask_gate` never set) nothing is checked. One answer covers the calls of one kind for one job. A plan
+    approval needs a popup that showed that plan (`answered --plans`), unchanged since."""
     orch = state.get("orchestrator") or {}
     if not orch.get("ask_gate"):
         return None
+    if decision == "approve":
+        shown = (orch.get("plan_answers") or {}).get(slug)
+        try:
+            same = bool(shown) and shown == plan_sum(slug)
+        except StateError:
+            same = False
+        if same:
+            return None
+        return ("the user has answered no popup that showed job %s's plan as it is now: ask them the plan "
+                "approval question with AskUserQuestion, naming job %s in the question (OKe shows its plan "
+                "there), then run this again with their answer. Never decide it for them" % (slug, slug))
     seq, spent = orch.get("answers", 0), orch.get("spent") or {}
     if seq > spent.get("seq", 0):
         return None
@@ -3372,7 +3397,10 @@ def spend_user_answer(slug, decision):
         state = load_state()
         orch = state.setdefault("orchestrator", {})
         if orch.get("ask_gate"):
-            orch["spent"] = {"seq": orch.get("answers", 0), "job": slug, "what": decision}
+            if decision == "approve":
+                (orch.get("plan_answers") or {}).pop(slug, None)
+            else:
+                orch["spent"] = {"seq": orch.get("answers", 0), "job": slug, "what": decision}
         save_state(state)
 
 
@@ -3470,7 +3498,14 @@ def user_said_it(state, phrase, words):
 
 
 def cmd_answered(args):
-    """The mod: the orchestrator's user answered an AskUserQuestion popup."""
+    """The mod: the orchestrator's user answered an AskUserQuestion popup; `--plans`: the jobs whose
+    plans it showed (an approval of each, as the plan is now)."""
+    shown = {}
+    for job in sorted(set(j.strip() for j in (args.plans or "").split(",") if j.strip())):
+        try:
+            shown[job] = plan_sum(job)
+        except StateError:
+            pass  # no such job: nothing to approve
     with locked():
         state = load_state()
         me, _ = whoami(state, args.pane, args.session)
@@ -3482,6 +3517,8 @@ def cmd_answered(args):
         orch = state.setdefault("orchestrator", {})
         orch["ask_gate"] = True
         orch["answers"] = orch.get("answers", 0) + 1
+        if shown:
+            orch.setdefault("plan_answers", {}).update(shown)
         save_state(state)
     print(json.dumps({"counted": True}))
     return 0
@@ -3529,9 +3566,16 @@ def cmd_job(args):
         if missing:
             return fail(missing)
         args.decision = decision
-    if args.action == "rounds" and args.n is not None and not caller_is_orchestrator(load_state()):
-        # a PM never raises its own review cap: the user allows more rounds, the orchestrator sets them
-        return fail("only the orchestrator sets a job's review round limit, once the user allowed more rounds")
+    if args.action == "rounds" and args.n is not None:
+        state = load_state()
+        if not caller_is_orchestrator(state):
+            # a PM never raises its own review cap: the user allows more rounds, the orchestrator sets them
+            return fail("only the orchestrator sets a job's review round limit, once the user allowed more rounds")
+        decision = user_decision(state, args)
+        missing = decision and user_answer_missing(state, args.slug, decision)
+        if missing:
+            return fail(missing)
+        args.decision = decision
     if args.action == "triage":
         return cmd_triage(args.slug)
     if args.action == "new" and getattr(args, "intake", None):
@@ -3550,6 +3594,10 @@ def cmd_job(args):
         # only the user gives a job up: seen live, an orchestrator that could not finish a job
         # cancelled it by itself and told the user it was done
         state = load_state()
+        me = calling_agent(state)
+        if me and me[0] != "orchestrator":
+            return fail("only the user gives a job up, through the orchestrator: report `question` (or "
+                        "`blocked`) for the job and the user decides")
         gated = bool((state.get("orchestrator") or {}).get("ask_gate")) and caller_is_orchestrator(state)
         missing = gated and user_answer_missing(state, args.slug, "cancel")
         if missing:
@@ -3993,11 +4041,17 @@ def new_with_intake(args):
     if code:
         return code
     made = json.loads(out.strip().splitlines()[-1])
-    with io.open(os.path.join(made["job_dir"], "intake.md"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(text.rstrip("\n") + "\n")
+    again = "never `job new` again: job %s exists" % args.slug
+    try:
+        with io.open(os.path.join(made["job_dir"], "intake.md"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.rstrip("\n") + "\n")
+    except (IOError, OSError) as e:
+        return fail("job %s is made, but its intake.md could not be written (%s): write it, then run "
+                    "`$OKE job triage %s`; %s" % (args.slug, e, args.slug, again))
     code, out = quietly(lambda a: cmd_triage(args.slug), None)
     if code:
-        return code
+        return fail("job %s and its intake.md are made, but its triage failed (above): once that is fixed, run "
+                    "`$OKE job triage %s`; %s" % (args.slug, args.slug, again))
     made.update(json.loads(out.strip().splitlines()[-1]))
     print(json.dumps(made, ensure_ascii=False))
     return 0
@@ -4058,7 +4112,12 @@ def cmd_reviewer(args):
     cwd = job_cwd(info)
     if not cwd:
         return fail("job %s has no path yet" % args.slug)
-    round_ = review_round(args.slug) + 1
+    folder = os.path.join(oke_home(), "jobs", args.slug, args.slug + "-rv")
+    round_ = review_round(args.slug)
+    asked = (read_header(os.path.join(folder, "assignment.md")) or {}).get("seq")
+    told = (read_header(os.path.join(folder, "report.md")) or {}).get("seq")
+    if not (round_ and str(asked) == str(round_) and str(told) != str(round_)):
+        round_ += 1  # else this round's review never reported (its Agent call refused, or a retry): it again
     over = over_rounds(args.slug, info, load_config(), round_)
     if over:
         return fail(over)
@@ -4074,14 +4133,14 @@ def cmd_reviewer(args):
         new = []
     elif wt.get("path"):
         what = ["Review `git -C %s diff %s` (the job's own worktree, uncommitted work included)."
-                % (cwd, wt.get("start") or base)]
+                % (shlex.quote(cwd), wt.get("start") or base)]
         new = untracked_files(native_path(cwd))
     else:
         if not files:
             return fail("job %s works in place: name the files it changed (--files), so the review sees only "
                         "the job's change" % args.slug)
         what = ["Review `git -C %s diff HEAD -- %s` (the job works in place: only these files are its change)."
-                % (cwd, " ".join(files))]
+                % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
         # --files and the listing are both paths from the job's folder (a subfolder of the checkout too)
         mine = set(same_file_path(f) for f in files)
         new = [f for f in untracked_files(native_path(cwd), below=True)
@@ -4097,7 +4156,6 @@ def cmd_reviewer(args):
                  "`git -C %s diff HEAD -- <file>`): one the job changed is part of the review, and a "
                  "finding when the PM did not name it:" % (cwd, cwd)] + ["- %s" % f for f in others]
     earlier = (stdin_text() if args.earlier == "-" else args.earlier or "").strip()
-    folder = os.path.join(oke_home(), "jobs", args.slug, args.slug + "-rv")
     if not os.path.isdir(folder):
         os.makedirs(folder)
     path = os.path.join(folder, "assignment.md")
@@ -4109,7 +4167,7 @@ def cmd_reviewer(args):
     replace_file(path + ".tmp", path)
     shown = path.replace("\\", "/")
     print(json.dumps({"job": args.slug, "assignment": shown, "seq": round_,
-                      "limit": info.get("review_rounds", load_config().get("max_review_rounds")),
+                      "limit": review_limit(info),
                       "prompt": "Review: %s" % shown, "other_changes": others}, ensure_ascii=False))
     return 0
 
@@ -4295,18 +4353,24 @@ def review_verdict(path):
 
 
 # a finding line under `## Findings`: `[important]`, `[suggest]` or `[pre-existing]` first, after a
-# list mark and bold or backticks
-FINDING_LINE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_`]*\[(important|suggest|pre-existing)\]", re.I)
+# list mark and bold or backticks, or after the place it names (`- a.py:12 [important] ...`)
+FINDING_LINE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_`]*(?:[^\s\[\]]*[.:/][^\s\[\]]*\s+[*_`]*)?"
+                          r"\[(important|suggest|pre-existing)\]", re.I)
 
 
 def important_findings(body):
-    """The `[important]` lines of a review body's `## Findings` section."""
-    out, inside = [], False
+    """The `[important]` lines of a review body's `## Findings` section, its subsections (`### a.py`)
+    included."""
+    out, level = [], None  # level: the Findings heading's, while inside it
     for line in body:
-        if re.match(r"^\s*#+\s", line):
-            inside = re.match(r"^\s*#+\s*Findings(?![\w-])", line, re.I) is not None
+        h = re.match(r"^\s*(#+)\s", line)
+        if h:
+            if level is not None and len(h.group(1)) > level:
+                continue  # a subsection of Findings
+            found = re.match(r"^\s*#+\s*Findings(?![\w-])", line, re.I)
+            level = len(h.group(1)) if found else None
             continue
-        m = FINDING_LINE.match(line) if inside else None
+        m = FINDING_LINE.match(line) if level is not None else None
         if m and m.group(1).lower() == "important":
             out.append(line.strip())
     return out
@@ -5281,7 +5345,7 @@ def job_locked(args):
             info["review_rounds"] = args.n
             save_state(state)
         print(json.dumps({"job": args.slug, "round": review_round(args.slug),
-                          "limit": info.get("review_rounds", load_config().get("max_review_rounds"))}))
+                          "limit": review_limit(info)}))
         return 0
     if args.action == "auto":
         info = state["jobs"][args.slug]
@@ -6076,7 +6140,7 @@ def with_files(text):
     parts, state = [], None
     for path in sorted(set(REREAD.findall(text))):
         native = native_path(path)
-        if not os.path.realpath(native).startswith(home) or not os.path.isfile(native):
+        if not os.path.realpath(native).startswith(home.rstrip(os.sep) + os.sep) or not os.path.isfile(native):
             continue
         try:
             with io.open(native, encoding="utf-8-sig") as f:
@@ -6468,6 +6532,7 @@ def build_parser():
     answered = sub.add_parser("answered", help="the orchestrator's user answered a popup (mod)")
     answered.add_argument("--pane", required=True)
     answered.add_argument("--session")
+    answered.add_argument("--plans", help="the jobs whose plans the popup showed, comma-separated")
     answered.set_defaults(func=cmd_answered)
 
     take = sub.add_parser("take-mail", help="the agent's mod takes its inbox after a turn (mod)")

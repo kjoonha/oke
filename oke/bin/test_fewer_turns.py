@@ -513,6 +513,18 @@ class TestNewWithIntake(FewerTurnsBase):
         with io.open(os.path.join(self.home, "jobs", "fix-c", "intake.md"), encoding="utf-8") as f:
             self.assertIn("fix the typo", f.read())
 
+    def test_a_triage_that_fails_after_the_job_is_made_says_to_run_triage(self):
+        # a retry of `job new` failed for good with "job already exists"
+        was = oke.cmd_triage
+        self.addCleanup(setattr, oke, "cmd_triage", was)
+        oke.cmd_triage = lambda job: oke.fail("triage broke")
+        words = u"## User's words\nfix the typo in README.md\n"
+        self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo, "--intake", words), 1)
+        self.assertIn("`$OKE job triage fix-c`", self.err)
+        self.assertIn("never `job new` again", self.err)
+        oke.cmd_triage = was
+        self.assertEqual(self.cli("job", "triage", "fix-c"), 0, self.err)
+
     def test_an_intake_without_the_users_words_is_refused(self):
         self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo, "--intake", "## Goal\nx\n"), 1)
         self.assertNotIn("fix-c", oke.load_state()["jobs"])
@@ -589,6 +601,23 @@ class TestReviewer(FewerTurnsBase):
         self.assertIn(u"- c.txt", others)
         self.assertNotIn(u"- a.txt", others)
 
+    def test_a_review_that_never_reported_keeps_its_round(self):
+        # its Agent call refused, or the PM ran `job reviewer` again: no round was spent
+        for _ in range(2):
+            self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+            self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["seq"], 1)
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
+                 u"type: done\nseq: 1\n---\nverdict: changes\n")
+        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["seq"], 2)
+
+    def test_in_place_file_names_with_spaces_are_quoted(self):
+        self.put(os.path.join(self.repo, "my notes.txt"), u"x\n")
+        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "my notes.txt", "a.txt"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
+            self.assertIn(u"diff HEAD -- 'my notes.txt' a.txt`", f.read())
+
     def test_a_round_past_the_limit_is_refused(self):
         with oke.locked():
             st = oke.load_state()
@@ -600,6 +629,12 @@ class TestReviewer(FewerTurnsBase):
 
 
 class TestMailCarriesFiles(FewerTurnsBase):
+    def test_a_file_in_a_folder_beside_oke_home_stays_out(self):
+        # `<home>-other` starts with the home's path: a bare prefix test let it in
+        other = self.put(self.home + "-other/jobs/x/assignment.md", u"job: x\nseq: 1\n---\nsecret\n")
+        mail = u"Job x: assignment updated (seq 1). Re-read %s." % other.replace("\\", "/")
+        self.assertEqual(oke.with_files(mail), mail)
+
     def test_a_reread_assignment_comes_with_the_mail(self):
         self.job("fix-b", "intake")
         self.put(os.path.join(self.home, "jobs", "fix-b", "intake.md"), u"## User's words\nfix it\n")

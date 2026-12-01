@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Review findings 4-11 (timeouts, outages during a revive, phase gates, sender,
 reviewer verdict and permissions, orchestrator conflict) and the intake interview."""
+import io
 import json
 import os
 import unittest
@@ -177,6 +178,13 @@ class TestVerdict(SpawnBase):
         self.assertEqual(oke.important_findings(["## Findings", "- [important] a", "- [suggest] b",
                                                  "## Learned", "- [important] c"]), ["- [important] a"])
 
+    def test_important_findings_under_subheadings_and_after_their_place_count(self):
+        body = ["## Findings", "### a.py", "- [suggest] a.py:3 name it", "### b.py",
+                "- b.py:12 [important] divides by zero", "- `c.py:4`: **[important]** swallows the error",
+                "- No [important] findings in d.py", "## Learned", "- e.py:1 [important] not a finding"]
+        self.assertEqual(oke.important_findings(body), ["- b.py:12 [important] divides by zero",
+                                                        "- `c.py:4`: **[important]** swallows the error"])
+
 
 class TestClaudeDevFixes(unittest.TestCase):
     config = {"models": {}, "wiki_path": "/w", "autonomy": "balanced", "lean_launch": False}
@@ -232,7 +240,7 @@ class TestUserAnswers(SpawnBase):
         was = oke.whoami
         self.addCleanup(setattr, oke, "whoami", was)
         oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--session", "s1"), 0, self.err)
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--session", "s1", "--plans", "fix-a"), 0, self.err)
         self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
         # one answer: the next job's approval needs its own
         self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)
@@ -282,6 +290,68 @@ class TestUserAnswers(SpawnBase):
             oke.save_state(st)
         self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 1)
         self.assertIn("AskUserQuestion", self.err)
+
+
+class TestUserAnswersNameTheirDecision(SpawnBase):
+    """Review round 3: an answer counts only for what the popup asked, and only the orchestrator's user
+    raises a review cap or gives a job up."""
+
+    def setUp(self):
+        SpawnBase.setUp(self)
+        was = oke.whoami
+        self.addCleanup(setattr, oke, "whoami", was)
+
+    def gate(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["orchestrator"]["ask_gate"] = True
+            oke.save_state(st)
+
+    def as_mod_of_orchestrator(self):
+        oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
+
+    def test_an_answer_to_another_question_approves_no_plan(self):
+        self.job("fix-a", "awaiting_approval")
+        self.job("fix-b", "awaiting_approval")
+        self.gate()
+        self.as_mod_of_orchestrator()
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)  # "which PM?"
+        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
+        self.assertIn("job fix-a", self.err)
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--plans", "fix-a"), 0, self.err)
+        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)  # its plan was not in the popup
+        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
+        # the plan the popup showed changed before the approval: it is another plan
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--plans", "fix-b"), 0, self.err)
+        with io.open(os.path.join(self.home, "jobs", "fix-b", "plan.md"), "a", encoding="utf-8") as f:
+            f.write(u"one more step" + chr(10))
+        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)
+
+    def test_raising_the_review_round_limit_needs_the_users_answer(self):
+        self.job("fix-a", "working")
+        self.job("fix-b", "working")
+        self.gate()
+        self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-a", "8"]), 1)  # the limit is 5
+        self.assertIn("AskUserQuestion", self.err)
+        self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-a", "3"]), 0, self.err)  # fewer: no popup
+        self.as_mod_of_orchestrator()
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)
+        self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-a", "8"]), 0, self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["review_rounds"], 8)
+        self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-b", "8"]), 1)  # that answer was fix-a's
+
+    def test_a_pm_never_cancels_a_job(self):
+        self.job("fix-a", "working")
+        st = oke.load_state()
+        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "w2:p1", "session": "s-pm"})
+        oke.save_state(st)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-pm"
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 1)
+        self.assertIn("only the user gives a job up", self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
+        del os.environ["CLAUDE_CODE_SESSION_ID"]  # the user's own terminal
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
 
 
 class TestInPlaceStaysInPlace(SpawnBase):
