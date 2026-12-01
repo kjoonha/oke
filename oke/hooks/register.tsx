@@ -26,6 +26,9 @@ const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string,
 // or a file): only its hash is in OKe's state, and the session keeps it across a reload
 const secret = atom({ plugin: 'oke', key: 'token' } as const, '' as string, { shape: 'token-1' })
 let token: string | null = null
+// this module made the token, finding none in the session's state (Claude Code started again: `--resume` keeps
+// the session id): the tick asks oke.py to take it in place of the session's old one, until oke.py holds it
+let tokenNew = false
 
 // Module state starts over on a reload; session.start runs again then.
 let pane: string | undefined
@@ -424,6 +427,7 @@ async function userToken($: any): Promise<string> {
   if (!t) {
     t = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, '')
     await update($, secret, () => t)
+    tokenNew = true
   }
   return (token = t)
 }
@@ -509,9 +513,12 @@ async function tick($: any, fresh = false) {
     if (role === null && !(await okeRunning($))) return
     const args = ['tick', ...here(), '--board']
     if (eventsOffset !== null) args.push('--events-from', String(eventsOffset))
+    await userToken($)
+    if (tokenNew) args.push('--new-token')
     // the token: the orchestrator's tick records its hash (a PM's is not looked at)
     const out = await oke($, args, { token: true })
     if (!out) return
+    if (out.token === true) tokenNew = false
     // a role the first prompt named stays until spawn has recorded the agent
     if (out.role || !named) {
       role = out.role
@@ -641,12 +648,15 @@ const afterBlocked = new Set<string>()  // its next wait leaves the dialog just 
 const PAUSE = /^(blocked|gone|deliver_failed)\b/
 // plans the user approved in the panel: the orchestrator's next prompt says so
 const approvalNotes: string[] = []
+const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no wait result goes in sooner
+let quietUntil = 0
 let waitsRestored = false
 
 /** The orchestrator's own file of wait results and approval notes not yet in a prompt: a `{"deliver"}` result
  * carries mail OKe marked read, so a mod reload or a restart must not lose it. */
 function waitsFile(): string | null {
-  return role === 'orchestrator' && folder ? `${folder}/waits.json`.replace(/\\/g, '/') : null
+  // the orchestrator has no folder of its own (tick says null): its file is in OKe's home
+  return role === 'orchestrator' && home ? `${home}/orchestrator/waits.json`.replace(/\\/g, '/') : null
 }
 
 async function keepWaits($: any) {
@@ -720,6 +730,7 @@ async function watchPms($: any) {
  * alone starts no turn: it goes with the next prompt, the user's own included. */
 async function flushWaits($: any) {
   if (!(waitResults.length || nudges.length) || inTurn !== false || pending || taking) return
+  if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   if ((await $.prompt.read()).text.trim()) return  // the person is typing here
   // what the orchestrator would look up next: the queue, with each item's report or plan brief
   const queue = waitResults.length || approvalNotes.length ? await oke($, ['pending', '--full']) : null
@@ -769,15 +780,25 @@ async function waitingOn($: any, id: string) {
   if (w) await oke($, ['job', 'waiting', w.job, '--on', `${w.kind} subagent ${id}`, ...here()])
 }
 
+const approving = new Set<string>()  // jobs whose Approve press runs now
+
 /** The user pressed Approve on a plan in the orchestrator's panel. */
 async function approveFromPanel($: any, job: string, sum: string) {
-  // the brief the panel showed: a plan the PM wrote again since is not the one the user approved
-  const r = await okeCall($, ['job', 'approve', job, ...here(), ...(sum ? ['--seen', sum] : [])], { token: true })
-  if (!r.ok) {
-    $.ui.status(`OKe: ${r.err.split('\n').pop() || `could not approve job ${job}`}`)
-    return
+  // a second press while the first runs, or before the panel drops the plan, does nothing (oke.py also holds
+  // the job's hand-off under one lock)
+  if (approving.has(job)) return
+  approving.add(job)
+  try {
+    // the plan the panel showed: a plan the PM wrote again since is not the one the user approved
+    const r = await okeCall($, ['job', 'approve', job, ...here(), ...(sum ? ['--seen', sum] : [])], { token: true })
+    if (!r.ok) {
+      $.ui.status(`OKe: ${r.err.split('\n').pop() || `could not approve job ${job}`}`)
+      return
+    }
+    await update($, plans, old => old.filter(p => p.job !== job))
+  } finally {
+    approving.delete(job)
   }
-  await update($, plans, old => old.filter(p => p.job !== job))
   approvalNotes.push(`The user approved the plan of job ${job} in the OKe panel. OKe set it working and gave its `
     + 'PM the work (`kind: execute`): ask nothing about this plan and do not hand it the work again. A `{"deliver"}` '
     + 'line for its PM still goes out as usual.')
@@ -1027,7 +1048,12 @@ const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
 // git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
 // uncommitted lines are there)
-const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index)(?![\w-])`)
+// and git that moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
+// `prune`, `tag -d`) or stages files (`add`)
+const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
+  + String.raw`|add|update-ref|gc|prune|reflog(?=\s+(?:expire|delete)\b)`
+  + String.raw`|branch(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[fdDmMcC](?![\w-])|--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description)\b))`
+  + String.raw`|tag(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[df](?![\w-])|--(?:delete|force)\b)))(?![\w-])`)
 
 /** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
  * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
@@ -1053,6 +1079,9 @@ export function reviewReport(answer: string): string | null {
   return /^seq:\s*\d+\s*$/m.test(report) && /^---\s*$/m.test(report) && /^verdict:\s*(pass|changes)\b/m.test(report)
     ? report : null
 }
+
+export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
+  + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
 
 // seen live: a PM gave its reviewer a prompt of its own, so no <job>-rv/report.md came and done was refused
 const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignment. Write '
@@ -1093,7 +1122,8 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
 }
 
 // `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE
-const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(phase|auto)\b`)
+// (`job rounds <job>` alone reads the round and the limit: anyone may)
+const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(phase|auto|rounds(?=\s+[^\s;&|]+\s+\d))\b`)
 
 /** The PM a command's `oke wait <pm> --jobs` waits on, else null. */
 export function waitTarget(command: string): string | null {
@@ -1123,6 +1153,10 @@ export function jobActionDenied(command: string, role: string | null): string | 
       + 'for its report (`$OKE wait <pm> --jobs`, then end your turn).' : null
   }
   const m = ORCH_JOB.exec(command)
+  if (m?.[1] === 'rounds') {
+    return 'Only the OKe orchestrator sets a job\'s review round limit, once the user allowed more rounds: report '
+      + '`question` with the open findings and the line `asks: review_cap`.'
+  }
   return m ? `Only the OKe orchestrator runs \`oke job ${m[1]}\`: report to it instead (a question for `
     + "the user's answer, or your done report)." : null
 }
@@ -2001,6 +2035,11 @@ export const register: Register = on => {
           if (questions) e = { ...e, questions }
         }
       }
+      if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
+        && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
+        // the checks below (the review's assignment and round limit, the job's phase) are the PM's own calls'
+        return { deny: SUB_STARTS_JOB_AGENT }
+      }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
         const review = reviewAssignment(e)
         if (String(e.subagent_type ?? '') === 'oke:reviewer') {
@@ -2173,11 +2212,17 @@ export const register: Register = on => {
   // others read only. A work or review subagent runs in its job's folder, and OKe's state keeps its id
   on('agent.spawn', async ($, e: any, next) => {
     const type = e.fork ? 'fork' : String(e.subagentType ?? '')
-    const review = role === 'pm' ? reviewAssignment({ subagent_type: e.subagentType, prompt: e.prompt }) : null
-    const job = role === 'pm' && !e.resume ? (review?.job ?? workJob(type, String(e.prompt ?? ''))) : null
-    const named = role === 'pm' && !e.resume ? subagentJob(type, String(e.prompt ?? '')) : null
+    // only the PM's own main loop starts a job's work or review subagent (its Agent calls are checked); one a
+    // subagent starts is never recorded as the job's
+    const ownLoop = role === 'pm' && !e.resume && !e.parentAgentId
+    const review = ownLoop ? reviewAssignment({ subagent_type: e.subagentType, prompt: e.prompt }) : null
+    const job = ownLoop ? (review?.job ?? workJob(type, String(e.prompt ?? ''))) : null
+    const named = ownLoop ? subagentJob(type, String(e.prompt ?? '')) : null
     const cwd = job ? jobInfo[job]?.cwd : null
-    const r: any = await next(cwd ? { ...e, cwd } : e)
+    let spawn = cwd ? { ...e, cwd } : e
+    // every review subagent runs on `models.reviewer`, a full model id too
+    if (role === 'pm' && type === 'oke:reviewer' && !e.resume && reviewerModel) spawn = { ...spawn, model: reviewerModel }
+    const r: any = await next(spawn)
     const id = r?.agentId ? String(r.agentId) : null
     if (id) subagentTypes.set(id, type)
     const known = id && e.resume ? jobSubagents.get(id) : undefined
@@ -2200,6 +2245,7 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     inTurn = true
+    quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
     // The person typed during a backoff: their turn replaces the retry.
     pending?.cancel()
     pending = null
@@ -2275,8 +2321,14 @@ export const register: Register = on => {
       if (attempt > 0 || e.reason === 'aborted') await clearRetry($)
       // a compaction about to run goes first; it takes the mail when it is done
       const compacting = e.reason !== 'aborted' && await compactAtBoundary($)
-      if (e.reason === 'aborted') {
-        inTurn = null  // the person stepped in (Esc) and may type next: only the waits deliver
+      if (e.reason === 'aborted' && role === 'orchestrator') {
+        // the person stepped in (Esc) and may type next: the waits' results go in once the prompt box has
+        // stayed empty for a while (a tick looks again), never right away
+        inTurn = false
+        quietUntil = (await $.clock.now()) + ESC_QUIET_MS
+        $.clock.after(ESC_QUIET_MS, () => void flushWaits($))
+      } else if (e.reason === 'aborted') {
+        inTurn = null  // the person stepped in (Esc) and may type next: a PM's mail waits for its next turn
       } else if (!compacting) {
         inTurn = false
         for (const [pm, how] of paused) if (how === 'sent') paused.delete(pm)

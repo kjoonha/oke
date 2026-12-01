@@ -44,11 +44,17 @@ let contexts: (readonly string[] | undefined)[] = []  // the context each prompt
 let tickGate: Promise<void> | null = null  // while set, an oke tick hangs until it resolves
 let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
 let gateHit = false  // a tick hangs on the gate
+let tickReviewerModel = 'opus'  // oke tick reviewer_model: config models.reviewer
+let tickToken = false  // oke tick token: oke.py holds the orchestrator mod's token
+let approveGate: Promise<void> | null = null  // while set, an oke job approve hangs until it resolves
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, reviewer_model: 'opus', approvals: tickApprovals }
+    // as oke.py's tick: the orchestrator has no folder of its own and no home_areas; it learns whether its
+    // token is the one recorded
+    const orch = tickRole === 'orchestrator'
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: orch ? undefined : tickAreas ?? [tickFolder, 'C:/oke/tmp'], token: orch ? tickToken : undefined, aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, reviewer_model: tickReviewerModel, approvals: tickApprovals }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -68,6 +74,9 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
     if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: waitOut, stderr: '' } }
+    if (e.argv[2] === 'job' && e.argv[3] === 'approve' && approveGate) {
+      return approveGate.then(() => ({ value: { exitCode: 0, stdout: '{}', stderr: '' } }))
+    }
     if (e.argv[2] === 'tick' && tickGate) {
       gateHit = true
       const stdout = gatedTick
@@ -1144,7 +1153,7 @@ test('mail the mod-run wait took for a background PM goes to the orchestrator to
 test('a wait result not yet in a prompt survives a mod reload or a restart', async ($, on) => {
   // a {"deliver"} result carries mail OKe marked read: lost with the mod's memory, the PM never got it
   const deliver = '{"deliver": {"to": "calc", "text": "OKe inbox: orchestrator: Job b: assignment updated (seq 2)."}}'
-  const file = '/oke/jobs/j/w1/waits.json'
+  const file = '/oke/orchestrator/waits.json'  // the orchestrator has no folder (tick): its file is in OKe's home
   const files: Record<string, string> = { [file]: JSON.stringify({ waits: [`$OKE wait calc --jobs returned: ${deliver}`], notes: [] }) }
   try {
     const s = await mailSession($, on, 'orchestrator', () => {
@@ -1991,4 +2000,162 @@ test('the mod reads a command\'s last JSON line, or its whole output when that i
   expect(lastJson('note\n{"a": 1}\n')).toEqual({ a: 1 })
   expect(lastJson('{\n  "items": [\n    1\n  ]\n}\n')).toEqual({ items: [1] })
   expect(() => lastJson('no json')).toThrow()
+})
+
+test('a restarted orchestrator\'s mod asks oke.py to take its new token, until oke.py holds it', async ($, on) => {
+  // `--resume` keeps the session id: the old mod's hash stayed, and every approval was refused from then on
+  const s = await mailSession($, on, 'orchestrator')
+  try {
+    const ticks = () => s.runs.filter(r => r.argv[2] === 'tick')
+    expect(ticks().at(-1)?.argv).toContain('--new-token')
+    expect(ticks().at(-1)?.init?.env?.OKE_USER_TOKEN?.length).toBeGreaterThanOrEqual(32)
+    await s.clock.advance(10_000)
+    expect(ticks().at(-1)?.argv).toContain('--new-token')  // not recorded yet: it asks again
+    tickToken = true
+    await s.clock.advance(10_000)  // this tick's answer: oke.py holds it
+    await s.clock.advance(10_000)
+    expect(ticks().at(-1)?.argv).not.toContain('--new-token')
+  } finally {
+    tickToken = false
+    tickRole = 'pm'
+  }
+})
+
+test('two quick presses of Approve hand the work over once', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r', sum: 'b1' }]
+  const runs: Run[] = []
+  engine(on, runs, [])
+  let release = () => {}
+  approveGate = new Promise<void>(r => { release = r })
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(BAND)
+    const approves = () => runs.filter(r => r.argv[2] === 'job' && r.argv[3] === 'approve').length
+    const first = ui.press({ key: 'approve-add-mod' })
+    for (let i = 0; i < 20 && !approves(); i++) await clock.advance(1)
+    expect(approves()).toBe(1)  // the first press runs `job approve`, still running
+    await ui.press({ key: 'approve-add-mod' })
+    expect(approves()).toBe(1)
+    release()
+    await first
+    await ui.unmount()
+  } finally {
+    approveGate = null
+    tickApprovals = []
+    tickRole = 'pm'
+  }
+})
+
+test('a PM never raises its own review round limit; reading it is anyone\'s', () => {
+  for (const c of ['$OKE job rounds fix-a 9', 'python /p/oke.py job rounds fix-a 12', '"$OKE" job rounds j 6']) {
+    expect([c, jobActionDenied(c, 'pm')]).toEqual([c, expect.stringContaining('review round limit')])
+    expect(jobActionDenied(c, 'orchestrator')).toBeNull()
+  }
+  for (const c of ['$OKE job rounds fix-a', '$OKE job rounds fix-a && echo 5']) {
+    expect([c, jobActionDenied(c, 'pm')]).toEqual([c, null])
+  }
+})
+
+test('a review subagent starts on models.reviewer, a full model id too', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
+  tickRole = 'pm'
+  tickReviewerModel = 'claude-opus-4-1'
+  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'reviewing', check: null } }
+  engine(on, [], [])
+  const spawned: any[] = []
+  on('agent.spawn', (_: any, e: any) => {
+    spawned.push(e)
+    return { model: e.model ?? 'm', agentId: 'r1' }
+  })
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.agent.spawn({ prompt: 'Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md', subagentType: 'oke:reviewer', model: 'haiku' } as any)
+    expect(spawned.at(-1)?.model).toBe('claude-opus-4-1')
+    await $.agent.spawn({ prompt: 'Job fix-a: where is the parser?', subagentType: 'Explore', model: 'haiku' } as any)
+    expect(spawned.at(-1)?.model).toBe('haiku')  // only the reviewer's
+  } finally {
+    tickReviewerModel = 'opus'
+    tickJobs = {}
+  }
+})
+
+test('a PM\'s subagent starts no work or review subagent, and one it starts is never the job\'s', async ($, on) => {
+  // its Agent calls skip the PM's checks: a planning fork could start a writer, or reviews past the limit
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
+  const runs: Run[] = []
+  engine(on, runs, [])
+  on('agent.spawn', () => ({ model: 'm', agentId: 'k9' }))
+  on('tool.call', () => ({ result: { success: true } }))
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    for (const type of ['oke:worker', 'oke:reviewer']) {
+      const r: any = await $.tool.call({ tool: 'Agent', subagent_type: type, prompt: 'Job fix-a: do the plan', agentId: 'f1' } as any)
+      expect([type, r.deny]).toEqual([type, expect.stringContaining('only the PM itself')])
+    }
+    await $.agent.spawn({ prompt: 'Job fix-a: do the plan', subagentType: 'oke:worker', parentAgentId: 'f1' } as any)
+    expect(runs.some(r => r.argv.includes('subagent') && r.argv.includes('k9'))).toBe(false)
+    const edit: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'k9' } as any)
+    expect(edit.deny).toMatch(/^OKe/)  // read only, as any other subagent
+  } finally {
+    tickJobs = {}
+  }
+})
+
+test('after an Esc the orchestrator gets the waits\' results once the prompt box stayed empty', async ($, on) => {
+  // its waits held them until the user typed again: inTurn stayed unknown after the Esc
+  const s = await mailSession($, on, 'orchestrator')
+  try {
+    await $.prompt.submit({ text: 'add mod' } as any)
+    unwatchedPms = ['calc']
+    await s.clock.advance(10_000)  // the wait returns while the turn runs
+    unwatchedPms = []
+    await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true } as any)
+    await s.clock.advance(1)
+    expect(s.prompts.some(p => p.includes('$OKE wait calc --jobs returned'))).toBe(false)  // not right away
+    await s.clock.advance(15_000)
+    expect(s.prompts.at(-1)).toContain('$OKE wait calc --jobs returned: report done add-mod')
+  } finally {
+    unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
+
+test('after an Esc a draft in the prompt box holds the waits\' results', async ($, on) => {
+  const s = await mailSession($, on, 'orchestrator')
+  try {
+    await $.prompt.submit({ text: 'add mod' } as any)
+    unwatchedPms = ['calc']
+    await s.clock.advance(10_000)
+    unwatchedPms = []
+    await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true } as any)
+    draft = 'actually, let me'
+    await s.clock.advance(30_000)
+    expect(s.prompts.some(p => p.includes('$OKE wait calc --jobs returned'))).toBe(false)
+  } finally {
+    draft = ''
+    unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
+
+test('a PM\'s read-only subagents move, delete or drop no ref through git, and stage nothing', () => {
+  const ro = (c: string) => gitDenied(c, 'pm', true, true)
+  for (const bad of ['git branch -f main HEAD~3', 'git branch -D x', 'git branch --delete x', 'git branch -m a b',
+    'git update-ref refs/heads/x HEAD~1', 'git reflog expire --expire=now --all', 'git reflog delete HEAD@{1}',
+    'git gc --prune=now', 'git prune', 'git add -A', 'git add a.py', 'git tag -d v1', 'git tag -f v1 HEAD~1']) {
+    expect([bad, ro(bad)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
+  }
+  for (const ok of ['git branch', 'git branch -a -v', 'git branch --contains HEAD', 'git branch --show-current',
+    'git reflog', 'git reflog show main', 'git tag', 'git tag -l "v*"', 'git log --oneline -3']) {
+    expect([ok, ro(ok)]).toEqual([ok, null])
+  }
+  // a working job's work subagent still stages its own files
+  expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
 })
