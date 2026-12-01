@@ -100,6 +100,7 @@ class TestTriage(unittest.TestCase):
     def test_auto_words_that_ask_for_a_feature_are_not_auto(self):
         for words in (u"저장하면 자동으로 백업되게 해줘", u"알아서 잘 정리해줘", u"자동 완성 기능 추가",
                       u"안 물어보는 팝업 문제 고쳐줘", u"묻지 마세요 버튼 문구 바꿔줘",
+                      u"자동승인 버튼 추가해줘", u"자동 승인 기능을 고쳐줘", "add an auto-approve button",
                       "add an auto-save option", "the dialog should not ask twice",
                       u"확인 없이 삭제되는 버그 고쳐줘", "the app deletes files without asking",
                       "improve the UI/UX of the iOS app"):

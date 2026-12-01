@@ -4539,9 +4539,9 @@ ANCHORS = (  # (kind, pattern or function): something concrete the PM can start 
 NUMBERED_STEP = re.compile(r"^\s*\d+[.)]\s+\S", re.M)
 # only the explicit phrases: "자동으로 저장되게" or "알아서 잘" asks for a feature or for care, not for no questions
 # said to the agent: "확인 없이 삭제되는 버그" or "deletes files without asking" describes the program
-AUTO_ASKED = re.compile(u"묻지\\s*말고|물어보지\\s*말고|확인\\s*없이\\s*(?:바로\\s*)?(?:진행|해|고쳐|처리)|승인\\s*없이\\s*(?:바로\\s*)?진행|자동\\s*승인|"
+AUTO_ASKED = re.compile(u"묻지\\s*말고|물어보지\\s*말고|확인\\s*없이\\s*(?:바로\\s*)?(?:진행|해|고쳐|처리)|승인\\s*없이\\s*(?:바로\\s*)?진행|자동\\s*승인(?=\\s*(?:$|[,.!?]|으로|해|하고|진행))|"
                         u"\\bno need to ask\\b|\\bdon[’']?t ask me\\b|\\bdo not ask me\\b|"
-                        u"\\bwithout asking me\\b|\\bauto[- ]?approve", re.I)
+                        u"\\bwithout asking me\\b|\\bauto[- ]?approve(?=\\s*(?:$|[,.!]|it\\b|this\\b|the plan\\b))", re.I)
 # interview.json reasons for an interview `job triage` skipped
 TRIAGE_SKIPS = ("anchored", "small", "auto_asked")
 
