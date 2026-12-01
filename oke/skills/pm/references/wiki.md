@@ -8,7 +8,7 @@ Your wiki (`wiki` in your assignment) holds:
 - `index.md`: one line per page, `- <page>.md: <its when: line>`. OKe rebuilds it on every page write and archive.
 - `log.md`: one line per change; `$OKE wiki` writes it.
 
-Every session's assignment (yours, a worker's, a reviewer's, your subagents' prompts) ends with `## Memory snapshot`: `shared/user.md`, your `memory.md` and `index.md`, and the shared wiki's `memory.md` and `index.md`, as they were when the session started. Open a page when its `when:` line fits.
+Every session's assignment (yours, and your work, review and planning subagents' prompts) ends with `## Memory snapshot`: `shared/user.md`, your `memory.md` and `index.md`, and the shared wiki's `memory.md` and `index.md`, as they were when the session started. Open a page when its `when:` line fits.
 
 Change the wiki only through `$OKE wiki` (never Edit or Write on its files), each command with `--job <job>`:
 
