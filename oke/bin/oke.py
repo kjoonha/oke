@@ -3586,58 +3586,39 @@ def latest_report(job_dir, pattern):
 
 
 def tree_fingerprint(folder):
-    """(git tree hash, None) of a folder's files as they are now: tracked, changed and untracked
-    ones, not ignored ones and not untracked byproducts (`byproduct`: caches a check run leaves);
-    else (None, why). Staged in a temporary copy of the index, so the real index is never touched.
-    A commit leaves it as it was: the files are the same."""
-    code, index = git_out(folder, "rev-parse", "--path-format=absolute", "--git-path", "index")
-    if code != 0 or not index:
+    """(hash, None) of the files of the checkout `folder` is in, as they are now: each tracked or
+    untracked file by its content, ignored files and untracked byproducts (`byproduct`: caches a
+    check leaves) left out; else (None, why). A commit leaves it as it was: the files are the same.
+    Read without git's optional locks: the real index is never written."""
+    code, top = git_out(folder, "rev-parse", "--show-toplevel")
+    if code != 0 or not top:
         return None, "%s is no git checkout" % folder.replace("\\", "/")
-    fd, tmp = tempfile.mkstemp(prefix="oke-index-")
-    os.close(fd)
-    try:
-        if os.path.isfile(index):
-            shutil.copy2(index, tmp)  # its stat cache and its time (git then rehashes racily clean files)
-        else:
-            os.remove(tmp)
-        env = dict(os.environ, GIT_INDEX_FILE=tmp)
-        code, top = git_out(folder, "rev-parse", "--show-toplevel")
-        if code == 0 and top:
-            folder = top  # the paths below are the whole checkout's, as `git add -A` takes them
-        p = run_timed(["git", "-C", folder, "ls-files", "-z", "--others", "--exclude-standard"],
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+
+    def git(*argv, **kw):
+        p = run_timed(["git", "--no-optional-locks", "-C", top] + list(argv), stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE, **kw)
         if p.returncode != 0:
-            return None, "git ls-files in %s failed: %s" % (folder.replace("\\", "/"),
-                                                          p.stderr.decode("utf-8", "replace").strip()[:300])
+            raise OSError("git %s in %s failed: %s" % (argv[0], top, p.stderr.decode("utf-8", "replace").strip()[:300]))
+        return p.stdout.decode("utf-8", "replace")
+    try:
+        # the index's blob of each tracked file; the files status names differ from it, or are untracked
+        files = {}
+        for e in git("ls-files", "-z", "-s").split("\0"):
+            if "\t" in e:
+                files[e.split("\t", 1)[1]] = e.split()[1]
         ignore = load_config().get("merge_ignore_untracked") or []
-        untracked = [f for f in p.stdout.decode("utf-8", "replace").split("\0")
-                     if f and not byproduct("?? " + f, ignore)]
-        steps = [(["add", "-u"], None)]
-        if untracked:
-            steps.append((["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
-                          "\0".join(untracked).encode("utf-8")))
-        steps.append((["write-tree"], None))
-        for argv, data in steps:
-            p = run_timed(["git", "-C", folder] + argv, input=data, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, env=env)
-            if p.returncode != 0 and data is not None:
-                # an untracked file went away after the listing (a running check's temporary file):
-                # once more with the ones still there
-                left = [f for f in untracked if os.path.lexists(os.path.join(folder, f))]
-                if not left:
-                    continue
-                p = run_timed(["git", "-C", folder] + argv, input="\0".join(left).encode("utf-8"),
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-            if p.returncode != 0:
-                return None, "git %s in %s failed: %s" % (" ".join(argv), folder.replace("\\", "/"),
-                                                         p.stderr.decode("utf-8", "replace").strip()[:300])
-        return p.stdout.decode("utf-8", "replace").strip(), None
-    finally:
-        for f in (tmp, tmp + ".lock"):
-            try:
-                os.remove(f)
-            except OSError:
-                pass
+        changed = []
+        for e in git("status", "--porcelain", "-z", "--untracked-files=all", "--no-renames").split("\0"):
+            if len(e) > 3 and not byproduct(e, ignore):
+                files.pop(e[3:], None)
+                if os.path.isfile(os.path.join(top, e[3:])):
+                    changed.append(e[3:])
+        blobs = git("hash-object", "--stdin-paths", input="\n".join(changed).encode("utf-8")).split() if changed else []
+        files.update(zip(changed, blobs))
+    except OSError as e:
+        return None, str(e)
+    text = "\n".join("%s %s" % kv for kv in sorted(files.items()))
+    return hashlib.sha1(text.encode("utf-8")).hexdigest(), None
 
 
 def review_folder(info):
@@ -3715,13 +3696,8 @@ def review_block(job, content=True):
     if why:
         return "job %s: cannot compare its files with what the review saw: %s" % (job, why)
     if tree != seen:
-        others = in_place_others(load_state(), job)
-        return ("job %s: the files in %s changed after the review (%s): ask for a new review%s"
-                % (job, folder.replace("\\", "/"), key,
-                   (". Job%s %s also work%s in place in this folder: %s edits count too; give such a job its "
-                    "own worktree (`$OKE worktree <job>`) to keep them apart"
-                    % ("s" if len(others) > 1 else "", ", ".join(others), "" if len(others) > 1 else "s",
-                       "their" if len(others) > 1 else "its")) if others else ""))
+        return ("job %s: the files in %s changed after the review (%s): ask for a new review"
+                % (job, folder.replace("\\", "/"), key))
     return None
 
 

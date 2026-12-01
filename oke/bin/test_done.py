@@ -157,8 +157,8 @@ class TestDone(DoneBase):
 
 
 class TestReviewedFiles(DoneBase):
-    """Done needs the files the passing review saw: OKe's fingerprint of the job's folder (a git tree
-    of tracked, changed and untracked files, ignored ones left out) as the review started."""
+    """Done needs the files the passing review saw: OKe's fingerprint of the job's folder (each tracked
+    and untracked file by its content, ignored ones left out) as the review started."""
 
     def setUp(self):
         DoneBase.setUp(self)
@@ -227,30 +227,12 @@ class TestReviewedFiles(DoneBase):
         status = self.git_out(self.wt, "status", "--porcelain")
         tree, why = oke.tree_fingerprint(self.wt)
         self.assertIsNone(why)
-        self.assertRegex(tree, r"^[0-9a-f]{40,64}$")
+        self.assertRegex(tree, r"^[0-9a-f]{40}$")
         with open(index, "rb") as f:
             self.assertEqual(f.read(), before)
         self.assertEqual(self.git_out(self.wt, "status", "--porcelain"), status)
         self.assertIn("?? b.txt", status)
         self.assertEqual(oke.tree_fingerprint(self.wt), (tree, None))  # the same files, the same tree
-
-    def test_an_untracked_file_gone_after_the_listing_is_left_out(self):
-        self.put("b.txt", "b\n")
-        tree = oke.tree_fingerprint(self.wt)
-        self.put("tmp.log", "a check's temporary file\n")
-        real, gone = oke.run_timed, []
-
-        def vanish(argv, **kw):
-            if "--pathspec-from-file=-" in argv and not gone:
-                gone.append(os.path.join(self.wt, "tmp.log"))
-                os.remove(gone[0])  # between `ls-files` and `add`
-            return real(argv, **kw)
-        oke.run_timed = vanish
-        try:
-            self.assertEqual(oke.tree_fingerprint(self.wt), tree)
-        finally:
-            oke.run_timed = real
-        self.assertTrue(gone)
 
     def test_a_review_with_no_fingerprint_is_refused(self):
         self.order(self.report("fix-a-w1", 1), self.report("fix-a-rv", 1, "verdict: pass"))
@@ -316,16 +298,6 @@ class TestReviewedInPlace(DoneBase):
         self.reviewed()
         os.remove(os.path.join(self.repo, "b.txt"))
         self.assertEqual(self.done(), 1)
-
-    def test_another_open_job_in_place_is_named_where_done_refuses(self):
-        self.job("fix-b", "working")  # the same checkout, in place too
-        self.put("b.txt", "b\n")
-        self.reviewed()
-        self.put("c.txt", "fix-b's edit\n")
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-        self.assertIn("Job fix-b also works in place in this folder: its edits count too", self.err)
-        self.assertIn("own worktree", self.err)
 
     def test_the_brief_names_the_other_open_jobs_in_place(self):
         self.assertNotIn("also open in place", oke.job_brief("fix-a"))
