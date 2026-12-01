@@ -80,6 +80,8 @@ export type JobInfo = { cwd: string | null, phase: string, check: string | null 
 let jobInfo: Record<string, JobInfo> = {}
 // a PM's subagents by id, for the `waiting` report OKe writes when the PM starts or messages one
 const waitOn = new Map<string, { job: string, kind: string }>()
+// a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns
+const usageJobs = new Map<string, string>()
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -642,15 +644,21 @@ const waitResults: string[] = []
 // no popup asked the user (seen live: a plan shown in chat with "approve?" and no popup). Once each.
 const nudged = new Set<string>()
 const nudges: string[] = []
+// the user dismissed the orchestrator's last popup (Esc, or no answer): a popup did ask, and they chose the
+// panel or later; what is pending at the next turn's end gets no nudge
+let popupDismissed = false
 
 async function checkPending($: any) {
   if (role !== 'orchestrator' || !python) return
   const out = await oke($, ['pending'])
+  const dismissed = popupDismissed
+  popupDismissed = false
   for (const it of (out?.items ?? []) as any[]) {
     const key = `${it.job}|${it.kind}|${it.key ?? it.since}`
     // an item `job auto` takes is no question for the user: the orchestrator takes it as `auto` says
     if (it.deferred || it.auto || nudged.has(key)) continue
     nudged.add(key)
+    if (dismissed) continue
     nudges.push(`- job ${it.job}, ${pendingWords({ pending: it.kind, oke_rule: it.oke_rule })}`
       + (it.text ? `: ${it.text}` : ''))
   }
@@ -761,6 +769,16 @@ async function watchPms($: any) {
           // unsure: this copy keeps it
         }
         if (stale) return void await handOver($, `$OKE wait ${pm} --jobs returned: ${text}`)
+        const auto = /^auto_approved (\S+)/.exec(text)
+        if (auto) {
+          // a plan the user said not to ask about: OKe gave its PM the work, and the orchestrator has nothing
+          // to do; a note goes with its next prompt
+          approvalNotes.push(`OKe approved the plan of job ${auto[1]} without asking (the user said not to ask `
+            + 'for this job) and gave its PM the work (`kind: execute`): ask nothing about this plan and do not '
+            + 'hand it the work again.')
+          await keepWaits($)
+          return
+        }
         if (PAUSE.test(text)) {
           paused.set(pm, 'waiting')
           if (text.startsWith('blocked')) afterBlocked.add(pm)
@@ -944,10 +962,15 @@ async function compactAtBoundary($: any): Promise<boolean> {
 const USAGE_HEAD = 'time,model,input,output,cache_read,cache_write'
 
 /** One line per turn in the agent's usage.csv (the orchestrator's in the OKe home), which
- * `oke cost` adds up. */
+ * `oke cost` adds up. A PM's subagent working for one of its open jobs writes its turns into that job's
+ * folder instead (archived with it); the PM's own turns and its other subagents' stay in its folder. */
 async function logUsage($: any, e: any) {
   const u = e.usage
-  const dir = folder ?? (role === 'orchestrator' ? home : null)
+  const sub = e.agentId !== undefined ? String(e.agentId) : null
+  const forJob = sub ? jobSubagents.get(sub)?.job ?? usageJobs.get(sub) ?? null : null
+  let dir = folder ?? (role === 'orchestrator' ? home : null)
+  // an open job only (tick): an archived job's folder is gone, and a write would make it again
+  if (forJob && home && forJob in jobInfo) dir = `${home}/jobs/${forJob}`
   if (!pane || !u || !dir) return
   const path = `${dir}/usage.csv`.replace(/\\/g, '/')
   const line = [new Date().toISOString(), u.model ?? '', u.input_tokens ?? 0, u.output_tokens ?? 0,
@@ -1295,7 +1318,8 @@ export function reviewerDenied(tool: string, input: any, own: string | null, che
   const safe = !/[`$\r\n]/.test(raw) && !/[;&|<>]|--output|--ext-diff/.test(cmd)
   if (safe && REVIEWER_GIT.test(cmd)) return null
   return 'OKe reviewers run only read-only git (git diff, log, show or status, one command, without --output) '
-    + (check ? `and the plan's Check command exactly as written: ${check} (in ${cwd ?? 'the job\'s folder'}: `
+    + (check ? 'and the plan\'s Check command exactly as written, with nothing added (no `; echo $?`, pipe or '
+        + `redirect: the result shows a failure): ${check} (in ${cwd ?? 'the job\'s folder'}: `
         + `plain, or after \`cd ${cwd ?? '<folder>'} &&\`).`
       : 'and the plan\'s Check command, which this plan does not name.')
 }
@@ -2197,6 +2221,7 @@ export const register: Register = on => {
       const ran: any = await next(e)
       // a popup the user answered: OKe takes a user-only decision (approval, their files, a failing
       // check) only after one (seen live: an orchestrator approved and included files unasked)
+      if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub) popupDismissed = !answered(ran)
       if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub && answered(ran)) {
         // the plans the popup showed: the answer may approve those, and no other
         const plansArg = shownPlans.length ? ['--plans', shownPlans.join(',')] : []
@@ -2346,6 +2371,9 @@ export const register: Register = on => {
     }
     // the PM waits on it: OKe writes the job's `waiting` report (a resumed one: the same again)
     if (id && named?.kind) waitOn.set(id, { job: named.job, kind: named.kind })
+    // the job's own steps (not the learning fork, which may outlive the job's folder)
+    const usageJob = mine?.job ?? (named?.kind ? named.job : null)
+    if (id && usageJob) usageJobs.set(id, usageJob)
     if (id && (named?.kind || e.resume)) await waitingOn($, id)
     return r
   })

@@ -2290,3 +2290,83 @@ test('a PM\'s read-only subagents move, delete or drop no ref through git, and s
   // a working job's work subagent still stages its own files
   expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
 })
+
+test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` counts it, archived too', async ($, on) => {
+  // seen live: subagent turns went to the PM's usage.csv with no job, and `oke cost <job>` was always empty
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  tickJobs = { 'fix-typo': { cwd: 'C:/repo/wt', phase: 'working', check: null } }
+  engine(on, [], [])
+  let next = 'k1'
+  on('agent.spawn', () => ({ model: 'm', agentId: next }))
+  const files: Record<string, string> = {}
+  const key = (p: string) => String(p).replace(/\\/g, '/')
+  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)] } : { deny: 'missing' }))
+  on('fs.write', (_: any, e: any) => {
+    files[key(e.path)] = e.text
+    return { value: undefined }
+  })
+  const usage = { model: 'claude-sonnet-5-5', input_tokens: 10, output_tokens: 20,
+    cache_read_input_tokens: 300, cache_creation_input_tokens: 40 }
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.agent.spawn({ prompt: 'Job fix-typo: fix the typo', subagentType: 'oke:worker' } as any)
+    next = 'p1'
+    await $.agent.spawn({ prompt: 'Plan job fix-typo. Read it', fork: true } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed', usage, agentId: 'k1' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed', usage, agentId: 'p1' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed', usage } as any)  // the PM's own turn
+    const job = files['C:/oke/jobs/fix-typo/usage.csv']!.trim().split('\n')
+    expect(job[0]).toBe('time,model,input,output,cache_read,cache_write')
+    expect(job.length).toBe(3)
+    expect(files['C:/oke/jobs/j/w1/usage.csv']!.trim().split('\n').length).toBe(2)
+  } finally {
+    tickJobs = {}
+  }
+})
+
+test('a popup the user dismissed is not "no popup asked": no nudge for what it was about', async ($, on) => {
+  // seen live: Esc on the approval popup, then the mod's nudge started one more orchestrator turn
+  const s = await mailSession($, on, 'orchestrator', () => on('tool.call', (_: any, e: any) => e.tool === 'AskUserQuestion'
+    ? { isError: true, result: 'The user doesn\'t want to proceed with this tool use.',
+      text: 'The user doesn\'t want to proceed with this tool use.' } : { result: { stdout: '' } }))
+  try {
+    await $.prompt.submit({ text: 'add mod' } as any)
+    pendingItems = [{ job: 'add-mod', kind: 'plan', key: 'k1', deferred: false }]
+    await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'C:/r: approve the plan of job add-mod?',
+      header: 'Plan', options: [{ label: 'Approve' }, { label: 'Later' }], multiSelect: false }] } as any)
+    const n = s.prompts.length
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await s.clock.advance(1)
+    expect(s.prompts.length).toBe(n)
+    await $.prompt.submit({ text: 'what else?', origin: { kind: 'composer' } } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await s.clock.advance(1)
+    expect(s.prompts.length).toBe(n + 1)  // the user's own prompt only: the plan waits in the panel
+  } finally {
+    pendingItems = []
+    tickRole = 'pm'
+  }
+})
+
+test('a plan OKe approved for a job the user said not to ask about starts no orchestrator turn: a note rides along', async ($, on) => {
+  waitOut = 'auto_approved add-mod (the user said not to ask for this job: OKe approved its plan and gave its PM the work)\n'
+  try {
+    const s = await mailSession($, on, 'orchestrator')
+    await $.prompt.submit({ text: 'add mod' } as any)
+    unwatchedPms = ['calc']
+    await s.clock.advance(10_000)
+    const n = s.prompts.length
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await s.clock.advance(1)
+    expect(s.prompts.length).toBe(n)
+    contexts = []
+    await $.prompt.submit({ text: 'thanks', origin: { kind: 'composer' } } as any)
+    expect(contexts.at(-1)?.join('\n')).toContain('OKe approved the plan of job add-mod without asking')
+  } finally {
+    waitOut = 'report done add-mod\n'
+    unwatchedPms = []
+    tickRole = 'pm'
+  }
+})
