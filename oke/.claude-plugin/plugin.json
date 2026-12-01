@@ -1,6 +1,6 @@
 {
   "name": "oke",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Talk to one orchestrator; it runs PM agents in herdr panes, each with its own work and review subagents.",
   "types": "./types/index.d.ts"
 }

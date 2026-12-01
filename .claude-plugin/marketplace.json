@@ -5,7 +5,7 @@
     {
       "name": "oke",
       "source": "./oke",
-      "description": "Talk to one orchestrator; it runs PM, worker and reviewer agents in herdr panes."
+      "description": "Talk to one orchestrator; it runs PM agents in herdr panes, each with its own work and review subagents."
     }
   ]
 }
