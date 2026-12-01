@@ -4361,7 +4361,7 @@ def where_changes(job, info):
         start = wt.get("start") or info.get("base") or "HEAD"
         commits = git_out(native, "log", "--oneline", "%s..HEAD" % start)[1]
     else:
-        files = info.get("review_files") or []
+        files = info.get("review_files") or work_named_files(job, native)
         status = git_out(native, "status", "--short", "--", *files)[1] if files else ""
         commits = ""
     status = "\n".join(l for l in status.splitlines() if not byproduct(l, load_config().get("merge_ignore_untracked")))
@@ -4376,17 +4376,39 @@ def where_changes(job, info):
     return lines, None
 
 
+def work_named_files(job, native):
+    """The changed files of an in-place job's folder that its work subagent's answer names (a job with no
+    review has no `Files:` list): the folder's other changes may be the user's own."""
+    said = report_body(os.path.join(oke_home(), "jobs", job, job + "-w", "report.md"))
+    found = []
+    for line in git_out(native, "status", "--short")[1].splitlines():
+        path = line[3:].strip().split(" -> ")[-1].strip('"')
+        if path and path in said:
+            found.append(path)
+    return found
+
+
+def unreviewed(job, info):
+    """A job that is done with no review: a small job (not direct) whose plan has a Check command (the work
+    subagent runs it), while no review of it started."""
+    return (info.get("size") == "small" and not info.get("direct") and check_spec(job)[0] == "command"
+            and not latest_report(os.path.join(oke_home(), "jobs", job), r"-rv\d*$")
+            and not os.path.isdir(os.path.join(oke_home(), "jobs", job, job + "-rv")))
+
+
 def code_done_refusal(job, state):
-    """Why OKe leaves a job whose review just answered to its PM, or None: then OKe reports it done itself."""
+    """Why OKe leaves a job whose review (a small job: whose work subagent) just answered to its PM, or None:
+    then OKe reports it done itself."""
     info = state["jobs"].get(job)
     if info is None or info.get("phase") not in ("working", "reviewing") or info.get("held"):
         return "job %s is not working" % job
     if info.get("direct"):
         return "a direct job: its PM finishes it"
+    small = unreviewed(job, info)
     seq, header, _ = pm_job_report(job)
     if not (header.get("seq") == seq and header.get("type") == "waiting"
-            and str(header.get("on") or "").startswith("review subagent")):
-        return "its PM's report does not wait on the review"
+            and str(header.get("on") or "").startswith("work subagent" if small else "review subagent")):
+        return "its PM's report does not wait on the %s" % ("work subagent" if small else "review")
     if commit_asked(job, info):
         return "the user asked for a commit or a push: the PM has it made"
     if peers_hold(state, job):
@@ -4394,6 +4416,9 @@ def code_done_refusal(job, state):
     work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
     if (read_header(work) or {}).get("type") != "done":
         return "its work subagent's last answer is not done"
+    if small:
+        return None if (text_section(report_body(work), u"Check output") or u"").strip() else \
+            "its work subagent's answer has no Check output"
     return review_block(job)
 
 
@@ -4410,21 +4435,26 @@ def cmd_reviewed(args):
         print(json.dumps({"job": args.slug, "done": False, "why": why}, ensure_ascii=False))
         return 0
     job_dir = os.path.join(oke_home(), "jobs", args.slug)
-    review = latest_report(job_dir, r"-rv\d*$")[1]
-    rv = report_body(review)
+    small = unreviewed(args.slug, state["jobs"][args.slug])
+    review = None if small else latest_report(job_dir, r"-rv\d*$")[1]
+    rv = report_body(review) if review else u""
     work = report_body(os.path.join(job_dir, args.slug + "-w", "report.md"))
     findings = [l.strip() for l in (text_section(rv, u"Findings") or u"").splitlines()
                 if re.search(r"\[(suggest|pre-existing)\]", l, re.I)]
     wiki = [l for l in (section_or_none(work, u"wiki").splitlines() + section_or_none(rv, u"wiki").splitlines())
             if l.strip() and l.strip().lower() != "none"]
     seq = pm_job_report(args.slug)[0]
-    round_ = (read_header(review) or {}).get("seq")
+    if small:
+        said = [u"Review: none, a small job (OKe wrote this report from the work subagent's answer.)",
+                u"## Check output", section_or_none(work, u"Check output"),
+                u"## Acceptance criteria", u"not graded: a small job has no review"]
+    else:
+        said = [u"Review: passed in round %s. %s (OKe wrote this report from the work and review answers.)" % (
+                    (read_header(review) or {}).get("seq"), section_or_none(rv, u"Summary")),
+                u"## Check output", section_or_none(rv, u"Check command"),
+                u"## Acceptance criteria", section_or_none(rv, u"Acceptance criteria")]
     lines = [u"type: done", u"seq: %d" % seq, u"---", u"## Summary",
-             section_or_none(work, u"Summary"),
-             u"Review: passed in round %s. %s (OKe wrote this report from the work and review answers.)" % (
-                 round_, section_or_none(rv, u"Summary")),
-             u"## Check output", section_or_none(rv, u"Check command"),
-             u"## Acceptance criteria", section_or_none(rv, u"Acceptance criteria"),
+             section_or_none(work, u"Summary")] + said + [
              u"## Findings", u"\n".join(findings) or u"none",
              u"## Where the changes are"] + where + [
              u"## Questions", u"none",
@@ -4443,7 +4473,7 @@ def cmd_reviewed(args):
         print(json.dumps({"job": args.slug, "done": False, "why": "its PM reported meanwhile"}))
         return 0
     replace_file(report + ".tmp", report)
-    log_event("reported %s done for its PM (the review passed)" % args.slug)
+    log_event("reported %s done for its PM (%s)" % (args.slug, "a small job" if small else "the review passed"))
     print(json.dumps({"job": args.slug, "done": True, "report": report.replace("\\", "/")}, ensure_ascii=False))
     return 0
 
@@ -4614,11 +4644,12 @@ def review_block(job, content=True):
     they were; an edit or a new file, also the user's own in the same folder, does not."""
     job_dir = os.path.join(oke_home(), "jobs", job)
     review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
+    if not review and unreviewed(job, load_state()["jobs"].get(job) or {}):
+        return None  # a small job: its work subagent ran the Check command, and no review runs
     if not review:
         # seen live: a PM reviewed with a prompt of its own and wrote its verdict elsewhere
         return ("job %s has no review report: done comes after a passing review, in %s/%s-rv/report.md "
-                "(the PM writes %s-rv/assignment.md and calls oke:reviewer with `Review: <that path>`)"
-                % (job, job_dir.replace("\\", "/"), job, job))
+                "(the PM calls oke:reviewer with `Review job %s.`)" % (job, job_dir.replace("\\", "/"), job, job))
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):

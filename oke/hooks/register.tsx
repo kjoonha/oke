@@ -1207,8 +1207,9 @@ export function reviewReport(answer: string): string | null {
 }
 
 /** The note a PM gets with its next prompt once OKe reported a job done after its review passed. */
-export const REVIEWED_NOTE = (job: string) => `OKe: the review of job ${job} passed, so OKe wrote your \`done\` `
-  + `report for it (pm/report.md) and the orchestrator has it. Nothing is left for you to do on job ${job}.`
+export const REVIEWED_NOTE = (job: string) => `OKe: job ${job} is done (its review passed, or a small job's work `
+  + `subagent answered done), so OKe wrote your \`done\` report for it (pm/report.md) and the orchestrator has it. `
+  + `Nothing is left for you to do on job ${job}.`
 
 export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
   + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
@@ -2522,8 +2523,9 @@ export const register: Register = on => {
           }
           return true
         })()
-        if (mine.type === 'oke:reviewer' && role === 'pm') {
-          // a passing review of a job with nothing else to do: OKe reports it done, no PM turn needed
+        if ((mine.type === 'oke:reviewer' || mine.type === 'oke:worker') && role === 'pm') {
+          // a passing review (a small job: the work subagent's done) of a job with nothing else to do: OKe
+          // reports it done, no PM turn needed
           doneByCode.set(id, saved.then(async ok => {
             const out = ok ? await oke($, ['job', 'reviewed', mine.job]) : null
             if (out?.done) {

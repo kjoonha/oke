@@ -2436,6 +2436,27 @@ const REVIEW_ANSWER = 'type: done\nseq: 1\n---\nverdict: pass\n## Check command\
 const NOTIFY = (id: string) => `<task-notification> <task-id>${id}</task-id> <tool-use-id>toolu_018q</tool-use-id> `
   + `<output-file>C:/Users/u/${id}.output</output-file> <status>completed</status> </task-notification>`
 
+test('a small job OKe reported done on its work subagent\'s done wakes no PM', async ($, on) => {
+  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
+  const s = await mailSession($, on, 'pm', () => on('agent.spawn', () => ({ model: 'm', agentId: 'w1' })))
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    await $.agent.spawn({ prompt: 'Job fix-a: do the plan', subagentType: 'oke:worker' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed', agentId: 'w1',
+      answer: 'type: done\n---\n## Summary\nfixed\n## Check output\n`pytest -q`\n\n3 passed\n## Questions\nnone\n'
+        + '## Learned\nnone\n## wiki\nnone\n' } as any)
+    expect(s.runs.some(r => r.argv.slice(2, 5).join(' ') === 'job reviewed fix-a')).toBe(true)
+    const n = s.prompts.length
+    const r: any = await $.prompt.submit({ text: NOTIFY('w1'), origin: { kind: 'task-notification' } } as any)
+    expect(r.drop).toBeDefined()
+    expect(s.prompts.length).toBe(n)
+  } finally {
+    tickJobs = {}
+    tickRole = 'pm'
+  }
+})
+
 test('a passing review OKe reported done itself wakes no PM: its notification is dropped, a note rides along', async ($, on) => {
   tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
   const s = await mailSession($, on, 'pm', () => on('agent.spawn', () => ({ model: 'm', agentId: 'r1' })))

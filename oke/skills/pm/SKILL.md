@@ -147,7 +147,7 @@ Where the job works is the plan's `## Workspace` section, in your own words, and
 
 ### Job size
 
-The planner proposes the size in its answer and on Approach's first line (`size: <size>` and one line why); you decide it on that line, and `$OKE job planned` records it. `size_hint` in `$OKE status` is only a guess from the user's words: your size wins. The size says how much planning a job needs; every size is worked and reviewed the same way (see **kind: execute**).
+The planner proposes the size in its answer and on Approach's first line (`size: <size>` and one line why); you decide it on that line, and `$OKE job planned` records it. `size_hint` in `$OKE status` is only a guess from the user's words: your size wins. The size says how much planning a job needs, and whether it is reviewed (see **kind: execute**).
 
 | Size | When | Plan |
 |---|---|---|
@@ -161,7 +161,7 @@ A plan or instruction written before the rename says `lane:` with the old names 
 
 ### kind: execute
 
-Every job, whatever its size, goes the same way: worktree (when the plan says so), the work subagent, the review subagent, then finish.
+Every job goes the same way: worktree (when the plan says so), the work subagent, the review subagent, then finish. A `small` job whose plan has a Check command gets no review (a direct job still does): the work subagent's run of it is the check. As its work subagent answers `done` with Check output, OKe writes your `done` report itself when the job has nothing else to do (no commit or push asked, changes made, no peer answers owed) and you get no turn for it, only a note with your next prompt. Otherwise its completion notification reaches you: on a `done`, go on as after a passing review (`${CLAUDE_PLUGIN_ROOT}/skills/pm/references/finish.md`). A `small` job whose Check command is `none (<why>)`, and every `normal` and `large` job, is reviewed.
 
 The plan's Check command is run by the work subagent and again by the reviewer, who reports its result in the review (`## Check command`). You do not run it. A failure the job did not cause (it fails the same way without the job's change) is named in the done report, not fixed. Untracked files a run makes (caches, logs) are not the job's change. A plan whose Check command is `none (<why>)` runs nothing, and the review is the check (every acceptance criterion graded VERIFIED, see **Review**).
 
@@ -173,7 +173,7 @@ When it finishes, OKe saves its answer as `$OKE_HOME/jobs/<job>/<job>-w/report.m
 
 | Answer | Do |
 |---|---|
-| `done` | The answer to a commit instruction: step 1 of `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/finish.md`. Else, if Check output is missing or does not show the command passing, send it back (below). It found nothing to change (already done, cannot reproduce, not needed): the no-change case under Rare cases. Otherwise start the review |
+| `done` | The answer to a commit instruction: step 1 of `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/finish.md`. Else, if Check output is missing or does not show the command passing, send it back (below). It found nothing to change (already done, cannot reproduce, not needed): the no-change case under Rare cases. A `small` job with a Check command: finish.md. Otherwise start the review |
 | `question` | The plan is wrong, or it needs a decision. Nothing to change (already done, cannot reproduce, not needed): the no-change case under Rare cases. Otherwise answer from the plan, the code or the wiki if you can (autonomy `balanced` or `full`) and send the answer back (below). If it is about what the user wants, or autonomy is `conservative`, report `question` for that job and wait for `kind: answer`; a change to the plan the user must approve is a replan (`kind: plan` step 1, with what it found) |
 | `failed` | Once: send it back with what you see in its answer. Second time: report `failed` for that job with its answer |
 | no answer saved (no `type:` and `---` lines) | Once: send it back asking for its answer in its report format. Second time: report `failed` |
@@ -186,7 +186,7 @@ When it finishes, OKe saves its answer as `$OKE_HOME/jobs/<job>/<job>-w/report.m
 
 **New files.** Every new file the job made is part of its change; caches and logs a Check command run left are not, and neither are the user's own files from before the job. OKe lists them in the reviewer's Instruction (in place, the untracked files among `Files:`): the reviewer reads each whole. A git repository the job made inside the checkout is never part of it: have the work subagent move it out. A stray file the work subagent made that is not part of the work: have it delete it before the review. Never delete a file you did not see the job create.
 
-The reviewer runs the plan's Check command itself and reports its result: a failed Check command is `verdict: changes`. `job phase done` refuses until the job's last review passed and the files are what it saw.
+The reviewer runs the plan's Check command itself and reports its result: a failed Check command is `verdict: changes`. `job phase done` refuses until the job's last review passed and the files are what it saw (a `small` job with a Check command and no review: it takes it).
 
 The review grades each acceptance criterion `VERIFIED`, `PARTIAL` or `MISSING` with its evidence; a `PARTIAL` or `MISSING` criterion makes the review `changes` (OKe reads it so, whatever the verdict line says): pass those criteria to the work subagent as findings.
 

@@ -281,6 +281,62 @@ class TestFirstJobBeforeTheStart(FewerTurnsBase):
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["pm_started"], "spawned")
 
 
+class TestSmallByCode(CodeDoneBase):
+    """A small job has no review: its work subagent's done is the job's done, reported by OKe."""
+
+    def setUp(self):
+        CodeDoneBase.setUp(self)
+        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent a4c096ed8f941cf36\n---\n## Summary\nw\n")
+        self.sized("small")
+
+    def sized(self, size):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["size"] = size
+        oke.save_state(s)
+
+    def reported(self):
+        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
+        return json.loads(self.out.strip().splitlines()[-1])
+
+    def test_its_work_subagents_done_is_reported_done_by_oke(self):
+        out = self.reported()
+        self.assertTrue(out["done"], out)
+        header, body = self.report_of("fix-a")
+        self.assertEqual((header["type"], header["seq"]), ("done", 2))
+        self.assertIn(u"a small job", oke.text_section(body, u"Summary"))
+        self.assertIn(u"3 passed", oke.text_section(body, u"Check output"))
+        self.assertIn(u"a.txt", oke.text_section(body, u"Where the changes are"))
+        self.assertEqual(oke.report_problem(os.path.join(oke.pm_job_dir("fix-a"), "report.md"), header), None)
+        self.assertIsNone(oke.review_block("fix-a"))  # `job finish` takes it with no review
+
+    def test_a_normal_job_still_waits_for_its_review(self):
+        self.sized("normal")
+        out = self.reported()
+        self.assertFalse(out["done"])
+        self.assertIsNotNone(oke.review_block("fix-a"))
+
+    def test_a_small_job_with_no_check_command_is_reviewed(self):
+        plan = os.path.join(self.home, "jobs", "fix-a", "plan.md")
+        with io.open(plan, encoding="utf-8") as f:
+            text = f.read()
+        text = oke.re.sub(u"## Check command\n[^#]*", u"## Check command\nnone (a text change)\n\n", text)
+        self.put(plan, text)
+        self.assertEqual(oke.check_spec("fix-a")[0], "none")
+        self.assertFalse(self.reported()["done"])
+
+    def test_a_small_job_the_pm_sent_to_review_is_finished_by_its_review(self):
+        self.reviewed()  # its PM waits on the work subagent: the review's answer reports nothing
+        self.assertIsNotNone(oke.latest_report(os.path.join(self.home, "jobs", "fix-a"), r"-rv\d*$"))
+        self.assertFalse(self.reported()["done"])
+
+    def test_a_work_answer_with_no_check_output_goes_to_its_pm(self):
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
+                 WORK_DONE.format(learned=u"none").replace(u"## Check output", u"## Other"))
+        out = self.reported()
+        self.assertFalse(out["done"])
+        self.assertIn("Check output", out["why"])
+
+
 class TestFinishedByCode(FlowWait):
     """A PM's done report that `job finish` takes: OKe finishes the job, and the orchestrator only tells
     the user."""
