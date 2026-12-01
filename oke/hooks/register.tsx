@@ -332,7 +332,7 @@ export function namedPm(text: string, names: string[]): string | null {
 }
 
 export const NAMED_PM_NOTE = (pm: string) => `\n\n(OKe: the user named PM ${pm}. Hand this request to it with `
-  + '`$OKE job new`, a question too: do not read the code or answer it yourself.)'
+  + '`$OKE job new`, a question too.)'
 
 /** The job an `oke:worker` call's prompt names (`Job <job>:` on its first line), else null. */
 export function workJob(type: string, prompt: string): string | null {
@@ -1207,18 +1207,16 @@ export function reviewReport(answer: string): string | null {
 }
 
 /** The note a PM gets with its next prompt once OKe reported a job done after its review passed. */
-export const REVIEWED_NOTE = (job: string) => `OKe: job ${job} is done (its review passed, or a small job's work `
-  + `subagent answered done), so OKe wrote your \`done\` report for it (pm/report.md) and the orchestrator has it. `
-  + `Nothing is left for you to do on job ${job}.`
+export const REVIEWED_NOTE = (job: string) => `OKe: job ${job} is done: OKe wrote your \`done\` report `
+  + `(pm/report.md) and the orchestrator has it. Nothing is left for you to do on it.`
 
 export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
   + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
 
 // seen live: a PM gave its reviewer a prompt of its own, so no <job>-rv/report.md came and done was refused
 const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignment OKe writes. Start its prompt '
-  + 'with `Review job <job>.`, then a `Files: <file> <file>` line (the files the job changed, new ones too; not needed '
-  + 'in the job\'s own worktree) and, from round 2, `Earlier findings:` with each earlier finding and the work '
-  + 'subagent\'s answer to it. Its report.md, with `verdict: pass`, is what done needs.'
+  + 'with `Review job <job>.`, then `Files: <file> <file>` (the files the job changed, new ones too; not in the '
+  + 'job\'s own worktree) and, from round 2, `Earlier findings:` with each earlier finding and the work subagent\'s answer.'
 
 /** The refusal for a git command an agent must not run, else null. `noCommit`: the orchestrator and a
  * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may

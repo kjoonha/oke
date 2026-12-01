@@ -1144,10 +1144,7 @@ def write_pm_assignment(state, name, bump=True):
              u"wiki: %s" % wiki_dir(name).replace("\\", "/"),
              u"shared_wiki: %s" % shared_wiki().replace("\\", "/"),
              u"seq: %d" % ((old + 1) if isinstance(old, int) else 1), u"---", u"## Goal",
-             u"You are PM %s. Each job has one path, which you find while planning (the paths of your" % name,
-             u"jobs so far are your places: `$OKE pm list`). Each job has its own assignment at",
-             u"$OKE_HOME/jobs/<job>/pm/assignment.md and its own report at $OKE_HOME/jobs/<job>/pm/report.md.",
-             u'New instructions arrive as messages that start with "OKe inbox:".', u"",
+             u"You are PM %s." % name, u"",
              memory_snapshot(name, soul=True)]
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines).rstrip(u"\n") + u"\n")
