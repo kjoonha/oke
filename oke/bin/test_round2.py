@@ -181,6 +181,49 @@ class TestLearn(CodeDoneBase):
         self.assertIn("not finished", out["why"])
 
 
+class TestReviewerFromPrompt(CodeDoneBase):
+    """The PM's mod sets a review up from the PM's Agent prompt (`job reviewer --prompt -`)."""
+
+    def from_prompt(self, text):
+        was = oke.stdin_text
+        oke.stdin_text = lambda: text
+        try:
+            code = self.cli("job", "reviewer", "fix-a", "--prompt", "-")
+        finally:
+            oke.stdin_text = was
+        return code
+
+    def assignment(self):
+        with io.open(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_files_line_names_the_jobs_change(self):
+        self.assertEqual(self.from_prompt(u"Review job fix-a.\nFiles: `a.txt`, b.txt\nAnswer in Korean."), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertTrue(out["prompt"].startswith(u"Review: "), out)
+        self.assertIn(u"diff HEAD -- a.txt b.txt", self.assignment())
+        self.assertIn(u"## Earlier findings\nnone", self.assignment())
+
+    def test_earlier_findings_go_into_the_assignment(self):
+        self.assertEqual(self.from_prompt(u"Review job fix-a.\nFiles: a.txt\nEarlier findings:\n"
+                                          u"- [important] a.txt:1 wrong word: fixed, now hello\n"), 0, self.err)
+        self.assertIn(u"## Earlier findings\n- [important] a.txt:1 wrong word: fixed, now hello", self.assignment())
+
+    def test_an_in_place_job_without_files_is_refused_with_how_to_name_them(self):
+        self.assertEqual(self.from_prompt(u"Review job fix-a."), 1)
+        self.assertIn(u"Files:", self.err)
+
+    def test_the_round_limit_still_holds(self):
+        state = oke.load_state()
+        state["jobs"]["fix-a"]["review_rounds"] = 1
+        oke.save_state(state)
+        self.assertEqual(self.from_prompt(u"Review job fix-a.\nFiles: a.txt"), 0, self.err)
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
+                 REVIEW_PASS.format(seq=1, findings=u"- [important] a.txt:1 x"))
+        self.assertEqual(self.from_prompt(u"Review job fix-a.\nFiles: a.txt"), 1)
+        self.assertIn(u"review_cap", self.err)
+
+
 if __name__ == "__main__":
     unittest.main()
 

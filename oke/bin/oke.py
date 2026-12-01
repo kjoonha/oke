@@ -4166,6 +4166,22 @@ def same_file_path(path):
     return "" if norm == "." else norm
 
 
+def review_prompt_parts(text):
+    """(files, earlier findings) a PM's reviewer prompt names: its `Files:` line, and what follows
+    `Earlier findings:`."""
+    files, earlier = [], u""
+    lines = (text or u"").splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*Earlier findings\s*:\s*(.*)$", line, re.I)
+        if m:
+            earlier = u"\n".join([m.group(1)] + lines[i + 1:]).strip()
+            break
+        m = re.match(r"\s*Files\s*:\s*(.*)$", line, re.I)
+        if m and not files:
+            files = [f for f in (w.strip(u"`'\",;") for w in re.split(r"[\s,]+", m.group(1))) if f]
+    return files, earlier
+
+
 def cmd_reviewer(args):
     """`job reviewer`: the PM's next review round. OKe writes the review assignment (header, the next seq,
     the diff to review, the new files, the earlier findings) and refuses a round past the job's limit."""
@@ -4185,13 +4201,19 @@ def cmd_reviewer(args):
     over = over_rounds(args.slug, info, load_config(), round_)
     if over:
         return fail(over)
+    if args.prompt is not None:  # the PM's mod: the PM named the files and earlier findings in its prompt
+        named, told_earlier = review_prompt_parts(stdin_text() if args.prompt == "-" else args.prompt)
+        args.files = args.files or named
+        if args.earlier is None and told_earlier:
+            args.earlier = told_earlier
     files = [f.replace("\\", "/") for f in (args.files or [])]
     wt = info.get("worktree") or {}
     base = info.get("base") or "HEAD"
     others = []
     if info.get("direct"):
         if not files:
-            return fail("job %s changes a folder outside git: name the files it changed (--files)" % args.slug)
+            return fail("job %s changes a folder outside git: name the files it changed (--files, or a "
+                        "`Files: <file> <file>` line in the reviewer's prompt)" % args.slug)
         what = ["Read these files whole (the folder is not in git, so there is no diff):"] + \
             ["- %s" % f for f in files]
         new = []
@@ -4201,8 +4223,8 @@ def cmd_reviewer(args):
         new = untracked_files(native_path(cwd))
     else:
         if not files:
-            return fail("job %s works in place: name the files it changed (--files), so the review sees only "
-                        "the job's change" % args.slug)
+            return fail("job %s works in place: name the files it changed (--files, or a `Files: <file> <file>` "
+                        "line in the reviewer's prompt), so the review sees only the job's change" % args.slug)
         what = ["Review `git -C %s diff HEAD -- %s` (the job works in place: only these files are its change)."
                 % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
         # --files and the listing are both paths from the job's folder (a subfolder of the checkout too)
@@ -6741,6 +6763,8 @@ def build_parser():
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="+", help="the files the job changed or made (required in place)")
     jrv.add_argument("--earlier", help="the earlier findings with the work subagent's answers; - reads stdin")
+    jrv.add_argument("--prompt", help="the PM's mod: the PM's Agent prompt (`Review job <job>.`, a `Files:` line, "
+                     "`Earlier findings:` and what follows); - reads stdin")
     job_sub.add_parser("reviewed", help="the PM's mod: a review answered; a passing one with nothing else to do "
                        "is reported done by OKe").add_argument("slug")
     job_sub.add_parser("learn", help="the PM's mod: whether a finished job learned something for the PM's "

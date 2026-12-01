@@ -50,6 +50,7 @@ let approveGate: Promise<void> | null = null  // while set, an oke job approve h
 let reviewRounds = { round: 1, limit: 5 }  // oke job rounds <job>: the job's review round and its limit
 let briefsOut: any = { briefs: [], jobs: [] }  // oke job brief --json: the plans awaiting approval, every job
 let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
+let reviewerErr = ''  // oke job reviewer: its refusal (exit 1), else it writes the assignment
 let learnOut: any = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }  // oke job learn
 let reviewedOut: any = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }  // oke job reviewed
 
@@ -74,6 +75,7 @@ function answer(args: readonly string[]) {
   if (args[0] === 'answered') return { counted: true }
   if (args[0] === 'job' && args[1] === 'reviewed') return reviewedOut
   if (args[0] === 'job' && args[1] === 'learn') return learnOut
+  if (args[0] === 'job' && args[1] === 'reviewer') return { job: args[2], assignment: `C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, seq: 1, limit: 5, prompt: `Review: C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, other_changes: [] }
   if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   if (args[0] === 'api-retry' && args.includes('--clear')) return { action: 'cleared' }
@@ -85,6 +87,9 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
     if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: waitOut, stderr: '' } }
+    if (e.argv[2] === 'job' && e.argv[3] === 'reviewer' && reviewerErr) {
+      return { value: { exitCode: 1, stdout: '', stderr: reviewerErr + '\n' } }  // as oke.py's fail()
+    }
     if (e.argv[2] === 'answered' && answeredExit) {
       return { value: { exitCode: answeredExit, stdout: '', stderr: 'only OKe\'s mod runs this' } }
     }
@@ -1679,7 +1684,7 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   on('tool.call', () => ({ result: { stdout: '' } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const call = (prompt: string) => $.tool.call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt } as any) as Promise<any>
-  expect((await call('Review job fix-a. cwd: C:/r base: main')).deny).toMatch(/^OKe: an oke:reviewer subagent works from/)
+  expect((await call('look at job fix-a. cwd: C:/r base: main')).deny).toMatch(/^OKe: an oke:reviewer subagent works from/)
   const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
   expect((await call(`Review: ${path}`)).deny).toContain(`${path} does not exist`)
   existing = [path]
@@ -2449,6 +2454,38 @@ test('OKe starts the learning fork only for a finished job that learned somethin
     tickJobs = {}
     learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
     tickAreas = null
+    tickRole = 'pm'
+  }
+})
+
+test('a PM\'s `Review job <job>.` call gets its review assignment from OKe: no `job reviewer` turn first', async ($, on) => {
+  const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
+  const called: any[] = []
+  const s = await mailSession($, on, 'pm', () => on('tool.call', (_: any, e: any) => {
+    called.push(e)
+    return { result: { success: true } }
+  }))
+  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'working', check: null } }
+  existing = [path]
+  const call = (prompt: string) => $.tool.call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt } as any) as Promise<any>
+  try {
+    const prompt = 'Review job fix-a.\nFiles: calc.py test_calc.py\nAnswer in Korean.'
+    expect((await call(prompt)).deny).toBeUndefined()
+    const setup = s.runs.find(r => r.argv[2] === 'job' && r.argv[3] === 'reviewer')!
+    expect(setup.argv.slice(4)).toEqual(['fix-a', '--prompt', '-'])
+    expect(setup.init?.stdin).toBe(prompt)
+    expect(called.at(-1).prompt).toBe(`Review: ${path}\n\n${prompt}`)
+    // OKe's refusal reaches the PM as it is: the round limit with its review_cap question too
+    reviewerErr = 'job fix-a: review round 6 is past its limit of 5: report `question` for job fix-a now, one block '
+      + 'with the open findings and how the rounds went and the line `asks: review_cap`; the user may allow more'
+    const n = called.length
+    const denied = (await call('Review job fix-a.\nFiles: calc.py')).deny
+    expect(denied).toContain('asks: review_cap')
+    expect(called.length).toBe(n)
+  } finally {
+    reviewerErr = ''
+    tickJobs = {}
+    existing = []
     tickRole = 'pm'
   }
 })

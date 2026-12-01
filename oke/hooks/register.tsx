@@ -361,7 +361,7 @@ export function subagentJob(type: string, prompt: string): { job: string, kind: 
 export const JOB_FORM = 'OKe: every subagent of yours works for one job, and its prompt says which, so OKe '
   + 'writes the job\'s `waiting` report for you: start the prompt with `Plan job <job>.` (planning), '
   + '`Job <job>:` (work, research, explore), `Learn from job <job>.` (learning), or, for oke:reviewer, '
-  + '`Review: <the review assignment\'s path>`. A subagent for no job of yours (a peer answer\'s search) runs '
+  + '`Review job <job>.`. A subagent for no job of yours (a peer answer\'s search) runs '
   + 'in the foreground (`run_in_background: false`) with no such line.'
 
 /** The refusal of a subagent whose prompt names a job that is not one of this PM's open jobs. */
@@ -512,7 +512,7 @@ export function lastJson(stdout: string): any {
 }
 
 /** Run `oke.py <args>`: its exit code, last stdout line parsed (null when no JSON) and stderr. */
-async function okeCall($: any, args: string[], mine?: { token?: boolean }): Promise<{ ok: boolean, out: any, err: string }> {
+async function okeCall($: any, args: string[], mine?: { token?: boolean, stdin?: string }): Promise<{ ok: boolean, out: any, err: string }> {
   const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
   const py = await findPython($)
   if (!py) return { ok: false, out: null, err: 'no python' }
@@ -1204,9 +1204,10 @@ export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s wor
   + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
 
 // seen live: a PM gave its reviewer a prompt of its own, so no <job>-rv/report.md came and done was refused
-const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignment. Write '
-  + '`<job_dir>/<job>-rv/assignment.md` as the oke:pm skill says (Review subagent), then call oke:reviewer '
-  + 'with the prompt `Review: <that file\'s full path>`. Its report.md there, with `verdict: pass`, is what done needs.'
+const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignment OKe writes. Start its prompt '
+  + 'with `Review job <job>.`, then a `Files: <file> <file>` line (the files the job changed, new ones too; not needed '
+  + 'in the job\'s own worktree) and, from round 2, `Earlier findings:` with each earlier finding and the work '
+  + 'subagent\'s answer to it. Its report.md, with `verdict: pass`, is what done needs.'
 
 /** The refusal for a git command an agent must not run, else null. `noCommit`: the orchestrator and a
  * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may
@@ -2203,6 +2204,20 @@ export const register: Register = on => {
         && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
         // the checks below (the review's assignment and round limit, the job's phase) are the PM's own calls'
         return { deny: SUB_STARTS_JOB_AGENT }
+      }
+      if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:reviewer' && !e.resume
+        && !reviewAssignment(e)) {
+        // `Review job <job>.`: OKe writes the round's review assignment itself (`job reviewer`), from the
+        // prompt's `Files:` line and `Earlier findings:`
+        const asked = /^\s*Review job\s+([a-z0-9][a-z0-9-]*)/i.exec(String(e.prompt ?? ''))
+        if (asked) {
+          const r = await okeCall($, ['job', 'reviewer', asked[1]!.toLowerCase(), '--prompt', '-'],
+            { stdin: String(e.prompt) })
+          if (!r.ok || typeof r.out?.prompt !== 'string') {
+            return { deny: `OKe: ${r.err || 'the review assignment could not be written'}` }
+          }
+          e = { ...e, prompt: `${r.out.prompt}\n\n${e.prompt}` }
+        }
       }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
         const review = reviewAssignment(e)
