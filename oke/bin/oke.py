@@ -8,6 +8,7 @@ import contextlib
 import glob
 import errno
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -2048,9 +2049,14 @@ def pm_jobs_note(state, key, dead=False):
     if held:
         note += (" The user put these jobs on hold: %s. Do not work on them or start their agents "
                  "until a message says one is back." % ", ".join(held))
+    def lost(info):  # the newest subagent of a type ended with a session: a newer one means the PM went on
+        newest = {}
+        for r in (info.get("subagents") or {}).values():
+            if isinstance(r, dict) and (r.get("at") or 0) >= (newest.get(r.get("type"), {}).get("at") or 0):
+                newest[r.get("type")] = r
+        return any(r.get("gone") for r in newest.values())
     gone = sorted(j for j, info in state["jobs"].items() if pm_owns(info, key) and info.get("phase")
-                  not in DONE_PHASES and any(isinstance(r, dict) and r.get("gone")
-                                             for r in (info.get("subagents") or {}).values()))
+                  not in DONE_PHASES and lost(info))
     if dead and gone:
         note += (" Your work and review subagents ended with your old session (jobs %s): continue each such "
                  "job with a new one, as the restart reference says." % ", ".join(gone))
@@ -2087,6 +2093,22 @@ def live_subagents(state, key):
         for sid, rec in (info.get("subagents") or {}).items():
             if isinstance(rec, dict) and not rec.get("ended"):
                 out[sid] = {"job": job, "type": rec.get("type"), "target": rec.get("target")}
+    return out
+
+
+def job_subagents(state, key):
+    """{id: {job, type, target[, ended]}} of PM `key`'s work and review subagents in its open jobs, for its
+    mod: an ended one too (SendMessage resumes it, and after a mod reload only OKe knows whose it is), but
+    none its old session took with it (`gone`: no new session resumes those)."""
+    out = {}
+    for job, info in state["jobs"].items():
+        if not pm_owns(info, key) or info.get("phase") in DONE_PHASES:
+            continue
+        for sid, rec in (info.get("subagents") or {}).items():
+            if isinstance(rec, dict) and not rec.get("gone"):
+                out[sid] = {"job": job, "type": rec.get("type"), "target": rec.get("target")}
+                if rec.get("ended"):
+                    out[sid]["ended"] = True
     return out
 
 
@@ -2798,12 +2820,13 @@ def cmd_tick(args):
         if role == "pm":
             # its work and review subagents, and what their rules need: where each job works, its phase
             # and the plan's Check command (the one command besides read-only git a reviewer runs)
-            out["subagents"] = live_subagents(state, key)
+            out["subagents"] = job_subagents(state, key)
             out["job_info"] = dict((n, {"cwd": job_cwd(state["jobs"][n]), "phase": state["jobs"][n].get("phase"),
                                         "check": dict([check_spec(n)]).get("command")})
                                    for n in open_jobs(state, key))
             out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
         if role == "orchestrator":
+            register_user_token(args.session)
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
             if not (state.get("orchestrator") or {}).get("ask_gate"):
@@ -3192,8 +3215,9 @@ def cmd_compact_hook(args):
 # ---------------------------------------------------------------- job
 
 # what the user decides on first, the steps last: a long brief is cut short in the popup
-BRIEF_SECTIONS = ("Workspace", "Approach", "Acceptance criteria", "Check command",
-                  "Impact elsewhere", "Questions for the user", "Steps")
+# what the plan changes for other code first: a short view (the panel's) must not cut it off
+BRIEF_SECTIONS = ("Impact elsewhere", "Workspace", "Approach", "Acceptance criteria", "Check command",
+                  "Questions for the user", "Steps")
 
 
 def job_brief(job):
@@ -3210,6 +3234,8 @@ def job_brief(job):
                "checked by: ? (the plan names no Check command)")
     lines = ["job: %s" % job, "path: %s" % (native_path(info["path"]) if info.get("path") else "path?"),
              "plan: %s" % native_path(os.path.join(oke_home(), "jobs", job, "plan.md")), checked]
+    if info.get("direct"):
+        lines.append("direct: the folder is not in git: its files change in place, with no branch and no undo")
     others = in_place_others(state, job)
     if others:
         lines.append("also open in place in this folder: job %s. If this job works here in place too, their "
@@ -3345,6 +3371,84 @@ def spend_user_answer(slug, decision):
         save_state(state)
 
 
+USER_TOKEN_ENV = "OKE_USER_TOKEN"
+_user_token = [None]  # the orchestrator's mod's token, taken out of the environment by main()
+MOD_ONLY = ("only OKe's mod runs this, when the user answers in a popup or presses a button in the OKe panel: "
+            "ask the user with AskUserQuestion (the orchestrator), or report a question")
+
+
+def take_user_token():
+    """The token the orchestrator's mod passes to its own oke calls (env OKE_USER_TOKEN) leaves the
+    environment at once: no process OKe starts (an agent's shell) inherits it."""
+    _user_token[0] = os.environ.pop(USER_TOKEN_ENV, None) or None
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def from_the_mod(state):
+    """Did the orchestrator's mod run this (its token, whose hash its tick recorded)? Records the user's
+    own decisions: a model's shell has no token."""
+    token = _user_token[0]
+    known = ((state.get("orchestrator") or {}).get("user_token") or {}).get("hash")
+    return bool(token and known) and hmac.compare_digest(token_hash(token), known)
+
+
+def register_user_token(session):
+    """The orchestrator's tick: record the hash of its mod's token. A session keeps the first token it
+    recorded (the mod keeps it across a reload); a new session of the orchestrator records its own."""
+    token = _user_token[0]
+    if not token or len(token) < 32:
+        return
+    digest = token_hash(token)
+    with locked():
+        state = load_state()
+        orch = state.setdefault("orchestrator", {})
+        now = orch.get("user_token") or {}
+        if now.get("hash") == digest or now.get("hash") and (not session or now.get("session") == session):
+            return
+        orch["user_token"] = {"hash": digest, "session": session}
+        save_state(state)
+
+
+SAID_KEPT = 3  # the user's latest prompts a don't-ask phrase counts from
+
+
+def cmd_user_said(args):
+    """The orchestrator's mod: a prompt the user typed (stdin). OKe keeps the ones that say not to ask,
+    so `job triage` takes a don't-ask phrase only when the user said it, not when an intake made it up."""
+    text = stdin_text()
+    with locked():
+        state = load_state()
+        me, _ = whoami(state, args.pane, args.session)
+        if me is None or me[0] != "orchestrator" or not from_the_mod(state):
+            return fail(MOD_ONLY)
+        said = state["orchestrator"].setdefault("said", {"n": 0, "auto": []})
+        said["n"] = said.get("n", 0) + 1
+        if AUTO_ASKED.search(text or ""):
+            said["auto"] = [a for a in said.get("auto") or [] if a.get("n", 0) > said["n"] - SAID_KEPT] + [
+                {"n": said["n"], "text": text[:4000]}]
+        save_state(state)
+    print(json.dumps({"recorded": True}))
+    return 0
+
+
+def plain_words(text):
+    return re.sub(r"\s+", " ", text or "").strip().lower()
+
+
+def user_said_it(state, phrase):
+    """Is the don't-ask phrase `phrase` in one of the user's own latest prompts? Without the orchestrator's
+    mod (no token recorded) OKe has no prompts to look at, and takes the intake's words."""
+    orch = state.get("orchestrator") or {}
+    if not orch.get("user_token"):
+        return True
+    said = orch.get("said") or {}
+    return any(a.get("n", 0) > said.get("n", 0) - SAID_KEPT and plain_words(phrase) in plain_words(a.get("text"))
+               for a in said.get("auto") or [])
+
+
 def cmd_answered(args):
     """The mod: the orchestrator's user answered an AskUserQuestion popup."""
     with locked():
@@ -3353,6 +3457,8 @@ def cmd_answered(args):
         if me is None or me[0] != "orchestrator":
             print(json.dumps({"counted": False}))
             return 0
+        if not from_the_mod(state):
+            return fail(MOD_ONLY)
         orch = state.setdefault("orchestrator", {})
         orch["ask_gate"] = True
         orch["answers"] = orch.get("answers", 0) + 1
@@ -3482,6 +3588,13 @@ GIVE_PHASE = {"plan": "planning", "execute": "working"}
 GIVE_KINDS = ("plan", "execute", "answer", "curate")
 APPROVED_ALREADY = ("job %s was approved already (the user approved it in the OKe panel) and its PM has its "
                     "work: nothing to do for it")
+UNSENT_WORK = ("job %s was approved, but its PM never got the work (the hand-off failed): once the PM runs, "
+               "send it again with `$OKE job give %s execute`")
+
+
+def work_sent(job, info):
+    """Did the PM get the job's current work assignment (an execute that went out)?"""
+    return assignment_kind(job) in WORK_KINDS and info.get("sent_seq") == pm_job_report(job)[0]
 
 
 def give_assignment(job, kind, text):
@@ -3557,8 +3670,7 @@ def give_job(job, kind, text, gated=True):
         return fail("kind %s needs its text (--text, or --text - with it on stdin)" % kind)
     if not info.get("pm") or info["pm"] not in state["pms"]:
         return fail("job %s has no PM" % job)
-    if kind == "execute" and info.get("phase") in ("working", "reviewing") \
-            and assignment_kind(job) in WORK_KINDS and info.get("sent_seq") == pm_job_report(job)[0]:
+    if kind == "execute" and info.get("phase") in ("working", "reviewing") and work_sent(job, info):
         return fail(APPROVED_ALREADY % job)
     phase = GIVE_PHASE.get(kind)
     if phase and info.get("phase") != phase:
@@ -3598,17 +3710,27 @@ def cmd_approve(args):
     a model's Bash is refused it). The job goes to work as an approval in a popup makes it go."""
     state = load_state()
     me, _ = whoami(state, args.pane, args.session)
-    if me is None or me[0] != "orchestrator":
+    if me is None or me[0] != "orchestrator" or not from_the_mod(state):
         return fail("only the user approves a plan, from the orchestrator's OKe panel")
     info = state["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
     if info.get("phase") != "awaiting_approval":
         if info.get("phase") in ("working", "reviewing"):
-            return fail(APPROVED_ALREADY % args.slug)
+            if work_sent(args.slug, info):
+                return fail(APPROVED_ALREADY % args.slug)
+            return fail(UNSENT_WORK % (args.slug, args.slug))
         return fail("job %s has no plan waiting for approval (phase %s)" % (args.slug, info.get("phase")))
     if info.get("held"):
         return fail("job %s is on hold" % args.slug)
+    if args.seen:
+        try:
+            now = brief_sum(job_brief(args.slug))
+        except (StateError, IOError, OSError, ValueError):
+            now = None
+        if now != args.seen:
+            return fail("the plan of job %s changed since the panel showed it: read it again in the panel"
+                        % args.slug)
     code = give_job(args.slug, "execute", "The user approved the plan.", gated=False)
     if code == 0:
         log_event("approved %s in the panel" % args.slug)
@@ -3625,10 +3747,16 @@ def panel_plans(state, config):
         if info.get("phase") != "awaiting_approval" or info.get("auto") or info.get("held"):
             continue
         try:
-            out.append({"job": job, "brief": job_brief(job)})
+            brief = job_brief(job)
         except (StateError, IOError, OSError, ValueError):
-            pass
+            continue
+        out.append({"job": job, "brief": brief, "sum": brief_sum(brief)})
     return out
+
+
+def brief_sum(brief):
+    """A short fingerprint of a brief: the panel's Approve names the one it showed."""
+    return hashlib.sha1(brief.encode("utf-8")).hexdigest()[:16]
 
 
 def cmd_finish(args):
@@ -3659,7 +3787,12 @@ def cmd_waiting(args):
     report says the PM waits on it."""
     if not WAIT_ON.match(args.on or ""):
         return fail("--on is `<planner|work|review|research|explore> subagent <id>`")
-    info = load_state()["jobs"].get(args.slug)
+    state = load_state()
+    info = state["jobs"].get(args.slug)
+    me, _ = whoami(state, args.pane, args.session)
+    if info is not None and (me is None or me[0] != "pm" or not pm_owns(info, me[2])):
+        # a subagent another PM started (a peer answer naming the asking job) leaves this job's report alone
+        return fail("job %s is not this PM's: its report stays" % args.slug)
     seq, header, _ = pm_job_report(args.slug)
     if info is None or info.get("phase") in DONE_PHASES or info.get("held") or not isinstance(seq, int) \
             or header.get("seq") == seq and header.get("type") in FINAL_TYPES:
@@ -3720,6 +3853,9 @@ def cmd_planned(args):
     info = load_state()["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
+    if info.get("phase") not in ("intake", "planning"):
+        return fail("job %s is past planning (phase %s): `job planned` is for a plan the PM was asked for"
+                    % (args.slug, info.get("phase")))
     if not os.path.isfile(os.path.join(oke_home(), "jobs", args.slug, "plan.md")):
         return fail("write $OKE_HOME/jobs/%s/plan.md first" % args.slug)
     seq = pm_job_report(args.slug)[0]
@@ -3798,13 +3934,25 @@ def new_with_intake(args):
     return 0
 
 
-def untracked_files(cwd):
-    """The untracked files of a checkout that can be work (no caches, nothing config ignores)."""
-    code, out = git_out(cwd, "status", "--porcelain", "--untracked-files=all")
+def untracked_files(cwd, below=False):
+    """The untracked files of a checkout that can be work (no caches, nothing config ignores), as
+    paths from its top; with `below`, only those under `cwd`, as paths from `cwd`."""
+    code, out = git_out(cwd, "status", "--porcelain", "-z", "--untracked-files=all")
     if code != 0:
         return []
+    prefix = git_out(cwd, "rev-parse", "--show-prefix")[1] if below else ""
     ignore = load_config().get("merge_ignore_untracked") or []
-    return [l[3:].strip('"') for l in out.splitlines() if l.startswith("?? ") and not byproduct(l, ignore)]
+    found = []
+    for e in out.split("\0"):
+        if e.startswith("?? ") and not byproduct(e, ignore) and e[3:].startswith(prefix):
+            found.append(e[3:][len(prefix):])
+    return found
+
+
+def same_file_path(path):
+    """A path as git names it: forward slashes, `.` and `..` resolved, no leading `./`."""
+    norm = os.path.normpath(path.replace("\\", "/")).replace("\\", "/")
+    return "" if norm == "." else norm
 
 
 def cmd_reviewer(args):
@@ -3840,8 +3988,10 @@ def cmd_reviewer(args):
                         "the job's change" % args.slug)
         what = ["Review `git -C %s diff HEAD -- %s` (the job works in place: only these files are its change)."
                 % (cwd, " ".join(files))]
-        mine = set(f.lstrip("./") for f in files)
-        new = [f for f in untracked_files(native_path(cwd)) if f in mine or f.rstrip("/") in mine]
+        # --files and the listing are both paths from the job's folder (a subfolder of the checkout too)
+        mine = set(same_file_path(f) for f in files)
+        new = [f for f in untracked_files(native_path(cwd), below=True)
+               if same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m)]
     if new:
         what += ["New files (not in the diff: read each whole):"] + ["- %s" % f for f in new]
     earlier = (stdin_text() if args.earlier == "-" else args.earlier or "").strip()
@@ -3951,8 +4101,14 @@ def record_review_tree(job):
         now = state["jobs"].get(job)
         if now is None:
             return None, "job %s is no open job" % job
-        now.setdefault("review_trees", {})[key] = tree
-        save_state(state)
+        # a round keeps the files it first saw: a second call (a review started again, or after the
+        # review passed) must not take in an edit made since; a new round needs a new assignment
+        trees = now.setdefault("review_trees", {})
+        if key in trees:
+            tree = trees[key]
+        else:
+            trees[key] = tree
+            save_state(state)
     return {"job": job, "review": key, "folder": folder.replace("\\", "/"), "tree": tree}, None
 
 
@@ -4528,9 +4684,16 @@ ANCHORS = (  # (kind, pattern or function): something concrete the PM can start 
 NUMBERED_STEP = re.compile(r"^\s*\d+[.)]\s+\S", re.M)
 # only the explicit phrases: "자동으로 저장되게" or "알아서 잘" asks for a feature or for care, not for no questions
 # said to the agent: "확인 없이 삭제되는 버그" or "deletes files without asking" describes the program
-AUTO_ASKED = re.compile(u"묻지\\s*말고|물어보지\\s*말고|확인\\s*없이\\s*(?:바로\\s*)?(?:진행|해|고쳐|처리)|승인\\s*없이\\s*(?:바로\\s*)?진행|자동\\s*승인(?=\\s*(?:$|[,.!?]|으로|해|하고|진행))|"
-                        u"\\bno need to ask\\b|\\bdon[’']?t ask me\\b|\\bdo not ask me\\b|"
-                        u"\\bwithout asking me\\b|\\bauto[- ]?approve(?=\\s*(?:$|[,.!]|it\\b|this\\b|the plan\\b))", re.I)
+AUTO_ASKED = re.compile(
+    u"묻지\\s*말고|물어보지\\s*말고|확인\\s*없이\\s*(?:바로\\s*)?(?:진행|해|고쳐|처리)|승인\\s*없이\\s*(?:바로\\s*)?진행|"
+    # "자동 승인" only as an instruction of its own: "자동 승인해주는 버튼" asks for a feature
+    u"자동\\s*승인으로\\s*(?:진행|해|가|처리)|(?:^|[,;]\\s*)자동\\s*승인\\s*[.!]?\\s*$|"
+    # a quoted phrase is a label in the program ("a 'don't ask me again' checkbox")
+    u"\\bno need to ask\\b|(?<![\"'\u201c\u2018])\\bdon[\u2019']?t ask me\\b|\\bdo not ask me\\b|"
+    u"\\bwithout asking me\\b|"
+    # "auto-approve" only as an instruction about this work: "PRs auto-approve" asks for a feature
+    u"\\bauto[- ]?approve (?:the|this|my) (?:plans?|jobs?)\\b|(?:^|[,;]\\s*)auto[- ]?approve\\s*[.!]?\\s*$",
+    re.I | re.M)
 # interview.json reasons for an interview `job triage` skipped
 TRIAGE_SKIPS = ("anchored", "small", "auto_asked")
 
@@ -4596,6 +4759,12 @@ def cmd_triage(job):
         state = load_state()
         if job not in state["jobs"]:
             return fail("unknown job: %s" % job)
+        phrase = AUTO_ASKED.search(words)
+        if phrase and not user_said_it(state, phrase.group(0)):
+            # the intake says it, the user's own latest prompts do not: OKe asks as usual
+            out.update(auto_asked=False, interview=not out["anchors"],
+                       note="`%s` is not in the user's own latest prompts: the user is asked as usual"
+                       % phrase.group(0))
         state["jobs"][job].update(size_hint=out["size_hint"], anchors=[a["kind"] for a in out["anchors"]],
                                   auto_asked=out["auto_asked"])
         save_state(state)
@@ -5812,9 +5981,11 @@ def with_files(text):
         job = (read_header(native) or {}).get("job")
         if re.search(r"^kind:\s*plan\b", body, re.M) and job:
             intake = os.path.join(oke_home(), "jobs", job, "intake.md")
-            if os.path.isfile(intake):
+            try:  # the mail is taken already: a file it cannot read stays out, the mail goes as it is
                 with io.open(intake, encoding="utf-8-sig") as f:
                     parts.append(u"--- %s ---\n%s" % (intake.replace("\\", "/"), f.read().strip()))
+            except (IOError, OSError, ValueError):
+                pass
             state = state or load_state()
             info = state["jobs"].get(job) or {}
             parts.append(u"--- job %s in `$OKE status` ---\npath: %s\ndirect: %s\nsize_hint: %s" % (
@@ -5863,8 +6034,9 @@ def cmd_take_mail(args):
             print(json.dumps({"text": None}))
             return 0
         msgs = fit_mail(msgs) or msgs[:1]  # the rest on the next look
+        text = with_files("OKe inbox: " + " | ".join(t for _, t in msgs))  # built before the mail is read
         mark_read(args.agent, msgs)  # clears the flag when nothing is left
-        print(json.dumps({"text": with_files("OKe inbox: " + " | ".join(t for _, t in msgs)),
+        print(json.dumps({"text": text,
                           "names": [os.path.basename(p) for p, _ in msgs]}, ensure_ascii=False))
         return 0
     finally:
@@ -6126,10 +6298,13 @@ def build_parser():
     jap.add_argument("slug")
     jap.add_argument("--pane", required=True)
     jap.add_argument("--session")
+    jap.add_argument("--seen", help="the `sum` of the brief the panel showed: a plan changed since is refused")
     job_sub.add_parser("finish", help="a finished job: phase done, then its archive").add_argument("slug")
     jw = job_sub.add_parser("waiting", help="the PM's mod: the PM waits on a subagent for the job")
     jw.add_argument("slug")
     jw.add_argument("--on", required=True, help="<planner|work|review|research|explore> subagent <id>")
+    jw.add_argument("--pane", required=True, help="the PM's pane (its mod's)")
+    jw.add_argument("--session")
     jpl = job_sub.add_parser("planned", help="the PM wrote plan.md: its path and size are recorded, it is "
                              "checked, and the PM's done report is written")
     jpl.add_argument("slug")
@@ -6176,6 +6351,11 @@ def build_parser():
     tick.add_argument("--board", action="store_true")
     tick.add_argument("--events-from", type=int)
     tick.set_defaults(func=cmd_tick)
+
+    said = sub.add_parser("user-said", help="a prompt the orchestrator's user typed, on stdin (mod)")
+    said.add_argument("--pane", required=True)
+    said.add_argument("--session")
+    said.set_defaults(func=cmd_user_said)
 
     answered = sub.add_parser("answered", help="the orchestrator's user answered a popup (mod)")
     answered.add_argument("--pane", required=True)
@@ -6288,6 +6468,7 @@ def build_parser():
 
 
 def main(argv=None):
+    take_user_token()
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as e:

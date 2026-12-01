@@ -704,8 +704,9 @@ class TestTickAreas(PmBase):
         os.environ["HERDR_PANE_ID"] = "w1:p3"
         self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual(out["subagents"], {  # the live ones only: an ended one has no rules left
+        self.assertEqual(out["subagents"], {  # an ended one too: SendMessage may resume it after a mod reload
             "w1": {"job": "notes", "type": "oke:worker", "target": None},
+            "w0": {"job": "notes", "type": "oke:worker", "target": None, "ended": True},
             "r1": {"job": "notes", "type": "oke:reviewer", "target": "C:/h/jobs/notes/notes-rv/assignment.md"}})
         info = out["job_info"]
         self.assertEqual(sorted(info), ["code", "notes"])

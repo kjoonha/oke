@@ -488,6 +488,8 @@ class TestTick(ReviveBase):
         oke.save_state(s)
         out = self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm")])
         self.assertEqual(out["subagents"], {"a1": {"job": "fix-a", "type": "oke:worker", "target": None},
+                                            "a0": {"job": "fix-a", "type": "oke:worker", "target": None,
+                                                   "ended": True},
                                             "r1": {"job": "fix-a", "type": "oke:reviewer", "target": "/h/r.md"}})
         info = out["job_info"]["fix-a"]
         self.assertEqual(info["phase"], "working")

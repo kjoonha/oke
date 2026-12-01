@@ -232,15 +232,15 @@ class TestUserAnswers(SpawnBase):
         was = oke.whoami
         self.addCleanup(setattr, oke, "whoami", was)
         oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
-        self.assertEqual(self.cli("answered", "--pane", "w1:p1", "--session", "s1"), 0, self.err)
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--session", "s1"), 0, self.err)
         self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
         # one answer: the next job's approval needs its own
         self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)
-        self.assertEqual(self.cli("answered", "--pane", "w1:p1"), 0, self.err)
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)
         self.assertEqual(self.cli("job", "auto", "fix-b"), 0, self.err)
         self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 0, self.err)  # auto: no popup
         oke.whoami = lambda state, pane, session=None: (("pm", "p", "k", {}), [])
-        self.assertEqual(self.cli("answered", "--pane", "w2:p1"), 0)
+        self.assertEqual(self.mod_cli("answered", "--pane", "w2:p1"), 0)
         self.assertEqual(oke.load_state()["orchestrator"]["answers"], 2)  # a PM's popup is not the user's
 
     def test_the_orchestrator_cancels_a_job_only_on_a_popup_answer(self):
@@ -255,7 +255,7 @@ class TestUserAnswers(SpawnBase):
         oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
         self.assertEqual(self.as_orchestrator(["job", "cancel", "fix-a"]), 1)
         self.assertIn("AskUserQuestion", self.err)
-        self.assertEqual(self.cli("answered", "--pane", "w1:p1"), 0, self.err)
+        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)
         self.assertEqual(self.as_orchestrator(["job", "cancel", "fix-a"]), 0, self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
 

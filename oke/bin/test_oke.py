@@ -178,6 +178,21 @@ class Base(unittest.TestCase):
         self.out, self.err = out.getvalue(), err.getvalue()
         return code
 
+    MOD_TOKEN = "mod-token-" + "0123456789abcdef" * 3
+
+    def mod_cli(self, *args):
+        """Run `args` as the orchestrator's mod does: with its token, whose hash its tick recorded."""
+        with oke.locked():
+            s = oke.load_state()
+            if not (s["orchestrator"].get("user_token") or {}).get("hash"):
+                s["orchestrator"]["user_token"] = {"hash": oke.token_hash(self.MOD_TOKEN), "session": None}
+                oke.save_state(s)
+        os.environ[oke.USER_TOKEN_ENV] = self.MOD_TOKEN
+        try:
+            return self.cli(*args)
+        finally:
+            os.environ.pop(oke.USER_TOKEN_ENV, None)
+
     TEST_ORCHESTRATOR = "oke-test-orchestrator"
 
     def speaks_as_another(self):

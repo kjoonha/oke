@@ -246,6 +246,14 @@ class TestReviewedFiles(DoneBase):
         self.assertEqual(out["review"], "fix-a-rv#3")
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["review_trees"]["fix-a-rv#3"], out["tree"])
 
+    def test_job_review_again_keeps_the_first_fingerprint_of_a_round(self):
+        # a second `job review` after a passing review must not take in an edit made after it
+        self.reviewed()
+        self.put("late.txt", "an edit after the review passed\n")
+        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)
+        self.assertEqual(self.done(), 1)
+        self.assertIn("changed after the review", self.err)
+
     def test_a_folder_job_needs_only_the_passing_review(self):
         st = oke.load_state()
         st["jobs"]["fix-a"]["direct"] = True

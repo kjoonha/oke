@@ -79,8 +79,8 @@ class TestTriage(unittest.TestCase):
         self.assertTrue(oke.triage(u"README.md 고쳐줘, 자동 승인")["auto_asked"])
         self.assertTrue(oke.triage(u"자동승인으로 진행해줘")["auto_asked"])
         self.assertTrue(oke.triage("fix README.md, auto-approve")["auto_asked"])
-        self.assertTrue(oke.triage("fix README.md and autoapprove it")["auto_asked"])
         self.assertTrue(oke.triage("fix README.md, auto approve the plan")["auto_asked"])
+        self.assertTrue(oke.triage("fix README.md and autoapprove this job")["auto_asked"])
 
     def test_words_that_say_not_to_ask_need_no_interview(self):
         self.assertTrue(oke.triage("make it nicer")["interview"])
@@ -93,7 +93,11 @@ class TestTriage(unittest.TestCase):
                       u"자동승인 버튼 추가해줘", u"자동 승인 기능을 고쳐줘", "add an auto-approve button",
                       "add an auto-save option", "the dialog should not ask twice",
                       u"확인 없이 삭제되는 버그 고쳐줘", "the app deletes files without asking",
-                      "improve the UI/UX of the iOS app"):
+                      "improve the UI/UX of the iOS app",
+                      # a feature that approves by itself is not an instruction to OKe
+                      u"자동 승인해주는 버튼을 추가해줘", u"자동승인하고 머지되는 워크플로 만들어",
+                      "Add a setting so dependabot PRs auto-approve.", "make the bot auto-approve it when CI passes",
+                      "add a \"don't ask me again\" checkbox to the dialog"):
             self.assertFalse(oke.triage(words)["auto_asked"], words)
 
 
