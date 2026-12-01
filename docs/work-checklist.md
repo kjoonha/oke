@@ -30,10 +30,10 @@
 
 ## 4. 전부 허용 모드 (가장 중요)
 
-기본 설정 (`balanced`) 은 PM 과 worker 를 `--permission-mode bypassPermissions` 로 띄운다. 회사 관리 설정이 이 모드를 막을 수 있다.
+기본 설정 (`balanced`) 은 PM 을 `--permission-mode bypassPermissions` 로 띄운다. 회사 관리 설정이 이 모드를 막을 수 있다.
 
 - [ ] herdr pane 에서 `claude --permission-mode bypassPermissions` 가 뜨는가
-  - 거부되거나 경고 창에서 멈추면: `~/.oke/config.json` 에 `{"autonomy": "conservative"}` 를 넣는다. worker 가 명령마다 승인을 물어 orchestrator 팝업으로 올라온다. 이 경우 "전부 허용이 막힘" 을 기억해 온다 (수정 자동 승인 + 허용 목록 방식을 추가해야 함).
+  - 거부되거나 경고 창에서 멈추면: `~/.oke/config.json` 에 `{"autonomy": "conservative"}` 를 넣는다. PM 과 그 subagent 가 명령마다 승인을 물어 orchestrator 팝업으로 올라온다. 이 경우 "전부 허용이 막힘" 을 기억해 온다 (수정 자동 승인 + 허용 목록 방식을 추가해야 함).
 - [ ] 처음 뜰 때 한 번만 나오는 확인 창이 있는가. 있으면 문구의 요지를 기억해 온다.
 
 ## 5. 작업 1개 끝까지
@@ -54,7 +54,7 @@ orchestrator 에게 지시: `~/oke-toy 저장소에 sub(a, b) 함수와 unittest
 |---|---|
 | 접수 뒤 | - [ ] 인터뷰 질문이 없다 (지시에 경로와 명령이 있다). 사이드바에 `toy` agent 가 뜬다 (자기 이름의 workspace). 신뢰 창에서 멈추지 않는다. 보드에 `now: planning · <분>` 이 나온다 |
 | 계획 뒤 | - [ ] 계획 승인 팝업에 job 의 경로 (`~/oke-toy`) 와 "checked by: `python3 -m unittest`" 가 나오고 미리보기에 검증 명령이 있다. 보드 맨 위가 `To do for you: 1 approval · 0 questions` 이다. 미리보기에 계획의 `## Workspace` (폴더, 제자리인지 새 worktree 인지, 이유) 가 나온다. 선택지는 승인, "승인하고 이 job 은 더 묻지 않기", PM pane 에서 상의이고, 바꿀 것은 Other 에 쓰라는 말이 있다 |
-| 승인 뒤 | - [ ] PM 이 small 로 정했으면 pane 이 뜨지 않는다: PM 의 work subagent 가 일하고 review subagent 가 리뷰한다 (normal 이나 large 면 worker `<job>-w1` 가 뜬다) |
+| 승인 뒤 | - [ ] 크기와 상관없이 새 pane 이 뜨지 않는다: PM 의 작업 subagent (`oke:worker`) 가 일하고 리뷰 subagent 가 리뷰한다. 보드의 job 카드에 `<job>-worker-…` 가 working 으로 나온다 |
 | 리뷰 뒤 | - [ ] orchestrator 가 변경이 어디 있는지 (폴더, 브랜치, 바뀐 파일, 커밋 안 됨) 알려 준다. `~/.oke/jobs/<job>/<job>-rv/report.md` 에 `verdict:` 와 `## Check command` 의 통과 결과가 있고, 수용 기준마다 `VERIFIED` 와 근거가 있다 |
 | 끝난 뒤 | - [ ] `git -C ~/oke-toy log --oneline` 에 새 commit 이 없고 바뀐 파일은 커밋 안 된 채로 있다 (커밋을 부탁하지 않았다), PM 의 learning fork 가 배운 것이 있으면 `~/.oke/wiki/pms/toy/log.md` 에 줄이 늘고, `~/.oke/archive/` 에 job 폴더 |
 
@@ -73,7 +73,7 @@ orchestrator 에게: `~/oke-toy 의 add 는 음수도 되나?`
 
 ## 6. 끊김
 
-- [ ] 5장을 다시 시작해 worker 가 도는 중에 PM pane 을 닫는다. orchestrator 에서 `/oke:start` 를 다시 실행한다.
+- [ ] 5장을 다시 시작해 작업 subagent 가 도는 중에 PM pane 을 닫는다. orchestrator 에서 `/oke:start` 를 다시 실행한다.
   - 기대: 그 job 에 대해 "이어 하기 / 보관 / 그대로 둠" 팝업. "이어 하기" 를 고르면 PM 이 새 pane 에 다시 뜬다.
   - 개인 PC 에서는 PM 프로세스를 강제 종료한 뒤 "이어 하기" 로 PM 이 같은 세션으로 새 pane 에 돌아오는 것까지 확인했다.
   - `conservative` 모드는 개인 PC 에서 팝업 경로까지 확인했다. 동작은 하지만 agent 가 명령을 `&&` 나 `|` 로 엮을 때마다 팝업이 떠서 느리다.
