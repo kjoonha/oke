@@ -16,7 +16,7 @@ Change the wiki only through `$OKE wiki` (never Edit or Write on its files), eac
 - A page: `$OKE wiki read <page> --job <job>` prints a JSON line with `base`, then the page. Write the whole new page to a file under `$OKE_HOME/tmp/` and run `$OKE wiki write <page> --job <job> --from <file> --base <base> --note "<what changed>"` (`--base new` for a new page). A small change: `$OKE wiki patch <page> --job <job> --old "<text that stands once>" --new "<text>"`.
 - A refused write says why: fix that and write again. Over a cap, the refusal lists the entries or pages there are: merge or drop some first, or archive an old page (`$OKE wiki archive <page> --job <job> --reason ".."`; never delete one).
 
-Writes for a job count only once its work is checked: OKe refuses them until the job's last review passed, or the job ended with `job answer`. Each entry or line is one rule plus one clause of why, not a story:
+Each entry or line is one rule plus one clause of why, not a story:
 
 - Keep exact names, commands, flags, paths (name the folder or checkout a fact is about: the next planner finds jobs' paths here) and numbers: a rule made vague teaches nothing.
 - No job names, dates, ticket numbers or quotes of the user.

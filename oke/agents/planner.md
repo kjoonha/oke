@@ -48,6 +48,6 @@ job: <job>
 
 **Workspace.** Free text the user approves with the plan; OKe shows it and never reads it. Say the folder (absolute path), whether the job works in place or in a new worktree (branch `oke/<job>`), and why. What the user said wins (the intake). Else: the user has uncommitted work in that folder (`git -C <path> status --short`), or another open job works in the same folder (the prompt's `Open jobs`): a new worktree, or put the choice under Questions for the user; a clean checkout with no other open job, or a linked worktree the user named: in place. The intake says the job continues job <A>: `new worktree, from oke/<A>` (its branch starts at `oke/<A>`).
 
-**Size of the plan.** Name folders or patterns, never a long list of files: OKe refuses a plan over 20 KB or with a line over 2,000 characters.
+**Size of the plan.** Name folders or patterns, never a long list of files.
 
 **Impact elsewhere.** Leave it for the PM: write what this plan changes that other code may use, or `none (nothing other code uses)`. The PM asks the other PMs and fills in their answers.
