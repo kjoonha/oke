@@ -86,6 +86,32 @@ const usageJobs = new Map<string, string>()
 // reviewed`), so the answer's task notification starts no PM turn
 const doneByCode = new Map<string, Promise<boolean>>()
 const pmNotes: string[] = []  // what OKe did for the PM meanwhile: they go with its next prompt
+const learnedJobs = new Set<string>()  // jobs whose learning fork OKe started
+const learnForks = new Set<string>()  // their ids: a learning fork's answer needs nothing from the PM
+
+/** A finished job's learning: `oke job learn` says whether its reports learned anything; then OKe starts
+ * the PM's learning fork itself (a general-purpose subagent where a fork is refused). */
+async function learnFrom($: any, job: string): Promise<void> {
+  if (learnedJobs.has(job)) return
+  const out = await oke($, ['job', 'learn', job])
+  if (!out?.learn || typeof out.prompt !== 'string') return
+  learnedJobs.add(job)
+  for (const subagentType of ['fork', 'general-purpose']) {
+    try {
+      const r: any = await $.agent.spawn({ prompt: out.prompt, subagentType, description: `Learn from job ${job}` })
+      if (r && r.deny === undefined) return  // its id is in learnForks (agent.spawn)
+    } catch {
+      // refused: try the next kind
+    }
+  }
+}
+
+/** The job whose PM report a Write or Edit changes (`.../jobs/<job>/pm/report.md`), else null. */
+export function pmReportJob(e: any): string | null {
+  if (e?.tool !== 'Write' && e?.tool !== 'Edit') return null
+  const m = /[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/]pm[\\/]report\.md$/.exec(String(e.file_path ?? ''))
+  return m ? m[1]! : null
+}
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -2245,6 +2271,9 @@ export const register: Register = on => {
       if (role === 'pm' && !sub && e.tool === 'SendMessage' && ran?.deny === undefined && !ran?.isError) {
         await waitingOn($, String(e.to ?? e.recipient ?? ''))
       }
+      // a job's done report the PM wrote: OKe starts its learning fork when the job learned something
+      const reported = role === 'pm' && !sub && ran?.deny === undefined && !ran?.isError ? pmReportJob(e) : null
+      if (reported) await learnFrom($, reported)
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
@@ -2379,6 +2408,7 @@ export const register: Register = on => {
     }
     // the PM waits on it: OKe writes the job's `waiting` report (a resumed one: the same again)
     if (id && named?.kind) waitOn.set(id, { job: named.job, kind: named.kind })
+    if (id && named && named.kind === null) learnForks.add(id)  // a learning fork: nobody waits on it
     // the job's own steps (not the learning fork, which may outlive the job's folder)
     const usageJob = mine?.job ?? (named?.kind ? named.job : null)
     if (id && usageJob) usageJobs.set(id, usageJob)
@@ -2396,9 +2426,10 @@ export const register: Register = on => {
     if (role === 'pm' && (e as any).origin?.kind === 'task-notification') {
       // the answer of a review whose job OKe reported done: nothing is left for the PM to do
       const ids = [...String((e as any).text ?? '').matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => m[1]!.trim())
-      if (ids.length && ids.every(id => doneByCode.has(id))
-        && (await Promise.all(ids.map(id => doneByCode.get(id)))).every(Boolean)) {
-        return { drop: 'OKe reported the reviewed job done for the PM' }
+      // and a learning fork's: it changes the PM's wiki alone
+      if (ids.length && (await Promise.all(ids.map(id => learnForks.has(id) || (doneByCode.get(id) ?? false))))
+        .every(Boolean)) {
+        return { drop: 'OKe handled what the PM\'s subagent answered' }
       }
     }
     inTurn = true
@@ -2470,7 +2501,10 @@ export const register: Register = on => {
           // a passing review of a job with nothing else to do: OKe reports it done, no PM turn needed
           doneByCode.set(id, saved.then(async ok => {
             const out = ok ? await oke($, ['job', 'reviewed', mine.job]) : null
-            if (out?.done) pmNotes.push(REVIEWED_NOTE(mine.job))
+            if (out?.done) {
+              pmNotes.push(REVIEWED_NOTE(mine.job))
+              await learnFrom($, mine.job)
+            }
             return out?.done === true
           }))
         }

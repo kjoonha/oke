@@ -50,6 +50,7 @@ let approveGate: Promise<void> | null = null  // while set, an oke job approve h
 let reviewRounds = { round: 1, limit: 5 }  // oke job rounds <job>: the job's review round and its limit
 let briefsOut: any = { briefs: [], jobs: [] }  // oke job brief --json: the plans awaiting approval, every job
 let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
+let learnOut: any = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }  // oke job learn
 let reviewedOut: any = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }  // oke job reviewed
 
 function answer(args: readonly string[]) {
@@ -72,6 +73,7 @@ function answer(args: readonly string[]) {
   if (args[0] === 'job' && args[1] === 'brief' && args.includes('--json')) return briefsOut
   if (args[0] === 'answered') return { counted: true }
   if (args[0] === 'job' && args[1] === 'reviewed') return reviewedOut
+  if (args[0] === 'job' && args[1] === 'learn') return learnOut
   if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   if (args[0] === 'api-retry' && args.includes('--clear')) return { action: 'cleared' }
@@ -2404,6 +2406,49 @@ test('a passing review OKe reported done itself wakes no PM: its notification is
   } finally {
     tickJobs = {}
     reviewedOut = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }
+    tickRole = 'pm'
+  }
+})
+
+test('OKe starts the learning fork only for a finished job that learned something, and its answer wakes no PM', async ($, on) => {
+  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
+  tickAreas = ['C:/oke/pms/toy', 'C:/oke/tmp', 'C:/oke/jobs/fix-a']  // a PM writes its open jobs' folders
+  const spawned: any[] = []
+  let next = 'r1'
+  const s = await mailSession($, on, 'pm', () => {
+    on('agent.spawn', (_: any, e: any) => {
+      spawned.push(e)
+      return { model: 'm', agentId: next }
+    })
+    on('tool.call', () => ({ result: { success: true } }))
+  })
+  const learns = () => s.runs.filter(r => r.argv.slice(2, 4).join(' ') === 'job learn').map(r => r.argv[4])
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    // nothing learned: no fork
+    await $.agent.spawn({ prompt: 'Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md', subagentType: 'oke:reviewer' } as any)
+    await $.turn.complete({ ...TURN, reason: 'completed', answer: REVIEW_ANSWER, agentId: 'r1' } as any)
+    expect(learns()).toEqual(['fix-a'])
+    expect(spawned.length).toBe(1)
+    // the PM reports a job done itself: OKe asks again, and this time there is something to learn
+    learnOut = { job: 'fix-a', learn: true, prompt: 'Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md' }
+    next = 'l1'
+    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-a/pm/report.md', content: 'type: done\nseq: 3\n---\n' } as any)
+    expect(learns()).toEqual(['fix-a', 'fix-a'])
+    expect(spawned.length).toBe(2)
+    expect(spawned[1].prompt).toBe('Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md')
+    expect(spawned[1].subagentType ?? spawned[1].subagent_type).toBe('fork')
+    // a report the PM writes for another reason asks nothing
+    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-a/plan.md', content: 'x' } as any)
+    expect(learns().length).toBe(2)
+    const n = s.prompts.length
+    const r: any = await $.prompt.submit({ text: NOTIFY('l1'), origin: { kind: 'task-notification' } } as any)
+    expect(r.drop).toBeDefined()
+    expect(s.prompts.length).toBe(n)
+  } finally {
+    tickJobs = {}
+    learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
+    tickAreas = null
     tickRole = 'pm'
   }
 })

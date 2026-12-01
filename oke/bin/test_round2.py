@@ -137,6 +137,50 @@ class TestReviewedByCode(CodeDoneBase):
         self.assertFalse(json.loads(self.out.strip().splitlines()[-1])["done"])
 
 
+class TestLearn(CodeDoneBase):
+    """`job learn`: the PM's mod asks whether a finished job holds anything for the PM's wiki."""
+
+    def learn(self):
+        self.assertEqual(self.cli("job", "learn", "fix-a"), 0, self.err)
+        return json.loads(self.out.strip().splitlines()[-1])
+
+    def test_a_job_with_nothing_learned_starts_no_learning_fork(self):
+        self.assertTrue(self.reviewed()["done"])
+        out = self.learn()
+        self.assertFalse(out["learn"], out)
+
+    def test_a_learned_line_starts_the_learning_fork_once(self):
+        self.worked(learned=u"- the tests run with `python -m pytest -q`")
+        self.assertTrue(self.reviewed()["done"])
+        out = self.learn()
+        self.assertTrue(out["learn"], out)
+        self.assertTrue(out["prompt"].startswith(u"Learn from job fix-a."), out["prompt"])
+        self.assertIn(u"wiki.md", out["prompt"])
+        self.assertNotIn(u"${CLAUDE_PLUGIN_ROOT}", out["prompt"])
+        self.assertFalse(self.learn()["learn"])  # one learning fork per job
+
+    def test_a_page_marked_wrong_starts_the_learning_fork(self):
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(
+            learned=u"none").replace(u"## wiki\nnone", u"## wiki\n- C:/oke/wiki/pms/k/pages/build.md: wrong: make check"))
+        self.assertTrue(self.reviewed()["done"])
+        self.assertTrue(self.learn()["learn"])
+
+    def test_learned_shared_in_the_pms_report_counts(self):
+        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nok\n## Learned\nnone\n"
+                                u"## Learned (shared)\n- the user wants Korean commit messages\n")
+        self.assertTrue(self.learn()["learn"])
+
+    def test_a_plans_done_report_is_no_finished_job(self):
+        self.worked(learned=u"- something")
+        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nok\n")
+        state = oke.load_state()
+        state["jobs"]["fix-a"]["phase"] = "awaiting_approval"
+        oke.save_state(state)
+        out = self.learn()
+        self.assertFalse(out["learn"])
+        self.assertIn("not finished", out["why"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
