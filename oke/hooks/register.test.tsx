@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, lastJson, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, subagentJob, userOnlyDenied, wantsSnapshot, withPlaces, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -39,11 +39,12 @@ let tickSubagents: Record<string, any> = {}  // oke tick subagents: a PM's work 
 let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
 let tickAreas: string[] | null = null  // oke tick home_areas, else the folder and tmp/
 let waitOut = 'report done add-mod\n'  // what an oke wait prints
+let tickApprovals: any[] = []  // oke tick approvals: plans for the orchestrator's panel
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, reviewer_model: 'opus' }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, reviewer_model: 'opus', approvals: tickApprovals }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -904,7 +905,7 @@ test('the orchestrator writes only the OKe home and starts no subagent', async (
 
 test('only the user records a decision: no model runs oke answered or oke job approve', () => {
   for (const c of ['python /p/oke.py answered --pane w1:p1', '"$OKE" answered', '${OKE} answered --session s',
-    '$OKE job approve j --by-user', 'python3 "C:/plug/bin/oke.py" job  approve j', '& $env:OKE answered',
+    '$OKE job approve j --by-user', 'python oke.py job approve add-mod --pane w7:p1 --session sid-1', 'python3 "C:/plug/bin/oke.py" job  approve j', '& $env:OKE answered',
     'cd /x && oke answered', 'OKE.PY Answered']) {
     expect([c, userOnlyDenied(c)]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
   }
@@ -1499,15 +1500,20 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   expect((await call(`Review: \`${path}\``)).deny).toBeUndefined()
   // a work subagent works for one job that works (seen live: one failed after another while the job planned)
   const work = (prompt: string) => $.tool.call({ tool: 'Agent', subagent_type: 'oke:worker', prompt } as any) as Promise<any>
-  expect((await work('fix it')).deny).toMatch(/Start its prompt with `Job <job>:`/)
+  expect((await work('fix it')).deny).toMatch(/`Job <job>:` \(work, research, explore\)/)
   expect((await work('Job fix-a: fix it')).deny).toMatch(/fix-a is no open job of yours/)
   tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'planning', check: null } }
   expect((await work('Job fix-a: fix it')).deny).toMatch(/phase planning/)
   tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'working', check: null } }
   expect((await work('Job fix-a: fix it')).deny).toBeUndefined()
   tickJobs = {}
-  expect((await $.tool.call({ tool: 'Agent', prompt: 'fix it' } as any) as any).deny).toBeUndefined()  // read only
-  expect((await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', prompt: 'look around' } as any) as any).deny).toBeUndefined()
+  // every subagent names its job, so OKe can write the job's waiting report
+  for (const [type, prompt] of [['general-purpose', 'fix it'], ['Explore', 'look around'], ['fork', 'Plan it']]) {
+    expect([type, ((await $.tool.call({ tool: 'Agent', subagent_type: type, prompt } as any)) as any).deny])
+      .toEqual([type, expect.stringMatching(/^OKe: every subagent of yours works for one job/)])
+  }
+  expect((await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', prompt: 'Job fix-a: look around' } as any) as any).deny).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Agent', subagent_type: 'fork', prompt: 'Learn from job fix-a. Read' } as any) as any).deny).toBeUndefined()
   existing = []
   tickRole = 'pm'
 })
@@ -1715,4 +1721,132 @@ test('a folder oke.py names by its real path takes a write by either name', asyn
   tickAliases = []
   tickAreas = null
   tickFolder = '/oke/jobs/j/w1'
+})
+
+test('OKe writes a job\'s waiting report as the PM starts or messages its subagent', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
+  const runs: Run[] = []
+  engine(on, runs, [])
+  let next = 'p1'
+  on('agent.spawn', () => ({ model: 'm', agentId: next }))
+  on('tool.call', () => ({ result: { success: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const waits = () => runs.filter(r => r.argv[2] === 'job' && r.argv[3] === 'waiting').map(r => r.argv.slice(4).join(' '))
+  try {
+    await $.agent.spawn({ prompt: 'Plan job fix-a. Read', fork: true } as any)
+    next = 'w1'
+    await $.agent.spawn({ prompt: 'Job fix-a: do the plan', subagentType: 'oke:worker' } as any)
+    next = 'r1'
+    await $.agent.spawn({ prompt: 'Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md', subagentType: 'oke:reviewer' } as any)
+    next = 'x1'
+    await $.agent.spawn({ prompt: 'Job fix-a: where is the parser?', subagentType: 'Explore' } as any)
+    next = 'l1'
+    await $.agent.spawn({ prompt: 'Learn from job fix-a. Read', fork: true } as any)  // nobody waits on learning
+    expect(waits()).toEqual(['fix-a --on planner subagent p1', 'fix-a --on work subagent w1',
+      'fix-a --on review subagent r1', 'fix-a --on explore subagent x1'])
+    // findings sent back to the work subagent: the PM waits on it again
+    await $.tool.call({ tool: 'SendMessage', to: 'w1', message: 'fix these' } as any)
+    expect(waits().at(-1)).toBe('fix-a --on work subagent w1')
+    await $.tool.call({ tool: 'SendMessage', to: 'someone', message: 'hi' } as any)
+    expect(waits().length).toBe(5)
+  } finally {
+    tickJobs = {}
+  }
+})
+
+test('a planning prompt gets the PM\'s places and its other open jobs', () => {
+  const jobs = { 'fix-a': { cwd: null, phase: 'planning', check: null }, 'fix-b': { cwd: 'C:/r', phase: 'working', check: null } }
+  expect(withPlaces('Plan job fix-a. Read it.', ['C:/r', 'C:/s'], jobs, 'fix-a'))
+    .toBe('Plan job fix-a. Read it.\nPlaces: C:/r, C:/s. Open jobs: fix-b (C:/r).')
+  expect(withPlaces('Plan job fix-a. Places: x.', ['C:/r'], jobs, 'fix-a')).toBe('Plan job fix-a. Places: x.')
+  expect(withPlaces('Job fix-a: do it', ['C:/r'], jobs, 'fix-a')).toBe('Job fix-a: do it')
+  expect(subagentJob('fork', 'Plan job fix-a. Read')).toEqual({ job: 'fix-a', kind: 'planner' })
+  expect(subagentJob('oke:researcher', 'Job fix-a: what does the API say')).toEqual({ job: 'fix-a', kind: 'research' })
+  expect(subagentJob('fork', 'Learn from job fix-a.')).toEqual({ job: 'fix-a', kind: null })
+  expect(subagentJob('general-purpose', 'look around')).toBeNull()
+})
+
+test('the orchestrator\'s prompt from a wait carries the queue, and a dialog holds that PM\'s wait until its turn ended', async ($, on) => {
+  waitOut = 'blocked\nDo you want to proceed?\n'
+  try {
+    const s = await mailSession($, on, 'orchestrator')
+    unwatchedPms = ['calc']
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    // the queue as the wait returns (after the turn's own end check)
+    pendingItems = [{ job: 'add-mod', kind: 'plan', key: 'k1', deferred: false, brief: 'job: add-mod\npath: C:/r' },
+      { job: 'old', kind: 'question', key: 'k2', deferred: true }]
+    await s.clock.advance(10_000)  // the end check's nudge goes in first, then the wait returns
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await s.clock.advance(1)
+    const p = s.prompts.at(-1)!
+    expect(p).toContain('$OKE wait calc --jobs returned: blocked')
+    expect(p).toContain('start no `oke wait` yourself')
+    expect(p).toContain('"brief": "job: add-mod\\npath: C:/r"')
+    expect(p).not.toContain('"job": "old"')  // deferred
+    expect(s.runs.some(r => r.argv.slice(2).join(' ') === 'pending --full')).toBe(true)
+    const waits = () => s.runs.filter(r => r.argv[2] === 'wait').length
+    const n = waits()
+    await s.clock.advance(10_000)
+    expect(waits()).toBe(n)  // the dialog is the orchestrator's to settle first
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    await s.clock.advance(10_000)
+    expect(s.runs.filter(r => r.argv[2] === 'wait').at(-1)?.argv.slice(3)).toEqual(['calc', '--jobs', '--for', '540', '--after-blocked'])
+  } finally {
+    waitOut = 'report done add-mod\n'
+    unwatchedPms = []
+    pendingItems = []
+    tickRole = 'pm'
+  }
+})
+
+test('a plan waiting for approval shows in the orchestrator\'s panel, and Approve hands it to the PM', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r\nchecked by: `pytest`\n\n## Approach\nsize: small - one line' }]
+  const runs: Run[] = []
+  const prompts: string[] = []
+  engine(on, runs, prompts)
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.turn.complete({ ...TURN, reason: 'completed' } as any)
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: 'Plan of job add-mod waits for your approval' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: 'checked by: `pytest`' })).toBeTruthy()
+    tickApprovals = []
+    await ui.press({ key: 'approve-add-mod' })
+    expect(runs.find(r => r.argv[2] === 'job' && r.argv[3] === 'approve')?.argv.slice(2))
+      .toEqual(['job', 'approve', 'add-mod', '--pane', 'w7:p1', '--session', 'sid-1'])
+    expect(await ui.find({ type: 'Text', text: 'Plan of job add-mod waits for your approval' })).toBeFalsy()
+    expect(prompts.at(-1)).toContain('The user approved the plan of job add-mod in the OKe panel')
+    await ui.unmount()
+  } finally {
+    tickApprovals = []
+    tickRole = 'pm'
+  }
+})
+
+test('a PM\'s panel shows no plan to approve: only the orchestrator\'s does', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'pm'
+  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod' }]
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: /waits for your approval/ })).toBeFalsy()
+    await ui.unmount()
+  } finally {
+    tickApprovals = []
+  }
+})
+
+test('the mod reads a command\'s last JSON line, or its whole output when that is indented JSON', () => {
+  expect(lastJson('note\n{"a": 1}\n')).toEqual({ a: 1 })
+  expect(lastJson('{\n  "items": [\n    1\n  ]\n}\n')).toEqual({ items: [1] })
+  expect(() => lastJson('no json')).toThrow()
 })

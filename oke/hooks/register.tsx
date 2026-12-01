@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
+import type { BoardJob, BoardNode, BoardPm, PanelPlan, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -18,6 +18,8 @@ const since = atom({ plugin: 'oke', key: 'since' } as const, {} as Record<string
 const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
+// the plans waiting for the user's approval in the orchestrator's panel (tick), with their briefs
+const plans = atom({ plugin: 'oke', key: 'plans' } as const, [] as PanelPlan[], { shape: 'plans-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
 
@@ -62,6 +64,8 @@ const jobSubagents = new Map<string, JobSubagent>()
 // a PM's open jobs (tick): where each works, its phase and the plan's Check command
 export type JobInfo = { cwd: string | null, phase: string, check: string | null }
 let jobInfo: Record<string, JobInfo> = {}
+// a PM's subagents by id, for the `waiting` report OKe writes when the PM starts or messages one
+const waitOn = new Map<string, { job: string, kind: string }>()
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -298,6 +302,36 @@ export function workJob(type: string, prompt: string): string | null {
   return m ? m[1]!.toLowerCase() : null
 }
 
+/** The job a PM's Agent call works for and the kind of subagent it starts (planner, work, review,
+ * research, explore; null for the learning fork, which nobody waits on), else null: its prompt does
+ * not name a job in a form OKe reads. */
+export function subagentJob(type: string, prompt: string): { job: string, kind: string | null } | null {
+  const review = reviewAssignment({ subagent_type: type, prompt })
+  if (review) return { job: review.job, kind: 'review' }
+  const plan = /^\s*Plan job\s+([a-z0-9][a-z0-9-]*)/i.exec(prompt)
+  if (plan) return { job: plan[1]!.toLowerCase(), kind: 'planner' }
+  const learn = /^\s*Learn from job\s+([a-z0-9][a-z0-9-]*)/i.exec(prompt)
+  if (learn) return { job: learn[1]!.toLowerCase(), kind: null }
+  const work = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
+  if (!work) return null
+  const kind = type === 'oke:worker' ? 'work' : type === 'oke:researcher' ? 'research'
+    : type === 'oke:planner' ? 'planner' : 'explore'
+  return { job: work[1]!.toLowerCase(), kind }
+}
+
+export const JOB_FORM = 'OKe: every subagent of yours works for one job, and its prompt says which, so OKe '
+  + 'writes the job\'s `waiting` report for you: start the prompt with `Plan job <job>.` (planning), '
+  + '`Job <job>:` (work, research, explore), `Learn from job <job>.` (learning), or, for oke:reviewer, '
+  + '`Review: <the review assignment\'s path>`.'
+
+/** A planning prompt with the PM's places and its other open jobs (where each works) added, unless it
+ * has them. */
+export function withPlaces(prompt: string, places: string[], jobs: Record<string, JobInfo>, job: string): string {
+  if (!/^\s*Plan job\s/i.test(prompt) || /\bPlaces:/.test(prompt)) return prompt
+  const open = Object.entries(jobs).filter(([j]) => j !== job).map(([j, i]) => `${j} (${i.cwd ?? 'no path yet'})`)
+  return `${prompt.replace(/\s+$/, '')}\nPlaces: ${places.join(', ') || 'none'}. Open jobs: ${open.join(', ') || 'none'}.`
+}
+
 /** The refusal for a PM's `oke:worker` call, else null: it names a job of this PM that works. */
 export function workCallDenied(prompt: string, jobs: Record<string, JobInfo>): string | null {
   const job = workJob('oke:worker', prompt)
@@ -384,9 +418,40 @@ async function oke($: any, args: string[]): Promise<any> {
   try {
     const r = await $.process.run([py, script, ...args], { timeoutMs: 300_000 })
     if (r.exitCode !== 0) return null
-    return JSON.parse(r.stdout.trim().split('\n').pop() || 'null')
+    return lastJson(r.stdout)
   } catch {
     return null  // a timeout, or output that is no JSON
+  }
+}
+
+/** The JSON a command printed last: its last line, or all of its output when that is one indented JSON
+ * value (`oke pending`). Throws when neither is JSON. */
+export function lastJson(stdout: string): any {
+  const text = String(stdout ?? '').trim()
+  try {
+    return JSON.parse(text.split('\n').pop() || 'null')
+  } catch (e) {
+    if (text.startsWith('{') || text.startsWith('[')) return JSON.parse(text)
+    throw e
+  }
+}
+
+/** Run `oke.py <args>`: its exit code, last stdout line parsed (null when no JSON) and stderr. */
+async function okeCall($: any, args: string[]): Promise<{ ok: boolean, out: any, err: string }> {
+  const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
+  const py = await findPython($)
+  if (!py) return { ok: false, out: null, err: 'no python' }
+  try {
+    const r = await $.process.run([py, script, ...args], { timeoutMs: 300_000 })
+    let out: any = null
+    try {
+      out = lastJson(r.stdout)
+    } catch {
+      // not JSON
+    }
+    return { ok: r.exitCode === 0, out, err: String(r.stderr ?? '').trim() }
+  } catch (e) {
+    return { ok: false, out: null, err: String(e) }
   }
 }
 
@@ -437,6 +502,11 @@ async function tick($: any) {
       if (s?.job && s?.type) jobSubagents.set(id, { job: String(s.job), type: String(s.type), target: s.target ?? null })
     }
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
+    if (role === 'orchestrator' && Array.isArray(out.approvals)) {
+      const now = (out.approvals as any[]).filter(p => p?.job).map(p => ({ job: String(p.job), brief: String(p.brief ?? '') }))
+      const was = await read($, plans)
+      if (JSON.stringify(was) !== JSON.stringify(now)) await update($, plans, () => now)
+    }
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
@@ -527,57 +597,113 @@ async function checkPending($: any) {
   }
 }
 
+// A PM whose wait returned what the orchestrator settles with the user first (a dialog, a dead PM, mail
+// that cannot go in): its next wait starts once the orchestrator's turn that got it has ended ('sent').
+const paused = new Map<string, 'waiting' | 'sent'>()
+const afterBlocked = new Set<string>()  // its next wait leaves the dialog just answered alone
+const PAUSE = /^(blocked|gone|deliver_failed)\b/
+// plans the user approved in the panel: the orchestrator's next prompt says so
+const approvalNotes: string[] = []
+
+/** The orchestrator's PMs are all watched by the mod: one wait per PM with open jobs, started again on
+ * the next tick after one ends. Its results come to the orchestrator as a prompt, with the queue. */
 async function watchPms($: any) {
   if (role !== 'orchestrator' || !python) return
   const out = await oke($, ['unwatched'])
   for (const pm of (out?.pms ?? []) as string[]) {
-    if (ownWaits.has(pm)) continue
+    if (ownWaits.has(pm) || paused.has(pm)) continue
     ownWaits.add(pm)
     void (async () => {
       let text = ''
       try {
         // a run lasts ten minutes at most: the wait ends before, and the next tick starts another
         const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
-        const r = await $.process.run([python as string, script, 'wait', pm, '--jobs', '--for', '540'],
-          { timeoutMs: 600_000 })
+        const args = ['wait', pm, '--jobs', '--for', '540']
+        if (afterBlocked.delete(pm)) args.push('--after-blocked')
+        const r = await $.process.run([python as string, script, ...args], { timeoutMs: 600_000 })
         text = r.exitCode === 0 ? r.stdout.trim() : ''
       } catch {
         text = ''
       } finally {
         ownWaits.delete(pm)
       }
-      // nothing yet, or a newer wait took over: nothing for the orchestrator to do. A `{"deliver"}`
+      // a newer wait took over, or no job is left: nothing for the orchestrator to do. A `{"deliver"}`
       // (a background PM) carries mail already marked read: only the orchestrator's SendMessage sends it
-      if (!text || text === 'still' || text.startsWith('superseded') || text === 'no_jobs') return
-      waitResults.push(`$OKE wait ${pm} --jobs returned: ${text}`)
-      await flushWaits($)
+      if (text.startsWith('superseded') || text === 'no_jobs') return
+      if (text && text !== 'still') {
+        if (PAUSE.test(text)) {
+          paused.set(pm, 'waiting')
+          if (text.startsWith('blocked')) afterBlocked.add(pm)
+        }
+        waitResults.push(`$OKE wait ${pm} --jobs returned: ${text}`)
+        await flushWaits($)
+      }
     })()
   }
 }
 
 async function flushWaits($: any) {
-  if (!(waitResults.length || nudges.length) || inTurn !== false || pending || taking) return
+  if (!(waitResults.length || nudges.length || approvalNotes.length) || inTurn !== false || pending || taking) return
   if ((await $.prompt.read()).text.trim()) return  // the person is typing here
+  // what the orchestrator would look up next: the queue, with each item's report or plan brief
+  const queue = waitResults.length || approvalNotes.length ? await oke($, ['pending', '--full']) : null
+  if (inTurn !== false || !(waitResults.length || nudges.length || approvalNotes.length)) return
   const parts: string[] = []
+  if (approvalNotes.length) parts.push(approvalNotes.join('\n'))
   if (waitResults.length) {
-    parts.push('OKe ran these waits for you (no wait of yours watched these PMs):\n' + waitResults.join('\n'))
+    parts.push('OKe waits on your PMs for you (start no `oke wait` yourself). These waits returned:\n'
+      + waitResults.join('\n'))
   }
   if (nudges.length) {
     parts.push('Your turn ended with these still in `$OKE pending`, so no popup asked the user:\n'
       + nudges.join('\n') + '\nAsk the user a decision only with AskUserQuestion (a popup), never in chat.')
   }
+  if (queue) {
+    const items = ((queue.items ?? []) as any[]).filter(i => !i.deferred)
+    parts.push(items.length
+      ? 'The queue now (what `$OKE pending --full` prints, in the order to handle it; no need to run it):\n'
+        + JSON.stringify(items, null, 1)
+      : 'The queue is empty: nothing waits for you or the user.')
+  }
   const text = parts.join('\n\n') + '\nAct on each as the oke:orchestrator skill says.'
   const sent = waitResults.splice(0)
   const sentNudges = nudges.splice(0)
+  const sentNotes = approvalNotes.splice(0)
   inTurn = true
   try {
-    if ((await $.prompt.submit({ text }))?.drop === undefined) return
+    if ((await $.prompt.submit({ text }))?.drop === undefined) {
+      for (const [pm, how] of paused) if (how === 'waiting') paused.set(pm, 'sent')
+      return
+    }
   } catch {
     // goes back below
   }
   inTurn = false
   waitResults.unshift(...sent)
   nudges.unshift(...sentNudges)
+  approvalNotes.unshift(...sentNotes)
+}
+
+/** A PM started or wrote to subagent `id`: its job's report says the PM waits on it. */
+async function waitingOn($: any, id: string) {
+  if (role !== 'pm' || !id) return
+  const known = jobSubagents.get(id)
+  const w = waitOn.get(id) ?? (known ? { job: known.job, kind: known.type === 'oke:reviewer' ? 'review' : 'work' } : null)
+  if (w) await oke($, ['job', 'waiting', w.job, '--on', `${w.kind} subagent ${id}`])
+}
+
+/** The user pressed Approve on a plan in the orchestrator's panel. */
+async function approveFromPanel($: any, job: string) {
+  const r = await okeCall($, ['job', 'approve', job, ...here()])
+  if (!r.ok) {
+    $.ui.status(`OKe: ${r.err.split('\n').pop() || `could not approve job ${job}`}`)
+    return
+  }
+  await update($, plans, old => old.filter(p => p.job !== job))
+  approvalNotes.push(`The user approved the plan of job ${job} in the OKe panel. OKe set it working and gave its `
+    + 'PM the work (`kind: execute`): ask nothing about this plan and give the PM nothing for it.')
+  await flushWaits($)
+  void tick($)
 }
 
 let asked: Set<string> | null = null
@@ -742,6 +868,7 @@ const APPROVALS = ['plan']
 const QUESTIONS = ['question', 'blocked', 'failed', 'peer', 'silent']
 /** Characters of the user's words a folded job shows. */
 const WORDS_SHORT = 100
+const PANEL_LINES = 12  // of a plan's brief in the panel
 
 /** The user's words for a job, cut at WORDS_SHORT unless the job is open. */
 export function jobWords(job: { job: string, words?: string }, full = false): string {
@@ -1809,13 +1936,21 @@ export const register: Register = on => {
             const rounds = await oke($, ['job', 'rounds', review.job])
             if (rounds && typeof rounds.limit === 'number' && rounds.round > rounds.limit) {
               return { deny: `OKe: job ${review.job}: review round ${rounds.round} is past its limit of ${rounds.limit}: `
-                + 'report a question with the open findings; the user may allow more.' }
+                + 'report `question` for the job now, one block with the open findings and how the rounds went and the line '
+                + '`asks: review_cap`; the user may allow more.' }
             }
             reviewed.add(reviewFolder(review.path))  // the PM saves this reviewer's answer there
           }
           e = withReviewerModel(e, reviewerModel)
         }
         const job = review?.job ?? null
+        const named = subagentJob(String(e.subagent_type ?? 'general-purpose'), String(e.prompt ?? ''))
+        if (!named && !e.resume) return { deny: JOB_FORM }
+        if (named?.kind === 'planner' && agentName) {
+          const pms = await oke($, ['pm', 'list'])
+          const me = Array.isArray(pms) ? pms.find((p: any) => p?.name === agentName) : null
+          e = { ...e, prompt: withPlaces(String(e.prompt ?? ''), (me?.places ?? []) as string[], jobInfo, named.job) }
+        }
         // done needs the files this review sees: record them now, whether or not the PM ran `job review`
         if (job) await oke($, ['job', 'review', job])
         if (String(e.subagent_type ?? '') === 'oke:worker') {
@@ -1839,6 +1974,9 @@ export const register: Register = on => {
       // /oke:start in a session older than a minute: an unknown pane ticks only every 60 s,
       // so look right after its oke call instead of leaving the band dark for up to a minute
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
+      if (role === 'pm' && !sub && e.tool === 'SendMessage' && ran?.deny === undefined && !ran?.isError) {
+        await waitingOn($, String(e.to ?? e.recipient ?? ''))
+      }
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
@@ -1908,6 +2046,23 @@ export const register: Register = on => {
         </Button>]
       : []
     const [word, color] = words[mood]
+    // the orchestrator's panel: each plan waiting for the user, approved with one press
+    const panel = role === 'orchestrator' ? (await read($, plans)).map(p => {
+      const lines = p.brief.split('\n').filter(l => l.trim())
+      const shown = lines.slice(0, PANEL_LINES)
+      return (
+        <Box key={`plan-${p.job}`} flexDirection="column" marginTop={1}>
+          <Text bold color="yellow">{`Plan of job ${p.job} waits for your approval`}</Text>
+          {shown.map(l => <Text wrap="truncate-end">{l}</Text>)}
+          {lines.length > shown.length ? <Text dimColor>{`… ${lines.length - shown.length} more lines in its plan.md`}</Text> : ''}
+          <Box flexDirection="row">
+            <Button key={`approve-${p.job}`} label="Approve" onPress={() => void approveFromPanel($, p.job)} />
+            <Button key={`change-${p.job}`} label="Change" onPress={() =>
+              $.ui.status(`OKe: type what to change in job ${p.job}'s plan, and the orchestrator passes it on`)} />
+          </Box>
+        </Box>
+      )
+    }) : []
     return (
       <Box flexDirection="row">
         <Raster key="conductor" columns={W} rows={4} cells={frameCells(mood, frame)} />
@@ -1916,6 +2071,7 @@ export const register: Register = on => {
           <Text dimColor>{line}</Text>
           {chart}
           {toggle}
+          {panel}
         </Box>
       </Box>
     )
@@ -1935,6 +2091,7 @@ export const register: Register = on => {
     const type = e.fork ? 'fork' : String(e.subagentType ?? '')
     const review = role === 'pm' ? reviewAssignment({ subagent_type: e.subagentType, prompt: e.prompt }) : null
     const job = role === 'pm' && !e.resume ? (review?.job ?? workJob(type, String(e.prompt ?? ''))) : null
+    const named = role === 'pm' && !e.resume ? subagentJob(type, String(e.prompt ?? '')) : null
     const cwd = job ? jobInfo[job]?.cwd : null
     const r: any = await next(cwd ? { ...e, cwd } : e)
     const id = r?.agentId ? String(r.agentId) : null
@@ -1945,6 +2102,9 @@ export const register: Register = on => {
       jobSubagents.set(id, mine)
       void oke($, ['job', 'subagent', mine.job, id, '--type', mine.type, ...(mine.target ? ['--target', mine.target] : [])])
     }
+    // the PM waits on it: OKe writes the job's `waiting` report (a resumed one: the same again)
+    if (id && named?.kind) waitOn.set(id, { job: named.job, kind: named.kind })
+    if (id && (named?.kind || e.resume)) await waitingOn($, id)
     return r
   })
 
@@ -2024,6 +2184,7 @@ export const register: Register = on => {
         inTurn = null  // the person stepped in (Esc) and may type next: only the waits deliver
       } else if (!compacting) {
         inTurn = false
+        for (const [pm, how] of paused) if (how === 'sent') paused.delete(pm)
         // after this turn has settled
         $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($)) : takeMail($)))
       }
