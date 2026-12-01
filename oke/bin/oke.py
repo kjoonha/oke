@@ -1545,8 +1545,8 @@ def text_section(text, name):
 
 QUESTION_FORM = ("write each question as these lines: `job: <the user's own words for the job, short>` / "
                  "`decide: <what the user decides, one sentence>` / `options:` / then 2 to 4 lines "
-                 "`- <option>: <what happens if the user picks it>`, in the user's language (`decide:` and each "
-                 "option at most 200 characters; `(Recommended)` after the option you advise)")
+                 "`- <option>: <what happens if the user picks it>`, in the user's language (`(Recommended)` after "
+                 "the option you advise)")
 # a line's lead-in a PM may add: a list mark (`-`, `*`, `1.`, `1)`), then bold or backticks
 LEAD = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__|`)?")
 KEY_LINE = re.compile(r"^(job|decide|options|asks)(?:\*\*|__|`)?\s*:(?:\*\*|__|`)?\s*(.*)$", re.I)
@@ -1587,29 +1587,7 @@ def parse_questions(text):
 
 
 QUESTION_ASKS = ("review_cap",)  # `asks:` values: questions `job auto` never answers
-QUESTION_CHARS = 200  # a `decide:` line, and each option with what happens, fit in a popup
 RECOMMENDED = re.compile(r"\(recommended\)", re.I)
-# what is not prose when the language of a text is judged: code, paths, file names, identifiers
-NOT_PROSE = re.compile(r"`[^`]*`|\S*[\\/._:](?=[^\s.,:;!?)\]'\"])\S*|\S*\d\S*|\b[a-z]+[A-Z]\w*")
-# (a word that only ends in `.` or `:` is prose: `합니다.`, `옵션:`)
-
-
-def is_hangul(c):
-    return u"가" <= c <= u"힣" or u"ᄀ" <= c <= u"ᇿ" or u"㄰" <= c <= u"㆏"
-
-
-KOREAN_QUESTION = 0.3  # a question is in Korean when this part of its words hold Hangul
-
-
-def hangul_share(text):
-    """The part of a text's words (its prose: code and paths left out) that hold Hangul, or None when
-    it has no words. A word is counted once: `commit합니다` is a Hangul word."""
-    words = [w for w in NOT_PROSE.sub(" ", text or "").split() if any(c.isalpha() for c in w)]
-    if not words:
-        return None
-    return len([w for w in words if any(is_hangul(c) for c in w)]) / float(len(words))
-
-
 def recommended_picks(job):
     """The option marked `(Recommended)` of each question of a job's PM report, when every question has
     exactly one; else None. A job the user set to `job auto` takes them without asking."""
@@ -1625,11 +1603,9 @@ def recommended_picks(job):
     return picks or None
 
 
-def question_problem(report, words=None):
-    """Why a PM's `question` report does not ask the user in the required form, or None.
-    `words`: the user's words for the job; when they are mostly Hangul, each question must be too."""
+def question_problem(report):
+    """Why a PM's `question` report does not ask the user in the required form, or None."""
     text = text_section(report_body(report), "Questions")
-    korean = (hangul_share(words) or 0) > 0.5
     questions = parse_questions(text)
     if not questions:
         return "bad_report its Questions section holds no question: %s" % QUESTION_FORM
@@ -1644,94 +1620,15 @@ def question_problem(report, words=None):
         if len(q["options"]) > 4:
             return "bad_report question %d has more than 4 options (the user picks from at most 4): %s" % (
                 n, QUESTION_FORM)
-        if len(q["decide"]) > QUESTION_CHARS:
-            return ("bad_report question %d: its `decide:` line has %d characters; say it in at most %d"
-                    % (n, len(q["decide"]), QUESTION_CHARS))
-        long_ = [o for o, e in q["options"] if len(o) + len(e) > QUESTION_CHARS]
-        if long_:
-            return ("bad_report question %d: option %r and what happens with it are longer than %d characters: "
-                    "say it shorter" % (n, long_[0][:40], QUESTION_CHARS))
-        options = " ".join("%s %s" % (RECOMMENDED.sub("", o), e) for o, e in q["options"])  # the mark is frame
-        if korean and any((hangul_share(t) or 0) < KOREAN_QUESTION for t in (q["decide"], options)):
-            return ("bad_report question %d is not in the user's language: the user wrote in Korean, so write "
-                    "its `decide:` line and its options in Korean" % n)
     return None
 
 
 def pm_question_problem(job):
-    return question_problem(os.path.join(pm_job_dir(job), "report.md"),
-                            users_words(os.path.join(oke_home(), "jobs", job)))
-
-
-# what a PM's `waiting` report may wait on (`on:`)
-WAIT_FORMS = re.compile(r"^(?:(?:planner|work|review|research|explore) subagent|peer answers?"
-                        r"|job [a-z][a-z0-9-]*)(?![a-z0-9-])")
-WAIT_HINT = ("`on:` names what the job waits for: `planner`, `work`, "
-             "`review`, `research` or `explore subagent <id>`, `peer answers` or "
-             "`job <other job>`. A decision from the user is a `question` report, never `waiting`")
-STUCK_GRACE = 60  # seconds a wait on something finished must last before the PM counts as stuck
-
-
-def stuck_path():
-    """When each job's wait was first seen stuck: kept on disk, so a restarted `oke wait` does not
-    start the grace again."""
-    return os.path.join(oke_home(), "waits", "stuck.json")
+    return question_problem(os.path.join(pm_job_dir(job), "report.md"))
 
 
 def wait_target(header):
     return (header.get("on") or "").strip().strip("`").strip().lower()
-
-
-def waiting_problem(job, header):
-    """Why a PM's `waiting` report for `job` does not say what it waits on, or None."""
-    on = wait_target(header)
-    if not on:
-        return "bad_report it is waiting with no `on:`. %s" % WAIT_HINT
-    if WAIT_FORMS.match(on):
-        return None
-    return "bad_report it is waiting on %r, which is none of these. %s" % (header.get("on"), WAIT_HINT)
-
-
-def stuck_reason(state, key, job, header):
-    """What a PM's `waiting` report for `job` waits on that will not come (peer answers nobody owes,
-    a job that closed), or None. A subagent cannot be seen from outside: never stuck here (`expect:`
-    covers long ones)."""
-    on = wait_target(header)
-    if re.match(r"^peer answers?(?![a-z0-9-])", on):
-        return None if peers_hold(state, job) else "peer answers, but no PM owes this job one now"
-    m = re.match(r"^job ([a-z][a-z0-9-]*)", on)
-    if m:
-        other = state["jobs"].get(m.group(1))
-        if other is None or other.get("phase") in DONE_PHASES:
-            return "job %s, which is no longer open" % m.group(1)
-    return None
-
-
-def stuck_wait(state, key, job, seq, header):
-    """The `?stuck_wait` verdict for a PM idle on a wait that will not end, once it has lasted
-    STUCK_GRACE (the PM's own wait may be about to wake it), or None."""
-    reason = stuck_reason(state, key, job, header)
-    # the grace starts once per wait: a report rewritten with the same seq, `on:` and reason keeps
-    # it (a PM rewriting a stuck wait every minute is still stuck)
-    mark = [seq, header.get("on"), reason]
-    with locked("stuck"):  # every PM's wait writes this file
-        seen = read_json(stuck_path(), {})
-        seen = seen if isinstance(seen, dict) else {}
-        kept = dict((name, entry) for name, entry in seen.items()  # jobs still open only
-                    if name in state.get("jobs", {}) and state["jobs"][name].get("phase") not in DONE_PHASES)
-        if not reason:
-            kept.pop(job, None)
-            entry = None
-        else:
-            entry = kept.get(job)
-            if not isinstance(entry, dict) or entry.get("mark") != mark or \
-                    not isinstance(entry.get("since"), (int, float)):
-                entry = kept[job] = {"mark": mark, "since": time.time()}
-        if kept != seen:
-            write_json_atomic(stuck_path(), kept)
-    if entry is None or time.time() - entry["since"] < STUCK_GRACE:
-        return None
-    return "?stuck_wait %s %s" % (job, reason)
 
 
 SILENT_AFTER = 2  # warnings for one job and seq before the wait stops raising it
@@ -1783,38 +1680,18 @@ def spend_warnings(name, job, seq, header, mtime):
 
 def rewritten_valid(name, warned, seq, header, mtime):
     """The PM rewrote its report since its last warning, and the report is now valid for this seq
-    (a `waiting` with a right `on:` on something that can still come, or a final report in the
-    required form): the warnings are spent."""
+    (a `waiting`, or a final report in the required form): the warnings are spent."""
     if len(warned) < 3 or warned[2] == mtime or header.get("seq") != seq:
         return False
     kind = header.get("type")
-    if kind == "waiting":
-        if waiting_problem(name, header):
-            return False
-        state = load_state()
-        info = state["jobs"].get(name) or {}
-        # a wait on what will not come is no recovery: the same stuck wait rewritten counts on
-        return not stuck_reason(state, info.get("pm"), name, header)
     if kind == "question":
         return not pm_question_problem(name)
-    return kind in FINAL_TYPES
+    return kind in REPORT_TYPES
 
 
 def seen_mark(header):
     """A blocked report may follow a question at the same seq: both must come through."""
     return "%s:%s" % (header.get("type"), header.get("seq"))
-
-
-REVIEW_TELL_GRACE = 900  # seconds a PM told to have its job reviewed gets before the orchestrator hears
-
-
-def unreviewed_done(state, job, header):
-    """Why a PM's done report for `job` comes too early, or None: the job works or is reviewed and has
-    no passing review saved (once one is, the same report comes through). Seen live: a PM reported done while its reviewer still ran, never saved
-    the reviewer's answer, and the orchestrator's `job phase done` was refused."""
-    if header.get("type") != "done" or (state["jobs"].get(job) or {}).get("phase") not in ("working", "reviewing"):
-        return None
-    return review_block(job, content=False)
 
 
 def check_pm_once(agent, key):
@@ -1832,7 +1709,6 @@ def check_pm_once(agent, key):
         # a question the user could not read goes back to the PM first (below), never to the user
         return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
                       and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
-                      and not unreviewed_done(state, j[0], j[2])
                       and not (j[2].get("type") == "question" and pm_question_problem(j[0]))]
     jobs, fresh = reports()
     look = None
@@ -1860,7 +1736,8 @@ def check_pm_once(agent, key):
         if answered:
             return "report done %s (an answer: OKe recorded it as one; run `$OKE job phase %s done` now, " \
                 "then tell the user the answer)" % (name, name)
-        if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing"):
+        if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing") \
+                and review_block(name, content=False) is None:
             # seen live: an orchestrator told the user a job was done and never ran `job phase done`
             return "report done %s (its review passed: run `$OKE job phase %s done` now, then tell the user)" \
                 % (name, name)
@@ -1889,34 +1766,6 @@ def check_pm_once(agent, key):
                 word, why = problem.split(" ", 1)
                 return "?%s %s %s" % (word, name, why)
             return "?idle_no_report %s" % name
-        problem = None
-        early = unreviewed_done(state, name, header)
-        if early:
-            tell = ("Job %s: your done report came before a passing review: %s. Have it reviewed (OKe saves an "
-                    "oke:reviewer's answer there as it finishes), then write your done report again" % (name, early))
-            told = state["jobs"][name].get("review_told") or [None, 0]
-            if told[0] != seq:
-                # seen live: the orchestrator passed this on as a `kind: answer` assignment, and the PM
-                # took it for an answer and wrote done again: OKe tells the PM itself, once per seq
-                with locked():
-                    current = load_state()
-                    if name in current["jobs"]:
-                        current["jobs"][name]["review_told"] = [seq, time.time()]
-                        save_state(current)
-                queue_mail(agent, "oke", tell)
-                continue
-            if time.time() - told[1] < REVIEW_TELL_GRACE:
-                continue  # told: its review takes a while (a free model's reviewer, minutes)
-            problem = "bad_report %s" % tell.split(": ", 1)[1]
-        if header.get("type") == "waiting":
-            problem = waiting_problem(name, header)
-            if not problem:
-                stuck = stuck_wait(state, key, name, seq, header)
-                if stuck:
-                    return stuck
-        if problem:
-            word, why = problem.split(" ", 1)
-            return "?%s %s %s" % (word, name, why)
     owed = owed_answers(state, agent)
     if owed:
         # idle with an empty inbox: the question went in, and no answer came
@@ -3522,15 +3371,6 @@ def cmd_job(args):
             return fail(why)
         print(json.dumps(out))
         return 0
-    if args.action == "plan":  # the PM, after it wrote plan.md: is it short enough to show and check
-        path = os.path.join(oke_home(), "jobs", args.slug, "plan.md")
-        if not os.path.isfile(path):
-            return fail("job %s has no plan.md yet" % args.slug)
-        too = plan_too_big(args.slug)
-        if too:
-            return fail(too)
-        print(json.dumps({"job": args.slug, "ok": True, "bytes": os.path.getsize(path)}))
-        return 0
     if args.action == "cancel":
         # only the user gives a job up: seen live, an orchestrator that could not finish a job
         # cancelled it by itself and told the user it was done
@@ -4057,29 +3897,6 @@ def forget_worktree(where, admins):
             safe_rmtree(admin)
 
 
-PLAN_MAX_BYTES = 20000
-PLAN_MAX_LINE = 2000
-
-
-def plan_too_big(job):
-    """Why plan.md is too big to show or check (over 20 KB, or a line over 2,000 characters), or None."""
-    path = os.path.join(oke_home(), "jobs", job, "plan.md")
-    try:
-        size = os.path.getsize(path)
-        with io.open(path, encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-    except (IOError, OSError):
-        return None
-    hint = "Shorten it: name folders or patterns instead of listing every file"
-    if size > PLAN_MAX_BYTES:
-        return "plan.md of %s is %d KB; a plan is at most %d KB. %s" % (job, size // 1000, PLAN_MAX_BYTES // 1000, hint)
-    for n, line in enumerate(lines, 1):
-        if len(line) > PLAN_MAX_LINE:
-            return ("line %d of plan.md of %s has %d characters; a line is at most %d. %s"
-                    % (n, job, len(line), PLAN_MAX_LINE, hint))
-    return None
-
-
 # Phases that pass a user gate may only be entered from the phase before that gate
 # (or stay). Not proof of a user's approval, but a PM or an orchestrator slip cannot
 # skip the approval step. Phases not listed here are free.
@@ -4150,15 +3967,6 @@ def clarity(value):
     if not 0 <= score <= 1:
         raise argparse.ArgumentTypeError("%s is not between 0 and 1" % value)
     return score
-
-
-def interview_problem(job):
-    """Why job `job` may not start planning yet, or None."""
-    data = read_json(interview_path(job), None)
-    if not isinstance(data, dict) or not data.get("done"):
-        return ("job %s has no finished interview: run `$OKE interview %s --goal <0..1> --constraints "
-                "<0..1> --criteria <0..1>` (how clear each is, a score) until it says done" % (job, job))
-    return None
 
 
 def cmd_interview(args):
@@ -4692,10 +4500,9 @@ def job_locked(args):
         info = state["jobs"][args.slug]
         if is_answer(info) and args.phase == "done":
             allowed = allowed + GATE_PHASES  # the PM answered before any plan or work
-        if is_answer(info) and args.phase in ("awaiting_approval", "working", "reviewing") and now in GATE_PHASES:
-            # an older research job that already works goes on as it was (a dialog sets working again)
-            return fail("job %s is answered (`job answer`): it has no plan or work; it ends with `job phase %s "
-                        "done` after its done report" % (args.slug, args.slug))
+        if is_answer(info) and args.phase in ("awaiting_approval", "working", "reviewing"):
+            # an answer has no plan or work (an older research job that already works goes on as it was)
+            allowed = tuple(p for p in allowed or PHASES if p not in GATE_PHASES)
         if args.phase == "awaiting_approval" and now != "awaiting_approval" \
                 and not os.path.isfile(os.path.join(oke_home(), "jobs", args.slug, "plan.md")):
             # seen live: a PM did the change while planning and reported done with no plan, and the
@@ -4712,20 +4519,6 @@ def job_locked(args):
                         "the PM (`$OKE send %s --job %s`): run `$OKE job answer %s` and report done with the "
                         "answer; then `job phase %s done`" % (args.slug, info.get("pm") or "<pm>", args.slug,
                                                               args.slug, args.slug))
-        if args.phase == "working" and now in ("intake", "planning") and not is_answer(info):
-            # the older research flow set working at once: a job works only on an approved plan
-            return fail("job %s cannot go from %s to working: a job works only on an approved plan. If it only "
-                        "answers a question, its PM runs `$OKE job answer %s` and reports done (then `job phase %s "
-                        "done`); if it changes something, its plan goes to the user first (`job phase %s "
-                        "awaiting_approval`)" % (args.slug, now, args.slug, args.slug, args.slug))
-        if args.phase == "done" and now in ("intake", "planning") and not is_answer(info):
-            # seen live: a PM answered a question with a done report but never ran `job answer`, and the
-            # orchestrator tried every phase and gave up
-            return fail("job %s cannot go from %s to done: it never worked, and its PM ran no `job answer`. If "
-                        "the PM's done report answers a question, tell the PM (`$OKE send %s --job %s`): run "
-                        "`$OKE job answer %s`, then report done again. If it is a plan, set `job phase %s "
-                        "awaiting_approval`" % (args.slug, now, info.get("pm") or "<pm>", args.slug, args.slug,
-                                                args.slug))
         if allowed is not None and now not in allowed:
             return fail("job %s cannot go from %s to %s: allowed only from %s"
                         % (args.slug, now, args.phase, ", ".join(allowed)))
@@ -4740,15 +4533,9 @@ def job_locked(args):
                 "branch, or cancel this job and start it under another name"))
             if problem:
                 return fail(problem)
-        if args.phase in ("awaiting_approval", "working") and not is_answer(info) and plan_too_big(args.slug):
-            return fail(plan_too_big(args.slug) + ". Give the PM `kind: plan` to shorten it")
         if args.phase == "done" and not is_answer(info) and review_block(args.slug):
             # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
             return fail(review_block(args.slug))
-        if args.phase in ("planning", "working") and now == "intake":  # a re-plan needs no new interview
-            problem = interview_problem(args.slug)
-            if problem:
-                return fail(problem)
         state["jobs"][args.slug].update(phase=args.phase, phase_at=time.time())
         if args.phase == "working" and now not in ("working", "reviewing"):
             # set before its execute (curate) assignment is written: until a newer seq is,
@@ -4809,11 +4596,6 @@ def job_locked(args):
             save_state(state)
             print(json.dumps({"job": args.slug, "size": args.size, "phase": info["phase"]}))
             return 0
-        grows = SIZES.index(args.size) > SIZES.index(info.get("size") if info.get("size") in SIZES else "large")
-        if info.get("phase") not in ("intake", "planning", "awaiting_approval") and not (
-                grows and info.get("phase") in ("working", "reviewing")):
-            return fail("job %s: in phase %s a size can only grow, while it works"
-                        % (args.slug, info.get("phase")))
         state["jobs"][args.slug]["size"] = args.size
         save_state(state)
         return 0
@@ -5112,17 +4894,6 @@ def answered_by_report(info, job):
     return bool(plans) and all(no_change_plan(p) for p in plans)
 
 
-def wiki_verified(job, info, live=True):
-    """Lessons count only from work that was checked (Hermes: learning from unchecked
-    sessions taught wrong rules): an answer, or a passing review. An archived job counts
-    when it ended done (done needs one of the two)."""
-    if not live:
-        return info.get("phase") == "done"
-    if is_answer(info):
-        return True
-    return review_block(job, content=False) is None
-
-
 def archived_job(job):
     """The record `job archive` kept of `job` (its job.json in the newest archive folder), or None."""
     found = sorted(d for d in glob.glob(os.path.join(glob.escape(os.path.join(oke_home(), "archive")),
@@ -5163,7 +4934,7 @@ def wiki_locked(args):
     state = load_state()
     label, info = "oke", None
     if getattr(args, "job", None):
-        info, live = wiki_job(state, args.job)
+        info, _ = wiki_job(state, args.job)
         if info is None:
             return fail("unknown job: %s" % args.job)
         label = args.job
@@ -5173,10 +4944,7 @@ def wiki_locked(args):
     shared = name == "shared"
     if not shared and name not in state["pms"]:
         return fail("no PM %s (a wiki is `shared` or a PM's name)" % name)
-    if not shared and info is not None and info.get("pm") != name:
-        return fail("job %s is PM %s's: its lessons go into that PM's wiki (or the shared one)" % (args.job, info.get("pm")))
     where = shared_wiki() if shared else wiki_dir(name)
-    writes = args.action in ("write", "patch", "memory")
     try:
         if args.action == "read":
             out = wiki.read(where, args.page)
@@ -5185,11 +4953,6 @@ def wiki_locked(args):
             if text:
                 sys.stdout.write(text if text.endswith("\n") else text + "\n")
             return 0
-        if writes and info is not None and not wiki_verified(args.job, info, live):
-            return fail("job %s is not checked yet (a passing review, or an answer (`job answer`)): "
-                        "write its lessons after that" % args.job)
-        if args.action == "memory" and args.target == "user" and not shared:
-            return fail("user.md lives only in the shared wiki: --wiki shared")
         text = None
         if args.action == "write":
             with io.open(args.source, encoding="utf-8-sig") as f:
@@ -5198,10 +4961,6 @@ def wiki_locked(args):
             text = args.new
         elif args.action == "memory" and args.op != "remove":
             text = args.text
-        if shared and text:
-            problem = shared_path_problem(state, text)
-            if problem:
-                return fail(problem)
         if args.action == "write":
             print(json.dumps(wiki.write(where, args.page, text, args.base, label, args.note, args.dup_ok,
                                         merging=args.merging or ())))
@@ -5239,17 +4998,6 @@ def wiki_locked(args):
     except (wiki.WikiError, IOError, OSError) as e:
         return fail(str(e))
     return fail("unknown action")
-
-
-def shared_path_problem(state, text):
-    """Why `text` may not go into the shared wiki: it names the path of an open job."""
-    low = text.replace("\\", "/").lower()
-    for checkout in set(j["path"].lower() for j in state["jobs"].values()
-                        if j.get("path") and j.get("phase") not in DONE_PHASES):
-        bash = re.sub(r"^([a-z]):/", r"/\1/", checkout)  # c:/x as Git Bash writes it: /c/x
-        if len(checkout) > 3 and (checkout in low or bash in low):
-            return "the shared wiki holds what is true beyond one PM: drop the path %s" % checkout
-    return None
 
 
 # ---------------------------------------------------------------- inbox
@@ -5325,6 +5073,17 @@ def never_started(state, agent):
             % (agent, agent, os.path.join(pm_dir(agent), "assignment.md").replace("\\", "/")))
 
 
+# the assignment kinds a job takes: a new job's first (seq 1, not sent yet), then by phase (None: no `kind:` line)
+SEND_KINDS = {
+    "new": (None, "plan", "curate"),
+    "intake": (),
+    "planning": (None, "plan", "research", "curate", "answer", "cancel"),
+    "awaiting_approval": (None, "plan", "research", "curate", "answer", "cancel"),
+    "working": (None, "execute", "research", "curate", "answer", "cancel"),
+    "reviewing": (None, "execute", "research", "curate", "answer", "cancel"),
+}
+
+
 def cmd_send(args):
     text = " ".join(" ".join(args.text).split())
     if not text:
@@ -5360,31 +5119,14 @@ def cmd_send(args):
                 return fail("job %s has no assignment with a seq: write %s first (`seq: 1` for a new job, "
                             "else its seq + 1), then send" % (
                                 args.job, os.path.join(pm_job_dir(args.job), "assignment.md").replace("\\", "/")))
-            if current["jobs"][args.job].get("phase") == "intake":
-                # seen live: a job sent in intake; its PM could not run `job answer` (planning only) and
-                # its done report matched no phase the orchestrator moves on from
-                return fail("job %s is still in intake: run `$OKE job phase %s planning` first, then send"
-                            % (args.job, args.job))
-            if seq == 1 and assignment_kind(args.job) not in (None, "plan", "curate"):
-                # seen live: a question job's first assignment said `kind: answer`; its PM answered without
-                # `job answer` and the job sat in planning with no plan
-                return fail("job %s: a new job's first assignment is `kind: plan` (a question too: the PM "
-                            "investigates and answers it), not `kind: %s`. Rewrite it, then send"
-                            % (args.job, assignment_kind(args.job)))
-            if assignment_kind(args.job) == "execute" \
-                    and current["jobs"][args.job].get("phase") not in ("working", "reviewing"):
-                # seen live: an orchestrator rewrote a planning job's assignment to `kind: execute`; its PM's
-                # work subagent was refused again and again, and the job never got its approval
-                return fail("job %s is %s: `kind: execute` comes only once the user approved its plan (`job "
-                            "phase %s working` after the approval popup). While it plans, its assignment stays "
-                            "`kind: plan`: wait for the PM's plan report" % (args.job,
-                            current["jobs"][args.job].get("phase"), args.job))
-            if current["jobs"][args.job].get("phase") == "working" and assignment_kind(args.job) == "plan" \
-                    and current["jobs"][args.job].get("sent_seq") == seq:
-                # seen live: after approval the plan assignment went out again; the PM's done for it
-                # was already seen, so no wait ever woke
-                return fail("job %s is approved (phase working) but its assignment is still the plan (seq %d): "
-                            "write `kind: execute` with `seq: %d` and the size, then send" % (args.job, seq, seq + 1))
+            phase = current["jobs"][args.job].get("phase")
+            kinds = SEND_KINDS.get("new" if seq == 1 and phase != "intake" and current["jobs"][args.job].get("sent_seq") != 1
+                                   else phase)
+            if kinds is not None and assignment_kind(args.job) not in kinds:
+                return fail("job %s (phase %s, seq %d) takes %s, not `kind: %s`: %s" % (
+                    args.job, phase, seq, " or ".join("`kind: %s`" % k for k in kinds if k) or "no assignment",
+                    assignment_kind(args.job), "rewrite its assignment, then send" if kinds
+                    else "run `$OKE job phase %s planning` first" % args.job))
             if current["jobs"][args.job].get("sent_seq") != seq:
                 current["jobs"][args.job].pop("warned", None)  # a nudge keeps the count
             current["jobs"][args.job]["sent_seq"] = seq
@@ -5823,8 +5565,6 @@ def build_parser():
     size = job_sub.add_parser("size", help="the job's size, which the PM decides while planning")
     size.add_argument("slug")
     size.add_argument("size", choices=SIZES)
-    job_sub.add_parser("plan", help="the PM, after writing plan.md: refuses a plan too big to show or check"
-                       ).add_argument("slug")
     job_sub.add_parser("review", help="the PM, right before each review round: OKe records the files' "
                        "fingerprint, and done needs them unchanged").add_argument("slug")
     job_sub.add_parser("triage", help="size hint and anchors from intake.md's User's words; says whether to "

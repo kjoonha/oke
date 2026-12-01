@@ -1,4 +1,4 @@
-"""One job flow: a PM's waits name what they wait on, questions ask the user in a fixed form,
+"""One job flow: a PM's waits, questions ask the user in a fixed form,
 a request may end as an answer, a plan may have no Check command, reviews grade each criterion,
 and the board speaks the user's words."""
 import io
@@ -30,12 +30,9 @@ GOOD_Q = NL.join(["job: add a subtract button", "decide: which sign the button s
 class FlowWait(InboxBase):
     def setUp(self):
         InboxBase.setUp(self)
-        self.grace = oke.STUCK_GRACE
-        oke.STUCK_GRACE = 0
         self.look = oke.look_at
 
     def tearDown(self):
-        oke.STUCK_GRACE = self.grace
         oke.look_at = self.look
         InboxBase.tearDown(self)
 
@@ -52,132 +49,23 @@ class FlowWait(InboxBase):
 
 
 class TestWaitingOn(FlowWait):
-    def test_a_wait_with_no_on_is_a_bad_report_that_says_why(self):
-        self.pm_job("fix-a", 2, WAITING(2))
+    def test_a_wait_is_a_fine_report_whatever_it_waits_on(self):
         self.fake({"agent get": [AGENT("idle")]})
-        out = self.wait()
-        self.assertTrue(out.startswith("bad_report fix-a it is waiting with no `on:`"), out)
-        self.assertIn("A decision from the user is a `question` report", out)
+        for on in (None, "planner subagent a1", "the user to pick a colour", "job fix-z"):
+            self.pm_job("fix-a", 2, WAITING(2, on))
+            self.assertIsNone(self.wait(), on)
 
-    def test_a_done_before_its_review_is_a_bad_report(self):
-        # seen live: a PM reported done while its reviewer still ran and never saved the answer
+    def test_a_done_before_its_review_comes_through_without_the_review_line(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["phase"] = "working"
         oke.save_state(s)
         self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
         self.fake({"agent get": [AGENT("idle")]})
-        grace = oke.REVIEW_TELL_GRACE
-        try:
-            # OKe tells the PM itself first, and gives it time
-            self.assertIsNone(self.wait())
-            mail = repr(oke.inbox_messages("pm-toy"))
-            self.assertIn("Job fix-a: your done report came before a passing review", mail)
-            for path, _ in oke.inbox_messages("pm-toy"):
-                os.remove(path)  # delivered
-            oke.REVIEW_TELL_GRACE = 0
-            out = self.wait()
-        finally:
-            oke.REVIEW_TELL_GRACE = grace
-        self.assertTrue(out.startswith("bad_report fix-a your done report came before a passing review: job fix-a "
-                                       "has no review report"), out)
-        self.assertIn("write your done report again", out)
+        self.assertEqual(self.wait(), "report done fix-a")  # `job phase done` refuses it and says why
+        self.pm_job("fix-a", 3, "type: done\nseq: 3\n---\n## Summary\nfixed\n")
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
-        self.assertTrue(self.wait().startswith("report done fix-a"))
-
-    def test_a_reviewed_jobs_done_comes_once_its_review_is_saved(self):
-        # seen live: a done in phase reviewing came before the review; once it was saved no wait woke
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "reviewing"
-        oke.save_state(s)
-        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertIsNone(self.wait())
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
-                 "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
-        self.assertTrue(self.wait().startswith("report done fix-a"))
-
-    def test_a_wait_on_something_else_is_a_bad_report(self):
-        self.pm_job("fix-a", 2, WAITING(2, "the user to pick a colour"))
-        self.fake({"agent get": [AGENT("idle")]})
-        out = self.wait()
-        self.assertTrue(out.startswith("bad_report fix-a it is waiting on 'the user to pick a colour'"), out)
-        self.assertIn("`job <other job>`", out)
-
-    def test_every_named_form_is_a_fine_wait(self):
-        self.job("fix-b", "planning")
-        self.fake({"agent get": [AGENT("idle")]})
-        for on in ("planner subagent a1", "`work subagent` a2", "review subagent", "research subagent x",
-                   "explore subagent y", "Job fix-b"):
-            self.pm_job("fix-a", 2, WAITING(2, on))
-            self.assertIsNone(self.wait(), on)
-
-    def test_a_stuck_wait_is_told_twice_then_goes_silent(self):
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "stuck_wait fix-a job fix-z, which is no longer open")
-        self.assertEqual(self.wait(), "stuck_wait again fix-a job fix-z, which is no longer open")
-        self.assertIsNone(self.wait())  # told twice: `pending` keeps it in view
-        self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
-
-    def test_a_wait_on_a_pane_agent_is_a_bad_report(self):
-        # no worker or reviewer runs in a pane: a PM waits on its subagents
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertTrue(self.wait().startswith("bad_report fix-a it is waiting on 'fix-a-w1', which is none of these"))
-
-    def test_a_wait_on_peer_answers_nobody_owes_is_stuck(self):
-        self.pm_job("fix-a", 2, WAITING(2, "peer answers"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "stuck_wait fix-a peer answers, but no PM owes this job one now")
-
-    def test_a_wait_on_a_closed_job_is_stuck(self):
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "stuck_wait fix-a job fix-z, which is no longer open")
-
-    def test_a_stuck_wait_counts_only_after_its_grace(self):
-        oke.STUCK_GRACE = 60  # the PM's own wait may be about to wake it
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())
-        self.assertIsNone(self.wait())  # a restarted wait still counts from the first look
-        seen = oke.read_json(oke.stuck_path(), {})
-        seen["fix-a"]["since"] -= 61
-        oke.write_json_atomic(oke.stuck_path(), seen)
-        self.assertTrue(self.wait().startswith("stuck_wait fix-a"))
-
-    def test_the_same_stuck_wait_rewritten_keeps_its_grace(self):
-        oke.STUCK_GRACE = 60
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())
-        seen = oke.read_json(oke.stuck_path(), {})
-        seen["fix-a"]["since"] -= 61
-        oke.write_json_atomic(oke.stuck_path(), seen)
-        report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
-        os.utime(report, (time.time() + 5, time.time() + 5))  # the PM wrote the same wait again
-        self.assertTrue(self.wait().startswith("stuck_wait fix-a"))
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-y"))  # a wait on something else: a grace of its own
-        self.assertIsNone(self.wait())
-        self.job("fix-z", "working")  # the job waited on is open again: the wait is fine, its mark dropped
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
-        self.assertIsNone(self.wait())
-        self.assertNotIn("fix-a", oke.read_json(oke.stuck_path(), {}))
-
-    def rewrite(self, text):
-        report = self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "report.md"), text)
-        os.utime(report, (time.time() + 5, time.time() + 5))
-
-    def test_a_pm_rewriting_a_stuck_wait_still_goes_silent(self):
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertTrue(self.wait().startswith("stuck_wait fix-a"))
-        self.rewrite(WAITING(2, "job fix-z"))  # the nudged PM writes the same wait again
-        self.assertTrue(self.wait().startswith("stuck_wait again fix-a"))
-        self.rewrite(WAITING(2, "job fix-z"))
-        self.assertIsNone(self.wait())  # told twice: the user sees it
-        self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
+        self.assertTrue(self.wait().startswith("report done fix-a (its review passed"))
 
     def test_a_restarted_pm_is_told_which_jobs_lost_their_subagents(self):
         # seen live: a crash took a PM's workers; revived, the PM ended its turns without going on
@@ -207,15 +95,6 @@ class TestWaitingOn(FlowWait):
         nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
         self.assertEqual(dict((n["agent"], n["status"]) for n in nodes),
                          {"fix-a-worker-live33": "off", "fix-a-reviewer-rev444": "off"})
-
-    def test_a_missing_report_fixed_into_a_stuck_wait_stays_counted(self):
-        self.pm_job("fix-a", 2, WAITING(1, "fix-a-w1"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "idle_no_report fix-a")
-        self.assertEqual(self.wait(), "idle_no_report again fix-a")
-        self.rewrite(WAITING(2, "job fix-z"))  # valid in form, but on a job that closed
-        self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
-
 
 class TestQuestionForm(FlowWait):
     def q(self, body):
@@ -402,14 +281,12 @@ class TestReviewRound1(S3Base):
         self.assertEqual(self.cli("worktree", "look"), 1)
         self.assertIn("is an answer", self.err)
 
-    def test_the_orchestrator_writes_the_shared_wiki_and_a_jobs_lessons_wait_for_its_answer(self):
+    def test_the_orchestrator_writes_the_shared_wiki_and_a_job_writes_its_lessons(self):
         self.assertEqual(self.cli("wiki", "memory", "add", "--wiki", "shared", "--target", "user",
                                   "--text", "answers in Korean, code comments in English"), 0, self.err)
         self.job("tidy", "planning")
         add = ("wiki", "memory", "add", "--wiki", "shared", "--target", "memory", "--job", "tidy",
                "--text", "deploys go through the release pipeline only")
-        self.assertEqual(self.cli(*add), 1)  # not before `job answer`
-        self.assertIn("not checked", self.err)
         self.assertEqual(self.cli("job", "answer", "tidy"), 0, self.err)
         self.assertEqual(self.cli(*add), 0, self.err)
         self.assertEqual(self.cli("job", "phase", "tidy", "done"), 0, self.err)  # no wiki line asked for
@@ -447,7 +324,6 @@ class TestReviewRound1(S3Base):
         self.old_research("look", "planning")
         for phase in ("awaiting_approval", "working"):
             self.assertEqual(self.cli("job", "phase", "look", phase), 1, phase)
-            self.assertIn("is answered", self.err)
         # its `kind: research` was read as `kind: plan`, and the planner found a change: the size it records
         # makes it a job with a plan
         self.assertEqual(self.cli("job", "size", "look", "normal"), 0, self.err)
@@ -471,8 +347,7 @@ class TestOlderInstructions(S3Base):
         self.assertFalse(oke.is_answer(oke.load_state()["jobs"]["look"]))
         self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", "look", "working"), 1)  # the older flow's next step
-        self.assertIn("`$OKE job answer look`", self.err)
-        self.assertIn("awaiting_approval", self.err)
+        self.assertIn("allowed only from awaiting_approval", self.err)
         with redirect_stdout(io.StringIO()) as shown:
             self.assertEqual(oke.main(["job", "new", "--help"]), 0)
         self.assertNotIn("--research", shown.getvalue())  # hidden from help
@@ -528,7 +403,7 @@ class TestWarnings(FlowWait):
         report = self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "report.md"), text)
         os.utime(report, (time.time() + 5, time.time() + 5))
 
-    def test_a_valid_wait_after_two_warnings_is_not_silent_and_a_stuck_one_still_shows(self):
+    def test_a_valid_wait_after_two_warnings_is_not_silent(self):
         self.pm_job("fix-a", 2, WAITING(1, "work subagent a1"))  # no report for seq 2
         self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "idle_no_report fix-a")
@@ -537,25 +412,13 @@ class TestWarnings(FlowWait):
         self.rewrite(WAITING(2, "work subagent a1"))  # the PM wrote a right report at last
         self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
         self.assertIsNone(self.wait())
-        self.rewrite(WAITING(2, "job fix-z"))  # then waits on a job that closed
-        self.assertTrue(self.wait().startswith("stuck_wait fix-a"))  # counted from one again
-        self.assertTrue(self.wait().startswith("stuck_wait again fix-a"))
-        self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
 
     def test_a_bad_report_rewritten_bad_stays_counted(self):
-        self.pm_job("fix-a", 2, WAITING(2))
+        self.pm_job("fix-a", 2, "type: oops\nseq: 2\n---\n")
         self.fake({"agent get": [AGENT("idle")]})
         self.assertTrue(self.wait().startswith("bad_report fix-a"))
-        self.rewrite(WAITING(2, "the user"))
+        self.rewrite("type: what\nseq: 2\n---\n")
         self.assertTrue(self.wait().startswith("bad_report again fix-a"))
-
-    def test_the_stuck_file_keeps_open_jobs_only(self):
-        oke.STUCK_GRACE = 60
-        oke.write_json_atomic(oke.stuck_path(), {"gone-job": {"mark": [1, "x", 0], "since": 1}})
-        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())
-        self.assertEqual(sorted(oke.read_json(oke.stuck_path(), {})), ["fix-a"])
 
 
 class TestReviewRound2(S3Base):

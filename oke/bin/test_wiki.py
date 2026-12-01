@@ -165,9 +165,7 @@ class TestWiki(SpawnBase):
         wiki.patch(self.dir, "old.md", "edited", "changed", "j", now=now + 29 * wiki.DAY)
         self.assertEqual(wiki.prune(self.dir, False, now + 58 * wiki.DAY), [])
 
-    def test_user_md_lives_only_in_the_shared_wiki(self):
-        self.assertEqual(self.memory("add", "--target", "user", "--text", "prefers short answers"), 1)
-        self.assertIn("only in the shared wiki", self.err)
+    def test_user_md_is_written_in_the_shared_wiki(self):
         self.assertEqual(self.memory("add", "--target", "user", "--text", "prefers short answers", wiki="shared"),
                          0, self.err)
         self.assertEqual(self.text(oke.shared_wiki(), "user.md"), "- prefers short answers\n")
@@ -223,51 +221,21 @@ class TestWiki(SpawnBase):
         self.assertEqual(self.page("x.md", "when: x\n- the system prompt lives in prompts/system.md\n", "new",
                                    "--dup-ok"), 0, self.err)
 
-    def test_lessons_wait_for_the_passing_review(self):
-        src = self.write("src.md", "when: before a build\n- a fact about the build system\n")
-        args = ("wiki", "write", "build.md", "--job", "fix-a", "--from", src, "--base", "new", "--note", "n")
-        self.assertEqual(self.cli(*args), 1)
-        self.assertIn("not checked", self.err)
-        add = ("wiki", "memory", "add", "--job", "fix-a", "--target", "memory", "--text", "a fact")
-        self.assertEqual(self.cli(*add), 1)
-        self.verified("fix-a")
-        self.assertEqual(self.cli(*args), 0, self.err)
-        self.assertEqual(self.cli(*add), 0, self.err)
-        self.assertIn("fix-a: memory.md: added: a fact", self.text(self.dir, "log.md"))
-
     def test_a_learning_fork_may_write_after_the_job_was_archived(self):
         self.verified("fix-a")
         self.assertEqual(self.archive("fix-a"), 0, self.err)
         add = ("wiki", "memory", "add", "--job", "fix-a", "--target", "memory", "--text", "learned late")
         self.assertEqual(self.cli(*add), 0, self.err)
-        self.assertEqual(self.cli("job", "new", "fix-b", "--repo", self.repo), 0, self.err)
-        st = oke.load_state()
-        st["jobs"]["fix-b"]["phase"] = "failed"
-        oke.save_state(st)
-        self.assertEqual(self.archive("fix-b"), 0, self.err)
-        self.assertEqual(self.cli("wiki", "memory", "add", "--job", "fix-b", "--target", "memory",
-                                  "--text", "never checked"), 1)  # it failed: nothing was checked
         self.assertEqual(self.cli("wiki", "memory", "add", "--job", "nope", "--target", "memory", "--text", "x"), 1)
 
-    def test_a_job_writes_only_its_own_pms_wiki_or_the_shared_one(self):
+    def test_a_job_writes_its_pms_wiki_or_the_shared_one(self):
         self.verified("fix-a")
-        state = oke.load_state()
-        state["pms"]["other"] = {"pm": {}, "places": []}
-        oke.save_state(state)
-        self.assertEqual(self.cli("wiki", "memory", "add", "--wiki", "other", "--job", "fix-a", "--target",
-                                  "memory", "--text", "x"), 1)
+        self.assertEqual(self.cli("wiki", "memory", "add", "--job", "fix-a", "--target", "memory",
+                                  "--text", "a fact of this PM"), 0, self.err)
         self.assertEqual(self.cli("wiki", "memory", "add", "--wiki", "shared", "--job", "fix-a", "--target",
                                   "memory", "--text", "a shared fact"), 0, self.err)
         self.assertEqual(self.cli("wiki", "status", "--wiki", "nobody"), 1)
         self.assertEqual(self.cli("wiki", "status"), 1)
-
-    def test_the_shared_wiki_takes_no_repository_path(self):
-        src = self.write("src.md", "when: x\n- the tests of %s are slow\n" % self.repo.replace("\\", "/"))
-        self.assertEqual(self.cli("wiki", "write", "x.md", "--wiki", "shared", "--from", src, "--base", "new",
-                                  "--note", "n"), 1)
-        self.assertIn("beyond one PM", self.err)
-        self.assertEqual(self.memory("add", "--target", "memory", "--text", "slow tests in " + self.repo, wiki="shared"), 1)
-        self.assertIn("beyond one PM", self.err)
 
     def test_a_reworded_line_of_another_page_is_refused(self):
         self.assertEqual(self.page("build.md", "when: x\n- run `make test` before every commit\n"), 0, self.err)
@@ -453,18 +421,6 @@ class TestWiki(SpawnBase):
         self.assertEqual(self.cli("wiki", "read", "memory.md", "--repo", self.repo), 0, self.err)
         self.assertIn("- a short fact", self.out)
 
-    def test_a_direct_jobs_lessons_wait_for_a_passing_review(self):
-        folder = self.path("plain")
-        os.makedirs(folder)
-        self.assertEqual(self.cli("job", "new", "calc", "--repo", folder), 0, self.err)
-        src = self.write("src.md", "when: x\n- a fact about the calculator code\n")
-        args = ("wiki", "write", "calc.md", "--job", "calc", "--from", src, "--base", "new", "--note", "n")
-        self.assertEqual(self.cli(*args), 1)
-        self.write("home/jobs/calc/calc-rv/report.md", "type: done\nseq: 1\n---\nverdict: changes\n")
-        self.assertEqual(self.cli(*args), 1)
-        self.write("home/jobs/calc/calc-rv/report.md", "type: done\nseq: 1\n---\nverdict: pass\n")
-        self.assertEqual(self.cli(*args), 0, self.err)
-
     def test_a_folder_git_refuses_is_not_a_direct_job(self):
         folder = self.path("broken")
         os.makedirs(os.path.join(folder, ".git"))
@@ -491,20 +447,6 @@ class TestWiki(SpawnBase):
         self.assertEqual(self.cli("status"), 0, self.err)
         jobs = json.loads(self.out)["jobs"]
         self.assertTrue(jobs["calc"]["direct"])
-
-    def test_the_shared_wiki_catches_git_bash_paths_and_ignores_a_root(self):
-        if not oke.os.name == "nt":
-            self.skipTest("drive letters")
-        bash = "/" + self.repo[0].lower() + self.repo[2:].replace("\\", "/")
-        src = self.write("src.md", "when: x\n- see %s/Makefile\n" % bash)
-        self.assertEqual(self.cli("wiki", "write", "x.md", "--wiki", "shared", "--from", src, "--base", "new",
-                                  "--note", "n"), 1)
-        state = oke.load_state()
-        state["jobs"]["drive"] = {"pm": self.pm, "path": "c:/", "git_key": "c:/.git", "phase": "planning"}
-        oke.save_state(state)
-        src = self.write("src.md", "when: x\n- deploys use c:/tools only on a Monday\n")
-        self.assertEqual(self.cli("wiki", "write", "y.md", "--wiki", "shared", "--from", src, "--base", "new",
-                                  "--note", "n"), 0, self.err)
 
     def test_cancel_closes_the_job_and_drops_only_its_mail(self):
         key = oke.repo_key(self.repo)

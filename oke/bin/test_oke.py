@@ -103,7 +103,7 @@ class Base(unittest.TestCase):
 
     def advance(self, name, phase):
         """Walk job `name` through the phases up to `phase`, as the orchestrator does
-        (a clear interview first: planning needs one)."""
+        (a clear interview first)."""
         if not os.path.exists(oke.interview_path(name)):
             self.assertEqual(self.cli("interview", name, "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         if phase == "reviewing":
@@ -323,19 +323,12 @@ class TestState(Base):
         self.assertEqual(os.path.normcase(path), os.path.normcase(os.path.join(root, "pms", "backend")))
         self.assertTrue(os.path.isdir(path))
         self.assertEqual(oke.wiki_dir("backend"), path)
-    def test_size_is_set_while_planning_and_only_grows_once_work_started(self):
-        for job in ("tiny", "big"):  # each in its own checkout: two jobs in one checkout take turns
-            self.assertEqual(self.cli("job", "new", job, "--repo", self.git_repo("r-" + job)), 0)
-            self.advance(job, "planning")
+    def test_size_is_one_of_the_sizes(self):
+        self.assertEqual(self.cli("job", "new", "tiny", "--repo", self.git_repo("r-tiny")), 0)
+        self.advance("tiny", "planning")
         self.assertEqual(self.cli("job", "size", "tiny", "small"), 0, self.err)
         self.assertNotEqual(self.cli("job", "size", "tiny", "huge"), 0)  # not a size
         self.assertEqual(oke.load_state()["jobs"]["tiny"]["size"], "small")
-        for job in ("tiny", "big"):
-            self.advance(job, "working")
-        self.assertEqual(self.cli("job", "size", "big", "normal"), 1)  # no shrinking once work started
-        self.assertEqual(self.cli("job", "size", "tiny", "normal"), 0, self.err)  # a size may grow
-        self.advance("tiny", "done")
-        self.assertEqual(self.cli("job", "size", "tiny", "large"), 1)  # not once done
 
     def test_an_old_lane_in_state_json_becomes_a_size(self):
         jobs = {"a": {"phase": "working", "lane": "trivial"}, "b": {"phase": "working", "lane": "small"},

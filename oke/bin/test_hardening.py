@@ -97,12 +97,6 @@ class TestInterview(SpawnBase):
         self.assertEqual(self.cli("interview", "../wiki", "--goal", 1, "--constraints", 1, "--criteria", 1), 1)
         self.assertNotIn("interview.json", os.listdir(os.path.join(self.home, "wiki")))
 
-    def test_planning_needs_a_finished_interview(self):
-        self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 1)
-        self.assertIn("interview", self.err)
-        self.round(0.5, 0.5, 0.5)
-        self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 1)
-
     def test_a_clear_request_ends_at_round_zero(self):
         code, out = self.round(1, 0.8, 0.9)  # 1 - (0.40 + 0.24 + 0.27) = 0.09
         self.assertEqual((code, out["round"], out["done"], out["reason"]), (0, 0, True, "clear"))

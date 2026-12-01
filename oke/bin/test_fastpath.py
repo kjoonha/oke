@@ -87,16 +87,6 @@ class TestTriage(unittest.TestCase):
         self.assertFalse(oke.triage("make it nicer, don't ask me")["interview"])
         self.assertFalse(oke.triage(u"더 보기 좋게 해줘, 묻지 말고")["interview"])
 
-    def test_words_ending_a_sentence_still_count_as_prose(self):
-        self.assertEqual(oke.hangul_share(u"고쳤다. 끝났다: 확인."), 1.0)
-        self.assertEqual(oke.hangul_share(u"Done. Fixed: yes."), 0.0)
-        self.assertEqual(oke.hangul_share(u"src/a.py 고쳤다"), 1.0)  # the path is no prose
-
-    def test_korean_counts_by_words(self):
-        self.assertGreaterEqual(oke.hangul_share(u"main 브랜치에 commit합니다"), oke.KOREAN_QUESTION)
-        self.assertGreaterEqual(oke.hangul_share(u"commit, push, rebase 다 해도 되나요"), oke.KOREAN_QUESTION)
-        self.assertLess(oke.hangul_share(u"Commit it on main and push the branch."), oke.KOREAN_QUESTION)
-
     def test_auto_words_that_ask_for_a_feature_are_not_auto(self):
         for words in (u"저장하면 자동으로 백업되게 해줘", u"알아서 잘 정리해줘", u"자동 완성 기능 추가",
                       u"안 물어보는 팝업 문제 고쳐줘", u"묻지 마세요 버튼 문구 바꿔줘",
@@ -126,7 +116,6 @@ class TestJobTriage(TriageBase):
         out = json.loads(self.out)
         self.assertEqual((out["size_hint"], out["interview"]), ("normal", False))
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["size_hint"], "normal")
-        self.assertIsNone(oke.interview_problem("fix-a"))
         self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 0, self.err)
         self.assertEqual(self.cli("status"), 0, self.err)
         self.assertEqual(json.loads(self.out)["jobs"]["fix-a"]["size_hint"], "normal")
@@ -136,8 +125,6 @@ class TestJobTriage(TriageBase):
         self.intake("fix-b", "make the page feel the way our customers expect " + " ".join(["more"] * 60))
         self.assertEqual(self.cli("job", "triage", "fix-b"), 0, self.err)
         self.assertTrue(json.loads(self.out)["interview"])
-        self.assertIsNotNone(oke.interview_problem("fix-b"))
-        self.assertNotEqual(self.cli("job", "phase", "fix-b", "planning"), 0)
 
     def test_words_that_say_not_to_ask_let_planning_start_without_an_interview(self):
         self.assertEqual(self.cli("job", "new", "fix-d", "--repo", self.repo), 0, self.err)
@@ -145,7 +132,6 @@ class TestJobTriage(TriageBase):
         self.assertEqual(self.cli("job", "triage", "fix-d"), 0, self.err)
         out = json.loads(self.out)
         self.assertEqual((out["interview"], out["auto_asked"]), (False, True))
-        self.assertIsNone(oke.interview_problem("fix-d"))
         self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None)["reason"], "auto_asked")
         self.assertEqual(self.cli("job", "phase", "fix-d", "planning"), 0, self.err)
 
@@ -153,11 +139,10 @@ class TestJobTriage(TriageBase):
         self.assertEqual(self.cli("job", "new", "fix-e", "--repo", self.repo), 0, self.err)
         self.intake("fix-e", "make the page feel nicer, don't ask me")
         self.assertEqual(self.cli("job", "triage", "fix-e"), 0, self.err)
-        self.assertIsNone(oke.interview_problem("fix-e"))
+        self.assertFalse(json.loads(self.out)["interview"])
         self.intake("fix-e", "make the page feel nicer")
         self.assertEqual(self.cli("job", "triage", "fix-e"), 0, self.err)
         self.assertTrue(json.loads(self.out)["interview"])
-        self.assertIsNotNone(oke.interview_problem("fix-e"))
 
     def test_words_that_say_not_to_ask_turn_auto_on_with_no_popup(self):
         # the mod counts popup answers (`ask_gate`); triage read "don't ask" in the words, so none is needed
@@ -181,7 +166,6 @@ class TestJobTriage(TriageBase):
         self.assertEqual(self.cli("interview", "fix-c", "--goal", 0.3, "--constraints", 0.3, "--criteria", 0.3),
                          0, self.err)
         self.assertFalse(json.loads(self.out)["done"])
-        self.assertIsNotNone(oke.interview_problem("fix-c"))
 
 
 class TestPmPick(TriageBase):
@@ -284,37 +268,6 @@ class TestBoardElapsed(TriageBase):
         self.assertIn(u"job fix-a: planning · 12 min, approves without asking", lines)
         self.assertTrue(job["auto"])
         self.assertEqual(oke.step_elapsed(125 * 60), "2 h 5 min")
-
-
-class TestQuestionChecks(TriageBase):
-    def q(self, body):
-        return self.put(os.path.join(self.path("q"), "report.md"), QUESTION(1, body))
-
-    def test_long_lines_go_back(self):
-        long_decide = NL.join(["job: x", "decide: " + "y" * 201, "options:", "- a: b", "- c: d"])
-        self.assertIn("at most 200", oke.question_problem(self.q(long_decide)))
-        long_option = NL.join(["job: x", "decide: y", "options:", "- a: " + "b" * 200, "- c: d"])
-        self.assertIn("longer than 200", oke.question_problem(self.q(long_option)))
-
-    def test_a_korean_request_gets_korean_questions(self):
-        words = u"보고서 화면에 CSV 내보내기 버튼을 추가해줘"
-        english = NL.join([u"job: CSV 내보내기", "decide: where the button goes", "options:",
-                           "- top: next to the title", "- bottom: under the table"])
-        self.assertIn("not in the user's language", oke.question_problem(self.q(english), words))
-        korean = NL.join([u"job: CSV 내보내기", u"decide: 버튼을 어디에 둘까요? `ReportPage.tsx`", "options:",
-                          u"- 위 (Recommended): 제목 옆에 둡니다", u"- 아래: 표 밑에 둡니다 (src/report/table.tsx)"])
-        self.assertIsNone(oke.question_problem(self.q(korean), words))
-        self.assertIsNone(oke.question_problem(self.q(english), "add a csv export"))
-        mixed = NL.join([u"job: CSV 내보내기", u"decide: main 브랜치에 commit합니다", "options:",
-                         u"- 예: main 에 commit", u"- 아니오: branch 를 따로 만듭니다"])
-        self.assertIsNone(oke.question_problem(self.q(mixed), words))
-
-    def test_the_pm_question_reads_the_jobs_words(self):
-        self.job("fix-a", "planning")
-        self.intake("fix-a", u"보고서 화면에 CSV 내보내기 버튼을 추가해줘")
-        self.pm_job("fix-a", 2, QUESTION(2, NL.join([u"job: CSV", "decide: where it goes", "options:",
-                                                     "- top: by the title", "- bottom: under the table"])))
-        self.assertIn("not in the user's language", oke.pm_question_problem("fix-a"))
 
 
 class TestRoundCap(TriageBase):

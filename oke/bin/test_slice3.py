@@ -56,12 +56,11 @@ class TestJobState(S3Base):
         self.assertEqual(job["phase"], "reviewing")
         self.assertGreater(job["phase_at"], 1.0)
 
-    def test_done_from_planning_says_how_an_answer_ends(self):
+    def test_done_from_planning_is_refused(self):
         # seen live: a PM answered with a done report but ran no `job answer`
         self.job("fix-a", "planning")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
-        self.assertIn("job answer fix-a", self.err)
-        self.assertIn("awaiting_approval", self.err)
+        self.assertIn("allowed only from working", self.err)
 
     def test_a_plan_that_changes_nothing_is_an_answer(self):
         # seen live: a PM answered a question as a plan, and the user was asked to approve it
@@ -665,7 +664,6 @@ class TestPmWait(InboxBase):
         self.fake({})
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
         self.assertIn("kind: execute", self.err)
-        self.assertIn("seq: 2", self.err)
         self.assertEqual(self.texts("pm-toy"), [])
         self.put(os.path.join(folder, "assignment.md"),
                  "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\nsize: small\n")
@@ -704,7 +702,7 @@ class TestPmWait(InboxBase):
                  "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\n")
         self.fake({})
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 1)
-        self.assertIn("comes only once the user approved", self.err)
+        self.assertIn("not `kind: execute`", self.err)
 
     def test_a_wait_that_ended_says_so_in_its_mark(self):
         # the mod refuses a second wait only while one runs: an ended one must say it ended
