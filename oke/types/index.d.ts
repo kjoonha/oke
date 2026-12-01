@@ -57,7 +57,7 @@ export type BoardJob = {
 export type BoardPm = { name: string; key: string; pm: BoardNode | null; jobs: BoardJob[] }
 
 /** A plan waiting for the user's approval, as the orchestrator's panel shows it (`oke job brief`). */
-export type PanelPlan = { job: string; brief: string }
+export type PanelPlan = { job: string; brief: string; sum: string }
 
 /** When an agent's herdr status last changed, for the elapsed time shown beside it. */
 export type Since = { status: string; at: number }
@@ -77,6 +77,8 @@ declare module 'claude-code' {
       answered: Shaped<string[]>
       /** This agent's role and folder, kept across a hot reload so the guards hold before the first tick. */
       who: Shaped<{ role: string, folder: string | null, named: boolean } | null>
+      /** The secret the mod passes to the oke calls that record the user's own decisions (in memory only). */
+      token: Shaped<string>
     }
   }
 }
