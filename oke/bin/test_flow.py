@@ -42,13 +42,13 @@ class FlowWait(InboxBase):
     def wait(self, polls=5):
         return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key="pm-toy")
 
-    def child(self, seq, report_type=None, report_seq=None):
-        folder = os.path.join(self.home, "jobs", "fix-a", "fix-a-w1")
-        self.put(os.path.join(folder, "assignment.md"),
-                 "agent: fix-a-w1\nrole: worker\njob: fix-a\nseq: %d\n---\n" % seq)
-        if report_type:
-            self.put(os.path.join(folder, "report.md"), "type: %s\nseq: %d\n---\n" % (
-                report_type, seq if report_seq is None else report_seq))
+    def subagent(self, sid, type_="oke:worker", ended=False, at=1):
+        s = oke.load_state()
+        rec = {"type": type_, "at": at}
+        if ended:
+            rec["ended"] = at + 1
+        s["jobs"]["fix-a"].setdefault("subagents", {})[sid] = rec
+        oke.save_state(s)
 
 
 class TestWaitingOn(FlowWait):
@@ -106,40 +106,25 @@ class TestWaitingOn(FlowWait):
 
     def test_every_named_form_is_a_fine_wait(self):
         self.job("fix-b", "planning")
-        self.child(1)  # the worker has not reported yet
         self.fake({"agent get": [AGENT("idle")]})
         for on in ("planner subagent a1", "`work subagent` a2", "review subagent", "research subagent x",
-                   "explore subagent y", "fix-a-w1", "Job fix-b"):
+                   "explore subagent y", "Job fix-b"):
             self.pm_job("fix-a", 2, WAITING(2, on))
             self.assertIsNone(self.wait(), on)
 
-    def test_a_wait_on_a_worker_that_already_reported_is_stuck(self):
-        self.child(2, "done")
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
+    def test_a_stuck_wait_is_told_twice_then_goes_silent(self):
+        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "stuck_wait fix-a fix-a-w1, which already reported done for seq 2")
-        self.assertEqual(self.wait(), "stuck_wait again fix-a fix-a-w1, which already reported done for seq 2")
+        self.assertEqual(self.wait(), "stuck_wait fix-a job fix-z, which is no longer open")
+        self.assertEqual(self.wait(), "stuck_wait again fix-a job fix-z, which is no longer open")
         self.assertIsNone(self.wait())  # told twice: `pending` keeps it in view
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
 
-    def test_a_report_for_an_older_seq_is_no_reason_to_be_stuck(self):
-        self.child(3, "done", report_seq=2)  # a new instruction went out: the worker owes a report
+    def test_a_wait_on_a_pane_agent_is_a_bad_report(self):
+        # no worker or reviewer runs in a pane: a PM waits on its subagents
         self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())
-
-    def test_a_wait_on_a_gone_worker_is_stuck(self):
-        self.child(1)
-        look = self.look
-        oke.look_at = lambda agent, folder: "gone" if agent == "fix-a-w1" else look(agent, folder)
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1 (expect 10m)"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "stuck_wait fix-a fix-a-w1, which is gone")
-
-    def test_a_wait_on_an_agent_the_job_does_not_have_is_stuck(self):
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w9"))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "stuck_wait fix-a fix-a-w9, which is not an agent of this job")
+        self.assertTrue(self.wait().startswith("bad_report fix-a it is waiting on 'fix-a-w1', which is none of these"))
 
     def test_a_wait_on_peer_answers_nobody_owes_is_stuck(self):
         self.pm_job("fix-a", 2, WAITING(2, "peer answers"))
@@ -153,8 +138,7 @@ class TestWaitingOn(FlowWait):
 
     def test_a_stuck_wait_counts_only_after_its_grace(self):
         oke.STUCK_GRACE = 60  # the PM's own wait may be about to wake it
-        self.child(2, "done")
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
+        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
         self.fake({"agent get": [AGENT("idle")]})
         self.assertIsNone(self.wait())
         self.assertIsNone(self.wait())  # a restarted wait still counts from the first look
@@ -165,8 +149,7 @@ class TestWaitingOn(FlowWait):
 
     def test_the_same_stuck_wait_rewritten_keeps_its_grace(self):
         oke.STUCK_GRACE = 60
-        self.child(2, "done")
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
+        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
         self.fake({"agent get": [AGENT("idle")]})
         self.assertIsNone(self.wait())
         seen = oke.read_json(oke.stuck_path(), {})
@@ -175,10 +158,10 @@ class TestWaitingOn(FlowWait):
         report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
         os.utime(report, (time.time() + 5, time.time() + 5))  # the PM wrote the same wait again
         self.assertTrue(self.wait().startswith("stuck_wait fix-a"))
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w2"))  # a wait on something else: a grace of its own
+        self.pm_job("fix-a", 2, WAITING(2, "job fix-y"))  # a wait on something else: a grace of its own
         self.assertIsNone(self.wait())
-        self.child(3)  # a new instruction: the wait is fine again, and its mark is dropped
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
+        self.job("fix-z", "working")  # the job waited on is open again: the wait is fine, its mark dropped
+        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
         self.assertIsNone(self.wait())
         self.assertNotIn("fix-a", oke.read_json(oke.stuck_path(), {}))
 
@@ -187,50 +170,50 @@ class TestWaitingOn(FlowWait):
         os.utime(report, (time.time() + 5, time.time() + 5))
 
     def test_a_pm_rewriting_a_stuck_wait_still_goes_silent(self):
-        self.child(2, "done")
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
+        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
         self.fake({"agent get": [AGENT("idle")]})
         self.assertTrue(self.wait().startswith("stuck_wait fix-a"))
-        self.rewrite(WAITING(2, "fix-a-w1"))  # the nudged PM writes the same wait again
+        self.rewrite(WAITING(2, "job fix-z"))  # the nudged PM writes the same wait again
         self.assertTrue(self.wait().startswith("stuck_wait again fix-a"))
-        self.rewrite(WAITING(2, "fix-a-w1"))
+        self.rewrite(WAITING(2, "job fix-z"))
         self.assertIsNone(self.wait())  # told twice: the user sees it
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
 
-    def test_idle_no_report_names_the_agents_that_are_gone(self):
-        # seen live: a crash took a PM's worker and reviewer; revived, the PM ended its turns
-        # without reviving them, and "continue" alone never helped
-        self.child(2)
-        self.pm_job("fix-a", 2, WAITING(1, "fix-a-w1"))
-        oke.look_at = lambda agent, folder: "gone" if agent == "fix-a-w1" else "idle"
-        out = self.wait()
-        self.assertEqual(out, "idle_no_report fix-a its agents are gone: fix-a-w1; revive each with "
-                              "`$OKE revive <name>`, then wait on it")
-        self.assertIn("fix-a-w1", oke.pm_jobs_note(oke.load_state(), "pm-toy", dead=True))
-        self.assertNotIn("fix-a-w1", oke.pm_jobs_note(oke.load_state(), "pm-toy"))
-        self.child(2, "done")  # it finished its step before it died: nothing to revive
-        self.assertEqual(oke.dead_children(oke.load_state(), "pm-toy"), [])
+    def test_a_restarted_pm_is_told_which_jobs_lost_their_subagents(self):
+        # seen live: a crash took a PM's workers; revived, the PM ended its turns without going on
+        self.pm_job("fix-a", 2, WAITING(2, "work subagent a1"))
+        self.subagent("a1b2c3d4")
+        self.assertNotIn("subagents ended", oke.pm_jobs_note(oke.load_state(), "pm-toy", dead=True))
+        oke.end_subagents("pm-toy")
+        rec = oke.load_state()["jobs"]["fix-a"]["subagents"]["a1b2c3d4"]
+        self.assertTrue(rec["ended"] and rec["gone"])
+        self.assertIn("subagents ended with your old session (jobs fix-a)",
+                      oke.pm_jobs_note(oke.load_state(), "pm-toy", dead=True))
+        self.assertNotIn("subagents ended", oke.pm_jobs_note(oke.load_state(), "pm-toy"))
 
-    def test_a_dead_agent_a_newer_one_replaced_is_history(self):
-        # seen live: a crash-killed w1 kept its job red on the board while its w2 worked
-        children = {"fix-a-w1": {"agent": "fix-a-w1", "job": "fix-a", "role": "worker", "pane": "w1:p2"},
-                    "fix-a-w2": {"agent": "fix-a-w2", "job": "fix-a", "role": "worker", "pane": "w1:p3"},
-                    "fix-a-rv": {"agent": "fix-a-rv", "job": "fix-a", "role": "reviewer", "pane": "w1:p4"},
-                    "fix-a-rv2": {"agent": "fix-a-rv2", "job": "fix-a", "role": "reviewer", "pane": "w1:p5"}}
-        self.assertEqual(oke.newest_children("fix-a", children), {"fix-a-w2", "fix-a-rv2"})
-        oke.write_json_atomic(oke.children_path("pm-toy"), dict((k, children[k]) for k in ("fix-a-w1", "fix-a-w2")))
-        oke.look_at = lambda agent, folder: "gone" if agent == "fix-a-w1" else "idle"
-        self.assertEqual(oke.dead_children(oke.load_state(), "pm-toy"), [])
+    def test_the_board_shows_a_jobs_subagents_running_and_the_newest_one_ended(self):
+        # seen live: a crash-killed worker kept its job red on the board while a newer one worked
+        self.subagent("old111111", ended=True, at=1)
+        self.subagent("new222222", ended=True, at=2)
+        self.subagent("rev444444", "oke:reviewer", at=4)
         nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
-        self.assertEqual(dict((n["agent"], n["status"]) for n in nodes)["fix-a-w1"], "off")
+        self.assertEqual(dict((n["agent"], (n["role"], n["status"])) for n in nodes), {
+            "fix-a-worker-new222": ("worker", "off"), "fix-a-reviewer-rev444": ("reviewer", "working")})
+        self.subagent("live33333", at=3)  # a newer one runs: the ended ones are history
+        nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
+        self.assertEqual(dict((n["agent"], n["status"]) for n in nodes),
+                         {"fix-a-worker-live33": "working", "fix-a-reviewer-rev444": "working"})
+        oke.end_subagents("pm-toy")
+        nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
+        self.assertEqual(dict((n["agent"], n["status"]) for n in nodes),
+                         {"fix-a-worker-live33": "off", "fix-a-reviewer-rev444": "off"})
 
     def test_a_missing_report_fixed_into_a_stuck_wait_stays_counted(self):
         self.pm_job("fix-a", 2, WAITING(1, "fix-a-w1"))
         self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "idle_no_report fix-a")
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
-        self.child(2, "done")
-        self.rewrite(WAITING(2, "fix-a-w1"))  # valid in form, but on a worker that already reported
+        self.rewrite(WAITING(2, "job fix-z"))  # valid in form, but on a job that closed
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
 
 
@@ -546,16 +529,15 @@ class TestWarnings(FlowWait):
         os.utime(report, (time.time() + 5, time.time() + 5))
 
     def test_a_valid_wait_after_two_warnings_is_not_silent_and_a_stuck_one_still_shows(self):
-        self.pm_job("fix-a", 2, WAITING(1, "fix-a-w1"))  # no report for seq 2
+        self.pm_job("fix-a", 2, WAITING(1, "work subagent a1"))  # no report for seq 2
         self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "idle_no_report fix-a")
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
-        self.child(2)  # the worker works
-        self.rewrite(WAITING(2, "fix-a-w1"))  # the PM wrote a right report at last
+        self.rewrite(WAITING(2, "work subagent a1"))  # the PM wrote a right report at last
         self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
         self.assertIsNone(self.wait())
-        self.child(2, "done")  # the worker reported, and the PM still waits on it
+        self.rewrite(WAITING(2, "job fix-z"))  # then waits on a job that closed
         self.assertTrue(self.wait().startswith("stuck_wait fix-a"))  # counted from one again
         self.assertTrue(self.wait().startswith("stuck_wait again fix-a"))
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
@@ -570,8 +552,7 @@ class TestWarnings(FlowWait):
     def test_the_stuck_file_keeps_open_jobs_only(self):
         oke.STUCK_GRACE = 60
         oke.write_json_atomic(oke.stuck_path(), {"gone-job": {"mark": [1, "x", 0], "since": 1}})
-        self.child(2, "done")
-        self.pm_job("fix-a", 2, WAITING(2, "fix-a-w1"))
+        self.pm_job("fix-a", 2, WAITING(2, "job fix-z"))
         self.fake({"agent get": [AGENT("idle")]})
         self.assertIsNone(self.wait())
         self.assertEqual(sorted(oke.read_json(oke.stuck_path(), {})), ["fix-a"])

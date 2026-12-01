@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withReviewerModel, withBriefs, withPython, withSnapshot, workerDenied, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, waitRunning, waitTarget, orchestratorDenied, paletteOf, powershellGitDenied, pendingWords, promptRole, reviewerDenied, misplacedReport, noChangePlan, ownAssignment, reportDenied, reportSeqDenied, reviewReport, reviewFolder, reviewJob, rmDenied, todoLine, userOnlyDenied, wantsSnapshot, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
 
 type Run = { argv: readonly string[] }
 
@@ -17,7 +17,7 @@ const BOARD = [{
     board: '', revives: 0, todos: [] }] }],
 }]
 
-let tickRole = 'worker'
+let tickRole = 'pm'
 let tickBoard: unknown = BOARD
 let answeredNow: string[] = []
 let autoCompact = true
@@ -34,7 +34,8 @@ let failTick = false  // oke tick prints no JSON
 let unwatchedPms: string[] = []  // PMs no wait watches (oke unwatched)
 let pendingItems: any[] = []  // oke pending
 let existing: string[] = []  // files fs.exists finds
-let smallWorking: string[] = []  // a PM's small jobs in phase working (oke tick)
+let tickJobs: Record<string, any> = {}  // oke tick job_info: a PM's open jobs
+let tickSubagents: Record<string, any> = {}  // oke tick subagents: a PM's work and review subagents
 let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
 let tickAreas: string[] | null = null  // oke tick home_areas, else the folder and tmp/
 let waitOut = 'report done add-mod\n'  // what an oke wait prints
@@ -42,7 +43,7 @@ let waitOut = 'report done add-mod\n'  // what an oke wait prints
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
     if (failTick) return undefined
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, small_working: smallWorking, reviewer_model: 'opus' }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: tickAreas ?? [tickFolder, 'C:/oke/tmp'], aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, reviewer_model: 'opus' }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -213,7 +214,7 @@ test('a session that is no OKe agent ticks once a minute, a PM every 10 s', asyn
   await clock.advance(60_000)
   await clock.advance(10_000)
   expect(ticks()).toBe(first + 9)
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 const PANE = {
@@ -243,7 +244,7 @@ test('the board lists an agent and expands its board.md', async ($, on) => {
     await ui.press({ key: 'open-job:calc-sub' })
     await ui.unmount()
   }
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('the board puts what waits on the user first, then a card per job', async ($, on) => {
@@ -288,7 +289,7 @@ test('the board puts what waits on the user first, then a card per job', async (
   expect(await ui.find({ key: 'clear-job:calc-add' })).toBeFalsy()
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('a done card stays until the user clears it with its X', async ($, on) => {
@@ -310,7 +311,7 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /^calc-old$/ })).toBeFalsy()
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('the step line names the PMs a job waits on', async ($, on) => {
@@ -327,7 +328,7 @@ test('the step line names the PMs a job waits on', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /^ \(wait PM api\)$/ })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('the step line says how long the step runs and when the job approves without asking', async ($, on) => {
@@ -345,7 +346,7 @@ test('the step line says how long the step runs and when the job approves withou
   expect(await ui.find({ type: 'Text', text: '  ⏵ auto' })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('a held job shows its closed agents as off, like an idle PM, not as dead', async ($, on) => {
@@ -365,7 +366,7 @@ test('a held job shows its closed agents as off, like an idle PM, not as dead', 
   expect(await ui.find({ type: 'Text', text: /✗|dead/ })).toBeFalsy()
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('the board marks done, current and open todos apart', async ($, on) => {
@@ -388,7 +389,7 @@ test('the board marks done, current and open todos apart', async ($, on) => {
   expect(at(/▸ test sub/)).toBeLessThan(at(/○ docs/))
   expect(at(/○ docs/)).toBeLessThan(at(/✓ write sub/))
   await ui.unmount()
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('task tool calls are written to the agent folder', async ($, on) => {
@@ -427,17 +428,25 @@ test('task calls of a subagent stay off the agent board', async ($, on) => {
   expect(writes.filter(p => p.endsWith('todos.json'))).toEqual([])
 })
 
-test('a worker writes nothing in the jobs folder outside its own folder', () => {
-  const own = 'C:/oke/jobs/j/j-w1'
-  for (const bad of ['C:/oke/jobs/j/j-rv/report.md', 'c:\\oke\\jobs\\j\\plan.md', 'C:/oke/jobs/j/intake.md',
-    'C:/oke/jobs/j/j-w1/../j-rv/report.md', 'C:/oke/jobs/k/k-rv/report.md']) {
-    expect(workerDenied('Write', { file_path: bad }, own)).toMatch(/^OKe workers/)
-  }
-  for (const ok of ['C:/oke/jobs/j/j-w1/report.md', 'C:/repo/src/a.py', 'C:/oke/wiki/x.md', 'C:/repo/src/../lib/x.py']) {
-    expect(workerDenied('Edit', { file_path: ok }, own)).toBeNull()
-  }
-  expect(workerDenied('Bash', { command: 'ls' }, own)).toBeNull()
-  expect(workerDenied('Write', { file_path: 'C:/oke/jobs/j/plan.md' }, null)).toBeNull()
+test('a work subagent call names a job of the PM that works', () => {
+  const jobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null },
+    'fix-b': { cwd: 'C:/repo', phase: 'awaiting_approval', check: null } }
+  expect(workJob('oke:worker', 'Job fix-a: the user said ...')).toBe('fix-a')
+  expect(workJob('general-purpose', 'Job fix-a: x')).toBeNull()
+  expect(workJob('oke:worker', 'fix it')).toBeNull()
+  expect(workCallDenied('Job fix-a:\n## User\'s words\nfix it', jobs)).toBeNull()
+  expect(workCallDenied('fix it', jobs)).toMatch(/Start its prompt with `Job <job>:`/)
+  expect(workCallDenied('Job fix-c: x', jobs)).toMatch(/fix-c is no open job of yours/)
+  expect(workCallDenied('Job fix-b: x', jobs)).toMatch(/phase awaiting_approval/)
+})
+
+test('a work subagent\'s answer is its report, saved as it finishes', () => {
+  const body = 'type: done\n---\n## Summary\nok\n## wiki\n- C:/oke/wiki/pages/build.md: ok\n'
+  expect(workReport(body)).toBe(body)
+  expect(workReport('Done:\n```\n' + body + '```\n')).toBe(body)
+  expect(workReport('type: question\n---\n## Questions\nthe plan names no file b.py\n')).toMatch(/^type: question/)
+  expect(workReport('type: done\n## Summary\nno header end\n')).toBeNull()
+  expect(workReport('All done.')).toBeNull()
 })
 
 const BAND = {
@@ -462,7 +471,7 @@ test('the band shows the mascot, the status line and the org chart', async ($, o
   expect(await ui.find({ type: 'Text', text: /└ calc-sub waiting \$0\.40 w1●/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /calc-add/ })).toBeFalsy()  // done: off the chart
   await ui.unmount()
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('a narrow band drops the least needed parts of the status line first', async ($, on) => {
@@ -475,7 +484,7 @@ test('a narrow band drops the least needed parts of the status line first', asyn
   const ui = await $.ui.mount(wide(50))
   expect(await ui.find({ type: 'Text', text: 'OKe orchestrator · waiting on you 1' })).toBeTruthy()
   await ui.unmount()
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('more than three open jobs fold under one row that opens them', async ($, on) => {
@@ -501,18 +510,7 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   expect(await ui.find({ type: 'Text', text: /└ f work/ })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
-})
-
-test('a worker status line shows its job, seq, model, context and cost', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  engine(on, [], [])
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount(wide(120))
-  expect(await ui.find({ type: 'Text', text: 'OKe worker · calc-sub #2 · sonnet-5-5 · ctx 34% · $1.20' })).toBeTruthy()
-  await ui.unmount()
+  tickRole = 'pm'
 })
 
 test('a finished turn writes the session cost to the agent folder', async ($, on) => {
@@ -571,10 +569,10 @@ test('the orchestrator board shows its own todo list', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /✓ intake calc-pow/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /▸ relay plan/ })).toBeTruthy()
   await ui.unmount()
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
-test('a worker compacts once at each new task boundary', async ($, on) => {
+test('a PM compacts once at each new task boundary', async ($, on) => {
   const clock = mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   engine(on, [], [])
@@ -688,7 +686,7 @@ test('the orchestrator never compacts by itself', async ($, on) => {
   expect(compacts.length).toBe(0)
   expect(runs.some(r => r.argv.includes('boundary'))).toBe(false)
   answeredNow = []
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('the board shows to decide, to check and blocked from board.md, not what is decided', async ($, on) => {
@@ -708,12 +706,14 @@ test('the board shows to decide, to check and blocked from board.md, not what is
   expect(await ui.find({ type: 'Text', text: /check|blocked/ })).toBeFalsy()  // none is empty
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
-test('a PM, worker or reviewer cannot run git commands that lose or publish work', async ($, on) => {
+test('a PM\'s work subagent cannot run git commands that lose or publish work', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickJobs = { 'calc-sub': { cwd: 'C:/r', phase: 'working', check: null } }
+  tickSubagents = { w9: { job: 'calc-sub', type: 'oke:worker' } }
   engine(on, [], [])
   const ran: string[] = []
   on('tool.call', (_: any, e: any) => {
@@ -728,7 +728,7 @@ test('a PM, worker or reviewer cannot run git commands that lose or publish work
     'git --git-dir .git push --force-with-lease', 'command git push origin +main', '/usr/bin/git push origin :old',
     'time git reset --hard', 'env A=1 git push --delete origin x', 'C:/Git/cmd/git.exe push -uf origin x',
     'git push --prune origin']) {
-    const out: any = await $.tool.call({ tool: 'Bash', command: bad } as any)
+    const out: any = await $.tool.call({ tool: 'Bash', command: bad, agentId: 'w9' } as any)
     expect(out.deny).toMatch(/^OKe blocks `git /)
   }
   for (const ok of ['git -C r diff main...HEAD', 'git -C r commit -m "push the button"', 'git rebase main',
@@ -737,23 +737,26 @@ test('a PM, worker or reviewer cannot run git commands that lose or publish work
     'git commit -m "docs: then git push the tag"', 'grep -n "do git reset --hard" notes.md',
     'echo then git push the tag', 'git log --grep time git push', 'git push', 'git push origin main',
     'git push -u origin oke/j', 'git -C r push --follow-tags origin HEAD:refs/heads/x']) {
-    const out: any = await $.tool.call({ tool: 'Bash', command: ok } as any)
+    const out: any = await $.tool.call({ tool: 'Bash', command: ok, agentId: 'w9' } as any)
     expect(out.deny).toBeUndefined()
   }
   expect(ran.length).toBe(16)
+  tickJobs = {}
+  tickSubagents = {}
 })
 
-test('workers, reviewers and subagents may not stash or throw away the whole tree', () => {
+test('a PM\'s subagents may not stash or throw away the whole tree', () => {
   for (const bad of ['git stash', 'git stash push -m x', 'git -C r stash pop', 'git checkout -- .', 'git checkout .',
     'git restore .', 'git restore --staged .', 'git restore -- ./', 'cd r && git checkout -- . && ls',
     'git reset --hard', 'git clean -fdx', 'git branch -D oke/j', 'git push --force']) {
-    for (const role of ['worker', 'reviewer']) expect(gitDenied(bad, role)).toMatch(/^OKe blocks `git /)
     expect(gitDenied(bad, 'pm', true)).toMatch(/^OKe blocks `git /)  // a PM's subagent
   }
   for (const ok of ['git checkout -- calc.py', 'git restore src/a.py', 'git checkout .gitignore',
-    'git checkout -b oke/j', 'git status', 'git commit -m "git stash it later"']) {
-    expect(gitDenied(ok, 'worker')).toBeNull()
+    'git status', 'git commit -m "git stash it later"']) {
+    expect(gitDenied(ok, 'pm', true)).toBeNull()
   }
+  // a work subagent works on the branch it finds
+  expect(gitDenied('git checkout -b oke/j', 'pm', true)).toMatch(/works on the branch it finds/)
   // the PM itself cleans up its own worktrees
   expect(gitDenied('git checkout -- .', 'pm')).toBeNull()
   expect(gitDenied('git stash', 'pm')).toBeNull()
@@ -767,16 +770,14 @@ test('no way round the whole-tree rule: a revision, a pathspec of everything, a 
     'git restore --source=HEAD .', 'git restore --source HEAD -- .', 'git rm -r .', 'git rm -rf -- .',
     "git checkout -- '*'", 'git checkout -- "*"', 'git checkout -- :/', 'git restore :/', 'git switch -f main',
     'git switch --discard-changes main', 'git switch --force main']) {
-    expect(gitDenied(bad, 'worker')).toMatch(/^OKe blocks `git /)
     expect(gitDenied(bad, 'pm', true)).toMatch(/^OKe blocks `git /)
   }
-  for (const ok of ['git checkout HEAD -- calc.py', 'git restore -s HEAD src/a.py', 'git rm -r old/', 'git switch oke/j',
-    'git rm calc.py']) {
-    expect(gitDenied(ok, 'worker')).toBeNull()
+  for (const ok of ['git checkout HEAD -- calc.py', 'git restore -s HEAD src/a.py', 'git rm -r old/', 'git rm calc.py']) {
+    expect(gitDenied(ok, 'pm', true)).toBeNull()
   }
 })
 
-test('the orchestrator and the PM itself never commit; a worker and a PM\'s subagents may', () => {
+test('the orchestrator and the PM itself never commit; a PM\'s work subagent may', () => {
   for (const bad of ['git commit -m x', 'git -C r commit -am x', 'git revert HEAD', 'git cherry-pick abc',
     'git merge main', 'git rebase main', 'git am p.patch']) {
     // the orchestrator never commits (the tool.call hook passes noCommit for it)
@@ -784,8 +785,7 @@ test('the orchestrator and the PM itself never commit; a worker and a PM\'s suba
   }
   expect(gitDenied('cd r && git add a.py && git commit -m x', 'orchestrator', false, true)).toMatch(/orchestrator never commits/)
   expect(gitDenied('git commit -m x', 'pm')).toMatch(/^OKe blocks `git commit` here: a PM never commits/)
-  // whoever did the work commits when the user asked, after the review: a worker, a small job's work subagent
-  expect(gitDenied('git commit -m x', 'worker')).toBeNull()
+  // the work subagent commits when the user asked, after the review
   expect(gitDenied('git -C r commit -am x', 'pm', true)).toBeNull()
   expect(gitDenied('grep -n "git commit" notes.md', 'orchestrator', false, true)).toBeNull()
   expect(gitDenied('git log --oneline', 'orchestrator', false, true)).toBeNull()
@@ -801,10 +801,11 @@ test('the board reads a rule block plainly, and counts no auto-taken plan', () =
 })
 
 test('a plain git push is allowed; a force or delete push is not, for any role', () => {
-  for (const role of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+  for (const role of ['orchestrator', 'pm']) {
     expect(gitDenied('git push origin oke/fix-a', role)).toBeNull()
     expect(gitDenied('git push --force origin oke/fix-a', role)).toMatch(/^OKe blocks `git push`/)
   }
+  expect(gitDenied('git push origin oke/fix-a', 'pm', true)).toBeNull()
   expect(gitDenied('git push -f origin oke/fix-a', 'orchestrator')).toContain('Tell the user')
   expect(gitDenied('git push origin --delete oke/fix-a', 'pm')).toContain('report a question')
 })
@@ -813,59 +814,62 @@ test('a quoted refspec or flag is what git gets: a quoted force or delete push i
   for (const bad of ['git push origin "+main"', "git push origin '+main'", 'git push "--force" origin main',
     "git push origin '--delete' x", 'git push origin ":old"', 'git push origin "+main:main"',
     'git -C "C:/a b/r" push origin "+main"', 'git push "-f" origin x', 'echo "a; b" && git push origin "+x"']) {
-    for (const role of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+    for (const role of ['orchestrator', 'pm']) {
       expect(gitDenied(bad, role)).toMatch(/^OKe blocks `git push`/)
     }
+    expect(gitDenied(bad, 'pm', true)).toMatch(/^OKe blocks `git push`/)
   }
   for (const ok of ['git push origin "main"', "git push origin 'oke/fix-a'", 'git push "origin" "HEAD:refs/heads/x"',
     'git commit -m "x; git push --force"', "git commit -m 'then git push -f origin +main'",
     'git commit -m "(git push -f)"', 'git commit -m "a | git push origin :old"']) {
-    expect(gitDenied(ok, 'worker')).toBeNull()
+    expect(gitDenied(ok, 'pm', true)).toBeNull()
   }
 })
 
-test('a reviewer writes only its own folder and runs only read-only git', async ($, on) => {
+test('a review subagent writes only its own folder and runs only read-only git', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
-  tickRole = 'reviewer'
+  tickJobs = { j: { cwd: 'C:/repo', phase: 'working', check: 'python -m unittest' } }
+  tickSubagents = { r9: { job: 'j', type: 'oke:reviewer', target: 'C:/oke/jobs/j/j-rv/assignment.md' } }
+  tickAreas = ['C:/oke/pms/pm-toy', 'C:/oke/tmp', 'C:/oke/jobs/j']
   engine(on, [], [])
   on('tool.call', () => ({ result: { stdout: '' } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const call = (e: any) => $.tool.call(e as any) as Promise<any>
-  for (const bad of [{ tool: 'Edit', file_path: '/repo/calc.py' }, { tool: 'Write', file_path: '/oke/jobs/j/w1x/report.md' },
-    { tool: 'Bash', command: 'python -c "open(1)"' }, { tool: 'Bash', command: 'git diff --output=x' },
-    { tool: 'Bash', command: 'git diff && rm -rf .' }, { tool: 'Bash', command: 'git apply p.diff' },
-    { tool: 'Bash', command: 'git -c core.pager=sh log' }, { tool: 'Bash', command: 'git diff "$(touch x)"' },
-    { tool: 'Bash', command: 'git status\nrm -rf src' }, { tool: 'Write', file_path: '/oke/jobs/j/w1/../../../repo/a.py' },
-    { tool: 'Write', file_path: 'w1/report.md' }, { tool: 'Agent', prompt: 'edit calc.py' },
-    { tool: 'mcp__fs__write', path: '/repo/a' }]) {
-    expect((await call(bad)).deny).toMatch(/^OKe reviewers/)
+  const call = (e: any) => $.tool.call({ ...e, agentId: 'r9' } as any) as Promise<any>
+  try {
+    for (const bad of [{ tool: 'Edit', file_path: 'C:/repo/calc.py', old_string: 'a', new_string: 'b' },
+      { tool: 'Write', file_path: 'C:/oke/jobs/j/plan.md' }, { tool: 'Write', file_path: 'C:/oke/jobs/j/j-w/report.md' },
+      { tool: 'Bash', command: 'git commit -m x' }, { tool: 'Bash', command: 'git -C C:/repo commit -am x' },
+      { tool: 'Bash', command: 'python -c "open(1)"' }, { tool: 'Bash', command: 'git diff --output=x' },
+      { tool: 'Bash', command: 'git diff && rm -rf .' }, { tool: 'Bash', command: 'git apply p.diff' },
+      { tool: 'Bash', command: 'git -c core.pager=sh log' }, { tool: 'Bash', command: 'git status\nrm -rf src' },
+      { tool: 'Bash', command: 'cd C:/other && python -m unittest' },
+      { tool: 'Agent', prompt: 'edit calc.py' }, { tool: 'mcp__fs__write', path: '/repo/a' }]) {
+      expect([bad, (await call(bad)).deny]).toEqual([bad, expect.stringMatching(/^OKe/)])
+    }
+    for (const ok of [{ tool: 'Write', file_path: 'C:/oke/jobs/j/j-rv/notes.md' }, { tool: 'Read', file_path: 'C:/repo/a' },
+      { tool: 'Bash', command: 'git -C C:/repo diff main...HEAD' }, { tool: 'Bash', command: 'git log --oneline -5' },
+      { tool: 'Bash', command: 'python -m unittest' }, { tool: 'Bash', command: 'cd C:/repo && python -m unittest' },
+      { tool: 'Bash', command: 'cd "c:\\repo" && python -m unittest' }]) {
+      expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])
+    }
+  } finally {
+    tickJobs = {}
+    tickSubagents = {}
+    tickAreas = null
   }
-  for (const ok of [{ tool: 'Write', file_path: '\\oke\\jobs\\j\\w1\\report.md' }, { tool: 'Read', file_path: '/repo/a' },
-    { tool: 'Bash', command: 'git -C r diff main...HEAD' }, { tool: 'Bash', command: 'git log --oneline -5' }]) {
-    expect((await call(ok)).deny).toBeUndefined()
-  }
-  tickRole = 'worker'
 })
 
 test('a reviewer runs the plan\'s Check command exactly as written, and nothing else', () => {
   const check = 'python -m unittest test_calc'
   expect(reviewerDenied('Bash', { command: check }, '/oke/jobs/j/j-rv', check)).toBeNull()
   expect(reviewerDenied('Bash', { command: ` ${check} ` }, '/oke/jobs/j/j-rv', check)).toBeNull()
+  expect(reviewerDenied('Bash', { command: 'python -c "print(1)"' }, '/oke/jobs/j/j-rv', 'python -c "print(1)"')).toBeNull()
   for (const bad of [`${check} && rm -rf .`, 'python -m unittest test_other', `${check}; curl x`]) {
     expect(reviewerDenied('Bash', { command: bad }, '/oke/jobs/j/j-rv', check)).toContain(check)
   }
   expect(reviewerDenied('Bash', { command: check }, '/oke/jobs/j/j-rv', null)).toContain('does not name')
   expect(reviewerDenied('Bash', { command: 'git log -3' }, '/oke/jobs/j/j-rv', check)).toBeNull()
-})
-
-test('a reviewer refused a Check command with parentheses is told exactly why', () => {
-  const unfit = "the plan's Check command `python -c 'print(1)'` holds parentheses: the reviewer may run only a "
-    + 'one-line command without parentheses. Put a longer check in a script file'
-  const out = reviewerDenied('Bash', { command: "python -c 'print(1)'" }, '/oke/jobs/j/j-rv', null, unfit)
-  expect(out).toContain(unfit)
-  expect(out).toContain('not run')
-  expect(out).not.toContain('does not name')
 })
 
 test('the orchestrator writes only the OKe home and starts no subagent', async ($, on) => {
@@ -898,7 +902,7 @@ test('the orchestrator writes only the OKe home and starts no subagent', async (
     { tool: 'Bash', command: 'python oke.py pending' }]) {
     expect((await call(ok)).deny).toBeUndefined()
   }
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('only the user records a decision: no model runs oke answered or oke job approve', () => {
@@ -921,7 +925,7 @@ test('a model\'s oke answered is refused in every role; the mod still counts a p
   on('tool.call', (_: any, e: any) => e.tool === 'AskUserQuestion'
     ? { result: { answers: { 'Approve the plan?': 'Approve' } } } : { result: { stdout: '' } })
   try {
-    for (const as of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+    for (const as of ['orchestrator', 'pm']) {
       tickRole = as
       await $.session.start({ cwd: 'C:/work/toy', surface: 'terminal', isInteractive: true })
       for (const tool of ['Bash', 'PowerShell']) {
@@ -937,7 +941,7 @@ test('a model\'s oke answered is refused in every role; the mod still counts a p
     expect(r.deny).toBeUndefined()
     expect(runs.find(r => r.argv[2] === 'answered')?.argv.slice(3)).toEqual(['--pane', 'w1:p1', '--session', 'sid-1'])
   } finally {
-    tickRole = 'worker'
+    tickRole = 'pm'
   }
 })
 
@@ -959,19 +963,16 @@ test('the orchestrator may write its own memory, not that of another project', (
 })
 
 test('the first or revive prompt names the role and folder', () => {
-  expect(promptRole('You are a dispatched worker...\nUse the oke:reviewer skill. Your assignment file is '
-    + 'C:/oke/jobs/j/j-rv/assignment.md. Read it first, then follow it.'))
-    .toEqual({ role: 'reviewer', folder: 'C:/oke/jobs/j/j-rv' })
+  expect(promptRole('Use the oke:reviewer skill. Your assignment file is C:/oke/jobs/j/j-rv/assignment.md.')).toBeNull()
   expect(promptRole('You were restarted after a crash. Use the oke:pm skill. Re-read your assignment file '
     + '/h/repos/r/pm/assignment.md and your board.md')).toEqual({ role: 'pm', folder: '/h/repos/r/pm' })
-  expect(promptRole('Use the oke:worker skill. Your assignment file is C:/Users/A B/.oke/jobs/j/j-w1/assignment.md. Read'))
-    .toEqual({ role: 'worker', folder: 'C:/Users/A B/.oke/jobs/j/j-w1' })
+  expect(promptRole('Use the oke:pm skill. Your assignment file is C:/Users/A B/.oke/pms/r/assignment.md. Read'))
+    .toEqual({ role: 'pm', folder: 'C:/Users/A B/.oke/pms/r' })
   expect(promptRole('Call the Skill tool with the oke:pm skill. Do that first: read or change nothing before it. '
     + 'Your assignment file is C:/h/pms/conv/assignment.md: then read it and follow it as the skill says.'))
     .toEqual({ role: 'pm', folder: 'C:/h/pms/conv' })
   expect(promptRole('You were restarted after a crash. Call the Skill tool with the oke:worker skill. Do that first, '
-    + 'then re-read your assignment file /h/jobs/j/j-w1/assignment.md and your board.md, and continue.'))
-    .toEqual({ role: 'worker', folder: '/h/jobs/j/j-w1' })
+    + 'then re-read your assignment file /h/jobs/j/j-w1/assignment.md and your board.md, and continue.')).toBeNull()
   expect(promptRole('please use the oke skill')).toBeNull()
 })
 
@@ -994,7 +995,7 @@ test('the orchestrator notifies once when a new item waits on the person', async
   expect(add.length).toBe(1)
   expect(add[0]).toContain('"title":"OKe"')
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('each theme gives every role its own 12x8 character in every mood', () => {
@@ -1048,19 +1049,19 @@ test('a PM takes its mail as soon as its turn ends, though a background subagent
   const take = s.takes()[0]!
   expect(take.argv.slice(-4)).toEqual(['--agent', 'pm-toy', '--pane', 'w1:p5'])
   mailFlag = false
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('without the new-mail file the mod runs no python for mail', async ($, on) => {
-  const s = await mailSession($, on, 'worker')
+  const s = await mailSession($, on, 'pm')
   await $.prompt.submit({ text: 'go' } as any)
   await $.turn.complete({ ...TURN, reason: 'completed' } as any)
   await s.clock.advance(30_000)
   expect(s.takes().length).toBe(0)
 })
 
-test('a worker checks for mail every tick once idle, and not while the person types', async ($, on) => {
-  const s = await mailSession($, on, 'worker')
+test('a PM checks for mail every tick once idle, and not while the person types', async ($, on) => {
+  const s = await mailSession($, on, 'pm')
   await $.prompt.submit({ text: 'go' } as any)
   await $.turn.complete({ ...TURN, reason: 'completed' } as any)
   mailFlag = true
@@ -1082,7 +1083,7 @@ test('the orchestrator has no inbox to take', async ($, on) => {
   await s.clock.advance(10_000)
   expect(s.takes().length).toBe(0)
   mailFlag = false
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('the orchestrator waits on a PM no wait of its own watches, and gets its report after its turn', async ($, on) => {
@@ -1097,7 +1098,7 @@ test('the orchestrator waits on a PM no wait of its own watches, and gets its re
   await s.clock.advance(1)
   expect(s.prompts.at(-1)).toContain('$OKE wait calc --jobs returned: report done add-mod')
   unwatchedPms = []
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('mail the mod-run wait took for a background PM goes to the orchestrator to send', async ($, on) => {
@@ -1115,7 +1116,7 @@ test('mail the mod-run wait took for a background PM goes to the orchestrator to
   } finally {
     waitOut = 'report done add-mod\n'
     unwatchedPms = []
-    tickRole = 'worker'
+    tickRole = 'pm'
   }
 })
 
@@ -1136,11 +1137,11 @@ test('an item still pending when the orchestrator ends its turn gets it a prompt
   await s.clock.advance(1)
   expect(s.prompts.length).toBe(n)  // the same item is nudged once
   pendingItems = []
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('a refused mail prompt gives the mail back and the next end of turn tries again', async ($, on) => {
-  const s = await mailSession($, on, 'worker')
+  const s = await mailSession($, on, 'pm')
   await $.prompt.submit({ text: 'go' } as any)
   mailFlag = true
   mailText = 'OKe inbox: pm-toy: one'
@@ -1157,7 +1158,7 @@ test('a refused mail prompt gives the mail back and the next end of turn tries a
 })
 
 test('no mail while an API-error retry waits or after the person pressed Esc', async ($, on) => {
-  const s = await mailSession($, on, 'worker')
+  const s = await mailSession($, on, 'pm')
   mailFlag = true
   mailText = 'OKe inbox: pm-toy: later'
   await $.prompt.submit({ text: 'go' } as any)
@@ -1178,7 +1179,7 @@ test('no mail while an API-error retry waits or after the person pressed Esc', a
 
 test('a compaction at a task boundary runs first, then the mail goes in', async ($, on) => {
   let compacted = 0
-  const s = await mailSession($, on, 'worker', () => {
+  const s = await mailSession($, on, 'pm', () => {
     on('fs.write', () => ({ value: undefined }))
     on('session.compact', () => {
       compacted += 1
@@ -1198,10 +1199,10 @@ test('a compaction at a task boundary runs first, then the mail goes in', async 
   mailFlag = false
 })
 
-test('a child that spawn recorded only after its first turn began still takes its mail', async ($, on) => {
+test('a PM that spawn recorded only after its first turn began still takes its mail', async ($, on) => {
   unrecorded = true
-  const s = await mailSession($, on, 'worker')
-  await $.prompt.submit({ text: 'Use the oke:worker skill.' } as any)
+  const s = await mailSession($, on, 'pm')
+  await $.prompt.submit({ text: 'Use the oke:pm skill.' } as any)
   unrecorded = false  // spawn recorded it meanwhile
   mailFlag = true
   mailText = 'OKe inbox: pm-toy: Stop and wait'
@@ -1211,29 +1212,32 @@ test('a child that spawn recorded only after its first turn began still takes it
   mailFlag = false
 })
 
-test('a write lands in its home areas, its memory, and, for a worker or a PM subagent, anywhere else', () => {
-  const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/jobs/j/j-w1', 'C:/oke/tmp'],
+test('a write lands in its home areas, its memory, and, for a work subagent, its job\'s folder', () => {
+  const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/jobs/j/j-w', 'C:/oke/tmp'],
     memories: ['C:/u/.claude/projects/x/memory', 'C:/u/.claude/projects/C--repo/memory'] }
-  for (const f of ['C:\oke\jobs\j\j-w1\report.md', 'C:/oke/tmp/page.md', 'C:/u/.claude/projects/x/memory/a.md',
-    'C:/u/.claude/projects/C--repo/memory/a.md', 'C:/repo/wt/src/a.py', '/c/repo/a.py', 'src/a.py']) {
-    expect([f, writeDenied(f, dirs, 'worker')]).toEqual([f, null])
+  for (const f of ['C:\\oke\\jobs\\j\\j-w\\report.md', 'C:/oke/tmp/page.md', 'C:/u/.claude/projects/x/memory/a.md',
+    'C:/u/.claude/projects/C--repo/memory/a.md', 'C:/repo/wt/src/a.py', '/c/repo/wt/a.py', 'src/a.py']) {
+    expect([f, writeDenied(f, dirs, 'pm', true, 'C:/repo/wt')]).toEqual([f, null])
   }
-  // OKe's own files, other agents' files, the wikis, and paths that could fool a prefix
+  // OKe's own files, other agents' files, the wikis, outside the job's folder, and paths that could fool a prefix
   for (const f of ['C:/oke/state.json', 'C:/oke/config.json', 'C:/oke/pms/other/board.md', 'C:/oke/automations/a.json',
-    'C:/oke/jobs/j/plan.md', 'C:/oke/jobs/j/j-w1/settings.json', 'C:/oke/jobs/j/j-w1/lean-settings.json',
-    'C:/oke/wiki/pm/a.md', '/c/oke/state.json', 'C:/oke/../repo/a.py', 'C:/oke/WIKI~1/pm/a.md', 'C:/repo/a.py.']) {
-    expect([f, writeDenied(f, dirs, 'worker')?.startsWith('OKe: ')]).toEqual([f, true])
+    'C:/oke/jobs/j/plan.md', 'C:/oke/jobs/j/j-w/settings.json', 'C:/oke/jobs/j/j-w/lean-settings.json',
+    'C:/oke/wiki/pm/a.md', '/c/oke/state.json', 'C:/oke/../repo/a.py', 'C:/oke/WIKI~1/pm/a.md', 'C:/repo/wt/a.py.',
+    'C:/repo/a.py', 'C:/repo/wt2/a.py', 'C:/other/a.py', '../a.py', 'src/../../a.py']) {
+    expect([f, writeDenied(f, dirs, 'pm', true, 'C:/repo/wt')?.startsWith('OKe: ')]).toEqual([f, true])
   }
-  expect(writeDenied('C:/oke/wiki/pm/a.md', dirs, 'worker')).toMatch(/\$OKE wiki/)
-  // the PM itself never changes a repository; its subagent (a small job's work) does; a reviewer changes nothing
+  expect(writeDenied('C:/repo/a.py', dirs, 'pm', true, 'C:/repo/wt')).toMatch(/outside the job's folder C:\/repo\/wt/)
+  expect(writeDenied('C:/repo/a.py', dirs, 'pm', true, null)).toMatch(/outside the job's folder/)
+  expect(writeDenied('C:/oke/wiki/pm/a.md', dirs, 'pm', true, 'C:/repo')).toMatch(/\$OKE wiki/)
+  // the PM itself never changes a repository
   expect(writeDenied('C:/repo/a.py', dirs, 'pm')).toMatch(/A PM never changes a repository itself/)
-  expect(writeDenied('C:/repo/a.py', dirs, 'pm', true)).toBeNull()
   expect(writeDenied('C:/oke/tmp/page.md', dirs, 'pm')).toBeNull()
-  expect(writeDenied('C:/repo/a.py', dirs, 'reviewer')).toMatch(/Reviewers change nothing/)
   // case counts only off Windows
   const posix = { home: '/h/.oke', wiki: '/h/.oke/wiki', areas: ['/h/.oke/tmp'], memories: [] }
-  expect(writeDenied('/h/.oke/tmp/a.md', posix, 'worker')).toBeNull()
-  expect(writeDenied('/h/.oke/TMP/a.md', posix, 'worker')).toMatch(/OKe's own file/)
+  expect(writeDenied('/h/.oke/tmp/a.md', posix, 'pm')).toBeNull()
+  expect(writeDenied('/h/.oke/TMP/a.md', posix, 'pm')).toMatch(/OKe's own file/)
+  expect(writeDenied('/h/r/A.py', posix, 'pm', true, '/h/r')).toBeNull()
+  expect(writeDenied('/H/r/a.py', posix, 'pm', true, '/h/r')).toMatch(/outside the job's folder/)
   // in a job's folder: the files only OKe writes are OKe's alone
   const job = { ...dirs, areas: ['C:/oke/jobs/j'] }
   expect(writeDenied('C:/oke/jobs/j/notes.md', job, 'pm')).toBeNull()
@@ -1244,7 +1248,7 @@ test('a write lands in its home areas, its memory, and, for a worker or a PM sub
 
 test('only the orchestrator runs the oke job actions that record the user or move a job', () => {
   for (const c of ['python /p/oke.py job phase j done', '"$OKE" job auto j on', '${OKE} job phase j working']) {
-    for (const role of ['pm', 'worker', 'reviewer']) expect([c, role, jobActionDenied(c, role) !== null]).toEqual([c, role, true])
+    expect([c, jobActionDenied(c, 'pm') !== null]).toEqual([c, true])
     expect(jobActionDenied(c, 'orchestrator')).toBeNull()
   }
   for (const c of ['$OKE job brief j', 'echo job phase', '$OKE job rounds j']) {
@@ -1252,68 +1256,56 @@ test('only the orchestrator runs the oke job actions that record the user or mov
   }
 })
 
-test('the write guard: a worker writes its home areas, its memory and the repository, not OKe\'s files', async ($, on) => {
+test('the write guard: a PM itself is refused a repository write, its working job\'s work subagent writes that job\'s folder', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickFolder = 'C:/oke/jobs/j/w1'
+  tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null } }
+  tickSubagents = { a1: { job: 'fix-typo', type: 'oke:worker' } }
   const runs: Run[] = []
   engine(on, runs, [])
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const call = (e: any) => $.tool.call(e as any) as Promise<any>
   try {
-    const home: any = await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/j/w1/report.md', content: 'x' } as any)
-    const repo: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' } as any)
-    const state: any = await $.tool.call({ tool: 'Write', file_path: 'C:/oke/state.json', content: 'x' } as any)
-    const shared: any = await $.tool.call({ tool: 'Write', file_path: 'C:/Users/u/.claude/projects/C--repo/memory/m.md', content: 'x' } as any)
-    expect([home.deny, repo.deny, shared.deny]).toEqual([undefined, undefined, undefined])  // a worker
-    expect(state.deny).toMatch(/^OKe: .*OKe's own file/)
-    expect(runs.some(r => r.argv.includes('path-check'))).toBe(false)  // no python asked
+    expect((await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' })).deny)
+      .toMatch(/A PM never changes a repository itself/)
+    expect((await call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py' })).deny).toMatch(/A PM never changes a repository itself/)
+    // the work subagent: its job's folder, its -w folder and tmp/; commit when told
+    for (const ok of [{ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' },
+      { tool: 'Write', file_path: 'C:/oke/jobs/fix-typo/fix-typo-w/notes.md', content: 'x' },
+      { tool: 'Bash', command: 'git -C C:/repo commit -m x' }, { tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/b.py' }]) {
+      expect([ok, (await call({ ...ok, agentId: 'a1' })).deny]).toEqual([ok, undefined])
+    }
+    for (const bad of [{ tool: 'Edit', file_path: 'C:/other/a.py', old_string: 'a', new_string: 'b' },
+      { tool: 'Write', file_path: 'C:/oke/jobs/fix-typo/plan.md', content: 'x' },
+      { tool: 'Write', file_path: 'C:/oke/jobs/fix-typo/fix-typo-rv/report.md', content: 'x' },
+      { tool: 'Write', file_path: 'C:/oke/state.json', content: 'x' },
+      { tool: 'Bash', command: 'git switch main' }, { tool: 'Bash', command: 'git stash' }]) {
+      expect([bad, (await call({ ...bad, agentId: 'a1' })).deny]).toEqual([bad, expect.stringMatching(/^OKe/)])
+    }
   } finally {
-    tickFolder = '/oke/jobs/j/w1'
+    tickJobs = {}
+    tickSubagents = {}
   }
 })
 
-test('the write guard: a PM itself is refused a repository write, its small job\'s work subagent is not', async ($, on) => {
+test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, general-purpose, and a work subagent of a job not working', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickRole = 'pm'
-  smallWorking = ['fix-typo']
-  const runs: Run[] = []
-  engine(on, runs, [])
-  on('agent.list', () => ({ value: [{ id: 'a1', type: 'general-purpose' }] }))
-  on('tool.call', () => ({ result: { success: true } }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  try {
-    const own: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' } as any)
-    const sed: any = await $.tool.call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py' } as any)
-    const sub: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'a1' } as any)
-    const commit: any = await $.tool.call({ tool: 'Bash', command: 'git -C C:/repo commit -m x', agentId: 'a1' } as any)
-    expect(own.deny).toMatch(/A PM never changes a repository itself/)
-    expect(sed.deny).toMatch(/A PM never changes a repository itself/)
-    expect(sub.deny).toBeUndefined()
-    expect(commit.deny).toBeUndefined()
-  } finally {
-    tickRole = 'worker'
-    smallWorking = []
-  }
-})
-
-test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, and any while no small job works', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickRole = 'pm'
-  smallWorking = ['fix-typo']
+  tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null },
+    'fix-b': { cwd: 'C:/repo', phase: 'awaiting_approval', check: null } }
+  tickSubagents = { w2: { job: 'fix-b', type: 'oke:worker' }, w3: { job: 'gone-job', type: 'oke:worker' } }
   engine(on, [], [])
   const types: Record<string, string> = { f1: 'fork', p1: 'oke:planner', r1: 'oke:reviewer', e1: 'Explore',
-    s1: 'oke:researcher', g1: 'general-purpose' }
+    s1: 'oke:researcher', g1: 'general-purpose', w2: 'oke:worker', w3: 'oke:worker', u1: 'oke:worker' }
   on('agent.list', () => ({ value: Object.entries(types).map(([id, type]) => ({ id, type })) }))
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const call = (e: any) => $.tool.call(e as any) as Promise<any>
   try {
-    for (const id of ['f1', 'p1', 'r1', 'e1', 's1']) {
+    for (const id of ['f1', 'p1', 'r1', 'e1', 's1', 'g1', 'w2', 'w3', 'u1']) {
       const edit = await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: id })
-      expect(edit.deny).toMatch(/subagents read only/)
+      expect([id, edit.deny]).toEqual([id, expect.stringMatching(/subagents read only/)])
       const sed = await call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py', agentId: id })
       expect(sed.deny).toMatch(/subagents read only/)
       for (const git of ['git -C C:/repo commit -m x', 'git rebase main', 'git merge x', 'git stash']) {
@@ -1321,54 +1313,86 @@ test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, a
       }
       expect((await call({ tool: 'Bash', command: 'git -C C:/repo status', agentId: id })).deny).toBeUndefined()
     }
-    expect((await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'g1' })).deny)
-      .toBeUndefined()
   } finally {
-    tickRole = 'worker'
-    smallWorking = []
+    tickJobs = {}
+    tickSubagents = {}
   }
 })
 
-test('without a small job in phase working, no PM subagent writes or commits', async ($, on) => {
-  const clock = mock.clock(on)
+test('a PM\'s work and review subagents are recorded with their job as they start, and their answers saved', async ($, on) => {
+  mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickRole = 'pm'
-  smallWorking = []
+  tickJobs = { 'fix-typo': { cwd: 'C:/repo/wt', phase: 'working', check: null } }
+  const runs: Run[] = []
+  engine(on, runs, [])
+  const spawned: any[] = []
+  let next = 'k1'
+  on('agent.spawn', (_: any, e: any) => {
+    spawned.push(e)
+    return { model: 'm', agentId: next }
+  })
+  const writes: { path: string, text: string }[] = []
+  on('fs.write', (_: any, e: any) => {
+    writes.push({ path: e.path, text: e.text })
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: { success: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  try {
+    await $.agent.spawn({ prompt: 'Job fix-typo: fix the typo', subagentType: 'oke:worker' } as any)
+    expect(spawned[0].cwd).toBe('C:/repo/wt')  // it runs in its job's folder
+    expect(runs.find(r => r.argv.includes('subagent'))?.argv.slice(2))
+      .toEqual(['job', 'subagent', 'fix-typo', 'k1', '--type', 'oke:worker'])
+    expect((await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/wt/a.py', old_string: 'a', new_string: 'b', agentId: 'k1' } as any) as any).deny)
+      .toBeUndefined()
+    await $.turn.complete({ ...TURN, reason: 'completed', agentId: 'k1', answer: 'type: done\n---\n## Summary\nfixed\n' } as any)
+    expect(runs.some(r => r.argv.slice(2).join(' ') === 'job subagent fix-typo k1 --ended')).toBe(true)
+    expect(writes.find(w => w.path.replace(/\\/g, '/') === 'C:/oke/jobs/fix-typo/fix-typo-w/report.md')?.text).toBe('type: done\n---\n## Summary\nfixed\n')
+    next = 'r1'
+    const review = 'C:/oke/jobs/fix-typo/fix-typo-rv/assignment.md'
+    await $.agent.spawn({ prompt: `Review: ${review}`, subagentType: 'oke:reviewer' } as any)
+    expect(runs.some(r => r.argv.slice(2).join(' ') === `job subagent fix-typo r1 --type oke:reviewer --target ${review}`)).toBe(true)
+    expect((await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/wt/a.py', old_string: 'a', new_string: 'b', agentId: 'r1' } as any) as any).deny)
+      .toMatch(/^OKe/)
+    next = 'g1'
+    await $.agent.spawn({ prompt: 'Job fix-typo: look', subagentType: 'general-purpose' } as any)
+    expect(runs.some(r => r.argv.includes('g1'))).toBe(false)  // not a work or review subagent
+  } finally {
+    tickJobs = {}
+  }
+})
+
+test('a reload knows the PM\'s work subagents again from tick', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null } }
+  tickSubagents = { k7: { job: 'fix-typo', type: 'oke:worker' } }
   engine(on, [], [])
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const call = (e: any) => $.tool.call(e as any) as Promise<any>
   try {
-    // the type is unknown here (no agent list): only the small job decides
-    expect((await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'u1' })).deny)
-      .toMatch(/subagents read only/)
-    expect((await call({ tool: 'Bash', command: 'git commit -m x', agentId: 'u1' })).deny).toMatch(/subagents read only/)
-    smallWorking = ['fix-typo']
-    await clock.advance(11_000)  // the next tick learns the job works
-    expect((await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'u1' })).deny)
+    expect((await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'k7' } as any) as any).deny)
       .toBeUndefined()
   } finally {
-    tickRole = 'worker'
-    smallWorking = []
+    tickJobs = {}
+    tickSubagents = {}
   }
 })
 
 test('a subagent spawned as a fork is known as one', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickRole = 'pm'
-  smallWorking = ['fix-typo']
+  tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null } }
   engine(on, [], [])
   on('agent.spawn', () => ({ model: 'm', agentId: 'k1' }))
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   try {
-    await $.agent.spawn({ prompt: 'Plan job fix-typo.', subagentType: 'fork' } as any)
+    await $.agent.spawn({ prompt: 'Job fix-typo: plan it.', subagentType: 'fork' } as any)
     const edit: any = await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: 'k1' } as any)
     expect(edit.deny).toMatch(/subagents read only/)
   } finally {
-    tickRole = 'worker'
-    smallWorking = []
+    tickJobs = {}
   }
 })
 
@@ -1386,7 +1410,7 @@ test('the board names each PM and each job its path', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /^c:\/work\/api$/ })).toBeTruthy()  // its own line: a long path is not cut off
   await ui.unmount()
   tickBoard = BOARD
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('the plan approval question shows the job brief as its first option preview', () => {
@@ -1476,11 +1500,19 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   expect((await call(`Review: ${path}`)).deny).toContain(`${path} does not exist`)
   existing = [path]
   expect((await call(`Review: \`${path}\``)).deny).toBeUndefined()
-  // no small job works: a work subagent could change nothing (seen live: one failed after another)
-  expect((await $.tool.call({ tool: 'Agent', prompt: 'fix it' } as any) as any).deny).toMatch(/No small job of yours is in phase working/)
+  // a work subagent works for one job that works (seen live: one failed after another while the job planned)
+  const work = (prompt: string) => $.tool.call({ tool: 'Agent', subagent_type: 'oke:worker', prompt } as any) as Promise<any>
+  expect((await work('fix it')).deny).toMatch(/Start its prompt with `Job <job>:`/)
+  expect((await work('Job fix-a: fix it')).deny).toMatch(/fix-a is no open job of yours/)
+  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'planning', check: null } }
+  expect((await work('Job fix-a: fix it')).deny).toMatch(/phase planning/)
+  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'working', check: null } }
+  expect((await work('Job fix-a: fix it')).deny).toBeUndefined()
+  tickJobs = {}
+  expect((await $.tool.call({ tool: 'Agent', prompt: 'fix it' } as any) as any).deny).toBeUndefined()  // read only
   expect((await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', prompt: 'look around' } as any) as any).deny).toBeUndefined()
   existing = []
-  tickRole = 'worker'
+  tickRole = 'pm'
 })
 
 test('a PM\'s review subagent runs on models.reviewer, whatever model the PM passed', async ($, on) => {
@@ -1504,7 +1536,7 @@ test('a PM\'s review subagent runs on models.reviewer, whatever model the PM pas
     }
   } finally {
     existing = []
-    tickRole = 'worker'
+    tickRole = 'pm'
   }
 })
 
@@ -1616,16 +1648,16 @@ test('a read-only subagent\'s git: a quoted or plain name never makes a branch o
   // the new start words count for the lists every role has
   for (const bad of ['if true; then git push --force; fi', 'timeout 60 git reset --hard', '! git clean -fd',
     '{ git push -f; }', 'sudo -u me git push --delete origin x', 'while :; do git stash drop; done']) {
-    expect([bad, gitDenied(bad, 'worker')]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
+    expect([bad, gitDenied(bad, 'pm', true)]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
   }
-  // a small job's work subagent and the PM itself are not read-only
+  // a work subagent and the PM itself are not read-only
   expect(gitDenied('git branch x', 'pm', true)).toBeNull()
   expect(gitDenied('git config user.name me', 'pm')).toBeNull()
 })
 
 test('git in PowerShell keeps the same rules; a read-only subagent runs git only in Bash', async ($, on) => {
   for (const bad of ['git push --force origin main', 'Set-Location r; git reset --hard', '& git push -f']) {
-    for (const role of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+    for (const role of ['orchestrator', 'pm']) {
       expect([bad, powershellGitDenied(bad, role)]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
     }
   }
@@ -1634,7 +1666,6 @@ test('git in PowerShell keeps the same rules; a read-only subagent runs git only
   expect(powershellGitDenied('& "C:/Program Files/Git/cmd/git.exe" branch x', 'pm', true, true)).toContain('PowerShell')
   expect(powershellGitDenied('Get-ChildItem src', 'pm', true, true)).toBeNull()
   expect(powershellGitDenied('git status', 'pm', true)).toBeNull()  // a work subagent
-  expect(powershellGitDenied('git log -3', 'worker')).toBeNull()
   // the hook reads PowerShell calls as it reads Bash
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
@@ -1647,7 +1678,7 @@ test('git in PowerShell keeps the same rules; a read-only subagent runs git only
 
 test('a PM\'s work, review and planner subagents get the wikis\' snapshot in their prompt', () => {
   expect(wantsSnapshot({ prompt: 'do it' })).toBe(true)  // general-purpose by default
-  for (const t of ['general-purpose', 'oke:reviewer', 'oke:planner']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)
+  for (const t of ['general-purpose', 'oke:worker', 'oke:reviewer', 'oke:planner']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)
   for (const t of ['fork', 'Explore', 'oke:researcher']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(false)
   const snap = '## Memory snapshot\n### user.md\n- short answers\n'
   const out = withSnapshot('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n', snap)
@@ -1657,11 +1688,11 @@ test('a PM\'s work, review and planner subagents get the wikis\' snapshot in the
   expect(wantsSnapshot({ prompt: out })).toBe(false)
 })
 
-test('a PM never writes its worker\'s report or a review itself', () => {
+test('a PM never writes its work subagent\'s report or a review itself', () => {
   // seen live: a PM wrote the worker's report and a passing review, so done saw a review nobody made
   const job = 'C:/oke/jobs/fix-a'
-  expect(reportDenied(`${job}/fix-a-w1/report.md`, false, null)).toMatch(/worker's own report/)
-  expect(reportDenied(`${job}/fix-a-w1/report.md`, true, 'general-purpose')).toMatch(/worker's own report/)
+  expect(reportDenied(`${job}/fix-a-w/report.md`, false, null)).toMatch(/work subagent's answer/)
+  expect(reportDenied(`${job}/fix-a-w1/report.md`, true, 'general-purpose')).toMatch(/work subagent's answer/)
   expect(reportDenied(`${job}/fix-a-rv/report.md`, false, null)).toMatch(/a reviewer you started/)
   expect(reportDenied('C:\\oke\\jobs\\fix-a\\fix-a-rv2\\report.md', true, 'general-purpose')).toMatch(/oke:reviewer/)
   expect(reportDenied(`${job}/fix-a-rv/report.md`, true, 'oke:reviewer')).toBeNull()
@@ -1687,7 +1718,7 @@ test('a PM saves a review only from a reviewer it started', () => {
   expect(reportDenied(file, false, null, started)).toBeNull()
   expect(reportDenied('C:\oke\jobs\fix-a\fix-a-rv\report.md', false, null, started)).toBeNull()
   expect(reportDenied('C:/oke/jobs/fix-a/fix-a-rv2/report.md', false, null, started)).toMatch(/a reviewer you started/)
-  expect(reportDenied('C:/oke/jobs/fix-a/fix-a-w1/report.md', false, null, started)).toMatch(/worker's own report/)
+  expect(reportDenied('C:/oke/jobs/fix-a/fix-a-w/report.md', false, null, started)).toMatch(/work subagent's answer/)
 })
 
 test('an orchestrator neither answers a job itself nor starts a second wait', () => {
@@ -1782,7 +1813,7 @@ test('a folder oke.py names by its real path takes a write by either name', asyn
   }
   const out: any = await $.tool.call({ tool: 'Write', file_path: '/repo/x.py', content: 'x' } as any)
   expect(out.deny).toMatch(/never changes a repository/)
-  tickRole = 'worker'
+  tickRole = 'pm'
   tickAliases = []
   tickAreas = null
   tickFolder = '/oke/jobs/j/w1'

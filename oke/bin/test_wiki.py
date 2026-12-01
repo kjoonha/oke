@@ -388,25 +388,19 @@ class TestWiki(SpawnBase):
                                      wiki="shared"), 0, self.err)
         self.assertEqual(self.page("build.md", "when: before a build: the commands\n- run make\n"), 0, self.err)
 
-    def test_a_workers_assignment_gets_a_frozen_snapshot_as_its_session_starts(self):
+    def test_a_pms_assignment_gets_a_frozen_snapshot_as_its_session_starts(self):
         self.fill()
-        self.advance("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0, self.err)
+        a = oke.write_pm_assignment(oke.load_state(), self.pm)
         text = self.text(a)
-        self.assertTrue(text.startswith("agent: fix-a-w1\n"))
-        self.assertEqual(oke.read_header(a)["seq"], 1)
         for line in ("## Memory snapshot", "- the tests need a running redis", "- the user wants short answers",
                      "- every repo builds with make", "- build.md: before a build: the commands"):
             self.assertIn(line, text)
-        self.assertNotIn("soul.md (who you are)", text)  # only the PM's own
         # frozen: a later write changes the wiki, not the session's assignment
         self.assertEqual(self.memory("add", "--target", "memory", "--text", "the deploy runs on fridays"), 0,
                          self.err)
         self.assertNotIn("fridays", self.text(a))
         # the next session gets the new snapshot, in place of the old one
-        self.assertTrue(oke.seal_snapshot(a, self.pm))
+        oke.write_pm_assignment(oke.load_state(), self.pm, bump=False)
         text = self.text(a)
         self.assertIn("- the deploy runs on fridays", text)
         self.assertEqual(text.count("## Memory snapshot"), 1)
@@ -514,7 +508,6 @@ class TestWiki(SpawnBase):
 
     def test_cancel_closes_the_job_and_drops_only_its_mail(self):
         key = oke.repo_key(self.repo)
-        oke.write_json_atomic(oke.children_path(self.pm), {"fix-a-w1": {"job": "fix-a", "role": "worker"}})
         pm = self.pm
         state = oke.load_state()
         put_pm(state, key, {"agent": pm, "pane": "w1:p9"})
@@ -522,9 +515,8 @@ class TestWiki(SpawnBase):
         self.fake({})
         self.assertEqual(self.cli("send", pm, "Job fix-a: assignment updated (seq 2)"), 0, self.err)
         self.assertEqual(self.cli("send", pm, "Job fix-b: go on"), 0, self.err)
-        self.write(os.path.join(oke.inbox_dir("fix-a-w1"), "1.txt"), "Assignment updated")
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["dropped_messages"], 2)
+        self.assertEqual(json.loads(self.out.strip().splitlines()[-1]), {"job": "fix-a", "dropped_messages": 1})
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
         texts = [t.split(": ", 1)[1] for _, t in oke.inbox_messages(pm)]
         self.assertEqual(texts[0], "Job fix-b: go on")  # the PM still hears of the cancel itself
@@ -583,9 +575,6 @@ class TestWiki(SpawnBase):
         self.git(self.repo, "branch", "oke/fix-a")
         self.assertEqual(self.cli("job", "hold", "fix-a"), 0, self.err)
         self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", self.assignment("fix-a-w1", "worker", "fix-a"),
-                                  "--split-from", "w1:p1"), 1)
-        self.assertIn("on hold", self.err)
         # a fresh PM hears of the hold it never got as a message
         self.assertEqual(self.cli("spawn", self.assignment("pm-r", "pm"), "--pane", "w1:p9"), 0, self.err)
         self.assertIn("on hold: fix-a", self.argv_of("agent", "prompt")[0][3])
@@ -594,28 +583,6 @@ class TestWiki(SpawnBase):
         state["jobs"]["fix-a"]["phase"] = "done"
         oke.save_state(state)
         self.assertEqual(self.cli("job", "hold", "fix-a"), 1)
-
-    def test_a_hold_while_a_worker_starts_closes_it(self):
-        # the hold closed the job's agents before this one had a record
-        self.advance("fix-a", "working")
-        self.git(self.repo, "branch", "oke/fix-a")
-        start = runtime_herdr.start_agent
-
-        def hold_then_start(*a, **k):
-            self.assertEqual(self.cli("job", "hold", "fix-a"), 0, self.err)
-            return start(*a, **k)
-        runtime_herdr.start_agent = hold_then_start
-        self.addCleanup(setattr, runtime_herdr, "start_agent", start)
-        scenario = spawn_ok()
-        scenario.update({"pane get": [J({"pane": {"pane_id": "w1:p9", "terminal_id": "t9"}})],
-                         "pane close": [J({"type": "ok"})]})
-        self.fake(scenario)
-        self.assertEqual(self.cli("spawn", self.assignment("fix-a-w1", "worker", "fix-a"),
-                                  "--split-from", "w1:p1"), 1)
-        self.assertIn("went on hold", self.err)
-        self.assertEqual(self.argv_of("pane", "close")[0][2], "w1:p9")
-        with io.open(oke.children_path(self.pm), encoding="utf-8") as f:
-            self.assertIsNone(json.load(f)["fix-a-w1"]["pane"])
 
     def test_a_question_the_pm_wrote_while_held_does_not_come_back_with_the_job(self):
         # the hold closed the worker; the PM's wait said gone before the notice reached it
@@ -648,27 +615,18 @@ class TestWiki(SpawnBase):
     def test_a_held_job_is_left_alone_until_it_comes_back(self):
         key = oke.repo_key(self.repo)
         self.assertEqual(self.cli("job", "new", "fix-b", "--repo", self.repo), 0, self.err)
-        oke.write_json_atomic(oke.children_path(self.pm), {"fix-a-w1": {"job": "fix-a", "role": "worker"}})
         pm = self.pm
         state = oke.load_state()
         put_pm(state, key, {"agent": pm, "pane": "w1:p9"})
         oke.save_state(state)
         self.fake({})
         self.assertEqual(self.cli("send", pm, "Job fix-a: assignment updated (seq 2)"), 0, self.err)
-        # the notice is queued before the slow agent close: a PM wait that sees no open job
-        # meanwhile still has mail, so it does not end with no_jobs and lose the notice
-        cancel = oke.cancel_children
-        seen = []
-        oke.cancel_children = lambda *a: seen.append([t for _, t in oke.inbox_messages(pm)]) or cancel(*a)
-        self.addCleanup(setattr, oke, "cancel_children", cancel)
         self.assertEqual(self.cli("job", "hold", "fix-a", "--reason", "later"), 0, self.err)
-        self.assertTrue(any("Job fix-a is on hold" in t for t in seen[0]))
         state = oke.load_state()
         self.assertEqual(state["jobs"]["fix-a"]["held"], "later")
         self.assertEqual(oke.open_jobs(state, self.pm), ["fix-b"])
         self.assertEqual(oke.held_jobs(state, self.pm), ["fix-a"])
-        # its own agents are not revived; the PM is, for fix-b, and hears to leave fix-a alone
-        self.assertFalse(oke.should_be_alive(state, "worker", self.pm, "fix-a-w1", {"job": "fix-a"}))
+        # the PM is revived, for fix-b, and hears to leave fix-a alone
         self.assertTrue(oke.should_be_alive(state, "pm", self.pm, pm, {}))
         self.assertIn("on hold: fix-a", oke.pm_jobs_note(state, self.pm))
         texts = [t.split(": ", 1)[1] for _, t in oke.inbox_messages(pm)]
@@ -676,14 +634,6 @@ class TestWiki(SpawnBase):
         self.assertTrue(texts[0].startswith("Job fix-a is on hold"))
         board_job = oke.board_tree(state, [])[0]["jobs"][0]
         self.assertEqual(board_job["held"], True)
-        self.assertEqual(board_job["agents"][0]["status"], "off")  # closed by the hold, not dead
-        rec = oke.read_children(self.pm)["fix-a-w1"]
-        state["jobs"]["fix-a"].pop("held")  # back: off until the PM revives it
-        self.assertEqual(oke.board_tree(state, [])[0]["jobs"][0]["agents"][0]["status"], "off")
-        oke.update_record("worker", self.pm, "fix-a-w1", {"pane": "w1:p5"})  # a pane it died in: dead
-        self.assertEqual(oke.board_tree(state, [])[0]["jobs"][0]["agents"][0]["status"], "dead")
-        oke.update_record("worker", self.pm, "fix-a-w1", {"pane": rec.get("pane")})
-        state["jobs"]["fix-a"]["held"] = "later"
         # nothing asks for it, and a PM that missed the notice cannot move it on
         self.assertIsNone(oke.pending_item("fix-a", state["jobs"]["fix-a"]))
         self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 1)
@@ -705,27 +655,9 @@ class TestWiki(SpawnBase):
         oke.save_state(state)
         self.assertEqual(self.cli("job", "hold", "fix-a"), 1)  # a finished job has nothing to hold
 
-    def test_cancel_closes_only_panes_still_the_childs_and_never_a_done_job(self):
-        key = oke.repo_key(self.repo)
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"job": "fix-a", "role": "worker", "pane": "w1:p1", "terminal": "t1"},
-            "fix-a-rv": {"job": "fix-a", "role": "reviewer", "pane": "w1:p2", "terminal": "t2"}})
-        closed = []
-
-        class Stub(object):
-            def place_id(self, pane):
-                return {"w1:p1": "t1", "w1:p2": "someone-else"}[pane]  # p2 was reused
-
-            def close(self, pane):
-                closed.append(pane)
-        real = oke.runtime
-        oke.runtime = lambda *a: Stub()
-        try:
-            self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        finally:
-            oke.runtime = real
-        self.assertEqual(closed, ["w1:p1"])
-        self.assertIsNone(oke.read_children(self.pm)["fix-a-rv"]["pane"])
+    def test_cancel_never_ends_a_done_job(self):
+        self.fake({})
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
         state = oke.load_state()
         state["jobs"]["fix-a"]["phase"] = "done"
         oke.save_state(state)
@@ -734,113 +666,6 @@ class TestWiki(SpawnBase):
         oke.save_state(state)
         self.verified("fix-a")
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-
-    def test_archive_closes_the_panes_a_pm_left_open(self):
-        # live: a PM skipped closing a finished job's worker; archive closes it
-        key = oke.repo_key(self.repo)
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"job": "fix-a", "role": "worker", "pane": "w1:p1", "terminal": "t1"},
-            "fix-b-w1": {"job": "fix-b", "role": "worker", "pane": "w1:p3", "terminal": "t3"}})
-        closed = []
-        folder = os.path.join(self.home, "jobs", "fix-a")
-
-        class Stub(object):
-            def place_id(self, pane):
-                return {"w1:p1": "t1", "w1:p3": "t3"}[pane]
-
-            def close(self, pane):
-                closed.append((pane, os.path.isdir(folder)))
-        state = oke.load_state()
-        state["jobs"]["fix-a"]["phase"] = "done"
-        oke.save_state(state)
-        real = oke.runtime
-        oke.runtime = lambda *a: Stub()
-        try:
-            self.assertEqual(self.archive("fix-a"), 0, self.err)
-        finally:
-            oke.runtime = real
-        # only this job's child, before its folder moves (or its next write brings it back)
-        self.assertEqual(closed, [("w1:p1", True)])
-        # its record goes too: a later job of the same name must not inherit it
-        self.assertEqual(list(oke.read_children(self.pm)), ["fix-b-w1"])
-        self.assertNotIn("fix-a", oke.load_state()["jobs"])
-
-    def test_archive_reports_what_an_outage_left_and_still_succeeds(self):
-        key = oke.repo_key(self.repo)
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"job": "fix-a", "role": "worker", "pane": "w1:p1", "terminal": "t1"}})
-
-        class Stub(object):
-            def place_id(self, pane):
-                return None  # herdr answers None in an outage too
-
-            def place_exists(self, pane):
-                raise oke.HerdrError("herdr_unavailable", "down")
-        real = oke.runtime
-        oke.runtime = lambda *a: Stub()
-        try:
-            self.assertEqual(self.archive("fix-a"), 0, self.err)
-        finally:
-            oke.runtime = real
-        self.assertIn("not_closed: fix-a-w1", self.out)
-        self.assertEqual(oke.read_children(self.pm), {})
-        self.assertNotIn("fix-a", oke.load_state()["jobs"])
-
-    def test_archive_reports_a_pane_that_refuses_to_close(self):
-        key = oke.repo_key(self.repo)
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"job": "fix-a", "role": "worker", "pane": "w1:p1", "terminal": "t1"}})
-
-        class Stub(object):
-            def place_id(self, pane):
-                return "t1"
-
-            def close(self, pane):
-                raise oke.HerdrError("confirmation_required", "pane refused to close")
-        real = oke.runtime
-        oke.runtime = lambda *a: Stub()
-        try:
-            self.assertEqual(self.archive("fix-a"), 0, self.err)
-        finally:
-            oke.runtime = real
-        self.assertIn("not_closed: fix-a-w1", self.out)
-        self.assertEqual(oke.read_children(self.pm), {})
-
-    def test_a_pane_gone_meanwhile_clears_its_record(self):
-        key = oke.repo_key(self.repo)
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"job": "fix-a", "role": "worker", "pane": "w1:p1", "terminal": "t1"}})
-
-        class Stub(object):
-            def place_id(self, pane):
-                return "t1"
-
-            def close(self, pane):
-                raise oke.HerdrError("pane_not_found", "gone")
-        real = oke.runtime
-        oke.runtime = lambda *a: Stub()
-        try:
-            self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        finally:
-            oke.runtime = real
-        out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual((out["not_closed"], out["refused"]), ([], []))
-        self.assertIsNone(oke.read_children(self.pm)["fix-a-w1"]["pane"])
-
-    def test_archive_survives_a_broken_cleanup(self):
-        class Stub(object):
-            def place_id(self, pane):
-                raise ValueError("bad json from the runtime")
-        key = oke.repo_key(self.repo)
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"job": "fix-a", "role": "worker", "pane": "w1:p1", "terminal": "t1"}})
-        real = oke.runtime
-        oke.runtime = lambda *a: Stub()
-        try:
-            self.assertEqual(self.archive("fix-a"), 0, self.err)
-        finally:
-            oke.runtime = real
-        self.assertNotIn("fix-a", oke.load_state()["jobs"])
 
     def test_report_entries(self):
         text = "## Summary\n- a.md: ok\n## wiki\n- `b.md`: ok\n* c.md: wrong - stale flag\n- d.md: unused\n## Learned\n- e.md: ok\n"

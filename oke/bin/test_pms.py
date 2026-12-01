@@ -279,18 +279,6 @@ class TestPmCommands(PmBase):
         self.assertEqual(code, 0, self.err)
         self.assertEqual(out["not_closed"], ["w1:p5"])
 
-    def test_remove_names_the_panes_it_could_not_close(self):
-        self.pmc("add", "a")
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        real = oke.close_children
-        oke.close_children = lambda job, key: ([], ["fix-a-worker"], [])
-        try:
-            code, out = self.pmc("remove", "a", "--cancel")
-        finally:
-            oke.close_children = real
-        self.assertEqual(code, 0, self.err)
-        self.assertEqual(out["not_closed"], ["fix-a-worker"])
-
     def test_a_remove_that_fails_after_its_cancels_lists_them_to_archive_when_run_again(self):
         self.pmc("add", "a")
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
@@ -540,12 +528,7 @@ class TestJobPath(PmBase):
         self.assertEqual((info["path"], info["direct"]), (drive.lower() + "/", True))
         self.assertEqual(self.cli("job", "path", "calc", drive + "/"), 0, self.err)
         self.assertTrue(json.loads(self.out)["unchanged"])
-        worker = os.path.join(self.home, "jobs", "calc", "calc-w1")
-        os.makedirs(worker)
-        with io.open(os.path.join(worker, "assignment.md"), "w", encoding="utf-8") as f:
-            f.write(u"agent: calc-w1\nrole: worker\njob: calc\ncwd: %s\nseq: 1\n---\n" % info["path"])
-        me = ("worker", "calc-w1", "a", {"job": "calc", "agent": "calc-w1"})
-        self.assertEqual(oke.agent_cwd(me), drive.lower() + "/")
+        self.assertEqual(oke.job_cwd(info), drive.lower() + "/")  # where its work subagent runs
 
     def test_a_taken_branch_counts_once_the_plan_goes_to_the_user(self):
         self.git(self.repo, "branch", "oke/fix-b")
@@ -704,22 +687,37 @@ class TestTickAreas(PmBase):
         self.assertNotIn("write_areas", out)
         self.assertTrue(all(m.endswith("/memory") for m in out["memories"]))
         self.assertNotIn("memory", out)
-        self.assertEqual(out["small_working"], [])  # no small job: no subagent of the PM writes
+        self.assertEqual(out["subagents"], {})  # none started: no subagent of the PM writes
         self.assertEqual(out["reviewer_model"], "opus")  # the mod gives every review subagent this model
 
-    def test_tick_names_the_pms_small_jobs_at_work(self):
+    def test_tick_names_the_pms_jobs_and_its_live_subagents(self):
         st = oke.load_state()
-        st["jobs"]["notes"]["size"] = "small"
-        st["jobs"]["code"]["size"] = "small"
         st["jobs"]["code"]["phase"] = "planning"
+        st["jobs"]["notes"]["subagents"] = {
+            "w1": {"type": "oke:worker", "at": 1},
+            "w0": {"type": "oke:worker", "at": 0, "ended": 1},
+            "r1": {"type": "oke:reviewer", "at": 2, "target": "C:/h/jobs/notes/notes-rv/assignment.md"}}
         oke.save_state(st)
+        plan = os.path.join(self.home, "jobs", "notes", "plan.md")
+        with io.open(plan, "w", encoding="utf-8", newline="\n") as f:
+            f.write(u"## Check command\n`python -m unittest`\n")
         os.environ["HERDR_PANE_ID"] = "w1:p3"
         self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
-        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["small_working"], ["notes"])
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual(out["subagents"], {  # the live ones only: an ended one has no rules left
+            "w1": {"job": "notes", "type": "oke:worker", "target": None},
+            "r1": {"job": "notes", "type": "oke:reviewer", "target": "C:/h/jobs/notes/notes-rv/assignment.md"}})
+        info = out["job_info"]
+        self.assertEqual(sorted(info), ["code", "notes"])
+        self.assertEqual((info["notes"]["phase"], info["code"]["phase"]), ("working", "planning"))
+        self.assertEqual(info["notes"]["cwd"], oke.job_cwd(oke.load_state()["jobs"]["notes"]))
+        self.assertTrue(info["notes"]["cwd"] and "\\" not in info["notes"]["cwd"])
+        self.assertEqual(info["notes"]["check"], "python -m unittest")  # the one command a reviewer runs
+        self.assertIsNone(info["code"]["check"])  # no plan yet
 
 
 class TestMemory(PmBase):
-    def test_a_worktree_worker_may_write_its_own_and_the_repositorys_memory(self):
+    def test_a_pm_in_a_worktree_may_write_its_own_and_the_repositorys_memory(self):
         wt = self.path("wt")
         self.git(self.repo, "worktree", "add", "-q", wt, "-b", "wt")
         os.makedirs(os.path.join(wt, "sub"))
@@ -739,11 +737,9 @@ class TestMemory(PmBase):
         self.assertEqual(len(oke.memory_dirs(plain)), 1)
         self.pmc("add", "a")
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        worker = os.path.join(self.home, "jobs", "fix-a", "fix-a-w1")
-        os.makedirs(worker)
-        self.write("home/jobs/fix-a/fix-a-w1/assignment.md",
-                   "agent: fix-a-w1\nrole: worker\njob: fix-a\ncwd: %s\nseq: 1\n---\n" % wt.replace("\\", "/"))
-        me = ("worker", "fix-a-w1", "a", {"job": "fix-a", "agent": "fix-a-w1"})
+        self.write("home/pms/a/assignment.md",
+                   "agent: a\nrole: pm\ncwd: %s\nseq: 1\n---\n" % wt.replace("\\", "/"))
+        me = ("pm", "a", "a", {"agent": "a"})
         real = oke.whoami
         oke.whoami = lambda state, pane, session=None: (me, [])
         self.addCleanup(setattr, oke, "whoami", real)

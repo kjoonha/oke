@@ -187,15 +187,15 @@ class TestBgRuntime(BgBase):
 class TestSpawnInBg(BgBase):
     def test_spawn_records_the_session_id_as_the_place(self):
         os.environ["OKE_RUNTIME"] = "bg"
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        prompt = oke.FIRST_PROMPT.format(role="worker", path=a.replace("\\", "/"))
+        a = self.assignment("pm-toy", "pm")
+        os.makedirs(oke.pm_dir("pm-toy"))  # where the PM runs
+        prompt = oke.FIRST_PROMPT.format(role="pm", path=a.replace("\\", "/"))
         self.fake({"agents --json": [OUT("[]"), OUT("[]"), OUT(json.dumps(ROWS))],
                    prompt: [OUT("started")]})
         self.assertEqual(self.cli("spawn", a), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"agent": "fix-a-w1", "pane": "a1", "session": "s-1"})
-        kid = self.children()["fix-a-w1"]
-        self.assertEqual((kid["pane"], kid["terminal"]), ("a1", "a1"))
+        self.assertEqual(json.loads(self.out), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
+        rec = self.pm_record()
+        self.assertEqual((rec["pane"], rec["terminal"]), ("a2", "a2"))
         self.assertEqual(self.argv()[1][0], prompt)
 
     def test_outside_herdr_the_default_is_bg(self):
@@ -218,17 +218,14 @@ class TestDeliverInBg(BgBase):
     def test_wait_hands_the_mail_to_the_caller(self):
         os.environ["OKE_RUNTIME"] = "bg"
         self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        oke.write_json_atomic(oke.children_path(self.pm),
-                              {"fix-a-w1": {"agent": "fix-a-w1", "job": "fix-a", "pane": "a1",
-                                            "role": "worker", "seq": 1}})
-        rows = [dict(ROWS[0], state="done")]
-        self.fake({"agents --json": [OUT(json.dumps(rows))]})
-        self.assertEqual(self.cli("send", "fix-a-w1", "stop", "now"), 0, self.err)
-        report = os.path.join(os.path.dirname(a), "report.md")
-        line = oke.wait_loop("fix-a-w1", report, 1, poll=0, max_polls=10)
-        self.assertEqual(json.loads(line), {"deliver": {"to": "fix-a-w1", "text": "OKe inbox: user: stop now"}})
-        self.assertEqual(oke.inbox_messages("fix-a-w1"), [])
+        st = oke.load_state()
+        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
+        oke.save_state(st)
+        self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
+        self.assertEqual(self.cli("send", "pm-toy", "stop", "now"), 0, self.err)
+        line = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=10, jobs_key="pm-toy")
+        self.assertEqual(json.loads(line), {"deliver": {"to": "pm-toy", "text": "OKe inbox: user: stop now"}})
+        self.assertEqual(oke.inbox_messages("pm-toy"), [])
 
 
 class TestIdentityInBg(BgBase):
@@ -244,24 +241,23 @@ class TestIdentityInBg(BgBase):
         self.assertEqual(st["runtime"], "bg")
         self.assertEqual(st["orchestrator"]["pane"], "session:sid-orch")
 
-    def test_tick_knows_a_bg_child_by_its_session(self):
+    def bg_pm(self):
         os.environ["OKE_RUNTIME"] = "bg"
         self.job("fix-a", "working")
-        oke.write_json_atomic(oke.children_path(self.pm),
-                              {"fix-a-w1": {"agent": "fix-a-w1", "job": "fix-a", "pane": "a1",
-                                            "session": "s-1", "role": "worker", "seq": 1}})
-        self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
-        self.assertEqual(self.cli("tick", "--pane", "session:s-1"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["agent"], "fix-a-w1")
+        st = oke.load_state()
+        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
+        oke.save_state(st)
 
-    def test_compact_hook_finds_a_bg_child_by_its_session(self):
-        os.environ["OKE_RUNTIME"] = "bg"
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-1"
-        self.job("fix-a", "working")
-        oke.write_json_atomic(oke.children_path(self.pm),
-                              {"fix-a-w1": {"agent": "fix-a-w1", "job": "fix-a", "pane": "a1",
-                                            "session": "s-1", "role": "worker", "seq": 1}})
-        self.assertIn("fix-a/fix-a-w1/assignment.md", oke.compact_message())
+    def test_tick_knows_a_bg_pm_by_its_session(self):
+        self.bg_pm()
+        self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
+        self.assertEqual(self.cli("tick", "--pane", "session:s-2"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["agent"], "pm-toy")
+
+    def test_compact_hook_finds_a_bg_pm_by_its_session(self):
+        self.bg_pm()
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-2"
+        self.assertIn("pms/pm-toy/assignment.md", oke.compact_message())
 
     def test_a_bg_pm_never_revives_the_orchestrator(self):
         os.environ["OKE_RUNTIME"] = "bg"
@@ -281,16 +277,16 @@ class TestBoardAndScreen(BgBase):
     def test_board_text(self):
         os.environ["OKE_RUNTIME"] = "bg"
         self.job("fix-a", "working")
-        oke.write_json_atomic(oke.children_path(self.pm),
-                              {"fix-a-w1": {"agent": "fix-a-w1", "job": "fix-a", "pane": "a1",
-                                            "session": "s-1", "role": "worker", "seq": 1}})
+        st = oke.load_state()
+        st["jobs"]["fix-a"]["subagents"] = {"a1b2c3d4e5": {"type": "oke:worker", "at": 1}}
+        oke.save_state(st)
         self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
         self.assertEqual(self.cli("board"), 0, self.err)
         self.assertIn("To do for you: 0 approvals", self.out)
         self.assertRegex(self.out, r"  job fix-a: working \S \d+ min\n    plan \S approve \S \[work\] \S review \S done\n")
-        self.assertNotIn("fix-a-w1", self.out)  # agents only on the full board
+        self.assertNotIn("fix-a-worker-a1b2c3", self.out)  # subagents only on the full board
         self.assertEqual(self.cli("board", "--full"), 0, self.err)
-        self.assertIn("    worker fix-a-w1: working", self.out)
+        self.assertIn("    worker fix-a-worker-a1b2c3: working", self.out)
 
     def test_screen_strips_terminal_escapes(self):
         log = "\x1b[38;2;1;2;3mhello\x1b[K\n\x1b[mhello\nworld \x1b]0;t\x07\n"

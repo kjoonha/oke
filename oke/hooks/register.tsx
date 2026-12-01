@@ -52,13 +52,16 @@ let memoryDirs: string[] = []  // the cwd's memory folder and, in git, the repos
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: the waits deliver as before until the next turn ends)
 let inTurn: boolean | null = null
-let checkCommand: string | null = null  // a reviewer's: the plan's Check command (tick)
-let checkUnfit: string | null = null  // a reviewer's: why the plan's Check command cannot be allowed (tick)
-let smallWorking: string[] = []  // a PM's small jobs in phase working (tick): their work subagent writes
 let reviewerModel: string | null = null  // `models.reviewer` (tick): every review subagent runs on it
 const reviewed = new Set<string>()  // the -rv folders this PM started an oke:reviewer for: it saves their reports
 const subagentTypes = new Map<string, string>()  // a subagent's id: the type it was spawned as (`fork` for a fork)
-const reviewTargets = new Map<string, string>()  // an oke:reviewer's id: the review assignment it works from
+// a PM's work and review subagents by id: their job, type and (a reviewer's) review assignment. Kept in
+// OKe's state too (`oke job subagent`), so a reload of the mod knows them again from tick
+export type JobSubagent = { job: string, type: string, target?: string | null }
+const jobSubagents = new Map<string, JobSubagent>()
+// a PM's open jobs (tick): where each works, its phase and the plan's Check command
+export type JobInfo = { cwd: string | null, phase: string, check: string | null }
+let jobInfo: Record<string, JobInfo> = {}
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -96,23 +99,21 @@ const GATE_FILE = /^(interview\.json|peers\.(json|md)|intake\.md|children\.json|
 const NEXT_STEP: Record<string, string> = {
   // seen live: a PM refused an Edit rewrote the file with a script and committed it itself
   pm: 'A PM never changes a repository itself, by any tool (no Bash, script or git commit either): while the job '
-    + 'plans, write its plan.md and report done; once it is approved, a worker (a small job: your work subagent) '
-    + 'makes the change.',
-  worker: 'If the job needs it changed, report a question to your PM.',
-  reviewer: 'Reviewers change nothing: name it in your review.',
+    + 'plans, write its plan.md and report done; once it is approved, its work subagent (`oke:worker`) makes the change.',
+  worker: 'A work subagent writes only in its job\'s folder: if the job needs more, stop and answer with what you found.',
 }
 
-/** The refusal for a PM's, worker's or reviewer's Edit or Write of `file`, else null. Under
- * OKe's home only its home areas (never a file only OKe writes); never a wiki; always its memory
- * folders; elsewhere only a worker, or a subagent of a PM (a small job's work subagent): the PM
- * itself never changes a repository, a reviewer nothing. An absolute path counts only in its plain
- * form (`..`, `//`, a trailing dot or space or an 8.3 name could fool a prefix); a relative one is
- * in the agent's own cwd. Windows is told by the drive letter of OKe's home. */
+/** The refusal for a PM's Edit or Write of `file`, else null. Under OKe's home only its home areas
+ * (never a file only OKe writes); never a wiki; always its memory folders; elsewhere only a job's work
+ * subagent (`writer`), and only in that job's folder (`cwd`): the PM itself never changes a repository.
+ * An absolute path counts only in its plain form (`..`, `//`, a trailing dot or space or an 8.3 name
+ * could fool a prefix); a relative one is in the agent's own cwd. Windows is told by the drive letter
+ * of OKe's home. */
 export function writeDenied(file: string, dirs: { home: string | null, wiki: string | null, areas: string[],
-  memories: string[] }, role: string | null, subagent = false): string | null {
+  memories: string[] }, role: string | null, writer = false, cwd: string | null = null): string | null {
   const win = /^[a-z]:/i.test(dirs.home ?? '')
   const target = file.replace(/\\/g, '/').toLowerCase()
-  const next = NEXT_STEP[role ?? ''] ?? ''
+  const next = NEXT_STEP[writer ? 'worker' : role ?? ''] ?? ''
   const absolute = /^([a-z]:)?\//.test(target)
   if (absolute && !(/^([a-z]:)?\/[^/]/.test(target) && !/(^|\/)\.{1,2}(\/|$)|\/\/|[. ](\/|$)|~\d/.test(target))) {
     return `OKe: write ${file} by its plain absolute path (no \`..\`, \`//\`, 8.3 short name or trailing dot or space).`
@@ -128,7 +129,10 @@ export function writeDenied(file: string, dirs: { home: string | null, wiki: str
     return `OKe: ${file} is OKe's own file, not this agent's to write. It may write in: ${dirs.areas.join(', ')}. ${next}`
   }
   if (absolute && dirs.memories.some(m => underDir(file, m, win))) return null
-  if (role === 'worker' || (role === 'pm' && subagent)) return null
+  if (writer && cwd && underDir(file, cwd, win)) return null
+  // a work subagent runs in its job's folder: a relative path without `..` stays in it
+  if (writer && cwd && !absolute && !/(^|\/)\.\.(\/|$)/.test(target)) return null
+  if (writer) return `OKe: ${file} is outside the job's folder ${cwd ?? '(none yet)'}. ${next}`
   return `OKe: ${file} is not this agent's to change. ${next}`
 }
 
@@ -219,33 +223,36 @@ export function rmDenied(command: string): string | null {
 }
 
 /** The refusal for an Edit or Write `writeDenied` refuses, else null. A Bash write is
- * checked for the files `bashWrites` finds. `writer`: a PM's subagent that may write a repository. */
+ * checked for the files `bashWrites` finds. `writer`: a job's work subagent, which writes in `cwd`. */
 export function filesDenied(tool: string, input: any, dirs: { home: string | null, wiki: string | null,
-  areas: string[], memories: string[] }, who: string | null, writer: boolean): string | null {
+  areas: string[], memories: string[] }, who: string | null, writer: boolean, cwd: string | null = null): string | null {
   const files = tool === 'Bash' ? bashWrites(String(input.command ?? ''))
     : ['Edit', 'Write', 'NotebookEdit'].includes(tool) ? [String(input.file_path ?? input.notebook_path ?? '')] : []
   const readOnly = who === 'pm' && loopId(input) && !writer
   for (const file of files.filter(Boolean)) {
-    const denied = writeDenied(file, dirs, who, writer)
+    const denied = writeDenied(file, dirs, who, writer, cwd)
     if (denied) return readOnly ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
   }
   const script = tool === 'Bash' && who === 'pm' && !writer ? scriptWrites(String(input.command ?? '')) : null
   for (const file of script ?? []) {
-    const denied = file ? writeDenied(file, dirs, who, writer) : 'OKe: this command runs code that writes a file '
+    const denied = file ? writeDenied(file, dirs, who, writer, cwd) : 'OKe: this command runs code that writes a file '
       + 'OKe cannot place (no absolute path in it): write your own files with Write or Edit. ' + NEXT_STEP.pm
     if (denied) return readOnly ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
   }
   return null
 }
 
-function pathDenied(tool: string, input: any, writer: boolean): string | null {
+function pathDenied(tool: string, input: any, work: { job: string, cwd: string | null } | null): string | null {
   if (!pane) return null
-  return filesDenied(tool, input, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, writer)
+  if (!work) return filesDenied(tool, input, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, false)
+  // a work subagent: under OKe's home only its job's -w folder and tmp/
+  const areas = home ? [`${home}/jobs/${work.job}/${work.job}-w`, `${home}/tmp`].map(d => d.replace(/\\/g, '/')) : []
+  return filesDenied(tool, input, { home, wiki, areas, memories: [] }, role, true, work.cwd)
 }
 
 // a PM's subagents whose prompt gets the wikis' snapshot: they start with no context of the PM's
 // (a fork inherits it; the researcher and Explore need no memory)
-const SNAPSHOT_TYPES = ['general-purpose', 'oke:reviewer', 'oke:planner']
+const SNAPSHOT_TYPES = ['general-purpose', 'oke:worker', 'oke:reviewer', 'oke:planner']
 const SNAPSHOT_HEAD = '## Memory snapshot'
 
 /** Whether a PM's Agent call `e` starts a subagent that gets the wikis' snapshot in its prompt. */
@@ -265,13 +272,10 @@ function loopId(e: any): string | undefined {
 }
 
 export const READ_ONLY_SUBAGENT = 'A PM\'s subagents read only (the planning fork, planner, reviewer, researcher, '
-  + 'Explore): only a small job\'s work subagent (`general-purpose`) changes a repository or commits, while that '
-  + 'job is in phase working.'
+  + 'Explore, general-purpose): only a job\'s work subagent (`oke:worker`) changes the job\'s folder or commits, '
+  + 'while that job works.'
 
-/** Whether a PM's subagent may write a repository and commit: a small job's work subagent, spawned as
- * `general-purpose`, while one of the PM's small jobs is in phase working. `type` is what it was spawned
- * as; null when unknown (then only the small job decides). */
-/** A PM pane's write of a worker's or reviewer's report.md, else null: seen live, a PM wrote its
+/** A PM's write of a work subagent's or reviewer's report.md, else null: seen live, a PM wrote its
  * worker's report and a passing review itself, so done saw a review nobody made. A review is saved
  * by the PM only in a folder it started an oke:reviewer for (`reviewed`, folders as `reviewFolder`
  * gives them), or by that subagent (`subType` null: a subagent whose type is unknown is let through). */
@@ -280,9 +284,9 @@ export function reportDenied(file: string, subagent: boolean, subType: string | 
   const parts = file.replace(/\\/g, '/').toLowerCase().split('/')
   if (parts.pop() !== 'report.md') return null
   const owner = parts[parts.length - 1] ?? ''
-  if (/-w\d+$/.test(owner)) {
-    return `OKe: ${file} is the worker's own report: a PM never writes it. A small job's work subagent answers `
-      + 'in its reply; a worker pane writes its report itself.'
+  if (/-w\d*$/.test(owner)) {
+    return `OKe: ${file} is the work subagent's answer: OKe saves it there as that subagent finishes. A PM never `
+      + 'writes it.'
   }
   const started = !subagent && reviewed.has(reviewFolder(parts.join('/') + '/report.md'))
   if (/-rv\d*$/.test(owner) && !started && !(subagent && (subType === null || subType === 'oke:reviewer'))) {
@@ -354,9 +358,37 @@ export function namedPm(text: string, names: string[]): string | null {
 export const NAMED_PM_NOTE = (pm: string) => `\n\n(OKe: the user named PM ${pm}. Hand this request to it with `
   + '`$OKE job new`, a question too: do not read the code or answer it yourself.)'
 
-export function workSubagent(type: string | null, smallWorking: string[]): boolean {
-  if (!smallWorking.length) return false
-  return type === null || type === 'general-purpose'
+/** The job an `oke:worker` call's prompt names (`Job <job>:` on its first line), else null. */
+export function workJob(type: string, prompt: string): string | null {
+  if (type !== 'oke:worker') return null
+  const m = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
+  return m ? m[1]!.toLowerCase() : null
+}
+
+/** The refusal for a PM's `oke:worker` call, else null: it names a job of this PM that works. */
+export function workCallDenied(prompt: string, jobs: Record<string, JobInfo>): string | null {
+  const job = workJob('oke:worker', prompt)
+  if (!job) return WORK_PROMPT
+  const info = jobs[job]
+  if (!info) return `OKe: ${job} is no open job of yours. ${WORK_PROMPT}`
+  if (info.phase !== 'working' && info.phase !== 'reviewing') {
+    return `OKe: job ${job} is in phase ${info.phase}: its work starts once the user approved its plan and the `
+      + 'orchestrator sent `kind: execute`. While it plans, write its plan.md and report done.'
+  }
+  return null
+}
+
+export const WORK_PROMPT = 'OKe: a work subagent (`oke:worker`) works for one job. Start its prompt with `Job <job>:`, '
+  + 'then the user\'s words, the path of plan.md, the folder it works in and what to do now.'
+
+/** The work report in an oke:worker's answer (from its `type:` line on, fences dropped), or null
+ * when it holds none: no `type` (done, question or failed) and `---` lines. */
+export function workReport(answer: string): string | null {
+  const text = answer.replace(/^\s*```[a-z]*\s*$/gm, '')
+  const at = text.search(/^type:\s*(done|question|failed)\b/m)
+  if (at < 0) return null
+  const report = text.slice(at).trimEnd() + '\n'
+  return /^---\s*$/m.test(report) ? report : null
 }
 
 /** The type subagent `id` was spawned as: recorded at its spawn, else the session's agent list. */
@@ -467,9 +499,10 @@ async function tick($: any) {
     homeAreas = ((out.home_areas ?? []) as string[]).map(d => canonPaths(d, aliases))
     memoryDirs = ((out.memories ?? []) as string[]).map(d => canonPaths(d, aliases))
     if (folder) folder = canonPaths(folder, aliases)
-    checkCommand = out.check_command ?? null
-    checkUnfit = out.check_unfit ?? null
-    smallWorking = Array.isArray(out.small_working) ? out.small_working : []
+    jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
+    for (const [id, s] of Object.entries((out.subagents ?? {}) as Record<string, any>)) {
+      if (s?.job && s?.type) jobSubagents.set(id, { job: String(s.job), type: String(s.type), target: s.target ?? null })
+    }
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
@@ -499,9 +532,9 @@ async function tick($: any) {
  * and a new job would sit until that work is done. */
 async function takeMail($: any) {
   if (taking || naming || inTurn !== false || pending || !pane) return
-  if (role !== 'pm' && role !== 'worker' && role !== 'reviewer') return
+  if (role !== 'pm') return
   if (!agentName) {
-    // a child's first turn can run before spawn records it: its ticks then knew no name
+    // a PM's first turn can run before spawn records it: its ticks then knew no name
     naming = true
     try {
       await tick($)
@@ -653,10 +686,10 @@ function compactNote(done: string[], next: string): string {
 }
 
 /** At a task boundary (a report for an assignment's current seq, new since the last
- * look) a PM, worker or reviewer compacts, unless the person turned auto-compact off or
- * the context is still less full than config `compact_min_percent`. */
+ * look) a PM compacts, unless the person turned auto-compact off or the context is still
+ * less full than config `compact_min_percent`. */
 async function compactAtBoundary($: any): Promise<boolean> {
-  if (role !== 'pm' && role !== 'worker' && role !== 'reviewer') return false
+  if (role !== 'pm') return false
   const out = await oke($, ['boundary', ...here()])
   if (!out) return false
   const seen = await read($, answeredSeen)
@@ -1021,31 +1054,33 @@ export function powershellGitDenied(command: string, role?: string, subagent?: b
   return gitDenied(command, role, subagent, noCommit)
 }
 
-/** The refusal for a Bash command a child must not run, else null. `noCommit`: the orchestrator and a
+/** The refusal for a git command an agent must not run, else null. `noCommit`: the orchestrator and a
  * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may
- * rebase; a small job's work subagent commits when the user asked for it. A PM's read-only subagent
- * runs only read-only git (`readOnlyGitDenied`). */
+ * rebase; a job's work subagent commits when the user asked for it. Neither switches a branch. A
+ * PM's read-only subagent runs only read-only git (`readOnlyGitDenied`). */
 export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
   const text = unquoted(command)
   // a read-only subagent runs only the read-only git below: `git stash list` stays allowed
   const readOnly = role === 'pm' && subagent && noCommit
   const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
-    ?? ((role === 'worker' || role === 'reviewer' || subagent) && !readOnly ? AGENT_GIT_DENIED.exec(text) : null)
+    ?? (subagent && !readOnly ? AGENT_GIT_DENIED.exec(text) : null)
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
   const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
-  const b = !m && !c && role === 'pm' && !subagent ? PM_BRANCH_DENIED.exec(text) : null
+  const b = !m && !c && role === 'pm' && !noCommit ? PM_BRANCH_DENIED.exec(text) : null
   if (b) {
-    return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. OKe makes a job's `
-      + 'branch and worktree when its plan is approved; while it plans, only write plan.md and report done.'
+    return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: ` + (subagent
+      ? 'a work subagent works on the branch it finds: OKe made the job\'s branch and worktree.'
+      : 'a PM never switches the user\'s branch. OKe makes a job\'s branch and worktree when its plan is approved; '
+        + 'while it plans, only write plan.md and report done.')
   }
   if (c) {
     return `OKe blocks \`git ${c[1]}\` here: `
       + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
         + 'it made after the review passed; the user commits their own work themselves.'
         : role === 'pm' && subagent ? READ_ONLY_SUBAGENT
-        : 'a PM never commits. When the user asked for a commit, the one who did the work commits after the review '
-          + 'passed (the worker; for a small job your work subagent), when you tell it to.')
+        : 'a PM never commits. When the user asked for a commit, the job\'s work subagent commits after the review '
+          + 'passed, when you tell it to.')
   }
   const r = !m && readOnly ? readOnlyGitDenied(command) : null
   if (r) return r
@@ -1056,9 +1091,6 @@ export function gitDenied(command: string, role?: string, subagent?: boolean, no
 
 // `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE
 const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(phase|auto)\b`)
-export const WORK_TOO_EARLY = 'No small job of yours is in phase working, so a work subagent (`general-purpose`) '
-  + 'could change nothing. While a job plans: write its plan.md and report done; the user approves it, then the '
-  + 'orchestrator sends `kind: execute`. To investigate, use `oke:planner`, `oke:researcher` or `Explore`.'
 
 /** The PM a command's `oke wait <pm> --jobs` waits on, else null. */
 export function waitTarget(command: string): string | null {
@@ -1116,25 +1148,33 @@ export function userOnlyDenied(command: string): string | null {
 
 // no `-c`: `-c core.pager=<cmd>` and the like run commands
 const REVIEWER_GIT = /^\s*git(?:\s+(?:-C\s+\S+|--no-pager))*\s+(?:diff|log|show|status)\b/
-// Tools a reviewer gets at all (the launch's ROLE_TOOLS["reviewer"]); anything else, Agent and MCP tools included, is refused.
-const REVIEWER_TOOLS = ['Read', 'Grep', 'Glob', 'Skill', 'ToolSearch', 'TaskCreate', 'TaskUpdate', 'TaskList',
-  'WebFetch', 'WebSearch', 'Bash', 'Edit', 'Write']
+// Tools a review subagent uses at all; anything else, Agent and MCP tools included, is refused.
+const REVIEWER_TOOLS = ['Read', 'Grep', 'Glob', 'ToolSearch', 'Bash', 'Edit', 'Write']
 
 /** The role and folder an OKe first or revive prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. */
 export function promptRole(text: string): { role: string, folder: string } | null {
   // a path may hold spaces (a user folder): it ends at assignment.md
-  const m = /oke:(pm|worker|reviewer) skill\.[\s\S]*?assignment file (?:is )?(\S.*?assignment\.md)/.exec(text)
+  const m = /oke:(pm) skill\.[\s\S]*?assignment file (?:is )?(\S.*?assignment\.md)/.exec(text)
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
 }
 
-/** The refusal for a reviewer's tool call that could change the repository, else null.
- * The reviewer's launch flags say the same; this holds even if they did not reach it.
- * It writes only its own folder (report, board). `check`: the plan's Check command (tick),
- * the one Bash command besides read-only git it runs, exactly as the plan names it. `unfit`: why
- * the plan's command cannot be allowed (it holds parentheses or a line break), from tick. */
+/** `command` without a leading `cd <cwd> &&` into the job's folder `cwd` (quotes, slashes and, on
+ * Windows, case aside), else null when it starts with another `cd`. */
+function inJobFolder(command: string, cwd: string | null): string | null {
+  const m = /^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*([\s\S]*)$/.exec(command)
+  if (!m) return command
+  const norm = (p: string) => p.replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/\/+$/, '')
+    .replace(/^\/([a-z])\//i, '$1:/').toLowerCase()
+  return cwd && norm(m[1]!) === norm(cwd) ? m[2]! : null
+}
+
+/** The refusal for a review subagent's tool call that could change anything, else null. It writes
+ * only its own folder (`own`, its review assignment's), runs read-only git (diff, log, show, status)
+ * and the plan's Check command (`check`) exactly as written, in the job's folder (`cwd`: plain, or
+ * after `cd <cwd> &&`). */
 export function reviewerDenied(tool: string, input: any, own: string | null, check?: string | null,
-  unfit?: string | null): string | null {
+  cwd: string | null = null): string | null {
   if (!REVIEWER_TOOLS.includes(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
   if (tool === 'Edit' || tool === 'Write') {
     const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -1142,44 +1182,19 @@ export function reviewerDenied(tool: string, input: any, own: string | null, che
     // an absolute path without `..`: a prefix check is then enough
     const plain = /^([a-z]:)?\//.test(target) && !/(^|\/)\.\.(\/|$)/.test(target)
     if (own && plain && target.startsWith(norm(own) + '/')) return null
-    return 'OKe reviewers change nothing: write only report.md and board.md in your own folder.'
+    return 'OKe reviewers change nothing: answer with your review, OKe saves it.'
   }
   if (tool !== 'Bash') return null
-  const raw = String(input.command ?? '')
+  const raw = inJobFolder(String(input.command ?? ''), cwd) ?? ''
   if (check && raw.trim() === check.trim()) return null
   const cmd = unquoted(raw)
   // `$`, backticks and line breaks act inside double quotes too, so they count before unquoting
   const safe = !/[`$\r\n]/.test(raw) && !/[;&|<>]|--output|--ext-diff/.test(cmd)
   if (safe && REVIEWER_GIT.test(cmd)) return null
   return 'OKe reviewers run only read-only git (git diff, log, show or status, one command, without --output) '
-    + (check ? `and the plan's Check command exactly as written: ${check}.`
-      : unfit ? `and no other command: ${unfit}. Report the Check command as not run, with this reason, in your `
-        + 'review (`verdict: changes`), so the PM fixes the plan.'
+    + (check ? `and the plan's Check command exactly as written: ${check} (in ${cwd ?? 'the job\'s folder'}: `
+        + `plain, or after \`cd ${cwd ?? '<folder>'} &&\`).`
       : 'and the plan\'s Check command, which this plan does not name.')
-}
-
-/** The refusal for a worker's file write into the OKe jobs folder outside its own folder,
- * else null: the plan and the reviewer's report there are not the worker's to change. The
- * launch's deny rules say the same where flags reach the agent.
- * shortcut: a Bash command can still write there. */
-export function workerDenied(tool: string, input: any, own: string | null): string | null {
-  if (!own || (tool !== 'Edit' && tool !== 'Write' && tool !== 'NotebookEdit')) return null
-  // drive letter, case, backslashes and `.`/`..` segments resolved: `..` could leave the own folder
-  const norm = (p: string) => {
-    const out: string[] = []
-    for (const part of p.replace(/\\/g, '/').toLowerCase().replace(/^[a-z]:/, '').split('/')) {
-      if (part === '..') out.pop()
-      else if (part !== '.' && part !== '') out.push(part)
-    }
-    return '/' + out.join('/')
-  }
-  const mine = norm(own)
-  const jobs = mine.replace(/\/[^/]+\/[^/]+$/, '')
-  if (!jobs.endsWith('/jobs')) return null
-  const target = norm(String(input.file_path ?? input.notebook_path ?? ''))
-  if (!target.startsWith(jobs + '/')) return null
-  if (target.startsWith(mine + '/')) return null
-  return 'OKe workers write only in cwd and in their own folder: the plan and the review are not yours to change.'
 }
 
 /** The refusal for an orchestrator tool call that does a job's work itself, else null.
@@ -1361,20 +1376,12 @@ const usd = (n: number) => `$${n.toFixed(2)}`
 
 type Self = { model: string; percent?: number; cost?: number }
 
-/** The status line: for orchestrator and PM the work they watch, for a child its own job. */
+/** The status line: for orchestrator and PM the work they watch. */
 function statusParts(role: string, tree: BoardPm[], self: Self): Part[] {
   const own = [
     self.percent !== undefined ? { text: `ctx ${self.percent}%`, drop: 2 } : null,
     self.cost !== undefined ? { text: usd(self.cost), drop: 4 } : null,
   ]
-  if (role === 'worker' || role === 'reviewer') {
-    return [
-      { text: `OKe ${role}`, drop: 0 },
-      job ? { text: `${job}${seq !== null ? ` #${seq}` : ''}`, drop: 1 } : null,
-      { text: self.model.replace(/^claude-/, ''), drop: 5 },
-      ...own,
-    ].filter((p): p is Part => p !== null)
-  }
   const waiting = tree.flatMap(r => r.jobs).filter(j => j.pending).length
   return [
     { text: `OKe ${role}`, drop: 0 },
@@ -1839,7 +1846,7 @@ function frameCells(m: Mood, i: number): string {
   return cells(list[Math.floor(i) % list.length] ?? [], paletteOf(theme))
 }
 
-/** The band's mood from the board, or for a worker or reviewer from its own turn. */
+/** The band's mood from the board and the agent's own turn. */
 function moodOf(tree: BoardPm[], working: boolean): Mood {
   const jobs = tree.flatMap(r => r.jobs)
   if (jobs.some(j => j.pending)) return 'wave'
@@ -1884,14 +1891,13 @@ export const register: Register = on => {
       const opened = await openBoard($)
       if (!opened.isPlaced) $.ui.status('OKe: /oke:board opens the board')
     }
-    // Workers and reviewers watch no one. An unknown pane may become a PM once spawn
+    // An unknown pane may become a PM once spawn
     // records it, or the orchestrator after /oke:start: look at it only every minute,
     // so the many non-OKe sessions inside herdr do not run python every 10 s.
     // The first minute ticks every time: spawn records a new PM a moment after it starts.
     let skipped = 0
     let early = UNKNOWN_EVERY
     $.clock.every(TICK_MS, () => {
-      if (role === 'worker' || role === 'reviewer') return takeMail($)  // a file check, no python
       if (role === null && --early < 0 && ++skipped < UNKNOWN_EVERY) return
       skipped = 0
       if (role === 'orchestrator') void watchPms($).then(() => flushWaits($))
@@ -1921,15 +1927,17 @@ export const register: Register = on => {
         if (command !== e.command) e = { ...e, command }
       }
       const sub = loopId(e)
-      // a PM's subagent writes and commits only as a small job's work subagent; the others read only
-      const writer = role === 'pm' && sub !== undefined
-        && workSubagent(await subagentType($, sub), smallWorking)
+      // a PM's subagent writes and commits only as a working job's work subagent; a review subagent
+      // runs by the reviewer's rules; the others read only
+      const mine = role === 'pm' && sub !== undefined ? jobSubagents.get(sub) : undefined
+      const info = mine ? jobInfo[mine.job] : undefined
+      const writer = mine?.type === 'oke:worker' && (info?.phase === 'working' || info?.phase === 'reviewing')
+      const work = writer ? { job: mine!.job, cwd: info!.cwd } : null
       if (e.tool === 'Bash' || e.tool === 'PowerShell') {
         const denied = userOnlyDenied(String(e.command ?? ''))
         if (denied) return { deny: denied }
       }
-      if ((e.tool === 'Bash' || e.tool === 'PowerShell')
-        && (role === 'orchestrator' || role === 'pm' || role === 'worker' || role === 'reviewer')) {
+      if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm')) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator' || (role === 'pm' && sub !== undefined && !writer)
         const denied = (e.tool === 'Bash' ? gitDenied : powershellGitDenied)(String(e.command ?? ''), role,
@@ -1937,16 +1945,13 @@ export const register: Register = on => {
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
       }
-      if (role === 'reviewer') {
-        const denied = reviewerDenied(e.tool, e, folder, checkCommand, checkUnfit)
+      if (mine?.type === 'oke:reviewer') {
+        const own = mine.target ? mine.target.replace(/\\/g, '/').replace(/\/[^/]*$/, '') : null
+        const denied = reviewerDenied(e.tool, e, own, info?.check ?? null, info?.cwd ?? null)
         if (denied) return { deny: denied }
       }
-      if (role === 'worker') {
-        const denied = workerDenied(e.tool, e, folder)
-        if (denied) return { deny: denied }
-      }
-      if (role === 'pm' || role === 'worker' || role === 'reviewer') {
-        const denied = pathDenied(e.tool, e, writer)
+      if (role === 'pm') {
+        const denied = pathDenied(e.tool, e, work)
         if (denied) return { deny: denied }
       }
       if (role === 'pm') {
@@ -2023,17 +2028,25 @@ export const register: Register = on => {
             // unsure: the prompt names one
           }
           if (!there) return { deny: review ? `${REVIEW_PROMPT} (${review.path} does not exist.)` : REVIEW_PROMPT }
-          if (review) reviewed.add(reviewFolder(review.path))  // the PM saves this reviewer's answer there
+          if (review) {
+            // a job's reviews stop at its round limit: then the PM asks the user
+            const rounds = await oke($, ['job', 'rounds', review.job])
+            if (rounds && typeof rounds.limit === 'number' && rounds.round > rounds.limit) {
+              return { deny: `OKe: job ${review.job}: review round ${rounds.round} is past its limit of ${rounds.limit}: `
+                + 'report a question with the open findings; the user may allow more.' }
+            }
+            reviewed.add(reviewFolder(review.path))  // the PM saves this reviewer's answer there
+          }
           e = withReviewerModel(e, reviewerModel)
         }
         const job = review?.job ?? null
         // done needs the files this review sees: record them now, whether or not the PM ran `job review`
         if (job) await oke($, ['job', 'review', job])
-        // a work subagent starts right after an approval: know the job is working before its first write
-        if (String(e.subagent_type ?? 'general-purpose') === 'general-purpose') {
+        if (String(e.subagent_type ?? '') === 'oke:worker') {
+          // a work subagent starts right after an approval: know the job is working before its first write
           await tick($)
-          // seen live: a planning PM started work subagent after work subagent; each failed on its first write
-          if (!smallWorking.length) return { deny: WORK_TOO_EARLY }
+          const denied = workCallDenied(String(e.prompt ?? ''), jobInfo)
+          if (denied) return { deny: denied }
         }
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         if (agentName && wantsSnapshot(e)) {
@@ -2082,7 +2095,7 @@ export const register: Register = on => {
       const name = n.agent.startsWith(`${job.job}-`) ? n.agent.slice(job.job.length + 1) : n.agent
       return <Text color={color} dimColor={n.status === 'idle'}>{` ${name}${mark}`}</Text>
     })
-    const org = role === 'worker' || role === 'reviewer' ? [] : orgRows(role, tree)
+    const org = orgRows(role, tree)
     const jobCount = org.filter(r => r.job).length
     const folded = jobCount > FOLD_AT && !unfolded
     // folded, the repos and their PMs stay: who is alive is still on screen
@@ -2140,12 +2153,22 @@ export const register: Register = on => {
     return { text: role ? 'OKe board opened.' : 'This session is not an OKe orchestrator or PM.' }
   })
 
-  // what each subagent was spawned as: a PM's work subagent writes, its other subagents read only
+  // what each subagent was spawned as: a PM's work subagent writes, its review subagent reviews, the
+  // others read only. A work or review subagent runs in its job's folder, and OKe's state keeps its id
   on('agent.spawn', async ($, e: any, next) => {
-    const r: any = await next(e)
-    if (r?.agentId) subagentTypes.set(String(r.agentId), e.fork ? 'fork' : String(e.subagentType ?? ''))
-    const review = r?.agentId ? reviewAssignment({ subagent_type: e.subagentType, prompt: e.prompt }) : null
-    if (review) reviewTargets.set(String(r.agentId), review.path)
+    const type = e.fork ? 'fork' : String(e.subagentType ?? '')
+    const review = role === 'pm' ? reviewAssignment({ subagent_type: e.subagentType, prompt: e.prompt }) : null
+    const job = role === 'pm' && !e.resume ? (review?.job ?? workJob(type, String(e.prompt ?? ''))) : null
+    const cwd = job ? jobInfo[job]?.cwd : null
+    const r: any = await next(cwd ? { ...e, cwd } : e)
+    const id = r?.agentId ? String(r.agentId) : null
+    if (id) subagentTypes.set(id, type)
+    const known = id && e.resume ? jobSubagents.get(id) : undefined
+    const mine: JobSubagent | null = id && job ? { job, type, target: review?.path ?? null } : known ?? null
+    if (id && mine) {
+      jobSubagents.set(id, mine)
+      void oke($, ['job', 'subagent', mine.job, id, '--type', mine.type, ...(mine.target ? ['--target', mine.target] : [])])
+    }
     return r
   })
 
@@ -2160,7 +2183,7 @@ export const register: Register = on => {
     // The person typed during a backoff: their turn replaces the retry.
     pending?.cancel()
     pending = null
-    // a new agent's first turn can run before spawn records it: its guardrails hold from the first tool call
+    // a new PM's first turn can run before spawn records it: its guardrails hold from the first tool call
     const said = role === null ? promptRole(String((e as any).text ?? '')) : null
     if (said) {
       role = said.role
@@ -2168,8 +2191,6 @@ export const register: Register = on => {
       named = true
       await update($, who, () => ({ role: said.role, folder: said.folder, named: true }))
     }
-    // a new assignment's seq for the status line; workers and reviewers do not tick otherwise
-    if (role === 'worker' || role === 'reviewer') void tick($)
     if (role === 'orchestrator' && pane) {
       const text = String((e as any).text ?? '')
       const pms = /PM/i.test(text) ? await oke($, ['pm', 'list']) : null
@@ -2183,16 +2204,22 @@ export const register: Register = on => {
     await logUsage($, e)  // subagents' turns too: they are part of the agent's cost
     // a subagent's turn ends with its own turn.complete: retry and compaction are the main loop's
     if (e.agentId !== undefined) {
-      const target = reviewTargets.get(String(e.agentId))
-      const report = target && !e.isAborted ? reviewReport(String(e.answer ?? '')) : null
-      if (target && report) {
-        // the reviewer's answer is the review report: saved here, so no PM can leave it unsaved
-        reviewTargets.delete(String(e.agentId))
-        const file = target.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/').replace(/assignment\.md$/, 'report.md')
-        try {
-          await $.fs.write(file, report)
-        } catch {
-          // the PM saves it, as its skill says
+      const id = String(e.agentId)
+      const mine = jobSubagents.get(id)
+      if (mine) {
+        void oke($, ['job', 'subagent', mine.job, id, '--ended'])
+        // its answer is the job's work or review report: saved here, so no PM can leave it unsaved
+        const answer = e.isAborted ? '' : String(e.answer ?? '')
+        const report = mine.type === 'oke:reviewer' ? reviewReport(answer) : workReport(answer)
+        const file = mine.type === 'oke:reviewer'
+          ? mine.target?.replace(/assignment\.md$/, 'report.md')
+          : home ? `${home}/jobs/${mine.job}/${mine.job}-w/report.md` : null
+        if (report && file) {
+          try {
+            await $.fs.write(file.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'), report)
+          } catch {
+            // the PM has the answer all the same
+          }
         }
       }
       return next(e)

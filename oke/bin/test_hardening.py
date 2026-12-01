@@ -39,8 +39,8 @@ class TestOutageDuringRevive(ReviveBase):
         try:
             self.fake({"agent list": [{"stdout": json.dumps({"result": {"agents": []}})}]})
             with self.assertRaises(oke.HerdrError):
-                oke.revive("fix-a-w1")
-            self.assertEqual(oke.read_children(self.pm)["fix-a-w1"].get("revives"), 0)
+                oke.revive("pm-toy")
+            self.assertEqual(oke.load_state()["pms"]["pm-toy"]["pm"].get("revives", 0), 0)
         finally:
             oke.relaunch = real
 
@@ -184,14 +184,6 @@ class TestVerdict(SpawnBase):
                                                  "## Learned", "- [important] c"]), ["- [important] a"])
 
 
-class TestReviewerPermissions(unittest.TestCase):
-    def test_the_reviewer_may_not_write_through_git_output(self):
-        config = {"models": {}, "wiki_path": "/w", "autonomy": "balanced"}
-        args = oke.launch_args("reviewer", config, "/h", "/p")
-        denied = args[args.index("--disallowedTools") + 1:]
-        self.assertIn("Bash(git *--output*)", denied)
-
-
 class TestClaudeDevFixes(unittest.TestCase):
     config = {"models": {}, "wiki_path": "/w", "autonomy": "balanced", "lean_launch": False}
 
@@ -199,8 +191,8 @@ class TestClaudeDevFixes(unittest.TestCase):
         args = oke.launch_args(role, self.config, "/h", "/p", folder=folder)
         return args[args.index("--disallowedTools") + 1:]
 
-    def test_every_child_gets_the_git_deny_rules(self):
-        for role in ("pm", "worker", "reviewer"):
+    def test_a_pm_gets_the_git_deny_rules(self):
+        for role in ("pm",):
             self.assertIn("Bash(git push --force:*)", self.denied(role))
             self.assertIn("Bash(git push * --delete*)", self.denied(role))
             self.assertIn("Bash(git push * +*)", self.denied(role))
@@ -211,38 +203,21 @@ class TestClaudeDevFixes(unittest.TestCase):
             self.assertIn("Bash(git reset --hard:*)", self.denied(role))
             self.assertIn("Bash(git branch --delete --force:*)", self.denied(role))
         for mode in ("conservative", "balanced"):
-            args = oke.launch_args("worker", dict(self.config, autonomy=mode), "/h", "/p")
+            args = oke.launch_args("pm", dict(self.config, autonomy=mode), "/h", "/p")
             self.assertIn("Bash(git push --force:*)", args[args.index("--disallowedTools") + 1:])
 
-    def test_workers_and_reviewers_may_not_throw_away_uncommitted_work(self):
-        wanted = ["Bash(git reset --hard:*)", "Bash(git clean -f:*)", "Bash(git checkout -- .)",
-                  "Bash(git checkout .)", "Bash(git restore .)", "Bash(git branch -D:*)", "Bash(git push -f:*)",
-                  "Bash(git stash:*)"]
-        for role in ("worker", "reviewer"):
-            for rule in wanted:
-                self.assertIn(rule, self.denied(role), (role, rule))
+    def test_the_pm_keeps_its_own_whole_tree_calls(self):
         # the PM cleans its own worktrees: whole-tree checkout and stash stay its own call
         self.assertNotIn("Bash(git stash:*)", self.denied("pm"))
         self.assertNotIn("Bash(git checkout -- .)", self.denied("pm"))
 
-    def test_a_worker_may_not_edit_the_plan_or_the_review(self):
-        denied = self.denied("worker", "/h/jobs/j/j-w1")
-        for tail in ("/*.md", "/j-rv*/**", "/pm/**", "/*.json"):
-            self.assertIn(oke.edit_rules("/h/jobs/j", tail=tail)[0], denied)
-        self.assertFalse(any("j-w1" in r for r in denied))
-        self.assertFalse(any("/jobs/" in r for r in self.denied("reviewer", "/h/jobs/j/j-rv")))
-        # a job named with -rv must not deny its own worker folder
-        denied = self.denied("worker", "/h/jobs/fix-rv/fix-rv-w1")
-        self.assertIn(oke.edit_rules("/h/jobs/fix-rv", tail="/fix-rv-rv*/**")[0], denied)
-        self.assertFalse(any("/*-rv*" in r for r in denied))
-
     def test_effort_per_role_is_the_effort_flag(self):
         # the flag takes max too (effortLevel in settings does not), and works without lean
-        c = dict(self.config, effort={"reviewer": "max"})
-        r = oke.launch_args("reviewer", c, "/h", "/p")
+        c = dict(self.config, effort={"pm": "max"})
+        r = oke.launch_args("pm", c, "/h", "/p")
         self.assertEqual(r[r.index("--effort") + 1], "max")
-        self.assertNotIn("--effort", oke.launch_args("worker", c, "/h", "/p"))
-        self.assertNotIn("--effort", oke.launch_args("reviewer", dict(c, effort={"reviewer": "huge"}), "/h", "/p"))
+        self.assertNotIn("--effort", oke.launch_args("pm", dict(self.config, effort={"orchestrator": "max"}), "/h", "/p"))
+        self.assertNotIn("--effort", oke.launch_args("pm", dict(c, effort={"pm": "huge"}), "/h", "/p"))
 
 
 if __name__ == "__main__":

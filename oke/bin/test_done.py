@@ -349,39 +349,6 @@ class TestReviewedInPlace(DoneBase):
         self.assertEqual(self.done(), 0, self.err)
 
 
-class TestReviewerCheck(DoneBase):
-    def reviewer_args(self):
-        return oke.launch_args("reviewer", oke.load_config(), self.home, "/p", header={"job": "fix-a"})
-
-    def test_the_reviewer_may_run_the_plans_check_command_and_no_other(self):
-        self.assertEqual(oke.reviewer_check("fix-a"), "test -f a.txt")
-        self.assertIn("Bash(test -f a.txt)", self.reviewer_args())
-        self.set_plan("none (a document: nothing runs it)")
-        self.assertIsNone(oke.reviewer_check("fix-a"))
-        self.assertFalse([a for a in self.reviewer_args() if a.startswith("Bash(test")])
-        self.set_plan("`python -c 'print(1)'` passes")  # a rule cannot hold parentheses
-        self.assertIsNone(oke.reviewer_check("fix-a"))
-        self.assertIsNone(oke.reviewer_check(None))
-
-    def test_a_check_command_with_parentheses_or_a_line_break_is_refused_with_advice(self):
-        self.assertIsNone(oke.check_unfit("fix-a"))
-        self.assertEqual(self.cli("job", "plan", "fix-a"), 0, self.err)
-        for command, why in (("`python -c 'print(1)'` passes", "parentheses"),
-                             ("`test -f a.txt &&\ntest -f b.txt` passes", "a line break")):
-            self.set_plan(command)
-            self.assertIn(why, oke.check_unfit("fix-a"))
-            self.assertEqual(self.cli("job", "plan", "fix-a"), 1)
-            self.assertIn("one-line command without parentheses", self.err)
-            self.assertIn("script file", self.err)
-        self.job("fix-b", "planning")
-        self.set_plan("`python -c 'print(1)'` passes", job="fix-b")
-        self.assertEqual(self.cli("job", "phase", "fix-b", "awaiting_approval"), 1)
-        self.assertIn("script file", self.err)
-        self.assertIn("kind: plan", self.err)
-        self.set_plan("`python check.py` passes", job="fix-b")
-        self.assertEqual(self.cli("job", "phase", "fix-b", "awaiting_approval"), 0, self.err)
-
-
 class TestCancelledKept(DoneBase):
     def test_a_cancelled_jobs_worktree_is_not_for_merging(self):
         os.environ["OKE_RUNTIME"] = "bg"

@@ -402,25 +402,14 @@ class TestRuntimeCommands(SpawnBase):
         self.assertEqual(self.closes(), [["tab", "close", "w1:t4"]])
 
     def test_worktree_remove_after_its_tab_closed(self):
-        # a hold closed the worker's pane, the tab's last: herdr closed the tab with it
+        # the user closed the worktree's tab: herdr has nothing left there to close
         self.job("fix-a", "reviewing")
         self.pm_pane("w1:p3")
         self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         wt = self.wt_path("fix-a")
-        # a worker revived after the unhold: its shell sits in the checkout, outside the tab
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"job": "fix-a", "role": "worker", "pane": "w1:p8", "terminal": "term-8"}})
-        self.fake({"pane list": [self.panes()],
-                   "pane get": [J({"pane": {"pane_id": "w1:p8", "terminal_id": "term-8"}})],
-                   "pane close": [J({"type": "ok"})]})
-        remove = oke.runtime_bg.git_worktree_remove
-        closed_first = []
-        oke.runtime_bg.git_worktree_remove = lambda *a, **k: closed_first.append(
-            ["pane", "close", "w1:p8"] in self.argv()) or remove(*a, **k)
-        self.addCleanup(setattr, oke.runtime_bg, "git_worktree_remove", remove)
+        self.fake({"pane list": [self.panes()]})
         self.assertEqual(self.cli("worktree", "--remove", "w1:t4", "--job", "fix-a"), 0, self.err)
-        self.assertEqual(closed_first, [True])  # Windows: git cannot delete a folder a shell is in
         self.assertEqual(self.argv_of("tab", "close"), [])  # nothing open there: nothing closed
         self.assertFalse(os.path.exists(wt))
         self.assertEqual(oke.git_out(self.repo, "rev-parse", "-q", "--verify", "oke/fix-a")[0], 0)  # the branch stays
@@ -529,16 +518,14 @@ class TestRuntimeCommands(SpawnBase):
 
 class TestSpawnNextToCaller(SpawnBase):
     def test_spawn_without_place_splits_from_own_pane(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         self.fake(spawn_ok())
         os.environ["HERDR_PANE_ID"] = "w1:p2"
         self.assertEqual(self.cli("spawn", a), 0)
         self.assertIn(["pane", "split", "--pane", "w1:p2"], [c[:4] for c in self.argv()])
 
     def test_spawn_without_place_outside_herdr_fails(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a), 1)
         self.assertIn("give --pane or --split-from", self.err)

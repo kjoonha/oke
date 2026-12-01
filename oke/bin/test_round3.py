@@ -10,7 +10,7 @@ import sys
 import unittest
 
 import oke
-from test_oke import AG, J, SpawnBase, help_ok
+from test_oke import AG, J, SpawnBase, help_ok, put_pm
 from test_pms import PmBase
 
 
@@ -28,9 +28,8 @@ class TestOrchestratorAfterRestart(SpawnBase):
         self.job("q", "intake")
         st = oke.load_state()
         st["orchestrator"] = {"pane": "w7:p1", "session": "s-old"}
+        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "w2:p1", "session": "s-w"})
         oke.save_state(st)
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "q-w1": {"agent": "q-w1", "job": "q", "pane": "w2:p1", "session": "s-w", "role": "worker"}})
 
     def agents(self, *agents):
         s = help_ok()
@@ -49,17 +48,17 @@ class TestOrchestratorAfterRestart(SpawnBase):
         self.fake({})
         self.assertEqual(run_main(["job", "auto", "q", "--off"])[0], 0)
 
-    def test_a_worker_pane_is_still_refused(self):
+    def test_a_pm_pane_is_still_refused(self):
         os.environ.update(HERDR_PANE_ID="w2:p1", CLAUDE_CODE_SESSION_ID="s-w")
-        self.agents(AG(name="q-w1", pane="w2:p1", session="s-w"), AG(name=None, pane="w7:p1", session="s-old"))
+        self.agents(AG(name="pm-toy", pane="w2:p1", session="s-w"), AG(name=None, pane="w7:p1", session="s-old"))
         code, _, err = run_main(["job", "auto", "q"])
         self.assertEqual(code, 1)
         self.assertIn("only the orchestrator", err)
         self.assertEqual(oke.load_state()["orchestrator"]["session"], "s-old")
 
-    def test_a_worker_in_a_pane_id_that_came_back_is_refused(self):
+    def test_a_pm_in_a_pane_id_that_came_back_is_refused(self):
         os.environ.update(HERDR_PANE_ID="w7:p1", CLAUDE_CODE_SESSION_ID="s-w")
-        self.agents(AG(name="q-w1", pane="w7:p1", session="s-w"))
+        self.agents(AG(name="pm-toy", pane="w7:p1", session="s-w"))
         self.assertEqual(run_main(["job", "auto", "q"])[0], 1)
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s-other"
         self.agents(AG(name="some-agent", pane="w7:p1", session="s-other"))
@@ -92,15 +91,11 @@ class TestAllowedModels(SpawnBase):
         self.assertEqual(self.args({"model": "sonnet"}, []), "sonnet")  # empty: any
         self.assertEqual(oke.load_config()["allowed_models"], [])
 
-    def test_a_reviewer_runs_on_its_role_model_whatever_its_header_says(self):
-        config = oke.load_config()
-        self.assertEqual(config["models"]["reviewer"], "opus")
-        config.update(lean_launch=False)
-        argv = oke.launch_args("reviewer", config, self.home, self.home, header={"model": "haiku"})
-        self.assertEqual(argv[argv.index("--model") + 1], "opus")
-        config["models"]["reviewer"] = "sonnet"  # the user's config.json may pick another
-        argv = oke.launch_args("reviewer", config, self.home, self.home, header={"model": "haiku"})
-        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+    def test_review_subagents_run_on_opus_by_default_and_no_worker_model_is_kept(self):
+        # the mod gives every review subagent models.reviewer (tick's reviewer_model)
+        models = oke.load_config()["models"]
+        self.assertEqual(models["reviewer"], "opus")
+        self.assertNotIn("worker", models)
 
 
 class TestRunTimed(unittest.TestCase):

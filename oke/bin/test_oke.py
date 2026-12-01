@@ -362,6 +362,28 @@ class TestState(Base):
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1]), {"job": "j", "round": 11, "limit": 15})
         self.assertIsNone(oke.over_rounds("j", oke.load_state()["jobs"]["j"], oke.load_config(), 11))
         self.assertNotEqual(self.cli("job", "rounds", "j", "0"), 0)
+        self.assertEqual(self.cli("job", "rounds", "j", "10"), 0, self.err)
+        # the mod runs `job review` as each review subagent starts: past the limit it is refused
+        self.assertEqual(self.cli("job", "review", "j"), 1)
+        self.assertIn("review round 11 is past its limit of 10", self.err)
+
+    def test_a_job_records_its_work_and_review_subagents(self):
+        repo = self.git_repo("r")
+        self.assertEqual(self.cli("job", "new", "j", "--repo", repo), 0)
+        self.assertEqual(self.cli("job", "subagent", "j", "a1", "--type", "oke:worker"), 0, self.err)
+        rec = oke.load_state()["jobs"]["j"]["subagents"]["a1"]
+        self.assertEqual(rec["type"], "oke:worker")
+        self.assertNotIn("ended", rec)
+        # its answer is saved in the job's -w folder
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "jobs", "j", "j-w")))
+        target = "C:/oke/jobs/j/j-rv/assignment.md"
+        self.assertEqual(self.cli("job", "subagent", "j", "r1", "--type", "oke:reviewer", "--target", target), 0)
+        self.assertEqual(oke.load_state()["jobs"]["j"]["subagents"]["r1"]["target"], target)
+        self.assertEqual(self.cli("job", "subagent", "j", "a1", "--ended"), 0, self.err)
+        self.assertTrue(oke.load_state()["jobs"]["j"]["subagents"]["a1"]["ended"])
+        # only work and review subagents, of a job that exists
+        self.assertEqual(self.cli("job", "subagent", "j", "x1", "--type", "general-purpose"), 1)
+        self.assertEqual(self.cli("job", "subagent", "nope", "x1", "--type", "oke:worker"), 1)
 
     def test_a_revived_agents_cost_adds_to_what_its_folder_cost_before(self):
         d = os.path.join(self.home, "jobs", "j", "j-w1")
@@ -652,39 +674,17 @@ class SpawnBase(Base):
             lines.append("job: " + job)
         return self.write("asg/%s.md" % agent, "\n".join(lines) + "\n---\n## Goal\n")
 
-    def children(self):
-        with io.open(oke.children_path(self.pm), encoding="utf-8") as f:
-            return json.load(f)
+    def pm_record(self):
+        return oke.load_state()["pms"][self.pm]["pm"]
 
     def argv_of(self, *prefix):
         return [c for c in self.calls() if c[:len(prefix)] == list(prefix)]
 
 
 class TestSpawn(SpawnBase):
-    def test_spawn_worker_refused_before_approval(self):
-        self.job("fix-a", "awaiting_approval")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        self.fake({})
-        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p2"), 1)
-        self.assertIn("plan not approved", self.err)
-        self.assertEqual(self.calls(), [])
-
-    def test_spawn_survives_a_children_file_in_list_form(self):
-        # live run: a PM rewrote children.json as a list, and the next spawn crashed with TypeError
-        self.job("fix-a", "working")
-        oke.write_json_atomic(oke.children_path(self.pm),
-                              [{"agent": "fix-a-w1", "job": "fix-a", "pane": "w1:p5"}])
-        a = self.assignment("fix-a-rv", "reviewer", "fix-a")
-        self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0)
-        kids = self.children()
-        self.assertEqual(kids["fix-a-rv"]["pane"], "w1:p9")
-        self.assertEqual(kids["fix-a-w1"]["pane"], "w1:p5")
-
     def test_spawn_submits_a_first_prompt_left_in_the_input(self):
         # live run: the prompt text was typed but its Enter was lost, so the agent sat idle
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         sc = spawn_ok()
         sc["agent prompt"] = [E("timeout")]
         sc["agent get"] = [AGENT("idle"), AGENT("working")]
@@ -692,23 +692,21 @@ class TestSpawn(SpawnBase):
         sc["agent wait"] = [AGENT("working")]
         self.fake(sc)
         self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0)
-        self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "fix-a-w1", "enter"]])
+        self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "pm-toy", "enter"]])
 
     def test_spawn_order_and_record(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a", seq=4)
+        a = self.assignment("pm-toy", "pm", seq=4)
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0)
         self.assertEqual([c[:2] for c in self.calls()],
                          [["agent", "list"], ["pane", "split"], ["agent", "start"], ["agent", "read"],
                           ["agent", "prompt"], ["agent", "get"], ["agent", "read"], ["pane", "get"]])
-        rec = self.children()["fix-a-w1"]
-        self.assertEqual((rec["session"], rec["pane"], rec["seq"], rec["job"], rec["role"]),
-                         ("s-1", "w1:p9", 4, "fix-a", "worker"))
-        self.assertEqual(json.loads(self.out), {"agent": "fix-a-w1", "pane": "w1:p9", "session": "s-1"})
+        rec = self.pm_record()
+        self.assertEqual((rec["session"], rec["pane"], rec["seq"], rec["role"]), ("s-1", "w1:p9", 4, "pm"))
+        self.assertEqual(json.loads(self.out), {"agent": "pm-toy", "pane": "w1:p9", "session": "s-1"})
         prompt = self.argv_of("agent", "prompt")[0]
-        self.assertEqual(prompt[2], "fix-a-w1")
-        self.assertIn("oke:worker", prompt[3])
+        self.assertEqual(prompt[2], "pm-toy")
+        self.assertIn("oke:pm", prompt[3])
         self.assertIn(a.replace("\\", "/"), prompt[3])
         start = self.argv_of("agent", "start")[0]
         self.assertEqual(start[start.index("--kind") + 1], "claude")
@@ -752,42 +750,47 @@ class TestSpawn(SpawnBase):
         self.assertEqual(self.argv_of("agent", "start"), [])
 
     def test_spawn_name_in_use(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        self.fake(spawn_ok(agents=[AG(name="fix-a-w1")]))
+        a = self.assignment("pm-toy", "pm")
+        self.fake(spawn_ok(agents=[AG(name="pm-toy")]))
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p2"), 1)
         self.assertIn("in use", self.err)
         self.assertEqual(self.argv_of("agent", "start"), [])
 
-    def test_spawn_rejects_bad_agent_name(self):
+    def test_spawn_starts_only_pms(self):
         self.job("fix-a", "working")
-        a = self.assignment("Fix_A W1", "worker", "fix-a")
+        for role in ("worker", "reviewer"):
+            a = self.assignment("fix-a-%s" % role[0], role, "fix-a")
+            self.fake(spawn_ok())
+            self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 1)
+            self.assertIn("OKe starts only PMs in panes", self.err)
+            self.assertEqual(self.calls(), [])
+
+    def test_spawn_rejects_bad_agent_name(self):
+        a = self.assignment("Fix_A W1", "pm")
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p2"), 1)
         self.assertEqual(self.calls(), [])
 
     def test_spawn_missing_header_field(self):
-        a = self.write("asg/x.md", "agent: x\nrole: worker\n---\n")
+        a = self.write("asg/x.md", "agent: x\nrole: pm\n---\n")
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p2"), 1)
         self.assertEqual(self.calls(), [])
 
     def test_spawn_accepts_trust_dialog_for_known_repo(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["agent start"] = [E("agent_not_ready")]
         s["agent read"] = [{"stdout": " ❯ No, exit\n   Yes, I trust this folder\n", "exit": 0}]
         s["agent send-keys"] = [J({"type": "ok"})]
         s["agent wait"] = [AGENT()]
-        s["pane get"] = [PANE(self.repo)]
+        s["pane get"] = [PANE(oke.pm_dir("pm-toy"))]
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
-        self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "fix-a-w1", "down", "enter"]])
+        self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "pm-toy", "down", "enter"]])
 
     def test_spawn_waits_for_trust_dialog_to_render(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["agent start"] = [E("agent_not_ready")]
         s["agent read"] = [{"stdout": "PS C:/x> claude\n", "exit": 0},
@@ -795,22 +798,20 @@ class TestSpawn(SpawnBase):
                            {"stdout": "   Yes, I trust this folder\n", "exit": 0}]
         s["agent send-keys"] = [J({"type": "ok"})]
         s["agent wait"] = [AGENT()]
-        s["pane get"] = [PANE(self.repo)]
+        s["pane get"] = [PANE(oke.pm_dir("pm-toy"))]
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(len(self.argv_of("agent", "send-keys")), 1)
 
     def test_spawn_waits_for_the_first_turn_to_start(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         prompt = self.argv_of("agent", "prompt")[0]
         self.assertEqual(prompt[4:], ["--wait", "--until", "working", "--until", "blocked", "--timeout", "20000"])
 
     def test_spawn_types_a_lost_first_prompt_again(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["agent read"] = [{"stdout": " Claude Code\n > \n", "exit": 0}]  # no prompt on screen
         s["agent get"] = [AGENT("working"), AGENT("idle")]
@@ -819,9 +820,8 @@ class TestSpawn(SpawnBase):
         self.assertEqual(len(self.argv_of("agent", "prompt")), 3)  # the first and two more, then it stops
 
     def test_spawn_does_not_take_an_earlier_copy_of_the_prompt_for_this_one(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        prompt = oke.FIRST_PROMPT.format(role="worker", path=os.path.abspath(a))
+        a = self.assignment("pm-toy", "pm")
+        prompt = oke.FIRST_PROMPT.format(role="pm", path=os.path.abspath(a))
         s = spawn_ok()
         s["agent read"] = [{"stdout": " > " + prompt + "\n", "exit": 0}]  # a resumed session's old one
         s["agent get"] = [AGENT("working"), AGENT("idle")]
@@ -830,8 +830,7 @@ class TestSpawn(SpawnBase):
         self.assertEqual(len(self.argv_of("agent", "prompt")), 3)
 
     def test_spawn_does_not_type_the_prompt_again_into_a_busy_agent(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()  # herdr says working throughout
         s["agent read"] = [{"stdout": " Claude Code\n", "exit": 0}]
         s["agent prompt"] = [J({"type": "agent_prompted"}), E("agent_not_idle")]
@@ -840,9 +839,8 @@ class TestSpawn(SpawnBase):
         self.assertEqual(len(self.argv_of("agent", "prompt")), 1)
 
     def test_spawn_types_a_first_prompt_on_screen_once(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        prompt = oke.FIRST_PROMPT.format(role="worker", path=os.path.abspath(a))
+        a = self.assignment("pm-toy", "pm")
+        prompt = oke.FIRST_PROMPT.format(role="pm", path=os.path.abspath(a))
         s = spawn_ok()
         # claude wraps the prompt over lines on a narrow pane
         s["agent read"] = [{"stdout": " Claude Code\n", "exit": 0},  # before it is typed
@@ -853,18 +851,16 @@ class TestSpawn(SpawnBase):
         self.assertEqual(len(self.argv_of("agent", "prompt")), 1)
 
     def test_spawn_survives_a_stalled_first_prompt(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["agent prompt"] = [E("agent_prompt_stalled")]
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
-        self.assertIn("fix-a-w1", self.children())
+        self.assertEqual(self.pm_record()["pane"], "w1:p9")
 
     def test_spawn_refuses_trust_dialog_outside_known_repo(self):
-        self.job("fix-a", "working")
         other = self.git_repo("stranger")
-        a = self.assignment("fix-a-w1", "worker", "fix-a", cwd=other)
+        a = self.assignment("pm-toy", "pm", cwd=other)
         s = spawn_ok()
         s["agent start"] = [E("agent_not_ready")]
         s["agent read"] = [{"stdout": "Yes, I trust this folder\n", "exit": 0}]
@@ -873,8 +869,7 @@ class TestSpawn(SpawnBase):
         self.assertEqual(self.argv_of("agent", "send-keys"), [])
 
     def test_spawn_fails_on_unknown_dialog(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["agent start"] = [E("agent_not_ready")]
         s["agent read"] = [{"stdout": "Select login method\n", "exit": 0}]
@@ -884,11 +879,10 @@ class TestSpawn(SpawnBase):
         self.assertIn("Select login method", self.err)
         self.assertEqual(self.argv_of("agent", "send-keys"), [])
         # the user may answer it: a revive must be able to close this pane
-        self.assertEqual(self.children()["fix-a-w1"]["terminal"], "t-9")
+        self.assertEqual(self.pm_record()["terminal"], "t-9")
 
     def test_spawn_reports_herdr_error_as_exit_1(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["pane split"] = [E("pane_not_found", "pane w1:p1 not found")]
         self.fake(s)
@@ -896,18 +890,13 @@ class TestSpawn(SpawnBase):
         self.assertIn("pane_not_found", self.err)
 
     def test_launch_args_by_autonomy(self):
-        c = dict(oke.load_config(), autonomy="conservative")
-        self.assertIn("manual", oke.launch_args("worker", c, "/h", "/p"))
+        c = dict(oke.load_config(), autonomy="conservative", lean_launch=False)
+        self.assertIn("manual", oke.launch_args("pm", c, "/h", "/p"))
         c["autonomy"] = "balanced"
-        args = oke.launch_args("worker", c, "/h", "/p")
+        args = oke.launch_args("pm", c, "/h", "/p")
         self.assertIn("bypassPermissions", args)
         self.assertEqual(args[args.index("--model") + 1], "opus")
         self.assertNotIn("--bare", args)
-        r = oke.launch_args("reviewer", c, "/h", "/p")
-        self.assertNotIn("bypassPermissions", r)
-        self.assertIn("dontAsk", r)
-        self.assertNotIn("Write", r)
-        self.assertNotIn("Bash", r)
 
     def test_lean_launch_keeps_the_users_deny_rules_and_guard_hooks(self):
         conf = os.path.join(self.home, "claude-conf")
@@ -919,7 +908,7 @@ class TestSpawn(SpawnBase):
         old = os.environ.get("CLAUDE_CONFIG_DIR")
         os.environ["CLAUDE_CONFIG_DIR"] = conf
         try:
-            args = oke.launch_args("worker", oke.load_config(), self.home, "/p")
+            args = oke.launch_args("pm", oke.load_config(), self.home, "/p")
         finally:
             if old is None:
                 del os.environ["CLAUDE_CONFIG_DIR"]
@@ -948,7 +937,7 @@ class TestSpawn(SpawnBase):
         os.environ["CLAUDE_CONFIG_DIR"] = conf
         try:
             c = oke.load_config()
-            args = oke.launch_args("reviewer", c, self.home, "/p")
+            args = oke.launch_args("pm", c, self.home, "/p")
         finally:
             if old is None:
                 del os.environ["CLAUDE_CONFIG_DIR"]
@@ -966,32 +955,23 @@ class TestSpawn(SpawnBase):
         self.assertNotIn("effortLevel", lean)
         self.assertNotIn("modelSettings", lean)
         self.assertEqual(args[args.index("--model") + 1], "opus")
-        picked = oke.launch_args("worker", c, self.home, "/p", header={"model": "sonnet"})
+        picked = oke.launch_args("pm", c, self.home, "/p", header={"model": "sonnet"})
         self.assertEqual(picked[picked.index("--model") + 1], "sonnet")  # the job's assignment chose it
         self.assertEqual(lean["env"], {"PYTHONUTF8": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                                        "OKE_HOME": oke.oke_home()})
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
         self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
         self.assertNotIn("--add-dir", args)
-        plain = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
+        plain = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p")
         self.assertNotIn("--setting-sources", plain)
         self.assertEqual(plain.count("--add-dir"), 2)
-        # the reviewer has the write tools for its report, but no bare Edit/Write allow rule:
-        # only the OKe folders' Edit(...) rules let it write
-        self.assertTrue({"Edit", "Write"} <= set(args[args.index("--tools") + 1].split(",")))
-        allowed = args[args.index("--allowedTools") + 1:args.index("--disallowedTools")]
-        self.assertFalse({"Edit", "Write"} & set(allowed))
-        self.assertTrue(any(a.startswith("Edit(") for a in allowed))
-        for role in ("pm", "worker", "reviewer"):
-            tools = oke.launch_args(role, c, self.home, "/p")
-            self.assertTrue({"WebFetch", "WebSearch"} <= set(tools[tools.index("--tools") + 1].split(",")))
-        w = oke.launch_args("worker", c, self.home, "/p")
-        self.assertIn("Agent", w[w.index("--tools") + 1].split(","))
+        w = oke.launch_args("pm", c, self.home, "/p")
+        self.assertTrue({"Agent", "WebFetch", "WebSearch"} <= set(w[w.index("--tools") + 1].split(",")))
         # a lean child does not see the user's bypass acceptance: no warning dialog
         self.assertNotIn("bypassPermissions", w)
         self.assertEqual(w[w.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual(w[w.index("--allowedTools") + 1:w.index("--disallowedTools")], w[w.index("--tools") + 1].split(","))
-        full = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
+        full = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p")
         self.assertIn("bypassPermissions", full)
 
     def test_assignment_header_switches_on_tools_mcp_and_plugins(self):
@@ -1007,7 +987,7 @@ class TestSpawn(SpawnBase):
         os.environ["CLAUDE_CONFIG_DIR"] = conf
         try:
             header = {"tools": "WebFetch, Bash", "mcp": "codegraph, nope", "plugins": "sp@m"}
-            args = oke.launch_args("worker", oke.load_config(), self.home, "/p", folder=folder, header=header)
+            args = oke.launch_args("pm", oke.load_config(), self.home, "/p", folder=folder, header=header)
             self.assertEqual(oke.user_plugins(), ["sp@m"])
         finally:
             if old is None:
@@ -1024,12 +1004,9 @@ class TestSpawn(SpawnBase):
 
     def test_conservative_agents_can_still_write_their_own_files(self):
         c = dict(oke.load_config(), autonomy="conservative", wiki_path="/w")
-        w = oke.launch_args("worker", c, "/h", "/p")
-        allowed = w[w.index("--allowedTools") + 1:w.index("--disallowedTools")]
-        self.assertIn(oke.edit_rules("/h")[0], allowed)
-        self.assertFalse([t for t in allowed if t.startswith("Bash")])
         pm = oke.launch_args("pm", c, "/h", "/p")
         allowed = pm[pm.index("--allowedTools") + 1:pm.index("--disallowedTools")]
+        self.assertIn(oke.edit_rules("/h")[0], allowed)
         self.assertIn(oke.edit_rules("/w")[0], allowed)
         self.assertIn("Bash(herdr:*)", allowed)
         self.assertIn("Bash(git:*)", allowed)
@@ -1040,8 +1017,7 @@ class TestSpawn(SpawnBase):
                          ["Edit(//c/Users/u/.oke/**)", "Edit(//C:/Users/u/.oke/**)"])
 
     def test_spawn_resume_passes_session(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9", "--resume", "s-9"), 0)
         start = self.argv_of("agent", "start")[0]
@@ -1050,9 +1026,7 @@ class TestSpawn(SpawnBase):
 
     def test_spawn_cwd_with_space_is_one_argv(self):
         repo = self.git_repo("a b 한글")
-        self.assertEqual(self.cli("job", "new", "fix-s", "--repo", repo), 0)
-        self.advance("fix-s", "working")
-        a = self.assignment("fix-s-w1", "worker", "fix-s", cwd=repo)
+        a = self.assignment("pm-toy", "pm", cwd=repo)
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0)
         split = self.argv_of("pane", "split")[0]
@@ -1060,122 +1034,23 @@ class TestSpawn(SpawnBase):
 
 
 class TestWait(Base):
-    def report(self, text):
-        return self.write("report.md", text)
-
-    def test_report_done(self):
-        r = self.report("type: done\nseq: 2\n---\n")
+    def test_a_wait_is_on_a_pms_jobs(self):
         self.fake({})
-        self.assertEqual(oke.check_once("a", r, 2), "report done")
-        self.assertEqual(self.calls(), [])
-
-    def test_old_seq_while_working_continues(self):
-        r = self.report("type: done\nseq: 1\n---\n")
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertIsNone(oke.check_once("a", r, 2))
-
-    def test_half_written_while_working_is_not_bad(self):
-        r = self.report("type: do")
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertIsNone(oke.wait_loop("a", r, 2, poll=0, max_polls=5))
-
-    def test_unknown_status_continues(self):
-        self.fake({"agent get": [AGENT("unknown")]})
-        self.assertIsNone(oke.wait_loop("a", self.path("none.md"), 2, poll=0, max_polls=5))
-
-    def test_waiting_keeps_waiting(self):
-        r = self.report("type: waiting\nseq: 2\non: fix-a-w1\n---\n")
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(oke.wait_loop("a", r, 2, poll=0, max_polls=5))
-
-    def test_waiting_with_old_seq_is_no_report(self):
-        r = self.report("type: waiting\nseq: 1\n---\n")
-        self.fake({"agent get": [AGENT("done")]})
-        self.assertEqual(oke.wait_loop("a", r, 2, poll=0, max_polls=3), "idle_no_report")
-
-    def test_idle_no_report_needs_three_polls(self):
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(oke.wait_loop("a", self.path("none.md"), 2, poll=0, max_polls=2))
-        self.assertEqual(oke.wait_loop("a", self.path("none.md"), 2, poll=0, max_polls=3), "idle_no_report")
-
-    def test_idle_then_working_resets_count(self):
-        self.fake({"agent get": [AGENT("idle"), AGENT("idle"), AGENT("working"), AGENT("idle"), AGENT("idle")]})
-        self.assertIsNone(oke.wait_loop("a", self.path("none.md"), 2, poll=0, max_polls=5))
-
-    def test_bad_report_when_idle(self):
-        r = self.report("typo: x\nseq: 2\n---\n")
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertTrue(oke.wait_loop("a", r, 2, poll=0, max_polls=3).startswith("bad_report"))
-
-    def test_bad_type_when_idle(self):
-        r = self.report("type: finished\nseq: 2\n---\n")
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertTrue(oke.wait_loop("a", r, 2, poll=0, max_polls=3).startswith("bad_report"))
-
-    def test_report_arrives_after_idle_polls(self):
-        r = self.path("report.md")
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(oke.wait_loop("a", r, 2, poll=0, max_polls=2))
-        self.report("type: question\nseq: 2\n---\n")
-        self.assertEqual(oke.wait_loop("a", r, 2, poll=0, max_polls=1), "report question")
-
-    def test_blocked_includes_screen(self):
-        self.fake({"agent get": [AGENT("blocked")],
-                   "agent read": [{"stdout": "Do you want to create r.md?\n", "exit": 0}]})
-        out = oke.check_once("a", self.path("none.md"), 2)
-        self.assertEqual(out.splitlines()[0], "blocked")
-        self.assertIn("Do you want to create r.md?", out)
-
-    def test_a_report_written_while_the_child_read_blocked_comes_first(self):
-        r = self.path("report.md")
-        original = oke.look_at
-
-        def blocked_then_report(*a, **kw):
-            self.report("type: done\nseq: 2\n---\n")
-            return "blocked\nAllow? 1. Yes"
-        oke.look_at = blocked_then_report
-        try:
-            self.assertEqual(oke.check_once("a", r, 2), "report done")
-        finally:
-            oke.look_at = original
-
-    def test_gone(self):
-        self.fake({"agent get": [E("agent_not_found")]})
-        self.assertEqual(oke.check_once("a", self.path("none.md"), 2), "gone")
-
-    def test_gone_when_agent_dies_before_read(self):
-        self.fake({"agent get": [AGENT("blocked")], "agent read": [E("agent_not_found")]})
-        self.assertEqual(oke.check_once("a", self.path("none.md"), 2), "gone")
-
-    def test_wait_survives_a_short_herdr_outage(self):
-        down = {"stdout": "connection refused", "exit": 1}
-        self.fake({"agent get": [down, down, AGENT("blocked")],
-                   "agent read": [{"stdout": "Do you want to proceed?", "exit": 0}]})
-        out = oke.wait_loop("a", self.path("none.md"), 2, poll=0, max_polls=10)
-        self.assertEqual(out.splitlines()[0], "blocked")
-
-    def test_herdr_down_is_exit_2_not_gone(self):
-        self.addCleanup(setattr, oke, "HERDR_RETRIES", oke.HERDR_RETRIES)
-        oke.HERDR_RETRIES = 2
-        self.fake({"agent get": [{"stdout": "connection refused", "exit": 1}]})
-        code = self.cli("wait", "a", "--report", self.path("none.md"), "--seq", "2", "--poll", "0")
-        self.assertEqual(code, 2)
-        self.assertNotIn("gone", self.out)
-
-    def test_cli_prints_result(self):
-        r = self.report("type: failed\nseq: 7\n---\n")
-        self.fake({})
-        self.assertEqual(self.cli("wait", "a", "--report", r, "--seq", "7"), 0)
-        self.assertEqual(self.out.strip(), "report failed")
+        self.assertEqual(self.cli("wait", "a"), 1)
+        self.assertIn("wait needs --jobs", self.err)
+        self.assertEqual(self.cli("wait", "a", "--jobs"), 1)  # no PM a
 
     def test_bg_waits_look_every_10_s(self):
         # each bg look runs a node program; herdr's is cheap
+        s = oke.load_state()
+        put_pm(s, "k", {"agent": "a"})
+        oke.save_state(s)
         polls = []
         self.addCleanup(setattr, oke, "wait_loop", oke.wait_loop)
         oke.wait_loop = lambda *a, **k: polls.append(k["poll"])
         for runtime, extra in (("herdr", []), ("bg", []), ("bg", ["--poll", "3"])):
             os.environ["OKE_RUNTIME"] = runtime
-            self.assertEqual(self.cli("wait", "a", "--report", "r.md", "--seq", "1", *extra), 0, self.err)
+            self.assertEqual(self.cli("wait", "a", "--jobs", *extra), 0, self.err)
         self.assertEqual(polls, [2, 10, 3])
 
 
@@ -1268,13 +1143,17 @@ class TestStatus(SpawnBase):
         self.set_pm()
         self.job("j-work", "working")
         self.job("j-plan", "awaiting_approval")
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "j-work-w1": {"agent": "j-work-w1", "job": "j-work", "pane": "w2:p1"},
-            "j-work-rv": {"agent": "j-work-rv", "job": "j-work", "pane": "w2:p2"}})
-        alive = self.status([AG(name="pm-toy", pane="w1:p3", cwd=oke.pm_dir(self.pm)), AG(name="j-work-w1", pane="w2:p1")])
+        self.assertEqual(self.cli("job", "subagent", "j-work", "a1", "--type", "oke:worker"), 0, self.err)
+        self.assertEqual(self.cli("job", "subagent", "j-work", "r1", "--type", "oke:reviewer",
+                                  "--target", "C:/oke/jobs/j-work/j-work-rv/assignment.md"), 0, self.err)
+        self.assertEqual(self.cli("job", "subagent", "j-work", "a1", "--ended"), 0, self.err)
+        alive = self.status([AG(name="pm-toy", pane="w1:p3", cwd=oke.pm_dir(self.pm))])
         work = alive["jobs"]["j-work"]
-        self.assertEqual((work["phase"], work["class"], work["agents"]),
-                         ("working", "alive", {"j-work-w1": "alive", "j-work-rv": "dead"}))
+        self.assertEqual((work["phase"], work["class"], work["subagents"]),
+                         ("working", "alive", {"a1": {"type": "oke:worker", "live": False},
+                                               "r1": {"type": "oke:reviewer", "live": True}}))
+        self.assertNotIn("agents", work)
+        self.assertEqual(alive["jobs"]["j-plan"]["subagents"], {})
         self.assertEqual(alive["jobs"]["j-plan"]["class"], "awaiting_user")
         dead = self.status([])
         self.assertEqual(dead["jobs"]["j-work"]["class"], "disconnected")
@@ -1332,16 +1211,6 @@ class TestCompactHook(SpawnBase):
     def test_compact_hook_silent_without_pane_env(self):
         self.assertEqual(self.cli("compact-hook"), 0)
         self.assertEqual(self.out, "")
-
-    def test_compact_hook_for_worker(self):
-        self.job("fix-a", "working")
-        oke.write_json_atomic(oke.children_path(self.pm), {
-            "fix-a-w1": {"agent": "fix-a-w1", "job": "fix-a", "pane": "w2:p2", "role": "worker"}})
-        os.environ["HERDR_PANE_ID"] = "w2:p2"
-        self.assertEqual(self.cli("compact-hook"), 0)
-        base = os.path.join(self.home, "jobs", "fix-a", "fix-a-w1").replace("\\", "/")
-        self.assertIn(base + "/assignment.md", self.out)
-        self.assertIn(base + "/board.md", self.out)
 
     def test_compact_hook_for_pm(self):
         s = oke.load_state()
@@ -1416,17 +1285,26 @@ class TestReviewFixes(SpawnBase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "state.json.bad")))
 
     # 3. blocked loop
+    def pm_with_a_job(self):
+        """PM pm-toy with job fix-a working: what a wait watches."""
+        self.job("fix-a", "working")
+        s = oke.load_state()
+        put_pm(s, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "w1:p3"})
+        oke.save_state(s)
+
     def test_after_blocked_ignores_the_dialog_until_status_changes(self):
+        self.pm_with_a_job()
         self.fake({"agent get": [AGENT("blocked"), AGENT("blocked"), AGENT("working"), AGENT("blocked")],
                    "agent read": [{"stdout": "Do you want to proceed?\n", "exit": 0}]})
         oke.BLOCKED_GRACE = 100
-        out = oke.wait_loop("a", self.path("none.md"), 2, poll=0, max_polls=4, after_blocked=True)
+        out = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=4, after_blocked=True, jobs_key="pm-toy")
         self.assertEqual(out.splitlines()[0], "blocked")
         self.assertEqual(len(self.argv_of("agent", "get")), 4)
 
     def test_after_blocked_reports_a_dialog_that_outlives_the_grace_period(self):
         # a second dialog can already be up when the wait starts: it must not be ignored forever
         # fake clock: each time.time() call advances 1s, so the result does not depend on machine speed
+        self.pm_with_a_job()
         oke.BLOCKED_GRACE = 3
         ticks = iter(range(1000))
         real_time = oke.time.time
@@ -1434,14 +1312,16 @@ class TestReviewFixes(SpawnBase):
         self.addCleanup(setattr, oke.time, "time", real_time)
         self.fake({"agent get": [AGENT("blocked")],
                    "agent read": [{"stdout": "Do you want to proceed?", "exit": 0}]})
-        out = oke.wait_loop("a", self.path("none.md"), 2, poll=0, max_polls=200, after_blocked=True)
+        out = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=200, after_blocked=True, jobs_key="pm-toy")
         self.assertEqual(out.splitlines()[0], "blocked")
         self.assertGreater(len(self.argv_of("agent", "get")), 1)
 
     def test_after_blocked_cli_flag(self):
-        self.write("report.md", "type: done\nseq: 2\n---\n")
-        self.fake({})
-        self.assertEqual(self.cli("wait", "a", "--report", self.path("report.md"), "--seq", "2", "--after-blocked"), 0)
+        self.pm_with_a_job()
+        self.fake({"agent get": [AGENT("working")]})
+        self.assertEqual(self.cli("wait", "pm-toy", "--jobs", "--after-blocked", "--for", "0.01", "--poll", "0"),
+                         0, self.err)
+        self.assertEqual(self.out.strip(), "still")
 
     # 4. folder and name collisions
     def test_same_basename_repos_get_different_pm_folders(self):
@@ -1471,11 +1351,12 @@ class TestReviewFixes(SpawnBase):
 
     # 6. stdout encoding
     def test_cli_prints_non_ascii_screen_text_under_a_legacy_locale(self):
+        self.pm_with_a_job()
         self.fake({"agent get": [AGENT("blocked")],
                    "agent read": [{"stdout": u" ❯ 1. Yes 한글\n", "exit": 0}]})
         env = dict(os.environ, PYTHONUTF8="0", PYTHONIOENCODING="ascii")
-        p = subprocess.Popen([sys.executable, os.path.join(HERE, "oke.py"), "wait", "a", "--report",
-                              self.path("none.md"), "--seq", "2", "--poll", "0"],
+        p = subprocess.Popen([sys.executable, os.path.join(HERE, "oke.py"), "wait", "pm-toy", "--jobs",
+                              "--poll", "0"],
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         out, err = p.communicate()
         self.assertEqual(p.returncode, 0, err)
@@ -1493,18 +1374,16 @@ class TestReviewFixes(SpawnBase):
 
     # 8. spawn leftovers
     def test_failed_first_prompt_leaves_a_record_and_names_the_pane(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["agent prompt"] = [E("agent_blocked")]
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 1)
         self.assertIn("w1:p9", self.err)
-        self.assertEqual(self.children()["fix-a-w1"]["pane"], "w1:p9")
+        self.assertEqual(self.pm_record()["pane"], "w1:p9")
 
     def test_failed_start_names_the_split_pane(self):
-        self.job("fix-a", "working")
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
+        a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
         s["agent start"] = [E("timeout")]
         self.fake(s)
