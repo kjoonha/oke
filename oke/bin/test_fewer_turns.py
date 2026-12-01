@@ -482,12 +482,12 @@ class TestPlanToApproval(FewerTurnsBase):
             text = f.read().replace(u"- 1: a.txt says hello", u"")
         self.put(path, text)
         self.pm_job("fix-b", 1, REPORT("done", 1))
-        was = oke.give_job
-        self.addCleanup(setattr, oke, "give_job", was)
+        was = oke.give_job_locked
+        self.addCleanup(setattr, oke, "give_job_locked", was)
 
         def held(*a, **kw):
             raise OSError("assignment.md is held by another process")
-        oke.give_job = held
+        oke.give_job_locked = held
         said = oke.check_pm_once("pm-toy", "pm-toy")
         self.assertIn("OKe could not move its plan to awaiting_approval: assignment.md is held", said)
 

@@ -24,7 +24,7 @@ Your prompt starts with `Job <job>:` and holds the user's words, the path of `pl
 type: done | question | failed
 ---
 ## Summary          (what changed, and where: the folder, the branch if any, the files changed, uncommitted or committed with the commit)
-## Check output     (required for done: the command and the end of its output)
+## Check output     (required for done: the command, the end of its output, and last, when a command ran, a line `exit code: <its exit code>`)
 ## Questions          (required for question)
 ## Learned       (facts the next worker should know, about this checkout or folder or beyond it, or none)
 ## wiki          (each wiki page you read, by the path you opened: `- <path>: ok`, or `- <path>: wrong: <what is true instead>`; or none)
