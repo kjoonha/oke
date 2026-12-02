@@ -577,9 +577,9 @@ def start_orchestrator(b, args):
     else:
         write_text(os.path.join(b.logs, "startup-timeout.txt"), b.screen())
         raise SystemExit("claude did not become ready in 4 min")
-    log("claude is ready; running /oke:start")
+    log("claude is ready; running /oke:team")
     for attempt in range(2):
-        b.text("/oke:start")
+        b.text("/oke:team")
         time.sleep(2)
         b.keys("enter")
         if attempt == 0 and not args.no_start:
@@ -591,7 +591,7 @@ def start_orchestrator(b, args):
             p = parse_popup(b.screen())
             if p:
                 write_text(os.path.join(b.logs, "startup-popup.txt"), p["text"])
-                log("a popup during /oke:start (logs/startup-popup.txt): answering the first safe option")
+                log("a popup during /oke:team (logs/startup-popup.txt): answering the first safe option")
                 seq += 1
                 popups.answer(dummy, p, classify(p), os.path.join(b.logs, "startup"), seq)
             orch = b.state().get("orchestrator") or {}
@@ -599,9 +599,9 @@ def start_orchestrator(b, args):
                 log("orchestrator claimed pane %s" % orch.get("pane"))
                 write_text(os.path.join(b.logs, "startup-screen.txt"), b.screen(lines=200, source="recent"))
                 return
-        log("/oke:start did not claim the orchestrator (try %d)" % (attempt + 1))
+        log("/oke:team did not claim the orchestrator (try %d)" % (attempt + 1))
     write_text(os.path.join(b.logs, "startup-screen.txt"), b.screen(lines=300, source="recent"))
-    raise SystemExit("/oke:start never claimed the orchestrator: a plain claude would do the jobs itself; aborting")
+    raise SystemExit("/oke:team never claimed the orchestrator: a plain claude would do the jobs itself; aborting")
 
 
 def landed(b, since):

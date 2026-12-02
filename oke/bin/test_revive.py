@@ -368,7 +368,7 @@ class TestRevive(ReviveBase):
         self.assertEqual(start[start.index("--") + 1:],
                          ["--plugin-dir", "X", "--model", "opus", "--resume", "s-o"])
         self.assertIn("w1:p3", self.argv_of("pane", "split")[0])
-        self.assertEqual(self.argv_of("agent", "prompt")[0][3], "/oke:start")
+        self.assertEqual(self.argv_of("agent", "prompt")[0][3], "/oke:team")
         orch = oke.load_state()["orchestrator"]
         self.assertEqual((orch["pane"], orch["revives"]), ("w1:p8", 1))
 

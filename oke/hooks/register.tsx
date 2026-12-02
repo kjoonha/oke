@@ -2387,7 +2387,7 @@ export const register: Register = on => {
       if (!opened.isPlaced) $.ui.status('OKe: /oke:board opens the board')
     }
     // An unknown pane may become a PM once spawn
-    // records it, or the orchestrator after /oke:start: look at it only every minute,
+    // records it, or the orchestrator after /oke:team: look at it only every minute,
     // so the many non-OKe sessions inside herdr do not run python every 10 s.
     // The first minute ticks every time: spawn records a new PM a moment after it starts.
     let skipped = 0
@@ -2603,7 +2603,7 @@ export const register: Register = on => {
           $.ui.status(`OKe: could not record the user's popup answer${r.err ? `: ${r.err.split('\n').pop()}` : ''}`)
         }
       }
-      // /oke:start in a session older than a minute: an unknown pane ticks only every 60 s,
+      // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
       // so look right after its oke call instead of leaving the band dark for up to a minute
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
       if (role === 'pm' && !sub && e.tool === 'SendMessage' && ran?.deny === undefined && !ran?.isError) {

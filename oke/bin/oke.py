@@ -1271,12 +1271,19 @@ def cmd_pm(args):
         state = load_state()
         want = real_dir(args.path) if args.path else None  # resolved, as places are
         out, best = [], (0, None)
+        try:
+            import learn  # imports basic: not at the top
+            learned = learn.newest_learned(sys.modules[__name__], 3)
+        except Exception:  # the list shows without it
+            learned = {}
         for name in sorted(state["pms"]):
             places = state["pms"][name].get("places") or []
             entry = {"name": name, "about": wiki.soul_about(pm_wiki_path(name)),
                      "places": places, "alive": pm_alive(state, name),
                      "open_jobs": sorted(open_jobs(state, name)), "held_jobs": held_jobs(state, name),
-                     "pm_dir": pm_dir(name).replace("\\", "/")}
+                     "pm_dir": pm_dir(name).replace("\\", "/"),
+                     "memory_lines": len(wiki._rows(wiki._lines(pm_wiki_path(name), "memory"))),
+                     "learned": learned.get(name, [])}
             for place in places if want else []:
                 if under(want, place) and len(place) > best[0]:
                     best = (len(place), name)
@@ -1332,7 +1339,7 @@ def cmd_pm(args):
             # a folder of the new name left by an earlier try is fine while the old one is gone
             if args.new in state["pms"] or (os.path.exists(pm_dir(args.new)) and os.path.exists(pm_dir(args.name))):
                 return fail("PM %s exists already" % args.new)
-            busy = pm_jobs(state, args.name)
+            busy = pm_jobs(state, args.name)  # only team-mode jobs hold a rename; a basic-mode PM has none
             if busy:
                 return fail("PM %s has open or held jobs: %s. Rename it when they are done or cancelled"
                             % (args.name, ", ".join(busy)))
@@ -1353,6 +1360,8 @@ def cmd_pm(args):
                 if j.get("pm") == args.name:
                     j["pm"] = args.new
             save_state(state)
+            # sessions bound to it follow; learned.log keeps the old name (it is a log)
+            basic.rebind_sessions(sys.modules[__name__], args.name, args.new)
             done = board_done()  # its finished cards carry over too
             if any(e.get("pm") == args.name for e in done.values()):
                 for e in done.values():
@@ -2450,7 +2459,7 @@ def relaunch(state, role, key, name, record, folder):
 def start_again(state, role, key, name, record, folder, with_mail):
     mail = []
     if role == "orchestrator":
-        agent, prompt, cwd = ORCH_NAME, "/oke:start", native_path(record.get("cwd") or oke_home())
+        agent, prompt, cwd = ORCH_NAME, "/oke:team", native_path(record.get("cwd") or oke_home())
         args = strip_resume(record["argv"])
     else:
         path = os.path.join(folder, "assignment.md").replace("\\", "/")
@@ -7438,6 +7447,7 @@ def build_parser():
     ps.add_argument("--about", required=True)
     pl = pm_sub.add_parser("list")
     pl.add_argument("--path", help="mark the PM whose places hold this path as recommended")
+    pl.add_argument("--json", action="store_true", help="accepted: the list is always JSON")
     p = pm_sub.add_parser("rename")
     p.add_argument("name")
     p.add_argument("new")

@@ -40,7 +40,7 @@ BENCH_MODEL=free-nvidia sh bench/run.sh   # every agent on another free proxy mo
 
 1. `setup.sh <run_dir>` creates the repos, `orch/` and `home/` (config.json and the PMs calc, conv, shop and notes).
 2. `launch.ps1 -RunDir <run_dir>` starts the herdr session `oke-bench` and runs the env probe.
-3. `driver.py <run_dir>` types the claude command into the orchestrator pane and runs `/oke:start`, then the tasks.
+3. `driver.py <run_dir>` types the claude command into the orchestrator pane and runs `/oke:team`, then the tasks.
 4. `score.py <run_dir>` writes `report.md`.
 5. `teardown.py <run_dir>` cleans up.
 

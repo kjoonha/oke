@@ -25,6 +25,46 @@ class TestBasic(SpawnBase):
         self.add_pm("backend", "the API and its database")
         self.add_pm("design", "the web UI")
 
+    def test_pm_list_shows_memory_and_learned(self):
+        self.add_pm("backend", "the API")
+        with io.open(os.path.join(oke.pm_wiki_path("backend"), "memory.md"), "w", encoding="utf-8") as f:
+            f.write(u"- one\n- two\n")
+        with io.open(os.path.join(self.home, "learn", "learned.log"), "a", encoding="utf-8") if os.path.isdir(
+                os.path.join(self.home, "learn")) else self.learned_log() as f:
+            for t in "abcd":
+                f.write(json.dumps({"pm": "backend", "text": t}) + "\n")
+        self.assertEqual(self.cli("pm", "list"), 0, self.err)
+        row = json.loads(self.out)[0]
+        self.assertEqual((row["name"], row["about"], row["memory_lines"]), ("backend", "the API", 2))
+        self.assertEqual(row["learned"], ["b", "c", "d"])
+        self.assertIn("open_jobs", row)
+
+    def learned_log(self):
+        import learn
+        os.makedirs(learn.learn_dir(oke))
+        return io.open(learn.learned_path(oke), "a", encoding="utf-8")
+
+    def test_rename_moves_wiki_and_session_bindings(self):
+        self.add_pm("backend", "the API")
+        with io.open(os.path.join(oke.pm_wiki_path("backend"), "memory.md"), "w", encoding="utf-8") as f:
+            f.write(u"- one\n")
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0, self.err)
+        self.assertEqual(self.cli("be", "--none", "--session", "s2"), 0, self.err)
+        self.assertEqual(self.cli("pm", "rename", "backend", "api"), 0, self.err)
+        self.assertEqual(self.session("s1")["pm"], "api")
+        self.assertIsNone(self.session("s2")["pm"])
+        self.assertFalse(os.path.exists(oke.pm_wiki_path("backend")))
+        with io.open(os.path.join(oke.pm_wiki_path("api"), "memory.md"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), u"- one\n")
+
+    def test_rename_refused_only_for_open_jobs(self):
+        self.add_pm("backend", "the API")
+        st = oke.load_state()
+        st["jobs"]["j1"] = {"pm": "backend", "phase": "working"}
+        oke.save_state(st)
+        self.assertEqual(self.cli("pm", "rename", "backend", "api"), 1)
+        self.assertIn("j1", self.err)
+
     def session(self, sid):
         with io.open(os.path.join(self.home, "sessions", sid + ".json"), encoding="utf-8") as f:
             return json.load(f)

@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: Use when the user runs /oke:start or this session is the OKe orchestrator. The user talks only to you; you hand each job to the PM the user picks (a named role), running in another herdr pane, and relay decisions.
+description: Use when the user runs /oke:team or this session is the OKe orchestrator. The user talks only to you; you hand each job to the PM the user picks (a named role), running in another herdr pane, and relay decisions.
 ---
 
 # OKe orchestrator

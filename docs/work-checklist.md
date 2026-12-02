@@ -23,7 +23,7 @@
 
 ## 3. 시작
 
-- [ ] herdr pane 에서 `claude --plugin-dir <반입 경로>/oke` 실행 후 `/oke:start`
+- [ ] herdr pane 에서 `claude --plugin-dir <반입 경로>/oke` 실행 후 `/oke:team`
   - 기대: "OKe 준비됨" 한 줄. 팝업 없음.
   - "herdr 명령이 없음" 이 나오면 2장의 herdr 확인으로 돌아간다.
 - [ ] `~/.oke/state.json` 이 생기고 `orchestrator.pane` 에 현재 pane id 가 있다
@@ -73,7 +73,7 @@ orchestrator 에게: `~/oke-toy 의 add 는 음수도 되나?`
 
 ## 6. 끊김
 
-- [ ] 5장을 다시 시작해 작업 subagent 가 도는 중에 PM pane 을 닫는다. orchestrator 에서 `/oke:start` 를 다시 실행한다.
+- [ ] 5장을 다시 시작해 작업 subagent 가 도는 중에 PM pane 을 닫는다. orchestrator 에서 `/oke:team` 를 다시 실행한다.
   - 기대: 그 job 에 대해 "이어 하기 / 보관 / 그대로 둠" 팝업. "이어 하기" 를 고르면 PM 이 새 pane 에 다시 뜬다.
   - 개인 PC 에서는 PM 프로세스를 강제 종료한 뒤 "이어 하기" 로 PM 이 같은 세션으로 새 pane 에 돌아오는 것까지 확인했다.
   - `conservative` 모드는 개인 PC 에서 팝업 경로까지 확인했다. 동작은 하지만 agent 가 명령을 `&&` 나 `|` 로 엮을 때마다 팝업이 떠서 느리다.

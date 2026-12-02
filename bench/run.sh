@@ -6,7 +6,7 @@
 #         `python bench/teardown.py <run_dir>`).
 # The report and the driver logs are copied to bench/results/<stamp>/ before teardown.
 set -u
-export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'   # Git Bash must not rewrite /oke:start or paths
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'   # Git Bash must not rewrite /oke:team or paths
 # every herdr call reaches the bench session only: an inherited HERDR_* (a socket path) beats --session
 for v in $(env | sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 HERE="$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd))"   # c:/... on Git Bash: Windows python needs it

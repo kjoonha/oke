@@ -66,6 +66,24 @@ def set_transcript(oke, session, path):
         touch_session(oke, session, transcript=path)
 
 
+def rebind_sessions(oke, old, new):
+    """Sessions bound to PM `old` follow it to `new` (a PM renamed). Best effort per file."""
+    try:
+        names = os.listdir(sessions_dir(oke))
+    except OSError:
+        return
+    for fname in names:
+        if not fname.endswith(".json"):
+            continue
+        session = fname[:-5]
+        rec = read_session(oke, session)
+        if rec and rec.get("pm") == old:
+            try:
+                touch_session(oke, session, pm=new)
+            except (IOError, OSError):
+                pass
+
+
 def roster(oke, state):
     return [(name, oke.wiki.soul_about(oke.pm_wiki_path(name)) or "") for name in sorted(state["pms"])]
 
