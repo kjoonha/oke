@@ -98,36 +98,103 @@ async function learnFrom($: any, job: string): Promise<void> {
   if (!out?.learn || typeof out.prompt !== 'string') return
   learnedJobs.add(job)
   for (const subagentType of ['fork', 'general-purpose']) {
+    // its id goes in learnForks and ownSpawns (agent.spawn): its answer comes to no one but this mod
+    spawningOwn.set(out.prompt, { job, kind: 'learn', prompt: out.prompt })
     try {
       const r: any = await $.agent.spawn({ prompt: out.prompt, subagentType, description: `Learn from job ${job}` })
       if (r && r.deny === undefined) {
         learnStarted.add(job)
-        return  // its id is in learnForks (agent.spawn)
+        return
       }
     } catch {
       // refused: try the next kind
+    } finally {
+      spawningOwn.delete(out.prompt)
     }
   }
   // OKe marked the job learned: only the PM can start it now. An idle PM may get no prompt for a long time:
   // the note starts its turn (OKe's other notes ride along)
   const note = LEARN_FAILED_NOTE(job, out.prompt)
-  if (role === 'pm' && inTurn === false && !taking && !pending && !(await $.prompt.read()).text.trim()) {
-    inTurn = true
-    let dropped = true
-    try {
-      dropped = (await $.prompt.submit({ text: note }))?.drop !== undefined
-    } catch {
-      // dropped stays true
-    }
-    if (!dropped) return
-    inTurn = false
-  }
-  pmNotes.push(note)
+  if (role === 'pm' && inTurn === false) await wakePm($, note)
+  else pmNotes.push(note)
 }
 
 export const LEARN_FAILED_NOTE = (job: string, prompt: string) => `OKe could not start the learning fork of job ${job}: `
   + 'start it yourself now, in the background (a fork of yourself; general-purpose where a fork is refused), with '
   + `this prompt:\n${prompt}`
+
+/** The subagents this mod started itself (a review round, a learning fork) by id. The runtime sends no
+ * completion notification for them to anyone (seen live: a review OKe started answered `changes`, and its
+ * PM waited ten minutes): whatever of their answer code does not settle wakes the PM (`wakePm`). */
+export type OwnSpawn = { job: string, kind: 'review' | 'learn', seq?: number, prompt?: string }
+const ownSpawns = new Map<string, OwnSpawn>()
+// those being started, by prompt: the agent.spawn hook moves each to ownSpawns under the id it got
+const spawningOwn = new Map<string, OwnSpawn>()
+// prompts for an idle PM: submitted as mail is, else at its turn's end or the next tick
+const pmWakes: string[] = []
+// (job, subagent) pairs a PM was woken for: a stall (tick's `stalled`) wakes it once for each
+const stallWoken = new Set<string>()
+
+/** Submit `text` as the PM's prompt, OKe's notes in its text (a prompt this mod submits does not pass its
+ * own prompt.submit hook: seen live, a note that a job was done missed the inbox prompt after it). Whether
+ * the prompt went in; the notes stay for the next prompt when it did not. */
+async function submitPm($: any, text: string): Promise<boolean> {
+  const notes = pmNotes.splice(0)
+  inTurn = true
+  let dropped = true
+  try {
+    // a refused prompt resolves with { drop }
+    dropped = (await $.prompt.submit({ text: notes.length ? `${text}\n\n${notes.join('\n')}` : text }))?.drop !== undefined
+  } catch {
+    // dropped stays true
+  }
+  if (dropped) {
+    inTurn = false
+    pmNotes.unshift(...notes)
+  }
+  return !dropped
+}
+
+/** Wake the PM with `text`: now when it is idle and nobody types at its prompt, else as its turn ends or at
+ * the next tick (takeMail). */
+async function wakePm($: any, text: string): Promise<void> {
+  pmWakes.push(text)
+  await deliverWakes($)
+}
+
+async function deliverWakes($: any): Promise<void> {
+  if (!pmWakes.length || role !== 'pm' || inTurn !== false || taking || naming || pending) return
+  taking = true
+  try {
+    if ((await $.prompt.read()).text.trim()) return  // the person is typing here
+    if (inTurn !== false) return
+    const text = pmWakes.splice(0).join('\n\n')
+    if (!(await submitPm($, text))) pmWakes.unshift(text)
+  } finally {
+    taking = false
+  }
+}
+
+/** What the PM is told when a review OKe started answered and OKe did not finish the job. */
+export function reviewWake(job: string, id: string, seq: number | undefined, reason: string, answer: string,
+  file: string | null, saved: boolean, why: string | null): string {
+  const round = `the review of job ${job} that OKe started (round ${seq ?? '?'}, review subagent ${id})`
+  if (saved) {
+    const verdict = /^verdict:\s*(pass|changes)\b/m.exec(answer)?.[1] ?? '?'
+    return `OKe: ${round} answered \`verdict: ${verdict}\`, and OKe did not finish the job`
+      + `${why ? `: ${why}` : ''}. Its report is ${file}. Act on it now as on a review's answer (your skill's `
+      + '**Review**: `changes` findings go to the work subagent; a `pass` with something left to do: finish.md).'
+  }
+  const text = answer.trim()
+  return `OKe: ${round} ended with no report OKe could read (${reason === 'answer' ? 'no `type`, `seq` and '
+    + '`verdict` lines' : `it ended: ${reason}`}), so it is no review. `
+    + (text ? `Its answer:\n${text.length > 4000 ? `${text.slice(0, 4000)}\n... (cut)` : text}\n` : 'It gave no answer. ')
+    + `Call the review again now (\`Review job ${job}.\`, the same round).`
+}
+
+export const LEARN_ENDED_NOTE = (job: string, reason: string, prompt: string) => `OKe: the learning fork of job ${job} `
+  + `that OKe started ended with no answer (${reason}): start it yourself now, in the background (a fork of `
+  + `yourself; general-purpose where a fork is refused), with this prompt:\n${prompt}`
 
 /** A work subagent answered done for a job that needs its review: `oke job autoreview` writes the next review
  * round (the files git shows the job changed, the earlier findings, the round limit), and OKe starts the
@@ -141,11 +208,14 @@ async function reviewByCode($: any, job: string): Promise<boolean> {
     const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
     if (typeof snap?.text === 'string') prompt = withSnapshot(prompt, snap.text)
   }
+  spawningOwn.set(prompt, { job, kind: 'review', seq: Number(out.seq) || undefined })  // agent.spawn: ownSpawns
   try {
     const r: any = await $.agent.spawn({ prompt, subagentType: 'oke:reviewer', description: `Review job ${job}` })
     if (!r || r.deny !== undefined) return false
   } catch {
     return false  // the PM gets the work answer and calls the review itself (the same round)
+  } finally {
+    spawningOwn.delete(prompt)
   }
   pmNotes.push(AUTO_REVIEW_NOTE(job, out.seq))
   return true
@@ -648,6 +718,15 @@ async function tick($: any, fresh = false) {
     }
     await keepSubagents($)
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
+    if (role === 'pm' && inTurn === false) {
+      // its report waits on a subagent that ended, and nothing woke it (seen live: ten minutes idle)
+      for (const st of (Array.isArray(out.stalled) ? out.stalled : []) as any[]) {
+        const key = `${st?.job}:${st?.id}`
+        if (!st?.job || !st?.id || stallWoken.has(key) || typeof st.text !== 'string') continue
+        stallWoken.add(key)
+        pmWakes.push(`OKe: ${st.text}`)
+      }
+    }
     if (role === 'orchestrator' && Array.isArray(out.approvals)) {
       const now = (out.approvals as any[]).filter(p => p?.job).map(p => ({ job: String(p.job), brief: String(p.brief ?? ''), sum: String(p.sum ?? '') }))
       const was = await read($, plans)
@@ -683,6 +762,8 @@ async function tick($: any, fresh = false) {
 async function takeMail($: any) {
   if (taking || naming || inTurn !== false || pending || !pane) return
   if (role !== 'pm') return
+  await deliverWakes($)  // what OKe must tell the PM goes before its mail
+  if (inTurn !== false) return
   if (!agentName) {
     // a PM's first turn can run before spawn records it: its ticks then knew no name
     naming = true
@@ -706,18 +787,8 @@ async function takeMail($: any) {
       await back()  // a turn started while we looked: the next end takes it
       return
     }
-    inTurn = true
-    let dropped = true
-    try {
-      // a refused prompt resolves with { drop }: the mail goes back, as when it throws
-      dropped = (await $.prompt.submit({ text: out.text }))?.drop !== undefined
-    } catch {
-      // dropped stays true
-    }
-    if (dropped) {
-      inTurn = false
-      await back()
-    }
+    // a refused prompt (or one that throws): the mail goes back
+    if (!(await submitPm($, out.text))) await back()
   } finally {
     taking = false
   }
@@ -1142,6 +1213,7 @@ const PENDING: Record<string, string> = {
   blocked: 'PM is blocked',
   failed: 'PM reports a failure',
   silent: 'PM is silent',
+  stalled: 'PM waits on a subagent that ended',
   report_done: 'read the PM report',
   answer: 'read the answer',
   unsent: 'assignment not sent',
@@ -1264,15 +1336,35 @@ export function reviewAssignment(e: any): { job: string, path: string } | null {
 }
 
 /** The review report in an oke:reviewer's answer (from its `type:` line on, fences dropped), or null
- * when it holds none: no `type`, `seq` and `verdict` lines. Seen live: PMs left a reviewer's answer
- * unsaved twice, and done was refused; OKe now saves it as the reviewer finishes. */
-export function reviewReport(answer: string): string | null {
+ * when it holds none: no `verdict` line. Seen live: PMs left a reviewer's answer unsaved twice, and done
+ * was refused; OKe now saves it as the reviewer finishes. An answer without its `type`, `seq` and `---`
+ * lines is still the reviewer's report (seen live: one began at `verdict: changes`): with the round `seq`
+ * known, OKe writes them before its `verdict:` line. */
+export function reviewReport(answer: string, seq?: number | null): string | null {
   const text = answer.replace(/^\s*```[a-z]*\s*$/gm, '')
   const at = text.search(/^type:\s*\S/m)
-  if (at < 0) return null
-  const report = text.slice(at).trimEnd() + '\n'
-  return /^seq:\s*\d+\s*$/m.test(report) && /^---\s*$/m.test(report) && /^verdict:\s*(pass|changes)\b/m.test(report)
-    ? report : null
+  if (at >= 0) {
+    const report = text.slice(at).trimEnd() + '\n'
+    if (/^seq:\s*\d+\s*$/m.test(report) && /^---\s*$/m.test(report) && /^verdict:\s*(pass|changes)\b/m.test(report)) {
+      return report
+    }
+  }
+  const verdict = text.search(/^\s*\**verdict\**:\s*\**\s*(pass|changes)\b/im)
+  if (verdict < 0 || !seq) return null
+  const body = text.slice(verdict).replace(/^\s*\**verdict\**:\s*\**\s*(pass|changes)\b\**/i,
+    (_m, v: string) => `verdict: ${v.toLowerCase()}`)
+  return `type: done\nseq: ${seq}\n---\n${body.trimEnd()}\n`
+}
+
+/** The `seq:` of a review assignment (the round a reviewer reviewed), or null. */
+async function assignmentSeq($: any, path: string): Promise<number | null> {
+  try {
+    const text = String(await $.fs.read(path.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')))
+    const m = /^seq:\s*(\d+)\s*$/m.exec(text.split(/^---\s*$/m)[0] ?? '')
+    return m ? Number(m[1]) : null
+  } catch {
+    return null
+  }
 }
 
 /** The note a PM gets with its next prompt once OKe reported a job done after its review passed. */
@@ -1281,11 +1373,13 @@ export const REVIEWED_NOTE = (job: string) => `OKe: job ${job} is done: OKe wrot
 
 /** The refusal of a review call for a job whose review subagent `id` has not answered yet. */
 export const REVIEW_RUNNING = (job: string, id: string) => `OKe: job ${job}'s review subagent ${id} has not `
-  + 'answered yet: wait for its answer (its completion notification) and start no other review of the job.'
+  + 'answered yet: wait for its answer (its completion notification, or OKe\'s prompt for a review OKe started) '
+  + 'and start no other review of the job.'
 
 /** The note a PM gets with its next prompt once OKe started a job's review on its work subagent's done. */
 export const AUTO_REVIEW_NOTE = (job: string, seq: unknown) => `OKe: job ${job}'s work subagent answered done, so `
-  + `OKe started its review (round ${seq}) as your \`Review job ${job}.\` call would: wait for its answer.`
+  + `OKe started its review (round ${seq}) as your \`Review job ${job}.\` call would. Its answer comes to OKe, `
+  + 'not as a completion notification: OKe finishes the job, or gives you the answer in a prompt.'
 
 export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
   + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
@@ -2520,9 +2614,11 @@ export const register: Register = on => {
     if (role === 'pm' && type === 'oke:reviewer' && !e.resume && reviewerModel) spawn = { ...spawn, model: reviewerModel }
     // a resumed subagent answers again: what OKe did with its last answer does not hold for the next
     if (e.resume?.agentId) doneByCode.delete(String(e.resume.agentId))
+    const own = e.resume ? undefined : spawningOwn.get(String(e.prompt ?? ''))
     const r: any = await next(spawn)
     const id = r?.agentId ? String(r.agentId) : null
     if (id) subagentTypes.set(id, type)
+    if (id && own) ownSpawns.set(id, own)
     if (id && e.resume) doneByCode.delete(id)
     const known = id && e.resume ? jobSubagents.get(id) : undefined
     const mine: JobSubagent | null = id && job ? { job, type, target: review?.path ?? null }
@@ -2606,6 +2702,10 @@ export const register: Register = on => {
     if (e.agentId !== undefined) {
       const id = String(e.agentId)
       const mine = jobSubagents.get(id)
+      // one this mod started itself: no completion notification takes its answer to anyone
+      const own = ownSpawns.get(id)
+      ownSpawns.delete(id)
+      const reason = String(e.reason ?? (e.isAborted ? 'aborted' : 'answer'))
       // subagents' turns too: they are part of the agent's cost. Not awaited before doneByCode knows the
       // answer: its notification may come in meanwhile
       const usage = logUsage($, e)
@@ -2616,7 +2716,11 @@ export const register: Register = on => {
         void oke($, ['job', 'subagent', mine.job, id, '--ended'])
         // its answer is the job's work or review report: saved here, so no PM can leave it unsaved
         const answer = e.isAborted ? '' : String(e.answer ?? '')
-        const report = mine.type === 'oke:reviewer' ? reviewReport(answer) : workReport(answer)
+        let report = mine.type === 'oke:reviewer' ? reviewReport(answer) : workReport(answer)
+        if (!report && mine.type === 'oke:reviewer' && answer.trim()) {
+          // the round it reviewed: as OKe started it, else its assignment's `seq:`
+          report = reviewReport(answer, own?.seq ?? (mine.target ? await assignmentSeq($, mine.target) : null))
+        }
         const file = mine.type === 'oke:reviewer'
           ? mine.target?.replace(/assignment\.md$/, 'report.md')
           : home ? `${home}/jobs/${mine.job}/${mine.job}-w/report.md` : null
@@ -2640,10 +2744,24 @@ export const register: Register = on => {
               await learnFrom($, mine.job)
               return true
             }
+            if (own?.kind === 'review') {
+              // a review OKe started that OKe did not finish: the PM gets its answer, or it waits forever
+              stallWoken.add(`${mine.job}:${id}`)
+              await wakePm($, reviewWake(mine.job, id, own.seq, reason, ok ? report ?? '' : answer,
+                file ? file.replace(/\\/g, '/') : null, ok,
+                ok ? (typeof out?.why === 'string' ? out.why : 'OKe could not check it') : null))
+              return false
+            }
             // a job that needs its review: OKe starts it, and the work answer needs nothing from the PM
             return ok && mine.type === 'oke:worker' ? reviewByCode($, mine.job) : false
           }))
         }
+      }
+      if (own?.kind === 'learn' && (reason !== 'answer' || !String(e.answer ?? '').trim())) {
+        // a learning fork OKe started that ended with no answer: the PM starts it itself
+        const note = LEARN_ENDED_NOTE(own.job, reason === 'answer' ? 'an empty answer' : reason, own.prompt ?? '')
+        if (role === 'pm' && inTurn === false) await wakePm($, note)
+        else pmNotes.push(note)
       }
       await usage
       await saved
