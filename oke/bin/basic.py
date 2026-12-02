@@ -147,8 +147,8 @@ def start_context(oke, session, source):
     state = oke.load_state()
     bound = (read_session(oke, session) or {}).get("pm")
     if bound and bound in state["pms"]:
-        return "You are working as OKe's PM %s (session start: %s).\n\n%s" % (
-            bound, source, oke.memory_snapshot(bound, soul=True))
+        return "You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s" % (
+            bound, session, source, oke.memory_snapshot(bound, soul=True))
     rows = roster(oke, state)
     if not rows:
         return "OKe session id: %s" % session
@@ -266,17 +266,23 @@ def subagent_pm(path):
     return None
 
 
+WORK_SUBAGENT = "oke:worker"
+
+
 def subagent_stop(oke, session, data, team=None):
     """A subagent that worked as a PM learns into that PM, under a session record of its own.
     `team`: the PM whose session the subagent belongs to in team mode."""
     path, agent = data.get("agent_transcript_path"), data.get("agent_id")
     if not isinstance(path, str) or not path or not isinstance(agent, str) or not agent:
         return
-    pm = team or subagent_pm(path)
+    if team:  # in team mode only a work subagent learns: planners, reviewers and readers do not
+        pm = team if data.get("agent_type") == WORK_SUBAGENT else None
+    else:
+        pm = subagent_pm(path)
     if not pm or pm not in oke.load_state()["pms"]:
         return
     sub = "%s-agent-%s" % (session, agent)
-    touch_session(oke, sub, pm=pm)
+    touch_session(oke, sub, pm=pm, agent=True)
     set_transcript(oke, sub, path)
     spawn_extract(oke, sub)
 
@@ -293,11 +299,15 @@ def cmd_hook(oke, args):
             prompt_context(oke, session)
             return 0
         team = is_team_agent(oke, session)
-        pm = team_pm(oke, session) if team else None
+        pm = None
+        if team:
+            own = read_session(oke, session) or {}
+            # a PM stopped by `pm rename` is gone from state's records; its own record still names it
+            pm = team_pm(oke, session) or (own.get("pm") if own.get("pm") in oke.load_state()["pms"] else None)
+            if pm and (own.get("pm") != pm or not own.get("agent")):
+                touch_session(oke, session, pm=pm, agent=True)  # the PM's own session learns into that PM
         if team and (pm is None or args.event == "session-start"):
             return 0  # no roster for a team agent; the orchestrator learns nothing
-        if pm and (read_session(oke, session) or {}).get("pm") != pm:
-            touch_session(oke, session, pm=pm)  # the PM's own session learns into that PM
         if args.event == "subagent-stop":
             subagent_stop(oke, session, data, pm)
             return 0

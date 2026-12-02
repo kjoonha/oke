@@ -98,18 +98,18 @@
 ## Phase 3: hire, team, docs
 
 ### Task 10: `/oke:hire`
-- [ ] `oke/commands/hire.md`: run `oke pm list` (extend it with each PM's memory line count and newest learned lines). If a PM looks like the one asked for, ask in one popup: use it as is, rename it (and update its soul), or create a new one. Otherwise create it. Then offer to bind this session.
-- [ ] `pm rename` stays refused only while the PM has open team-mode jobs.
+- [x] `oke/commands/hire.md`: run `oke pm list` (extend it with each PM's memory line count and newest learned lines). If a PM looks like the one asked for, ask in one popup: use it as is, rename it (and update its soul), or create a new one. Otherwise create it. Then offer to bind this session.
+- [x] `pm rename` stays refused only while the PM has open team-mode jobs.
 
 ### Task 11: `/oke:start` → `/oke:team`
-- [ ] Rename the command file and every mention (about 17 outside `docs/superpowers`), including skills, README, README.ko and tests. `/oke:resume` stays.
+- [x] Rename the command file and every mention (about 17 outside `docs/superpowers`), including skills, README, README.ko and tests. `/oke:resume` stays.
 
 ### Task 12: team mode learns through the extractor
-- [ ] PM sessions and their work subagents are bound to their PM at assignment, so the same hooks extract from them.
-- [ ] Remove the `## Learned` sections from the worker, reviewer and PM report formats, `cmd_learn`, `LEARN_PROMPT`, the mod's learning-fork start, and the skill text about them. Update the tests.
+- [x] PM sessions and their work subagents are bound to their PM at assignment, so the same hooks extract from them.
+- [x] Remove the `## Learned` sections from the worker, reviewer and PM report formats, `cmd_learn`, `LEARN_PROMPT`, the mod's learning-fork start, and the skill text about them. Update the tests.
 
 ### Task 13: docs
-- [ ] README and README.ko open with basic mode: install, then just use Claude; `/oke:hire`; how memory grows and where to see it. Team mode moves to its own section. Config: `learn.model`, `learn.every_kb`.
+- [x] README and README.ko open with basic mode: install, then just use Claude; `/oke:hire`; how memory grows and where to see it. Team mode moves to its own section. Config: `learn.model`, `learn.every_kb`.
 
 ## Open points (decide while implementing; ask the user if a choice changes what they see)
 

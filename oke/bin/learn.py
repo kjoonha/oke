@@ -138,6 +138,9 @@ def build_prompt(oke, rec, text):
             oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)")
     else:
         who = "Bound to no PM. The PMs:\n%s" % (basic.roster_text(basic.roster(oke, state)) or "(none yet)")
+    if rec.get("agent"):
+        who += ("\n\nThis transcript is an agent's that OKe or a PM started: its `user:` lines are their "
+                "instructions, not the user's. Give no `user` items.")
     user = oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")) or "(empty)"
     return "%s\n\n## Session\n\n%s\n\n## The PM\n\n%s\n\n## user.md\n\n%s\n" % (head, text, who, user)
 
@@ -280,6 +283,8 @@ def choose_pm(oke, state, entry):
     """The PM an extraction's items belong to (reuse first), or None."""
     srec = basic.read_session(oke, entry.get("session")) or {}
     bound = srec.get("pm") if srec.get("pm") in state["pms"] else None
+    if srec.get("pm") and not bound:
+        return None  # its PM was renamed or removed meanwhile: dropped, never a near-duplicate new PM
     want = entry.get("pm")
     pm = None
     if bound:
@@ -359,8 +364,13 @@ def apply_entry(oke, entry):
     with oke.locked():
         state = oke.load_state()
         pm = choose_pm(oke, state, entry)
+        agent = (basic.read_session(oke, entry.get("session")) or {}).get("agent")
         for item in entry.get("items") or []:
             if not isinstance(item, dict):
+                continue
+            if agent and item.get("target") == "user":
+                note(oke, "dropped, a user fact from an agent's transcript: %s"
+                     % json.dumps(item, ensure_ascii=False)[:200])
                 continue
             who = "shared" if item.get("target") == "user" else pm
             if not pm:

@@ -483,13 +483,48 @@ class TestHooks(LearnBase):
     def test_a_team_pms_work_subagent_learns_into_that_pm(self):
         self.team()
         path = self.subagent("Job fix-a: do the plan")
-        spawn = self.hook("subagent-stop", "pmsess", agent_id="w1", agent_transcript_path=path)
+        spawn = self.hook("subagent-stop", "pmsess", agent_id="w1", agent_transcript_path=path, agent_type="oke:worker")
         self.assertEqual(spawn.call_count, 1)
         sub = spawn.call_args[0][1]
         self.assertEqual(sub, "pmsess-agent-w1")
         self.assertEqual(basic.read_session(oke, sub)["pm"], "backend")
+        self.assertTrue(basic.read_session(oke, sub)["agent"])
         # the orchestrator's own subagents belong to no PM
-        self.assertEqual(self.hook("subagent-stop", "orch", agent_id="w1", agent_transcript_path=path).call_count, 0)
+        self.assertEqual(self.hook("subagent-stop", "orch", agent_id="w1", agent_transcript_path=path,
+                                   agent_type="oke:worker").call_count, 0)
+        # a PM's planner, reviewer and readers learn nothing
+        for kind in ("oke:reviewer", "oke:planner", "Explore", "oke:researcher", ""):
+            self.assertEqual(self.hook("subagent-stop", "pmsess", agent_id="x2", agent_transcript_path=path,
+                                       agent_type=kind).call_count, 0, kind)
+
+    def test_an_agents_transcript_gives_no_user_facts(self):
+        self.add_pm("backend", "the API")
+        self.bind("a1", pm="backend", agent=True)
+        self.assertIn("Give no `user` items", learn.build_prompt(oke, basic.read_session(oke, "a1"), "x"))
+        learn.apply_entry(oke, {"session": "a1", "pm": None, "items": [
+            {"target": "user", "text": "Answer in one line"}, {"target": "memory", "text": "Lint with ruff"}]})
+        self.assertEqual([r["target"] for r in self.learned()], ["memory"])
+
+    def test_a_session_whose_pm_is_gone_drops_its_items(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="ghost")
+        learn.apply_entry(oke, {"session": "s1", "pm": {"new": {"name": "ghost2", "about": "x y z"}},
+                                "items": [{"target": "memory", "text": "Something"}]})
+        self.assertEqual(sorted(oke.load_state()["pms"]), ["backend"])
+        self.assertEqual(self.learned(), [])
+
+    def test_a_team_pm_stopped_by_a_rename_still_learns_at_its_end(self):
+        self.team()
+        self.bind("pmsess", pm="backend", agent=True)
+        st = oke.load_state()
+        for _, _, _, rec in oke.records(st):
+            if rec.get("session") == "pmsess":
+                rec["session"] = None
+        oke.save_state(st)
+        os.environ["OKE_TEAM"] = "1"  # a team agent's settings carry it
+        self.addCleanup(os.environ.pop, "OKE_TEAM", None)
+        self.assertEqual(self.hook("session-end", "pmsess").call_count, 1)
+        self.assertEqual(self.hook("session-end", "orch").call_count, 0)
 
     def test_team_sessions_get_no_roster_and_no_prompt_delta(self):
         self.team()
