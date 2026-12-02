@@ -134,7 +134,6 @@ class Base(unittest.TestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with io.open(os.path.join(os.path.dirname(path), "assignment.md"), "w", encoding="utf-8") as f:
             f.write(u"job: %s\nrole: reviewer\nseq: 1\n---\n" % name)
-        oke.record_review_tree(name)  # what the review saw, as `job review` records it
         with io.open(path, "w", encoding="utf-8") as f:
             f.write(u"type: done\nseq: 1\n---\nverdict: pass\n")
         later = time.time() + 60  # after any worker report the test wrote
@@ -376,9 +375,8 @@ class TestState(Base):
         self.assertIsNone(oke.over_rounds("j", oke.load_state()["jobs"]["j"], oke.load_config(), 11))
         self.assertNotEqual(self.as_orchestrator(["job", "rounds", "j", "0"]), 0)
         self.assertEqual(self.as_orchestrator(["job", "rounds", "j", "10"]), 0, self.err)
-        # the mod runs `job review` as each review subagent starts: past the limit it is refused
-        self.assertEqual(self.cli("job", "review", "j"), 1)
-        self.assertIn("review round 11 is past its limit of 10", self.err)
+        self.assertIn("review round 11 is past its limit of 10",
+                      oke.over_rounds("j", oke.load_state()["jobs"]["j"], oke.load_config(), 11))
 
     def test_a_job_records_its_work_and_review_subagents(self):
         repo = self.git_repo("r")

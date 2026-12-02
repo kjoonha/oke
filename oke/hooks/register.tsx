@@ -2519,8 +2519,6 @@ export const register: Register = on => {
           const me = Array.isArray(pms) ? pms.find((p: any) => p?.name === agentName) : null
           e = { ...e, prompt: withPlaces(String(e.prompt ?? ''), (me?.places ?? []) as string[], jobInfo, named.job) }
         }
-        // done needs the files this review sees: record them now, whether or not the PM ran `job review`
-        if (job) await oke($, ['job', 'review', job])
         if (String(e.subagent_type ?? '') === 'oke:worker') {
           // a work subagent starts right after an approval: know the job is working (and where: its
           // worktree) before its first write

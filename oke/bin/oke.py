@@ -1864,7 +1864,7 @@ def check_pm_once(agent, key):
                         "work: %s)" % (name, moved[len("auto_failed: "):]))
             return "report done %s (OKe could not move its plan to awaiting_approval: %s)" % (name, moved)
         if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing") \
-                and review_block(name, content=False) is None:
+                and review_block(name) is None:
             # seen live: an orchestrator told the user a job was done and never ran `job phase done`
             # (a small job has no review: seen live, "its review passed" was said of one)
             how = ("its review passed" if latest_report(os.path.join(oke_home(), "jobs", name), r"-rv\d*$")
@@ -3808,16 +3808,6 @@ def cmd_job(args):
         return cmd_triage(args.slug)
     if args.action == "new" and getattr(args, "intake", None):
         return new_with_intake(args)
-    if args.action == "review":  # the mod, as each review subagent starts: what the files are now
-        info = load_state()["jobs"].get(args.slug)
-        over = info is not None and over_rounds(args.slug, info, load_config(), review_round(args.slug))
-        if over:
-            return fail(over)
-        out, why = record_review_tree(args.slug)
-        if why:
-            return fail(why)
-        print(json.dumps(out))
-        return 0
     if args.action == "cancel":
         # only the user gives a job up: seen live, an orchestrator that could not finish a job
         # cancelled it by itself and told the user it was done
@@ -4940,7 +4930,7 @@ def auto_review_refusal(job, state):
     if check_spec(job)[0] == "command" and not (text_section(report_body(work), u"Check output") or u"").strip():
         return "its work subagent's answer has no Check output"
     rv = latest_report(os.path.join(oke_home(), "jobs", job), r"-rv\d*$")
-    if rv and review_block(job, content=False) is None:
+    if rv and review_block(job) is None:
         return "its last review passed: the work answer is for its PM (a commit)"
     return None
 
@@ -4969,7 +4959,7 @@ def earlier_findings(job):
 def cmd_autoreview(args):
     """`job autoreview`: the PM's mod, once a work subagent's `done` is saved. For a job that needs its review,
     OKe writes the next review round as the PM's `Review job <job>.` call would (the files git shows the job
-    changed, the earlier findings; the round limit holds) and records the files it sees. Prints {"review":
+    changed, the earlier findings; the round limit holds). Prints {"review":
     true, "prompt", "seq", "files"} (the mod starts the review subagent with that prompt), else {"review":
     false, "why"}: the work answer then goes to the PM as before."""
     job = args.slug
@@ -5018,9 +5008,6 @@ def cmd_autoreview(args):
     if code:
         return no(err.getvalue().strip() or "the review assignment could not be written")
     written = json.loads(out.getvalue().strip().splitlines()[-1])
-    _, why = record_review_tree(job)
-    if why:
-        return no(why)
     # seen live: an answer that began at `verdict:` was no report OKe could read
     text += (u"\nYour answer is your report: its first three lines are exactly `type: done`, `seq: %d` and "
              u"`---`, then `verdict: pass` or `verdict: changes` and the sections (agents/reviewer.md step 5)."
@@ -5077,7 +5064,7 @@ def cmd_learn(args):
         finished = header.get("type") == "done" and (
             is_answer(info) or info.get("phase") == "done"
             or (info.get("phase") in ("working", "reviewing") and job in state["jobs"]
-                and review_block(job, content=False) is None))
+                and review_block(job) is None))
         if not finished:
             return say(False, "job %s is not finished" % job)
         if not learned_something(job_dir):
@@ -5102,99 +5089,9 @@ def latest_report(job_dir, pattern):
     return max(found) if found else None
 
 
-def tree_fingerprint(folder):
-    """(hash, None) of the files of the checkout `folder` is in, as they are now: each tracked or
-    untracked file by its content, ignored files and untracked byproducts (`byproduct`: caches a
-    check leaves) left out; else (None, why). A commit leaves it as it was: the files are the same.
-    Read without git's optional locks: the real index is never written."""
-    code, top = git_out(folder, "rev-parse", "--show-toplevel")
-    if code != 0 or not top:
-        return None, "%s is no git checkout" % folder.replace("\\", "/")
-
-    def git(*argv, **kw):
-        p = run_timed(["git", "--no-optional-locks", "-C", top] + list(argv), stdout=subprocess.PIPE,
-                      stderr=subprocess.PIPE, **kw)
-        if p.returncode != 0:
-            raise OSError("git %s in %s failed: %s" % (argv[0], top, p.stderr.decode("utf-8", "replace").strip()[:300]))
-        return p.stdout.decode("utf-8", "replace")
-    try:
-        # the index's blob of each tracked file; the files status names differ from it, or are untracked
-        files = {}
-        for e in git("ls-files", "-z", "-s").split("\0"):
-            if "\t" in e:
-                files[e.split("\t", 1)[1]] = e.split()[1]
-        ignore = load_config().get("merge_ignore_untracked") or []
-        changed = []
-        for e in git("status", "--porcelain", "-z", "--untracked-files=all", "--no-renames").split("\0"):
-            if len(e) > 3 and not byproduct(e, ignore):
-                files.pop(e[3:], None)
-                if os.path.isfile(os.path.join(top, e[3:])):
-                    changed.append(e[3:])
-        blobs = git("hash-object", "--stdin-paths", input="\n".join(changed).encode("utf-8")).split() if changed else []
-        files.update(zip(changed, blobs))
-    except OSError as e:
-        return None, str(e)
-    text = "\n".join("%s %s" % kv for kv in sorted(files.items()))
-    return hashlib.sha1(text.encode("utf-8")).hexdigest(), None
-
-
-def review_folder(info):
-    """The folder a git job's review sees: its own worktree, else its path; None for a folder job
-    (no fingerprint)."""
-    if info.get("direct") or not info.get("path"):
-        return None
-    wt = (info.get("worktree") or {}).get("path")
-    return native_path(wt or info["path"])
-
-
-def review_key(report_or_assignment):
-    """`<reviewer folder>#<seq>`: one review round, as its assignment and its report both name it."""
-    header = read_header(report_or_assignment) or {}
-    return "%s#%s" % (os.path.basename(os.path.dirname(report_or_assignment)), header.get("seq"))
-
-
-def record_review_tree(job):
-    """Record what the job's files are as a review starts: the newest reviewer assignment's round
-    and the folder's fingerprint. ({...}, None) or (None, why)."""
-    info = load_state()["jobs"].get(job)
-    if info is None:
-        return None, "job %s is no open job" % job
-    job_dir = os.path.join(oke_home(), "jobs", job)
-    found = [(os.path.getmtime(os.path.join(job_dir, n, "assignment.md")), os.path.join(job_dir, n, "assignment.md"))
-             for n in (os.listdir(job_dir) if os.path.isdir(job_dir) else [])
-             if re.search(r"-rv\d*$", n) and os.path.isfile(os.path.join(job_dir, n, "assignment.md"))]
-    if not found:
-        return None, ("job %s has no reviewer assignment: write %s/%s-rv/assignment.md first"
-                      % (job, job_dir.replace("\\", "/"), job))
-    key = review_key(max(found)[1])
-    folder = review_folder(info)
-    if folder is None:
-        return {"job": job, "review": key, "tree": None, "why": "a folder job: no fingerprint"}, None
-    tree, why = tree_fingerprint(folder)
-    if why:
-        return None, why
-    with locked():
-        state = load_state()
-        now = state["jobs"].get(job)
-        if now is None:
-            return None, "job %s is no open job" % job
-        # a round keeps the files it first saw: a second call (a review started again, or after the
-        # review passed) must not take in an edit made since; a new round needs a new assignment
-        trees = now.setdefault("review_trees", {})
-        if key in trees:
-            tree = trees[key]
-        else:
-            trees[key] = tree
-            save_state(state)
-    return {"job": job, "review": key, "folder": folder.replace("\\", "/"), "tree": tree}, None
-
-
-def review_block(job, content=True):
+def review_block(job):
     """Why job `job` cannot be done, or None: its newest review report says `verdict: pass` (every
-    criterion graded a pass), and, for a git job (with `content`), its files are still what that
-    review saw, as OKe recorded them when the review started (`job review`, `spawn`): the whole
-    folder's tree (its own worktree, else its path). A commit after the review leaves the files as
-    they were; an edit or a new file, also the user's own in the same folder, does not."""
+    criterion graded a pass)."""
     job_dir = os.path.join(oke_home(), "jobs", job)
     review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
     info = load_state()["jobs"].get(job) or {}
@@ -5215,21 +5112,6 @@ def review_block(job, content=True):
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     if check_spec(job)[0] == "none" and graded_block(job, review[1]):
         return graded_block(job, review[1])
-    info = load_state()["jobs"].get(job) or {}
-    folder = review_folder(info) if content else None
-    if folder is None:
-        return None
-    key = review_key(review[1])
-    seen = (info.get("review_trees") or {}).get(key)
-    if not seen:
-        return ("job %s: OKe recorded no fingerprint of the files for review %s: run `$OKE job review %s` "
-                "right before each review, then ask for a new review" % (job, key, job))
-    tree, why = tree_fingerprint(folder)
-    if why:
-        return "job %s: cannot compare its files with what the review saw: %s" % (job, why)
-    if tree != seen:
-        return ("job %s: the files in %s changed after the review (%s): ask for a new review"
-                % (job, folder.replace("\\", "/"), key))
     return None
 
 
@@ -7383,8 +7265,6 @@ def build_parser():
     size = job_sub.add_parser("size", help="the job's size, which the PM decides while planning")
     size.add_argument("slug")
     size.add_argument("size", choices=SIZES)
-    job_sub.add_parser("review", help="the PM, right before each review round: OKe records the files' "
-                       "fingerprint, and done needs them unchanged").add_argument("slug")
     job_sub.add_parser("triage", help="size hint and anchors from intake.md's User's words; says whether to "
                        "interview").add_argument("slug")
     jauto = job_sub.add_parser("auto", help="the user said: do not ask again for this job (approvals, questions "

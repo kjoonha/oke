@@ -410,9 +410,7 @@ def REPORT(kind, seq):
 class TestPmWait(InboxBase):
     def setUp(self):
         InboxBase.setUp(self)
-        # fix-a works: its done report comes after a passing review
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
-                 "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
+        # fix-a works: no review yet, so its done report stays with the PM
 
     def wait(self, polls=5):
         return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key="pm-toy")

@@ -98,7 +98,6 @@ class CodeDoneBase(FewerTurnsBase):
 
     def reviewed(self, findings=u"none", verdict=None):
         self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
-        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)  # the mod, as the reviewer starts
         text = REVIEW_PASS.format(seq=1, findings=findings)
         if verdict:
             text = text.replace(u"verdict: pass", u"verdict: %s" % verdict)
@@ -187,14 +186,13 @@ class TestReviewedByCode(CodeDoneBase):
         self.assertFalse(out["done"])
         self.assertIn("changed no file", out["why"])
 
-    def test_files_changed_after_the_review_leave_the_job_to_its_pm(self):
+    def test_a_file_changed_after_the_review_does_not_stop_the_job_finishing(self):
         self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
-        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  REVIEW_PASS.format(seq=1, findings=u"none"))
         self.put(os.path.join(self.repo, "a.txt"), u"hello again\n")
         self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
-        self.assertFalse(json.loads(self.out.strip().splitlines()[-1])["done"])
+        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["done"])
 
 
 class TestLearn(CodeDoneBase):
@@ -706,8 +704,6 @@ class TestReviewByCode(CodeDoneBase):
         self.assertIn(u"seq: 1", text)
         self.assertIn(u"a.txt", text)
         self.assertIn(u"sub/new.txt", text)
-        # done needs the files this review saw: recorded as it starts
-        self.assertTrue(oke.load_state()["jobs"]["fix-a"].get("review_trees"))
 
     def test_the_prompt_names_the_users_language_and_the_reports_first_lines(self):
         # seen live: the review came back in English for a Korean user, and began at `verdict:`
@@ -1070,7 +1066,6 @@ class TestFinishedByCode(FlowWait):
         self.pm_job("fix-a", 3, "type: done\nseq: 3\n---\n## Summary\nfixed the sign\n")
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md"),
                  "job: fix-a\nrole: reviewer\nseq: 1\n---\n")
-        oke.record_review_tree("fix-a")  # what the review saw, as the mod records it
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
         self.fake({"agent get": [AGENT("idle")]})
@@ -1086,7 +1081,7 @@ class TestFinishedByCode(FlowWait):
     def test_a_refused_finish_leaves_the_orchestrator_to_run_it(self):
         self.passed()
         real = oke.finish_by_code
-        oke.finish_by_code = lambda job: (False, "the files changed after the review")
+        oke.finish_by_code = lambda job: (False, "its last review did not pass")
         try:
             out = self.wait()
         finally:

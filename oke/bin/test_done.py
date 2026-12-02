@@ -39,8 +39,7 @@ class DoneBase(SpawnBase):
         return path
 
     def review(self, seq, body="verdict: pass", job="fix-a"):
-        """A review of round `seq`: its assignment, OKe's fingerprint of the files as it starts
-        (`job review`), then its report."""
+        """A review of round `seq`: its assignment, then its report."""
         self.assign_review(seq, job)
         return self.report(job + "-rv", seq, body, job=job)
 
@@ -49,9 +48,6 @@ class DoneBase(SpawnBase):
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, "assignment.md"), "w") as f:
             f.write("job: %s\nrole: reviewer\nseq: %d\n---\n" % (job, seq))
-        out, why = oke.record_review_tree(job)
-        self.assertIsNone(why)
-        return out
 
     def reviewed(self, seq=1, job="fix-a"):
         """Worker reported, then the review passed."""
@@ -157,109 +153,13 @@ class TestDone(DoneBase):
 
 
 class TestReviewedFiles(DoneBase):
-    """Done needs the files the passing review saw: OKe's fingerprint of the job's folder (each tracked
-    and untracked file by its content, ignored ones left out) as the review started."""
+    """A passing review is enough for done: the files are not compared with what the review saw."""
 
-    def setUp(self):
-        DoneBase.setUp(self)
-        self.wt = self.worktree()
-
-    def put(self, name, text):
-        with io.open(os.path.join(self.wt, name), "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-
-    def test_a_commit_after_the_review_keeps_the_fingerprint(self):
-        self.put("b.txt", "b\n")  # the job's uncommitted work, reviewed
+    def test_an_edit_after_the_review_does_not_refuse_done(self):
+        wt = self.worktree()
         self.reviewed()
-        self.commit_in(self.wt, "b.txt", "b\n", "the commit the user asked for")
-        self.assertEqual(self.done(), 0, self.err)
-
-    def test_an_edit_after_the_review_is_refused(self):
-        self.reviewed()
-        self.put("a.txt", "changed\n")
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-        self.assertIn("ask for a new review", self.err)
-        self.reviewed(2)  # a new review of what is there now
-        self.assertEqual(self.done(), 0, self.err)
-
-    def test_a_new_untracked_file_after_the_review_is_refused(self):
-        self.reviewed()
-        self.put("new.txt", "n\n")
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-
-    def test_an_ignored_file_does_not_count(self):
-        self.put(".gitignore", "*.log\n")
-        self.reviewed()
-        self.put("run.log", "output of the check\n")
-        self.assertEqual(self.done(), 0, self.err)
-
-    def test_a_cache_the_check_left_does_not_count(self):
-        self.reviewed()
-        os.makedirs(os.path.join(self.wt, "pkg", "__pycache__"))
-        self.put("pkg/__pycache__/x.pyc", "cache\n")
-        self.put("y.pyc", "cache\n")
-        os.makedirs(os.path.join(self.wt, ".pytest_cache"))
-        self.put(".pytest_cache/v", "cache\n")
-        self.assertEqual(self.done(), 0, self.err)
-
-    def test_a_new_real_file_next_to_a_cache_still_counts(self):
-        self.reviewed()
-        os.makedirs(os.path.join(self.wt, "__pycache__"))
-        self.put("__pycache__/x.pyc", "cache\n")
-        self.put("real.py", "x = 1\n")
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-
-    def test_a_tracked_cache_file_still_counts(self):
-        self.commit_in(self.wt, "z.pyc", "tracked\n")
-        self.reviewed()
-        self.put("z.pyc", "changed\n")
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-
-    def test_the_real_index_is_never_touched(self):
-        self.put("b.txt", "b\n")
-        index = self.git_out(self.wt, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
-        with open(index, "rb") as f:
-            before = f.read()
-        status = self.git_out(self.wt, "status", "--porcelain")
-        tree, why = oke.tree_fingerprint(self.wt)
-        self.assertIsNone(why)
-        self.assertRegex(tree, r"^[0-9a-f]{40}$")
-        with open(index, "rb") as f:
-            self.assertEqual(f.read(), before)
-        self.assertEqual(self.git_out(self.wt, "status", "--porcelain"), status)
-        self.assertIn("?? b.txt", status)
-        self.assertEqual(oke.tree_fingerprint(self.wt), (tree, None))  # the same files, the same tree
-
-    def test_a_review_with_no_fingerprint_is_refused(self):
-        self.order(self.report("fix-a-w1", 1), self.report("fix-a-rv", 1, "verdict: pass"))
-        self.assertEqual(self.done(), 1)
-        self.assertIn("`$OKE job review fix-a`", self.err)
-
-    def test_job_review_records_the_round_and_the_tree(self):
-        self.assign_review(3)
-        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)
-        out = json.loads(self.out)
-        self.assertEqual(out["review"], "fix-a-rv#3")
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["review_trees"]["fix-a-rv#3"], out["tree"])
-
-    def test_job_review_again_keeps_the_first_fingerprint_of_a_round(self):
-        # a second `job review` after a passing review must not take in an edit made after it
-        self.reviewed()
-        self.put("late.txt", "an edit after the review passed\n")
-        self.assertEqual(self.cli("job", "review", "fix-a"), 0, self.err)
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-
-    def test_a_folder_job_needs_only_the_passing_review(self):
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["direct"] = True
-        oke.save_state(st)
-        self.order(self.report("fix-a-w1", 1), self.report("fix-a-rv", 1, "verdict: pass"))
-        self.put("a.txt", "changed\n")
+        with io.open(os.path.join(wt, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write(u"changed")
         self.assertEqual(self.done(), 0, self.err)
 
 
@@ -271,25 +171,6 @@ class TestReviewedInPlace(DoneBase):
         with io.open(os.path.join(self.repo, name), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
 
-    def test_the_review_records_the_folders_tree(self):
-        self.put("b.txt", "b\n")
-        out = self.assign_review(1)
-        self.assertTrue(out["tree"])
-
-    def test_any_edit_in_the_folder_after_the_review_blocks_done(self):
-        self.put("b.txt", "b\n")  # the job's change
-        self.reviewed()
-        self.put("user.txt", "the user's own note\n")
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-
-    def test_an_edit_to_a_reviewed_file_blocks_done(self):
-        self.put("b.txt", "b\n")
-        self.reviewed()
-        self.put("b.txt", "b, changed after the review\n")
-        self.assertEqual(self.done(), 1)
-        self.assertIn("changed after the review", self.err)
-
     def test_a_job_may_take_out_lines_that_were_uncommitted_before_it(self):
         # seen live: a job that replaced an earlier job's uncommitted option could never be done
         self.commit_in(self.repo, "run.toml", "[run]\n", "run")
@@ -300,12 +181,6 @@ class TestReviewedInPlace(DoneBase):
         self.set_plan("`true` passes", job="fix-u")
         self.reviewed(job="fix-u")
         self.assertEqual(self.done("fix-u"), 0, self.err)
-
-    def test_a_deleted_file_blocks_done(self):
-        self.put("b.txt", "b\n")
-        self.reviewed()
-        os.remove(os.path.join(self.repo, "b.txt"))
-        self.assertEqual(self.done(), 1)
 
     def test_the_brief_names_the_other_open_jobs_in_place(self):
         self.assertNotIn("also open in place", oke.job_brief("fix-a"))

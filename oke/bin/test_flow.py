@@ -78,7 +78,7 @@ class TestWaitingOn(FlowWait):
         self.pm_job("fix-a", 3, "type: done\nseq: 3\n---\n## Summary\nfixed\n")
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
-        self.assertTrue(self.wait().startswith("report done fix-a (its review passed"))
+        self.assertTrue(self.wait().startswith("finished fix-a (its review passed"))
 
     def test_a_restarted_pm_is_told_which_jobs_lost_their_subagents(self):
         # seen live: a crash took a PM's workers; revived, the PM ended its turns without going on
