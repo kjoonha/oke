@@ -5,6 +5,14 @@
   "hooks": {
     "SessionStart": [
       {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-start || python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-start"
+          }
+        ]
+      },
+      {
         "matcher": "compact",
         "hooks": [
           {

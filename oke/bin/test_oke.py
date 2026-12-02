@@ -969,7 +969,7 @@ class TestSpawn(SpawnBase):
         picked = oke.launch_args("pm", c, self.home, "/p", header={"model": "sonnet"})
         self.assertEqual(picked[picked.index("--model") + 1], "sonnet")  # the job's assignment chose it
         self.assertEqual(lean["env"], {"PYTHONUTF8": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-                                       "OKE_HOME": oke.oke_home()})
+                                       "OKE_TEAM": "1", "OKE_HOME": oke.oke_home()})
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
         self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
         self.assertNotIn("--add-dir", args)

@@ -23,6 +23,7 @@ import tempfile
 import time
 
 import automate
+import basic
 import runtime_bg
 import runtime_herdr
 import wiki
@@ -557,6 +558,7 @@ def write_lean_settings(folder, plugins=(), dirs=()):
             hooks[event] = kept
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)  # the user's own mods would load in every child
+    env["OKE_TEAM"] = "1"  # basic mode's hooks skip a team agent
     env["OKE_HOME"] = oke_home()  # the skills say $OKE_HOME; a herdr pane does not inherit it
     settings = {"hooks": hooks, "env": env}
     # the user's compaction setting holds in children too; effort does not (a user's max
@@ -7433,6 +7435,7 @@ def build_parser():
     hook.set_defaults(func=cmd_compact_hook)
 
     automate.add_parser(sub, lambda args: automate.cmd(args, oke_home(), native_path))
+    basic.add_parser(sub, sys.modules[__name__])
     return parser
 
 
