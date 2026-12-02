@@ -6,6 +6,7 @@ import sys
 import unittest
 
 from test_oke import put_pm, SpawnBase  # noqa: F401
+import basic
 import oke
 
 
@@ -93,6 +94,8 @@ class TestBasic(SpawnBase):
         out = json.loads(self.out)
         self.assertEqual(out["pm"], "backend")
         self.assertIn("the API and its database", out["snapshot"])
+        self.assertIn("do not edit the wiki files", out["note"])
+        self.assertIn("be <pm> --subagent", out["note"])
         rec = self.session("s1")
         self.assertEqual(rec["pm"], "backend")
         for key in ("transcript", "offset", "started"):
@@ -125,6 +128,8 @@ class TestBasic(SpawnBase):
         out = json.loads(self.out)
         self.assertIn("the web UI", out["preamble"])
         self.assertIn("design", out["preamble"])
+        self.assertIn("do not edit the wiki files", out["preamble"])
+        self.assertEqual(basic.PREAMBLE_RE.search(out["preamble"]).group(1), "design")
         self.assertFalse(os.path.isdir(os.path.join(self.home, "sessions")))
 
     def test_be_needs_a_session_or_subagent(self):

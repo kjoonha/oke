@@ -96,8 +96,22 @@ PREAMBLE = "You work as OKe's PM %s: its soul and memory follow. Work as yoursel
 PREAMBLE_RE = re.compile(r"You work as OKe's PM ([^\s:]+): its soul and memory follow\.")
 
 
+NO_WIKI_EDITS = "OKe files what you learn into the wikis after you finish: do not edit the wiki files yourself."
+
+
+def bound_note(command):
+    """What a session bound to a PM is told beside its snapshot."""
+    return (NO_WIKI_EDITS + " When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` "
+            "prints a preamble; put it, as printed, at the top of the Agent prompt." % command)
+
+
+def oke_command(oke):
+    # the interpreter running this: `python3` may be a stub that fails (Windows Store alias)
+    return '"%s" "%s/bin/oke.py"' % (sys.executable.replace("\\", "/"), oke.plugin_root().replace("\\", "/"))
+
+
 def preamble(oke, pm):
-    return (PREAMBLE % pm) + "\n\n" + oke.memory_snapshot(pm, soul=True)
+    return (PREAMBLE % pm) + " " + NO_WIKI_EDITS + "\n\n" + oke.memory_snapshot(pm, soul=True)
 
 
 def file_before_switch(oke, session, rec):
@@ -133,7 +147,7 @@ def cmd_be(oke, args):
     if rec.get("pm") and rec["pm"] != args.pm:
         file_before_switch(oke, args.session, rec)
     touch_session(oke, args.session, pm=args.pm)
-    print(json.dumps({"session": args.session, "pm": args.pm,
+    print(json.dumps({"session": args.session, "pm": args.pm, "note": bound_note(oke_command(oke)),
                       "snapshot": oke.memory_snapshot(args.pm, soul=True)}, ensure_ascii=False))
     return 0
 
@@ -163,8 +177,7 @@ def start_context(oke, session, source):
     state = oke.load_state()
     bound = (read_session(oke, session) or {}).get("pm")
     rows = roster(oke, state)
-    # the interpreter running this hook: `python3` may be a stub that fails (Windows Store alias)
-    command = '"%s" "%s/bin/oke.py"' % (sys.executable.replace("\\", "/"), oke.plugin_root().replace("\\", "/"))
+    command = oke_command(oke)
     if bound and bound in state["pms"]:
         return ("You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s\n\n"
                 "OKe PMs:\n%s\n\n"
@@ -177,8 +190,8 @@ def start_context(oke, session, source):
         "OKe PMs (each has a soul and a memory that grows):\n%s\n\n"
         "This session (id %s) is not bound to a PM. Judge from the nature of the user's request, "
         "never from the folder alone, which PM fits. Prefer an existing PM; hire none here. "
-        "If one fits, before working run `%s be <pm> --session %s`, read the snapshot it prints and "
-        "work with that soul and memory, and tell the user in one line, in the user's language, "
+        "If one fits, before working run `%s be <pm> --session %s`, read the note and snapshot it prints "
+        "and work with that soul and memory, and tell the user in one line, in the user's language, "
         "which PM you work as. If none fits, work as usual. "
         "If the user asks you to work as a PM, bind it with `%s be <pm> --session %s`."
         % (roster_text(rows), session, command, session, command, session))

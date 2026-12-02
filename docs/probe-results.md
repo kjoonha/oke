@@ -69,6 +69,22 @@
 - 학습기는 세션이 끝난 뒤 30초 안에 위키에 썼다. curator.log 는 비어 있다.
 - 같은 시나리오를 무료 모델 (free-coder) 로 돌렸을 때는 학습기가 `pm` 을 비워 답했고, S2 세션은 `oke be` 지시를 따르지 않았다. 판단은 sonnet 결과로 한다.
 
+## 기본 모드 2~3단계: sonnet 실측
+
+2026-12-03, 위와 같은 환경과 저장소. 학습 기준 `learn.every_kb` 20.
+
+| # | 요청 | 관찰 | 결과 |
+|---|---|---|---|
+| T1 | PM 없음. `add_tax` 추가 | PM `shop` 이 생기고 함정이 memory 에 들어갔다 | 통과 |
+| T2 | 세션 A 가 shop 으로 `discount`; 다른 세션 B 가 "금액 함수는 base 가 음수면 ValueError" 규칙을 줌; A 를 이어서 `clamp` | 이어 연 A 의 스냅샷에 B 의 규칙이 있었고, `clamp` 에 그 규칙을 적용했다 | 통과 |
+| T3 | `/oke:hire 웹사이트 화면 디자인 담당` | `web-design` 을 만들고 이 세션을 그 PM 으로 할지 물었다 | 통과 |
+| T4 | `/oke:hire 가격이랑 세금 계산 코드 담당` | 기존 `shop` 을 권했고 새 PM 은 없다 | 통과 |
+| R1 | shop 으로 일하며 "금액은 float" 규칙을 줌 | 세션은 위키를 건드리지 않았고, 학습기가 memory 에 썼다 (learned.log 에 남음) | 통과 |
+| R2 | shop 세션이 web-design 을 서브에이전트로 불러 글꼴을 `--font` 변수로 | `oke be web-design --subagent` 의 서두를 그대로 썼고, 서브에이전트가 배운 규칙은 `web-design` 으로 갔다. 부모 shop 세션에서는 "site 스타일은 web-design 담당" 한 줄만 남았다 | 통과 |
+
+- `-p` 세션이라 hire 의 물음에 답하지 못해 바인딩 이후는 보지 못했고, 상태줄도 화면으로 보지 못했다.
+- 세션 비용은 $0.05~0.16.
+
 ## SubagentStart / SubagentStop 훅이 받는 것
 
 2026-12-03, Claude Code 2.1.334, claude_free. 플러그인 훅이 stdin 을 그대로 파일로 남겼다.

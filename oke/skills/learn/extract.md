@@ -24,6 +24,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - `memory`: a short fact every session of this PM should know (one line, at most about 200 characters; the whole memory is capped at 2,200). A trap that breaks the usual way of working (tests that refuse to run without a variable, a build step that must come first) goes here, not in a page: a page is read only when its `when:` line fits.
 - `user`: a preference or correction of the user that holds for every PM (one line).
 - `page`: a topic of its own, with `"page": "<name>.md"` (lower case letters, digits, `-`). For a new page, `text` starts with `when: <when to read it, the trigger first>` (at most 120 characters) and goes on with one fact per line. For a page that exists, `text` is only the new lines.
+- Work this session handed to another PM's subagent (its Agent prompt opens with `You work as OKe's PM <name>`): that subagent learns it into its own PM. Keep none of it here, not even the rules the user gave for that work; at most one line saying which PM owns that area.
 - `replaces`: a piece of an existing memory entry (or page text) that your `text` replaces.
 
 ## Which PM
