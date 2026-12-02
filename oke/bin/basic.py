@@ -48,6 +48,15 @@ def touch_session(oke, session, **fields):
     return rec
 
 
+def set_transcript(oke, session, path):
+    """Record the session's transcript; a new file (resume, clear) is read from its start."""
+    old = read_session(oke, session)
+    if old and old.get("transcript") != path:
+        touch_session(oke, session, transcript=path, offset=0)
+    else:
+        touch_session(oke, session, transcript=path)
+
+
 def roster(oke, state):
     return [(name, oke.wiki.soul_about(oke.pm_wiki_path(name)) or "") for name in sorted(state["pms"])]
 
@@ -118,10 +127,11 @@ def start_context(oke, session, source):
 def spawn_extract(oke, session):
     """`oke learn extract` for `session`, detached: the hook returns at once, the model call runs on."""
     cmd = [sys.executable, os.path.join(oke.plugin_root(), "bin", "oke.py"), "learn", "extract", "--session", session]
-    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
-    if os.name == "nt":
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":  # close_fds with redirected stdio raises on Windows before Python 3.7
         kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
+        kw["close_fds"] = True
         kw["start_new_session"] = True
     subprocess.Popen(cmd, **kw)
 
@@ -130,16 +140,16 @@ def cmd_hook(oke, args):
     try:
         if os.environ.get("OKE_LEARNER") == "1":
             return 0
-        data = json.loads(sys.stdin.read() or "{}")
+        data = json.loads(oke.stdin_text() or "{}")
         session = data.get("session_id")
         if not isinstance(session, str) or not session or is_team_agent(oke, session):
             return 0
         if args.event != "session-start":  # pre-compact, session-end
             if isinstance(data.get("transcript_path"), str):
-                touch_session(oke, session, transcript=data["transcript_path"])
+                set_transcript(oke, session, data["transcript_path"])
             spawn_extract(oke, session)
             return 0
-        touch_session(oke, session, transcript=data.get("transcript_path"))
+        set_transcript(oke, session, data.get("transcript_path"))
         text = start_context(oke, session, str(data.get("source") or ""))
         if text:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",

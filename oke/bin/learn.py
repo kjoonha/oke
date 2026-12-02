@@ -5,6 +5,7 @@ import difflib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import basic
 CAP_CHARS = 60000  # of the condensed transcript one extraction reads; the newest part stays
 LINE_CHARS = 2000  # of one text of the transcript
 NL = chr(10)
+CREATE_NO_WINDOW = 0x08000000  # a detached parent's child gets no console window on Windows
 TIMEOUT = 300  # seconds the model call may take
 MATCH_RATIO = 0.6  # a new PM's soul line this close to an existing PM's is that PM
 LEARN_DEFAULTS = {"model": "sonnet", "every_kb": 200}
@@ -139,23 +141,39 @@ def build_prompt(oke, rec, text):
     return "%s\n\n## Session\n\n%s\n\n## The PM\n\n%s\n\n## user.md\n\n%s\n" % (head, text, who, user)
 
 
+def learner_settings(oke):
+    """The learner's own settings file: the user's env (a proxy, a key) and no hooks, so no herdr
+    hook or plugin runs in it. Returns the path, or None if unwritable."""
+    user = oke.user_json(os.path.join(oke.claude_config_dir(), "settings.json"))
+    env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", OKE_TEAM="1", OKE_LEARNER="1")
+    env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
+    path = os.path.join(learn_dir(oke), "learner-settings.json")
+    try:
+        oke.write_json_atomic(path, {"env": env})
+    except (IOError, OSError):
+        return None
+    return path
+
+
 def run_model(oke, prompt):
     """The model's answer as a dict; raises RuntimeError with the reason when there is none."""
     cfg = settings(oke)
     os.makedirs(learn_dir(oke), exist_ok=True)
-    lean = oke.write_lean_settings(learn_dir(oke))
     cmd = claude_command() + ["-p", "--model", str(cfg["model"]), "--output-format", "json",
                               "--tools", "", "--no-session-persistence", "--disable-slash-commands"]
+    lean = learner_settings(oke)
     if lean:  # the user's plugins and hooks stay out; `project` is the empty learn/ folder
         cmd += ["--setting-sources", "project", "--settings", lean]
-    env = dict(os.environ, OKE_LEARNER="1")
+    env = dict((k, v) for k, v in os.environ.items() if not k.startswith("HERDR_"))
+    env["OKE_LEARNER"] = "1"
+    kw = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        p = subprocess.run(cmd, input=prompt.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           cwd=learn_dir(oke), env=env, timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError("claude -p took more than %d s" % TIMEOUT)
+        p = oke.run_timed(cmd, TIMEOUT, input=prompt.encode("utf-8"), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, cwd=learn_dir(oke), env=env, **kw)
     except OSError as e:
         raise RuntimeError("cannot run claude: %s" % e)
+    if p.returncode == oke.TIMED_OUT:
+        raise RuntimeError("claude -p took more than %d s" % TIMEOUT)
     out = p.stdout.decode("utf-8", "replace")
     if p.returncode != 0:
         raise RuntimeError("claude -p exited %d: %s" % (p.returncode, first_line(p.stderr.decode("utf-8", "replace") or out)))
@@ -186,21 +204,25 @@ def parse_answer(text):
 
 def cmd_extract(oke, args):
     session = args.session
-    rec = basic.read_session(oke, session)
-    if not rec or not rec.get("transcript"):
+    if not basic.read_session(oke, session):
         return oke.fail("no transcript known for session %s" % session)
     if not oke.try_lock("learn-" + session):
         return 0  # another extraction of this session is running
     try:
+        rec = basic.read_session(oke, session)  # under the lock: the offset the last extraction left
+        if not rec or not rec.get("transcript"):
+            return oke.fail("no transcript known for session %s" % session)
         try:
             lines, new_offset = read_new(rec["transcript"], int(rec.get("offset") or 0))
         except (IOError, OSError) as e:
+            note(oke, "extract %s: cannot read the transcript: %s" % (session, e))
             return oke.fail("cannot read the transcript: %s" % e)
         text = cap_newest("\n".join(condense(lines)))
         if text.strip():
             try:
                 answer = run_model(oke, build_prompt(oke, rec, text))
             except RuntimeError as e:
+                note(oke, "extract %s failed: %s" % (session, e))
                 return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
             if answer["items"]:
                 os.makedirs(queue_dir(oke), exist_ok=True)
@@ -215,17 +237,18 @@ def cmd_extract(oke, args):
 
 # ---------------------------------------------------------------- the curator
 
-def stem(name):
-    return name.split("-")[0]
+def norm_name(name):
+    """A PM name without case and separators: Web_Backend, web backend and web-backend are one."""
+    return re.sub(r"[-_\s]+", "-", str(name).strip().lower()).strip("-")
 
 
 def match_pm(oke, state, new):
-    """The existing PM a proposed new one is, by name stem or by how close the soul lines are."""
-    name = str(new.get("name") or "")
+    """The existing PM a proposed new one is, by name (case and separators aside) or by how close the soul lines are."""
+    name = norm_name(new.get("name") or "")
     about = " ".join(str(new.get("about") or "").lower().split())
     best, best_ratio = None, 0.0
     for existing in sorted(state["pms"]):
-        if existing == name or stem(existing) == stem(name):
+        if norm_name(existing) == name:
             return existing
         soul = (oke.wiki.soul_about(oke.pm_wiki_path(existing)) or "").lower()
         ratio = difflib.SequenceMatcher(None, about, soul).ratio() if about and soul else 0.0
@@ -258,16 +281,14 @@ def choose_pm(oke, state, entry):
     bound = srec.get("pm") if srec.get("pm") in state["pms"] else None
     want = entry.get("pm")
     pm = None
-    if isinstance(want, str) and want in state["pms"]:
+    if bound:
+        pm = bound  # the session's own PM, whatever the model named
+    elif isinstance(want, str) and want in state["pms"]:
         pm = want
     elif isinstance(want, dict) and isinstance(want.get("new"), dict):
         pm = match_pm(oke, state, want["new"]) if state["pms"] else None
-        if pm is None and bound:
-            pm = bound  # the user's own choice of PM for this session stands
         if pm is None:
             pm = create_pm(oke, state, want["new"])
-    else:
-        pm = bound
     if pm and not bound and entry.get("session"):
         basic.touch_session(oke, entry["session"], pm=pm)
     return pm
@@ -358,39 +379,53 @@ def apply_entry(oke, entry):
 
 
 def apply_queue(oke):
-    """Every queued extraction, oldest first, under one curator lock; a held lock leaves the files
-    to the curator that holds it."""
-    if not oke.try_lock("learn-apply"):
-        return 0
-    try:
+    """Every queued extraction, oldest first, under one curator lock. A held lock leaves the files
+    to the curator that holds it, which lists the queue again once it unlocks: a file written
+    while it worked is not missed (bounded passes)."""
+    skipped = set()
+    for _ in range(5):
+        if not oke.try_lock("learn-apply"):
+            return 0
         try:
-            names = sorted(n for n in os.listdir(queue_dir(oke)) if n.endswith(".json"))
-        except OSError:
-            names = []
-        for name in names:
-            path = os.path.join(queue_dir(oke), name)
-            try:
-                with io.open(path, encoding="utf-8") as f:
-                    entry = json.load(f)
-                if isinstance(entry, dict):
-                    apply_entry(oke, entry)
-            except (IOError, OSError, ValueError) as e:
-                note(oke, "unreadable queue file %s: %s" % (name, e))
-            except oke.StateError as e:
-                note(oke, "kept %s: %s" % (name, e))
-                continue
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-    finally:
-        oke.unlock("learn-apply")
+            apply_files(oke, skipped)
+        finally:
+            oke.unlock("learn-apply")
+        if not queued(oke, skipped):
+            break
     return 0
+
+
+def queued(oke, skipped=()):
+    try:
+        return sorted(n for n in os.listdir(queue_dir(oke)) if n.endswith(".json") and n not in skipped)
+    except OSError:
+        return []
+
+
+def apply_files(oke, skipped):
+    for name in queued(oke, skipped):
+        path = os.path.join(queue_dir(oke), name)
+        try:
+            with io.open(path, encoding="utf-8") as f:
+                entry = json.load(f)
+            if isinstance(entry, dict):
+                apply_entry(oke, entry)
+        except (IOError, OSError, ValueError) as e:
+            note(oke, "unreadable queue file %s: %s" % (name, e))
+        except oke.StateError as e:
+            note(oke, "kept %s: %s" % (name, e))
+            skipped.add(name)
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            skipped.add(name)
 
 
 def add_parser(sub, oke):
     learn = sub.add_parser("learn", help="what sessions learned into the wikis (basic mode)")
-    ls = learn.add_subparsers(dest="action", required=True)
+    ls = learn.add_subparsers(dest="action")
+    ls.required = True  # the keyword argument is Python 3.7+
     ex = ls.add_parser("extract", help="ask a small model what a session learned, then apply it")
     ex.add_argument("--session", required=True)
     ex.add_argument("--wait", action="store_true", help="accepted for callers that wait; it always runs to the end")

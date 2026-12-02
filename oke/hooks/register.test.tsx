@@ -1043,6 +1043,9 @@ test('a session with no team-mode role is refused nothing; a team worker still i
   }
   expect(userOnlyDenied('$OKE answered', null)).toBeNull()
   expect(userOnlyDenied('$OKE answered', 'pm')).toMatch(/records the user's own decision/)
+  // a team agent whose role the mod has not learned yet (OKE_TEAM in its env) is guarded as 'team'
+  expect(userOnlyDenied('$OKE answered', 'team')).toMatch(/records the user's own decision/)
+  expect(gitDenied('git reset --hard', 'team')).toMatch(/^OKe blocks `git /)
 })
 
 test('a model\'s oke answered is refused in every role; the mod still counts a popup the user answered', async ($, on) => {

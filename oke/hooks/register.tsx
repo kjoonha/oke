@@ -2403,14 +2403,17 @@ export const register: Register = on => {
       const info = mine ? jobInfo[mine.job] : undefined
       const writer = mine?.type === 'oke:worker' && (info?.phase === 'working' || info?.phase === 'reviewing')
       const work = writer ? { job: mine!.job, cwd: info!.cwd } : null
+      // still no role: a session OKe started carries OKE_TEAM in its env, and its guards stay on
+      const team = role === null && (e.tool === 'Bash' || e.tool === 'PowerShell')
+        && (await $.env.get('OKE_TEAM')) === '1'
       if (e.tool === 'Bash' || e.tool === 'PowerShell') {
-        const denied = userOnlyDenied(String(e.command ?? ''), role)
+        const denied = userOnlyDenied(String(e.command ?? ''), team ? 'team' : role)
         if (denied) return { deny: denied }
       }
-      if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm')) {
+      if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm' || team)) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator' || (role === 'pm' && sub !== undefined && !writer)
-        const denied = gitDenied(String(e.command ?? ''), role,
+        const denied = gitDenied(String(e.command ?? ''), role ?? 'team',
           sub !== undefined, noCommit)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }

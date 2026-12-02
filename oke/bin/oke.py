@@ -5775,6 +5775,19 @@ def close_worktree_places(rt, main, wt, own=()):
     return closed
 
 
+def remove_byproducts(wt):
+    """Delete the untracked files of the worktree at `wt` that are never a job's work (byproduct)."""
+    code, out = git_out(wt, "status", "--porcelain", "-uall", keep_lead=True)
+    if code != 0:
+        return
+    for line in out.splitlines():
+        if byproduct(line):
+            try:
+                os.remove(os.path.join(wt, line[3:].strip('"')))
+            except OSError:
+                pass
+
+
 def remove_kept_worktree(job, kept, force):
     """Remove a finished job's worktree (when it is still there) and its branch, by git's own
     rules: without force `git worktree remove` and `git branch -d` refuse what they refuse (a
@@ -5785,21 +5798,20 @@ def remove_kept_worktree(job, kept, force):
     branch = job_branch(job, kept)
     error = ""
     if wt and os.path.isdir(wt):
-        # through the runtime first: herdr closes the worktree's tab and the panes in it (on
-        # Windows git cannot delete a folder a shell still sits in). Found by its path, never
-        # by the stored id: herdr reuses ids, and that id may be another job's tab now. The
-        # runtime removes the folder once the closed panes let go of it
-        try:
-            rt = runtime()
-            close_worktree_places(rt, main, wt, own=own_places(kept))
-            rt.worktree_remove(force=force, path=wt, repo=main)
-        except HerdrError as e:
-            error = e.message  # herdr did not answer, or git refused: git is asked once more below
-    if wt and os.path.isdir(wt):
+        # git decides first: it refuses a changed worktree. Only when it removed the folder are the
+        # worktree's tab and panes closed (found by their paths, never by a stored id: herdr
+        # reuses ids). Untracked byproducts (Python caches) are deleted so they do not stop git
+        if not force:
+            remove_byproducts(wt)
         try:
             runtime_bg.git_worktree_remove(wt, main, force=force)
         except HerdrError as e:
-            error = e.message or error
+            error = e.message
+        if not os.path.isdir(wt):
+            try:
+                close_worktree_places(runtime(), main, wt, own=own_places(kept))
+            except HerdrError:
+                pass
     if wt:
         forget_worktree(wt, worktree_admins(main))
     if wt and os.path.isdir(wt):

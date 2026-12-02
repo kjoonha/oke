@@ -250,7 +250,7 @@ class TestCurator(LearnBase):
         self.add_pm("design", "the web UI")
         self.bind("s1")
         self.bind("s2")
-        self.queue_up("s1", {"new": {"name": "backend-api", "about": "something unrelated to anything"}},
+        self.queue_up("s1", {"new": {"name": "Backend", "about": "something unrelated to anything"}},
                       {"target": "memory", "text": "Seed data with make seed"})
         self.queue_up("s2", {"new": {"name": "services", "about": "the API and its databases"}},
                       {"target": "memory", "text": "Reset the db with make reset-db"})
@@ -356,6 +356,59 @@ class TestCurator(LearnBase):
         mem = self.memory("backend")
         self.assertLess(mem.index("make one"), mem.index("make two"))
 
+    def test_names_match_whole_normalised_never_by_stem(self):
+        self.add_pm("web-backend", "the API and its database")
+        self.bind("s1")
+        self.bind("s2")
+        self.queue_up("s1", {"new": {"name": "web-frontend", "about": "pages, styling and the browser"}},
+                      {"target": "memory", "text": "Styles live in theme.css"})
+        self.queue_up("s2", {"new": {"name": "Web_Backend", "about": "unrelated words entirely"}},
+                      {"target": "memory", "text": "Seed with make seed"})
+        self.apply()
+        self.assertEqual(sorted(oke.load_state()["pms"]), ["web-backend", "web-frontend"])
+        self.assertIn("theme.css", self.memory("web-frontend"))
+        self.assertIn("make seed", self.memory("web-backend"))
+
+    def test_a_bound_session_ignores_the_pm_the_model_named(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the web UI")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", "design", {"target": "memory", "text": "Seed with make seed"})
+        self.apply()
+        self.assertIn("make seed", self.memory("backend"))
+        self.assertNotIn("make seed", self.memory("design"))
+        self.assertEqual(basic.read_session(oke, "s1")["pm"], "backend")
+
+    def test_a_file_queued_while_another_curator_holds_the_lock_is_applied(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "memory", "text": "First: make one"})
+        real = learn.apply_files
+        calls = []
+
+        def late(o, skipped):
+            real(o, skipped)
+            if not calls:  # another extraction queues a file while this curator still holds the lock
+                self.assertFalse(oke.try_lock("learn-apply"))
+                os.makedirs(learn.queue_dir(o), exist_ok=True)
+                with io.open(os.path.join(learn.queue_dir(o), "99990101T000000-s1.json"), "w", encoding="utf-8") as f:
+                    json.dump({"session": "s1", "pm": None, "items": [{"target": "memory", "text": "Second: make two"}]}, f)
+            calls.append(1)
+        with mock.patch.object(learn, "apply_files", late):
+            self.apply()
+        self.assertIn("make two", self.memory("backend"))
+        self.assertEqual(self.queue(), [])
+
+    def test_the_learner_has_no_herdr_env_and_no_hooks(self):
+        self.say(result=json.dumps({"pm": None, "items": []}))
+        with mock.patch.dict(os.environ, {"HERDR_PANE_ID": "p1", "HERDR_ENV": "x"}):
+            with mock.patch.object(oke, "run_timed", wraps=oke.run_timed) as rt:
+                learn.run_model(oke, "hi")
+        self.assertFalse([k for k in rt.call_args[1]["env"] if k.startswith("HERDR_")])
+        argv = rt.call_args[0][0]
+        with io.open(argv[argv.index("--settings") + 1], encoding="utf-8") as f:
+            self.assertEqual(list(json.load(f)), ["env"])
+
 
 class TestHooks(LearnBase):
     def hook(self, event, sid="s1", **extra):
@@ -409,11 +462,27 @@ class TestHooks(LearnBase):
         self.assertEqual(cmd[2:], ["learn", "extract", "--session", "s1"])
         for k in ("stdin", "stdout", "stderr"):
             self.assertEqual(kw[k], basic.subprocess.DEVNULL)
-        self.assertTrue(kw["close_fds"])
         if os.name == "nt":
+            self.assertNotIn("close_fds", kw)  # Python 3.6 raises for it with redirected stdio
             self.assertTrue(kw["creationflags"] & basic.subprocess.DETACHED_PROCESS)
         else:
+            self.assertTrue(kw["close_fds"])
             self.assertTrue(kw["start_new_session"])
+
+    def test_a_new_transcript_resets_the_offset(self):
+        basic.touch_session(oke, "s1", transcript="a.jsonl", offset=500)
+        basic.set_transcript(oke, "s1", "a.jsonl")
+        self.assertEqual(self.offset(), 500)
+        basic.set_transcript(oke, "s1", "b.jsonl")
+        self.assertEqual(self.offset(), 0)
+
+    def test_a_failed_extraction_is_in_the_log(self):
+        self.bind()
+        self.append(line("user", "hello there"))
+        self.say(exit=1, stderr="boom")
+        self.assertNotEqual(self.extract(), 0)
+        with io.open(os.path.join(self.home, "learn", "curator.log"), encoding="utf-8") as f:
+            self.assertIn("boom", f.read())
 
     def test_hooks_json_wires_both(self):
         with io.open(os.path.join(oke.plugin_root(), "hooks", "hooks.json"), encoding="utf-8") as f:
