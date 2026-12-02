@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, lastJson, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewJob, rmDenied, todoLine, subagentJob, userOnlyDenied, wantsSnapshot, withPlaces, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, jobActive, pmActive, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, lastJson, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewJob, rmDenied, todoLine, subagentJob, userOnlyDenied, wantsSnapshot, withPlaces, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -287,6 +287,53 @@ test('the board lists an agent and expands its board.md', async ($, on) => {
     await ui.unmount()
   }
   tickRole = 'pm'
+})
+
+test('a job or PM spins only while someone works on it now', () => {
+  const pm = { agent: 'pm-toy', role: 'pm', status: 'working' } as any
+  const idle = { ...pm, status: 'idle' }
+  const w = (status: string) => [{ agent: 'j-w1', role: 'worker', status }] as any
+  expect(jobActive({ job: 'j', phase: 'working', agents: w('working') } as any, idle)).toBe(true)
+  expect(jobActive({ job: 'j', phase: 'working', agents: [], subagent: true } as any, idle)).toBe(true)
+  expect(jobActive({ job: 'j', phase: 'planning', agents: [] } as any, pm)).toBe(true)
+  expect(jobActive({ job: 'j', phase: 'working', agents: w('idle') } as any, pm)).toBe(false)
+  expect(jobActive({ job: 'j', phase: 'awaiting_approval', pending: 'plan', agents: w('working') } as any, pm)).toBe(false)
+  expect(jobActive({ job: 'j', phase: 'working', held: true, agents: w('working') } as any, pm)).toBe(false)
+  expect(jobActive({ job: 'j', phase: 'done', agents: w('working') } as any, pm)).toBe(false)
+  expect(pmActive({ name: 'toy', key: 'toy', pm, jobs: [] } as any)).toBe(true)
+  expect(pmActive({ name: 'toy', key: 'toy', pm: idle, jobs: [{ job: 'j', phase: 'working', agents: w('working') }] } as any)).toBe(true)
+  expect(pmActive({ name: 'toy', key: 'toy', pm: idle, jobs: [] } as any)).toBe(false)
+})
+
+test('a PM section folds to one line, stays folded, and its spinners show while it works', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  tickBoard = [{ ...BOARD[0], jobs: [{ ...BOARD[0]!.jobs[0]!, pending: null }, BOARD[0]!.jobs[1]!,
+    { job: 'calc-round', phase: 'awaiting_approval', pending: 'plan', agents: [] }] }]
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'spin-job-calc-sub' })).toBeTruthy()  // its worker runs
+    expect(await ui.find({ key: 'spin-job-calc-round' })).toBeFalsy()  // waits on the user
+    expect(await ui.find({ key: 'spin-pm-toy' })).toBeTruthy()
+    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeTruthy()
+    await ui.press({ key: 'fold-toy' })
+    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: /3 jobs · 1 working/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /1 waits for you/ })).toBeTruthy()
+    expect(await ui.find({ key: 'spin-pm-toy' })).toBeTruthy()  // folded, it still shows it works
+    await ui.unmount()
+    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeFalsy()  // the fold is kept
+    await ui.press({ key: 'fold-toy' })
+    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeTruthy()
+    await ui.unmount()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
+  }
 })
 
 test('the board puts what waits on the user first, then a card per job', async ($, on) => {

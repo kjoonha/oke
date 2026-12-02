@@ -18,6 +18,8 @@ const since = atom({ plugin: 'oke', key: 'since' } as const, {} as Record<string
 const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
+// the board's PM sections the user folded, by name
+const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], { shape: 'folded-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
 // the secret the mod passes to the oke calls that record the user's own decisions (env, never an argument
@@ -1715,6 +1717,51 @@ function statusParts(role: string, tree: BoardPm[], self: Self): Part[] {
 }
 
 const isOpen = (j: BoardJob) => j.phase !== 'done' && j.phase !== 'failed'
+
+/** A job someone works on now: its work or review subagent runs, or its PM runs while the job is in its
+ * PM's hands (intake, planning). Not while it waits on the user, nor on hold. */
+export function jobActive(j: BoardJob, pm: BoardNode | null): boolean {
+  if (!isOpen(j) || j.held || (j.pending && !j.auto_pending && [...APPROVALS, ...QUESTIONS].includes(j.pending))) return false
+  if (j.subagent || j.agents.some(n => n.status === 'working')) return true
+  return pm?.status === 'working' && ['intake', 'planning'].includes(j.phase)
+}
+
+/** A PM section that works now: the PM's session runs, or one of its jobs' subagents does. */
+export function pmActive(r: BoardPm): boolean {
+  return r.pm?.status === 'working' || r.jobs.some(j => jobActive(j, r.pm))
+}
+
+// the board's spinners: one-cell Rasters the clock repaints, so the board itself is not drawn again
+const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+let boardId: string | null = null
+let spinKeys: string[] = []
+let spinAt = 0
+let spinTimer: { cancel: () => void } | null = null
+
+/** The board's spinners turn on a timer that runs only while a render drew some: stopped when the next
+ * render draws none, or when the board is gone (a blit refused). */
+function spinTo($: any, keys: string[]) {
+  spinKeys = keys
+  if (!keys.length) {
+    spinTimer?.cancel()
+    spinTimer = null
+    return
+  }
+  if (spinTimer) return
+  spinTimer = $.clock.every(120, () => {
+    if (!boardId || !spinKeys.length) return spinTo($, [])
+    spinAt += 1
+    for (const key of spinKeys) {
+      void $.ui.blit({ requestId: boardId, key, cells: spinCells(spinAt) })
+        .then((r: any) => { if (r?.deny) spinTo($, []) }, () => spinTo($, []))
+    }
+  })
+}
+
+function spinCells(i: number): string {
+  const words = new Uint32Array([SPIN.codePointAt(i % SPIN.length)!, parseInt(INK.green.slice(1), 16), DEFAULT])
+  return (new Uint8Array(words.buffer) as any).toBase64()
+}
 /** More open jobs than this fold under one row the person clicks open. */
 const FOLD_AT = 3
 
@@ -2752,14 +2799,24 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
+    boardId = e.requestId
+    const spins: string[] = []
+    const spinner = (key: string) => {
+      spins.push(key)
+      return <Raster key={key} columns={1} rows={1} cells={spinCells(spinAt)} />
+    }
     const tree = await read($, board)
     const open = await read($, expanded)
+    const shut = await read($, folded)
     const times = await read($, since)
     // the orchestrator's own task list: the person watches this session most of the time
     const mine = role === 'orchestrator' ? await read($, todos) : []
     const now = Date.now()
-    if (tree.length === 0 && mine.length === 0) return <Text dimColor>No OKe work yet.</Text>
+    if (tree.length === 0 && mine.length === 0) {
+      spinTo($, [])
+      return <Text dimColor>No OKe work yet.</Text>
+    }
 
     // in progress first, each with how it goes (board.md's Now), then planned, then done
     const todoRows = (list: Todo[], now: string[] = []) => TODO_ORDER.flatMap(status =>
@@ -2866,15 +2923,30 @@ export const register: Register = on => {
       const jobs = [...running, ...repo.jobs.filter(j => j.phase === 'done')]
       const pm = repo.pm
       const [pmMark, , pmColor] = pm ? STATUS[pm.status] ?? ['·', pm.status, undefined] : ['', '', undefined]
+      const isShut = shut.includes(repo.name)
+      const busy = running.filter(j => jobActive(j, pm)).length
+      const waits = running.filter(j => j.pending && !j.auto_pending && [...APPROVALS, ...QUESTIONS].includes(j.pending)).length
       cards.push(
         <Box flexDirection="column" marginTop={1}>
-          <Text>
-            <Text bold color={INK.pink}>{`▍${repo.name}`}</Text>
-            {pm ? <Text color={pmColor} dimColor={pm.status === 'idle'}>{` PM${pmMark}`}</Text> : ''}
-          </Text>
-          {pm && !running.length ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
+          <Box flexDirection="row">
+            <Button key={`fold-${repo.name}`} plain onPress={() =>
+              void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))}>
+              <Text dimColor>{isShut ? '▸ ' : '▾ '}</Text>
+              <Text bold color={INK.pink}>{`▍${repo.name}`}</Text>
+              {pm ? <Text color={pmColor} dimColor={pm.status === 'idle'}>{` PM${pmMark}`}</Text> : ''}
+            </Button>
+            {pmActive(repo) ? [<Text> </Text>, spinner(`spin-pm-${repo.name}`)] : []}
+            {isShut
+              ? <Text>
+                  <Text dimColor>{`  ${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${busy} working`}</Text>
+                  {waits ? <Text color={INK.yellow}>{` · ${waits} wait${waits === 1 ? 's' : ''} for you`}</Text> : ''}
+                </Text>
+              : ''}
+          </Box>
+          {pm && !running.length && !isShut ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
         </Box>,
       )
+      if (isShut) continue
       for (const job of jobs) {
         const key = `job:${job.job}`
         const saidKey = `said:${job.job}`
@@ -2888,17 +2960,20 @@ export const register: Register = on => {
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
         cards.push(
           <Box flexDirection="column" borderStyle="round" borderColor={job.pending ? INK.yellow : hurt ? INK.red : done ? INK.green : INK.lavender} paddingX={1} marginTop={1}>
-            <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
-              <Text bold color={INK.pink}>{job.job}</Text>
-              {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
-              {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
-              {job.auto ? <Text color={INK.green}>{'  ⏵ auto'}</Text> : ''}
-              {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
-              {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
-              {job.held ? <Text color={INK.dim}>{'  ⏸ on hold'}</Text> : ''}
-              {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
-              <Text dimColor>{isOpenJob ? '  ▾' : '  ▸'}</Text>
-            </Button>
+            <Box flexDirection="row">
+              {jobActive(job, pm) ? [spinner(`spin-job-${job.job}`), <Text> </Text>] : []}
+              <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
+                <Text bold color={INK.pink}>{job.job}</Text>
+                {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
+                {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
+                {job.auto ? <Text color={INK.green}>{'  ⏵ auto'}</Text> : ''}
+                {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
+                {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
+                {job.held ? <Text color={INK.dim}>{'  ⏸ on hold'}</Text> : ''}
+                {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
+                <Text dimColor>{isOpenJob ? '  ▾' : '  ▸'}</Text>
+              </Button>
+            </Box>
             {job.summary ? <Text color={INK.white} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>{job.summary}</Text> : ''}
             {job.words
               ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>
@@ -2935,6 +3010,7 @@ export const register: Register = on => {
         )
       }
     }
+    spinTo($, spins)
     return <Box flexDirection="column">{cards}</Box>
   })
 }
