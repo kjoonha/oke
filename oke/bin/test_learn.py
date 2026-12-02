@@ -54,8 +54,10 @@ class LearnBase(SpawnBase):
             for l in lines:
                 f.write(l + "\n")
 
-    def bind(self, sid="s1", pm=None, **fields):
+    def bind(self, sid="s1", pm=None, seen=None, **fields):
         basic.touch_session(oke, sid, pm=pm, transcript=self.transcript, **fields)
+        if seen is not None:
+            basic.write_seen(oke, sid, seen)
 
     def offset(self, sid="s1"):
         return basic.read_session(oke, sid)["offset"]
@@ -489,14 +491,174 @@ class TestHooks(LearnBase):
         with io.open(os.path.join(self.home, "learn", "curator.log"), encoding="utf-8") as f:
             self.assertIn("boom", f.read())
 
+    def test_stop_spawns_only_past_every_kb(self):
+        self.append(line("user", "x" * 3000))  # about 3 KB
+        basic.touch_session(oke, "s1", transcript=self.transcript, offset=0)
+        self.assertEqual(self.hook("stop").call_count, 0)  # default 200 KB: not yet
+        with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"learn": {"every_kb": 2}}, f)
+        self.assertEqual(self.hook("stop").call_count, 1)
+        basic.touch_session(oke, "s1", offset=os.path.getsize(self.transcript) - 100)
+        self.assertEqual(self.hook("stop").call_count, 0)  # the extracted part does not count
+        self.assertEqual(self.out.strip(), "")
+
+    def subagent(self, first_prompt):
+        path = os.path.join(self.home, "agent-a1.jsonl")
+        with io.open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": first_prompt}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": basic.PREAMBLE % "x"}}) + "\n")
+        return path
+
+    def test_a_subagent_working_as_a_pm_learns_into_it(self):
+        self.add_pm("design", "the web UI")
+        path = self.subagent([{"type": "text", "text": basic.preamble(oke, "design") + "\n\nCheck the colours."}])
+        spawn = self.hook("subagent-stop", agent_id="a1", agent_transcript_path=path)
+        self.assertEqual(spawn.call_count, 1)
+        sub = spawn.call_args[0][1]
+        self.assertEqual(sub, "s1-agent-a1")
+        rec = basic.read_session(oke, sub)
+        self.assertEqual((rec["pm"], rec["transcript"]), ("design", path))
+        self.assertIsNone(basic.read_session(oke, "s1"))  # the parent session is left alone
+
+    def test_a_plain_subagent_or_an_unknown_pm_learns_nothing(self):
+        self.add_pm("design", "the web UI")
+        plain = self.subagent("Find the config loader.")  # the preamble only later: not this PM's subagent
+        self.assertEqual(self.hook("subagent-stop", agent_id="a1", agent_transcript_path=plain).call_count, 0)
+        ghost = self.subagent(basic.PREAMBLE % "ghost")
+        self.assertEqual(self.hook("subagent-stop", agent_id="a1", agent_transcript_path=ghost).call_count, 0)
+        self.assertEqual(self.hook("subagent-stop").call_count, 0)  # no agent fields
+
     def test_hooks_json_wires_both(self):
         with io.open(os.path.join(oke.plugin_root(), "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
-        for event, arg in (("PreCompact", "pre-compact"), ("SessionEnd", "session-end")):
+        for event, arg in (("PreCompact", "pre-compact"), ("SessionEnd", "session-end"),
+                           ("Stop", "stop"), ("UserPromptSubmit", "prompt"),
+                           ("SubagentStop", "subagent-stop")):
             cmd = hooks[event][0]["hooks"][0]["command"]
             self.assertIn("hook " + arg, cmd)
             self.assertIn("python3", cmd)
             self.assertIn("|| python", cmd)
+
+
+class TestSharedLearning(LearnBase):
+    def log(self, *recs):
+        os.makedirs(os.path.join(self.home, "learn"), exist_ok=True)
+        with io.open(os.path.join(self.home, "learn", "learned.log"), "a", encoding="utf-8", newline="\n") as f:
+            for r in recs:
+                f.write(json.dumps(r) + "\n")
+
+    def fact(self, pm, text, session="other", when=None):
+        return {"time": when or oke.wiki.stamp(), "pm": pm, "session": session, "target": "memory", "text": text}
+
+    def prompt(self, sid="s1"):
+        old = sys.stdin
+        sys.stdin = io.StringIO(json.dumps({"session_id": sid}))
+        try:
+            self.assertEqual(self.cli("hook", "prompt"), 0, self.err)
+        finally:
+            sys.stdin = old
+        if not self.out.strip():
+            return None
+        out = json.loads(self.out)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "UserPromptSubmit")
+        return out["additionalContext"]
+
+    def test_the_curator_writes_the_session_into_the_log(self):
+        self.add_pm("backend", "the API")
+        entry = {"session": "s7", "pm": "backend", "items": [{"target": "memory", "text": "Use SHOP_ENV=test"}]}
+        learn.apply_entry(oke, entry)
+        self.assertEqual([(r["pm"], r["session"]) for r in self.learned()], [("backend", "s7")])
+
+    def test_prompt_starts_at_the_end_then_shows_only_other_sessions_facts(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the UI")
+        self.log(self.fact("backend", "old fact"))
+        self.bind(pm="backend")
+        self.assertIsNone(self.prompt())  # first prompt: the history is not injected
+        self.assertEqual(basic.read_seen(oke, "s1"), learn.learned_size(oke))
+        self.log(self.fact("backend", "from other"), self.fact("backend", "mine", session="s1"),
+                 self.fact("design", "not my pm"))
+        text = self.prompt()
+        self.assertIn("your PM backend learned this in another session", text)
+        self.assertIn("- from other", text)
+        self.assertNotIn("mine", text)
+        self.assertNotIn("not my pm", text)
+        self.assertNotIn("old fact", text)
+        self.assertEqual(basic.read_seen(oke, "s1"), learn.learned_size(oke))
+        self.assertIsNone(self.prompt())  # seen moved: nothing twice
+
+    def test_prompt_skips_its_own_subagents_and_restarts_after_a_cut_log(self):
+        self.add_pm("backend", "the API")
+        self.bind(pm="backend", seen=0)
+        self.log(self.fact("backend", "from my subagent", session="s1-agent-a1"), self.fact("backend", "from s2", session="s2"))
+        text = self.prompt()
+        self.assertIn("from s2", text)
+        self.assertNotIn("from my subagent", text)
+        basic.write_seen(oke, "s1", 10 ** 6)  # past the end: the log was cut
+        self.assertIsNone(self.prompt())
+        self.assertEqual(basic.read_seen(oke, "s1"), learn.learned_size(oke))
+        self.log(self.fact("backend", "after the cut", session="s2"))
+        self.assertIn("after the cut", self.prompt())
+
+    def test_an_unchanged_transcript_path_writes_nothing(self):
+        self.bind(offset=7)
+        before = os.path.getmtime(basic.session_path(oke, "s1"))
+        with mock.patch.object(basic, "write_session") as write:
+            basic.set_transcript(oke, "s1", self.transcript)
+        self.assertEqual(write.call_count, 0)
+        self.assertEqual(os.path.getmtime(basic.session_path(oke, "s1")), before)
+
+    def test_prompt_caps_the_facts_and_skips_unbound_and_team_sessions(self):
+        self.add_pm("backend", "the API")
+        self.bind(pm="backend", seen=0)
+        self.log(*[self.fact("backend", "fact %d" % i) for i in range(15)])
+        text = self.prompt()
+        self.assertEqual(len(text.splitlines()), 11)
+        self.assertIn("fact 14", text)
+        self.assertNotIn("fact 4\n", text)
+        self.bind("s2", pm=None, seen=0)
+        self.assertIsNone(self.prompt("s2"))
+        os.environ["OKE_TEAM"] = "1"
+        self.addCleanup(os.environ.pop, "OKE_TEAM", None)
+        self.assertIsNone(self.prompt())
+
+    def test_learned_cli_filters_and_the_json_shape(self):
+        self.add_pm("backend", "the API")
+        self.log(self.fact("backend", "old", session="a", when="2020-01-01T00:00:00Z"),
+                 self.fact("design", "other pm", session="b"),
+                 self.fact("backend", "one", session="a"), self.fact("backend", "two", session="b"))
+        self.bind(pm="backend")
+        self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0, self.err)
+        out = json.loads(self.out)
+        self.assertEqual(sorted(out), ["lines", "pm", "today"])
+        self.assertEqual(out["pm"], "backend")
+        self.assertEqual(out["today"], 2)
+        self.assertEqual([r["text"] for r in out["lines"]], ["old", "one", "two"])
+        self.assertEqual(self.cli("learned", "--pm", "backend", "--since", "2021-01-01", "--limit", "1", "--json"), 0)
+        self.assertEqual([r["text"] for r in json.loads(self.out)["lines"]], ["two"])
+        self.assertEqual(self.cli("learned"), 0)
+        self.assertEqual(len(self.out.strip().splitlines()), 4)
+        self.bind("s2", pm=None)
+        self.assertEqual(self.cli("learned", "--session", "s2", "--json"), 0)
+        self.assertEqual(json.loads(self.out), {"pm": None, "today": 0, "lines": []})
+
+    def test_the_board_shows_each_pms_newest_three_facts_and_is_unchanged_without(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the UI")
+        def board():
+            return [t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), []),
+                                                  learned=learn.newest_learned(oke, 3))]
+        before = board()
+        self.assertEqual(before, [t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), []))])
+        self.assertFalse([l for l in before if "learned" in l])
+        self.log(*[self.fact("backend", "fact %d" % i) for i in range(5)])
+        lines = board()
+        i = lines.index("PM backend")
+        self.assertEqual(lines[i + 1], u"learned: fact 2 · fact 3 · fact 4")
+        self.assertEqual(len([l for l in lines if "learned" in l]), 1)
+        with mock.patch.object(oke, "list_agents", return_value=[]):
+            self.assertEqual(self.cli("board"), 0, self.err)
+        self.assertIn("learned: fact 2", self.out)
 
 
 if __name__ == "__main__":

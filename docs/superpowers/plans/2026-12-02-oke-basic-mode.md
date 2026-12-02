@@ -82,18 +82,18 @@
 ## Phase 2: learn mid-session, show it, keep sessions in sync
 
 ### Task 6: Stop hook
-- [ ] `oke hook stop`: when the transcript grew by at least `learn.every_kb` (default 200) since `offset`, spawn the extractor detached. Otherwise exit. It does a stat only, never a model call, and never blocks.
+- [x] `oke hook stop`: when the transcript grew by at least `learn.every_kb` (default 200) since `offset`, spawn the extractor detached. Otherwise exit. It does a stat only, never a model call, and never blocks.
 
 ### Task 7: delta injection
-- [ ] `oke hook prompt` (UserPromptSubmit): for a bound session, print as `additionalContext` the lines `learned.log` gained for its PM since `seen` that came from other sessions, then move `seen`. Print nothing when there are none.
+- [x] `oke hook prompt` (UserPromptSubmit): for a bound session, print as `additionalContext` the lines `learned.log` gained for its PM since `seen` that came from other sessions, then move `seen` (kept in `sessions/<id>.seen`, apart from the record the extractor writes). Facts from the session's own subagents do not count as another session's. Print nothing when there are none.
 
 ### Task 8: status line and board
-- [ ] Mod: in a session with no team role, show the bound PM and how many facts it learned today in the band (`✦ backend · 배운 것 3`). Opening it lists the last few `learned.log` lines.
-- [ ] `oke board` and `/oke:board`: a "learned" line per PM (the newest few). `oke learned [--pm <name>] [--since <time>]` prints them from a shell.
+- [x] Mod: in a session with no team role, show the bound PM and how many facts it learned today in the band (`✦ backend · 배운 것 3`). Opening it lists the last few `learned.log` lines.
+- [x] `oke board` and `/oke:board`: a "learned" line per PM (the newest few). `oke learned [--pm <name>] [--since <time>]` prints them from a shell.
 
 ### Task 9: another PM as a subagent
-- [ ] Confirm what the SubagentStop hook receives (does it give the subagent's transcript path?). Record it in `docs/probe-results.md`.
-- [ ] When a subagent's prompt starts with the `oke be --subagent` preamble, the SubagentStop hook spawns an extraction of that subagent's transcript bound to that PM.
+- [x] Confirm what the SubagentStop hook receives (does it give the subagent's transcript path?). Record it in `docs/probe-results.md`.
+- [x] When a subagent's prompt starts with the `oke be --subagent` preamble, the SubagentStop hook spawns an extraction of that subagent's transcript bound to that PM.
 
 ## Phase 3: hire, team, docs
 

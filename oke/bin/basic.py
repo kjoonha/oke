@@ -3,6 +3,7 @@
 `oke` is the oke module itself (passed in: this file is imported by it)."""
 import io
 import json
+import re
 import os
 import subprocess
 import sys
@@ -45,7 +46,7 @@ DETACHED_PROCESS = 0x00000008
 
 def touch_session(oke, session, **fields):
     """Create the session's record or refresh the given fields; the rest is kept."""
-    rec = read_session(oke, session) or {"pm": None, "transcript": None, "offset": 0, "seen": None,
+    rec = read_session(oke, session) or {"pm": None, "transcript": None, "offset": 0,
                                          "started": time.strftime("%Y-%m-%dT%H:%M:%S")}
     rec.update(fields)
     write_session(oke, session, rec)
@@ -57,7 +58,9 @@ def set_transcript(oke, session, path):
     if not isinstance(path, str) or not path:
         return  # a hook without a transcript path keeps the one recorded
     old = read_session(oke, session)
-    if old and old.get("transcript") != path:
+    if old and old.get("transcript") == path:
+        return  # unchanged: no write, so a hook on every turn does not race the extractor's offset
+    if old:
         touch_session(oke, session, transcript=path, offset=0)
     else:
         touch_session(oke, session, transcript=path)
@@ -71,9 +74,12 @@ def roster_text(rows):
     return "\n".join("- %s: %s" % (n, about) if about else "- %s" % n for n, about in rows)
 
 
+PREAMBLE = "You work as OKe's PM %s: its soul and memory follow. Work as yourself, with them."
+PREAMBLE_RE = re.compile(r"You work as OKe's PM ([^\s:]+): its soul and memory follow\.")
+
+
 def preamble(oke, pm):
-    return ("You work as OKe's PM %s: its soul and memory follow. Work as yourself, with them.\n\n%s"
-            % (pm, oke.memory_snapshot(pm, soul=True)))
+    return (PREAMBLE % pm) + "\n\n" + oke.memory_snapshot(pm, soul=True)
 
 
 def cmd_be(oke, args):
@@ -143,18 +149,129 @@ def spawn_extract(oke, session):
     subprocess.Popen(cmd, **kw)
 
 
+def grown_enough(oke, session):
+    """Whether the transcript holds `learn.every_kb` KB or more past the extracted offset: a stat, no model."""
+    import learn  # imports this module: not at the top
+    rec = read_session(oke, session) or {}
+    try:
+        size = os.path.getsize(rec.get("transcript") or "")
+    except OSError:
+        return False
+    offset = int(rec.get("offset") or 0)
+    if size < offset:  # the file was replaced: it is read from its start
+        offset = 0
+    return size - offset >= float(learn.settings(oke)["every_kb"]) * 1024
+
+
+PROMPT_FACTS = 10  # the newest facts one prompt carries
+
+
+def seen_path(oke, session):
+    return os.path.join(sessions_dir(oke), "%s.seen" % session)
+
+
+def read_seen(oke, session):
+    """The learned.log offset the session's prompts have shown up to, or None. A file of its own:
+    the prompt hook writes it on every prompt, apart from the record the extractor writes."""
+    try:
+        with io.open(seen_path(oke, session), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (IOError, OSError, ValueError):
+        return None
+
+
+def write_seen(oke, session, offset):
+    path = seen_path(oke, session)
+    if not os.path.isdir(os.path.dirname(path)):
+        os.makedirs(os.path.dirname(path))
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write("%d\n" % offset)
+    oke.replace_file(tmp, path)
+
+
+def prompt_context(oke, session):
+    """Print what the session's PM learned in other sessions since this session last looked. A session
+    that has not looked yet starts at the end of the log."""
+    import learn  # imports this module: not at the top
+    rec = read_session(oke, session) or {}
+    pm = rec.get("pm")
+    if not pm or is_team_agent(oke, session) or pm not in oke.load_state()["pms"]:
+        return
+    seen, size = read_seen(oke, session), learn.learned_size(oke)
+    if seen is None or seen > size:  # not looked yet, or the log was cut: start at its end
+        write_seen(oke, session, size)
+        return
+    lines, end = learn.read_learned(oke, seen)
+    if end == seen:
+        return
+    write_seen(oke, session, end)
+    own = (session, session + "-agent-")  # this session and its own subagents
+    facts = [r["text"] for r in lines
+             if r.get("pm") == pm and not (r.get("session") == own[0] or str(r.get("session") or "").startswith(own[1]))]
+    if facts:
+        text = "OKe: your PM %s learned this in another session:\n%s" % (
+            pm, "\n".join("- %s" % t for t in facts[-PROMPT_FACTS:]))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                 "additionalContext": text}}, ensure_ascii=False))
+
+
+def subagent_pm(path):
+    """The PM a subagent works as: named by the `oke be --subagent` preamble opening its first prompt."""
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    msg = json.loads(raw).get("message") or {}
+                except ValueError:
+                    continue
+                if msg.get("role") != "user":
+                    continue
+                content = msg.get("content")
+                if isinstance(content, list):
+                    content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+                m = PREAMBLE_RE.search(content if isinstance(content, str) else "")
+                return m.group(1) if m else None  # the first user message decides
+    except (IOError, OSError):
+        pass
+    return None
+
+
+def subagent_stop(oke, session, data):
+    """A subagent that worked as a PM learns into that PM, under a session record of its own."""
+    path, agent = data.get("agent_transcript_path"), data.get("agent_id")
+    if not isinstance(path, str) or not path or not isinstance(agent, str) or not agent:
+        return
+    pm = subagent_pm(path)
+    if not pm or pm not in oke.load_state()["pms"]:
+        return
+    sub = "%s-agent-%s" % (session, agent)
+    touch_session(oke, sub, pm=pm)
+    set_transcript(oke, sub, path)
+    spawn_extract(oke, sub)
+
+
 def cmd_hook(oke, args):
     try:
         if os.environ.get("OKE_LEARNER") == "1":
             return 0
         data = json.loads(oke.stdin_text() or "{}")
         session = data.get("session_id")
-        if not isinstance(session, str) or not session or is_team_agent(oke, session):
+        if not isinstance(session, str) or not session:
             return 0
-        if args.event != "session-start":  # pre-compact, session-end
+        if args.event == "prompt":  # every prompt of every session: the cheap checks first, in there
+            prompt_context(oke, session)
+            return 0
+        if is_team_agent(oke, session):
+            return 0
+        if args.event == "subagent-stop":
+            subagent_stop(oke, session, data)
+            return 0
+        if args.event != "session-start":  # pre-compact, session-end, stop
             if isinstance(data.get("transcript_path"), str):
                 set_transcript(oke, session, data["transcript_path"])
-            spawn_extract(oke, session)
+            if args.event != "stop" or grown_enough(oke, session):
+                spawn_extract(oke, session)
             return 0
         set_transcript(oke, session, data.get("transcript_path"))
         text = start_context(oke, session, str(data.get("source") or ""))
@@ -174,7 +291,7 @@ def add_parser(sub, oke):
     be.add_argument("--subagent", action="store_true", help="print the preamble to run the PM as a subagent")
     be.set_defaults(func=lambda args: cmd_be(oke, args))
     hook = sub.add_parser("hook", help="plugin hooks (basic mode)")
-    hook.add_argument("event", choices=["session-start", "pre-compact", "session-end"])
+    hook.add_argument("event", choices=["session-start", "pre-compact", "session-end", "stop", "prompt", "subagent-stop"])
     hook.set_defaults(func=lambda args: cmd_hook(oke, args))
     import learn  # imports this module: not at the top
     learn.add_parser(sub, oke)

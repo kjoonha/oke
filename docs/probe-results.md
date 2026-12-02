@@ -68,3 +68,12 @@
 - 세션 비용: $0.078, $0.066, $0.049, $0.071 (합 $0.26). 학습기 호출 4번의 비용은 따로 재지 않았다.
 - 학습기는 세션이 끝난 뒤 30초 안에 위키에 썼다. curator.log 는 비어 있다.
 - 같은 시나리오를 무료 모델 (free-coder) 로 돌렸을 때는 학습기가 `pm` 을 비워 답했고, S2 세션은 `oke be` 지시를 따르지 않았다. 판단은 sonnet 결과로 한다.
+
+## SubagentStart / SubagentStop 훅이 받는 것
+
+2026-12-03, Claude Code 2.1.334, claude_free. 플러그인 훅이 stdin 을 그대로 파일로 남겼다.
+
+- SubagentStart: `session_id`, `transcript_path` (부모 세션의 것), `cwd`, `prompt_id`, `agent_id`, `agent_type`. 서브에이전트의 prompt 는 없다.
+- SubagentStop: 위에 더해 `agent_transcript_path` (`<부모 기록 폴더>/<session_id>/subagents/agent-<agent_id>.jsonl`), `last_assistant_message`, `permission_mode`, `stop_hook_active`, `background_tasks`.
+- 같은 서브에이전트가 이어서 불리면 SubagentStart 와 SubagentStop 이 다시 오고, `agent_id` 와 `agent_transcript_path` 는 같다.
+- 결정: 다른 PM 을 부른 서브에이전트의 학습은 SubagentStop 에서 `agent_transcript_path` 를 읽어서 한다. 그 PM 인지는 기록의 첫 user 메시지가 `oke be --subagent` 머리말로 시작하는지로 안다.

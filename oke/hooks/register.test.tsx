@@ -56,6 +56,8 @@ let learnOut: any = { job: 'fix-a', learn: false, why: 'its reports learned noth
 let reviewedOut: any = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }
 // oke job autoreview: as oke.py prints it when the job needs no review of OKe's
 let autoreviewOut: any = { job: 'fix-a', review: false, why: 'a small job with a Check command: no review' }
+let learnedOut: any = { pm: null, today: 0, lines: [] }  // oke learned --session <id> --json
+let sessionRecord: string | null = null  // sessions/sid-1.json in OKe's home; null: no such file
 let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
 
 function answer(args: readonly string[]) {
@@ -72,6 +74,7 @@ function answer(args: readonly string[]) {
     mailText = null
     return text ? { text, names: ['1.txt'] } : { text: null }
   }
+  if (args[0] === 'learned') return learnedOut
   if (args[0] === 'unwatched') return { pms: unwatchedPms }
   // as oke.py prints them
   if (args[0] === 'job' && args[1] === 'rounds') return { job: args[2], round: reviewRounds.round, limit: reviewRounds.limit }
@@ -89,9 +92,15 @@ function answer(args: readonly string[]) {
   return { action: 'retry', delay: 30, limit: 20 }
 }
 
+// OKe's record of this session (sessions/sid-1.json): what the mod reads to know a plain session is bound
+function sessionFile(on: any) {
+  on('fs.read', () => (sessionRecord === null ? { deny: 'missing' } : { value: sessionRecord }))
+}
+
 function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
+    if (e.argv[2] === 'learned' && learnedOut === 'fail') return { value: { exitCode: 2, stdout: '', stderr: 'boom' } }
     if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: waitOut, stderr: '' } }
     if (e.argv[2] === 'job' && e.argv[3] === 'reviewer' && reviewerErr) {
       return { value: { exitCode: 1, stdout: '', stderr: reviewerErr + '\n' } }  // as oke.py's fail()
@@ -583,6 +592,102 @@ test('the band shows the mascot, the status line and the org chart', async ($, o
   expect(await ui.find({ type: 'Text', text: /calc-add/ })).toBeFalsy()  // done: off the chart
   await ui.unmount()
   tickRole = 'pm'
+})
+
+const LEARNED = { pm: 'toy', today: 3, lines: [1, 2, 3, 4, 5, 6].map(n => ({ time: 't', pm: 'toy', target: 'x', text: `fact ${n}`, session: 's' })) }
+
+test('a plain session bound to a PM shows what it learned today, opening to its last lines', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  learnedOut = LEARNED
+  sessionRecord = '{"pm": "toy"}'
+  const runs: Run[] = []
+  sessionFile(on)
+  engine(on, runs, [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    expect(runs.some(r => r.argv.slice(2).join(' ') === 'learned --session sid-1 --json --limit 5')).toBe(true)
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: /toy · learned 3 today/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /fact 6/ })).toBeFalsy()
+    await ui.press({ key: 'learned' })
+    expect(await ui.find({ type: 'Text', text: '• fact 6' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: '• fact 2' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: '• fact 1' })).toBeFalsy()
+    await ui.unmount()
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
+test('a plain session with no PM, or a failing learned call, shows no line', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  sessionFile(on)
+  engine(on, [], [])
+  sessionRecord = '{"pm": "toy"}'
+  try {
+    for (const out of [{ pm: null, today: 0, lines: [] }, 'fail']) {
+      learnedOut = out
+      await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+      const ui = await $.ui.mount(BAND)
+      expect(await ui.find({ type: 'Text', text: /learned/ })).toBeFalsy()
+      await ui.unmount()
+    }
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
+test('an unbound plain session never calls oke learned', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  learnedOut = LEARNED
+  const runs: Run[] = []
+  sessionFile(on)
+  engine(on, runs, [])
+  try {
+    for (const record of [null, '{"pm": null}']) {
+      sessionRecord = record
+      await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+      await clock.advance(65_000)
+      await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+      const ui = await $.ui.mount(BAND)
+      expect(await ui.find({ type: 'Text', text: /learned/ })).toBeFalsy()
+      await ui.unmount()
+    }
+    expect(runs.some(r => r.argv.includes('learned'))).toBe(false)
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
+test('a team session shows no learned line', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  learnedOut = LEARNED
+  sessionFile(on)
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: /learned/ })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: /your turn!/ })).toBeTruthy()
+    await ui.unmount()
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    tickRole = 'pm'
+  }
 })
 
 test('a narrow band drops the least needed parts of the status line first', async ($, on) => {

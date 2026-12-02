@@ -2927,10 +2927,15 @@ def short_words(words, job):
     return words if len(words) <= WORDS_SHORT else words[:WORDS_SHORT].rstrip() + u"…"
 
 
-def board_lines(tree, full=False):
-    """The board as (depth, text) lines: what waits for the user, then per PM each open job: its
-    name and where it is, its goal, the user's words and its steps, the one it is on in brackets
-    (`full`: also its path, agents, cost and tasks)."""
+LEARNED_SHORT = 80  # characters of one learned fact the board shows
+
+
+def board_lines(tree, full=False, learned=None):
+    """The board as (depth, text) lines: what waits for the user, then per PM what it learned lately
+    (`learned`: {pm: newest texts}) and each open job: its name and where it is, its goal, the
+    user's words and its steps, the one it is on in brackets (`full`: also its path, agents, cost
+    and tasks)."""
+    learned = learned or {}
     out = []
     cut = []  # some words were cut: one hint at the end names --full
 
@@ -2960,9 +2965,13 @@ def board_lines(tree, full=False):
         approvals, "" if approvals == 1 else "s", questions, "" if questions == 1 else "s")))
     for repo in tree:
         shown = [j for j in repo["jobs"] if j["phase"] != "failed"]  # a done job until the user clears it
-        if not shown and not full:
+        facts = learned.get(repo["name"])
+        if not shown and not full and not facts:
             continue
         out.append((0, "PM %s" % repo["name"]))
+        if facts:
+            out.append((1, u"learned: %s" % u" · ".join(
+                t if len(t) <= LEARNED_SHORT else t[:LEARNED_SHORT].rstrip() + u"…" for t in facts)))
         if full and repo["pm"]:
             agent(repo["pm"], 1)
         for job in shown:
@@ -2990,7 +2999,8 @@ def board_lines(tree, full=False):
                 out.append((2, "at %s" % (job.get("path") or "path?")))
                 for n in job["agents"]:
                     agent(n, 2)
-    if not any(j["phase"] != "failed" for repo in tree for j in repo["jobs"]) and not any(repo["pm"] for repo in tree):
+    if not any(j["phase"] != "failed" for repo in tree for j in repo["jobs"]) and not any(repo["pm"] for repo in tree) \
+            and not any(learned.get(repo["name"]) for repo in tree):
         return [(0, "no OKe agents yet")]
     if cut:
         out.append((0, FULL_HINT))
@@ -3000,7 +3010,12 @@ def board_lines(tree, full=False):
 def cmd_board(args):
     """The board for hosts that cannot draw the mod's pane (SDK hosts)."""
     state = load_state()
-    lines = board_lines(board_tree(state, list_agents()), full=args.full)
+    try:
+        import learn  # imports basic: not at the top
+        learned = learn.newest_learned(sys.modules[__name__], 3)
+    except Exception:  # the board shows without it
+        learned = {}
+    lines = board_lines(board_tree(state, list_agents()), full=args.full, learned=learned)
     dim = sys.stdout.isatty()  # the hint is dim on a terminal, plain when a program reads it
     text = "\n".join("  " * d + ("\x1b[2m%s\x1b[0m" % t if dim and t == FULL_HINT else t)
                      for d, t in lines) + "\n"

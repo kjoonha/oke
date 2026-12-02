@@ -55,7 +55,7 @@ class TestBasic(SpawnBase):
         self.assertIn("the API and its database", out["snapshot"])
         rec = self.session("s1")
         self.assertEqual(rec["pm"], "backend")
-        for key in ("transcript", "offset", "seen", "started"):
+        for key in ("transcript", "offset", "started"):
             self.assertIn(key, rec)
 
     def test_be_rebinds_and_unbinds(self):

@@ -1,6 +1,7 @@
 """Basic mode's learning: `oke learn extract` reads what a session did and asks a small model what
 is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki from it.
 `oke` is the oke module itself (passed in: this file is imported by basic.py)."""
+import calendar
 import difflib
 import io
 import json
@@ -373,7 +374,8 @@ def apply_entry(oke, entry):
             if done:
                 os.makedirs(learn_dir(oke), exist_ok=True)
                 with io.open(os.path.join(learn_dir(oke), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
-                    f.write(json.dumps({"time": oke.wiki.stamp(), "pm": who, "target": done,
+                    f.write(json.dumps({"time": oke.wiki.stamp(), "pm": who, "session": entry.get("session"),
+                                        "target": done,
                                         "text": " ".join(str(item.get("text") or "").split())},
                                        ensure_ascii=False) + u"\n")
 
@@ -422,7 +424,85 @@ def apply_files(oke, skipped):
             skipped.add(name)
 
 
+def learned_path(oke):
+    return os.path.join(learn_dir(oke), "learned.log")
+
+
+def learned_size(oke):
+    try:
+        return os.path.getsize(learned_path(oke))
+    except OSError:
+        return 0
+
+
+def read_learned(oke, start=0):
+    """(the complete learned.log lines after byte `start` as dicts, the offset after them)."""
+    try:
+        with io.open(learned_path(oke), "rb") as f:
+            f.seek(start)
+            data = f.read()
+    except (IOError, OSError):
+        return [], start
+    end = data.rfind(b"\n") + 1  # a line still being written is left for the next read
+    out = []
+    for raw in data[:end].splitlines():
+        try:
+            rec = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("text"):
+            out.append(rec)
+    return out, start + end
+
+
+def newest_learned(oke, count):
+    """{pm: its newest `count` learned texts, newest last}."""
+    out = {}
+    for rec in read_learned(oke)[0]:
+        out.setdefault(rec.get("pm"), []).append(str(rec["text"]))
+    return dict((pm, texts[-count:]) for pm, texts in out.items())
+
+
+def same_local_day(stamp, day):
+    """Whether a UTC log stamp falls on local date `day` (a time.strftime("%Y-%m-%d") string)."""
+    try:
+        t = calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return False
+    return time.strftime("%Y-%m-%d", time.localtime(t)) == day
+
+
+def cmd_learned(oke, args):
+    pm = args.pm
+    unbound = False
+    if args.session:
+        pm = (basic.read_session(oke, args.session) or {}).get("pm")
+        unbound = not pm
+    lines = [] if unbound else read_learned(oke)[0]
+    if pm:
+        lines = [r for r in lines if r.get("pm") == pm]
+    today = time.strftime("%Y-%m-%d")
+    count = len([r for r in lines if same_local_day(r.get("time"), today)])
+    if args.since:  # UTC, like the log's times
+        lines = [r for r in lines if str(r.get("time") or "") >= args.since]
+    if args.limit:
+        lines = lines[-args.limit:]
+    if args.json:
+        print(json.dumps({"pm": pm or None, "today": count, "lines": lines}, ensure_ascii=False))
+    else:
+        for r in lines:
+            print(u"%s %s: %s" % (r.get("time"), r.get("pm"), r.get("text")))
+    return 0
+
+
 def add_parser(sub, oke):
+    lr = sub.add_parser("learned", help="what sessions learned into the wikis, newest last (basic mode)")
+    lr.add_argument("--pm", help="only this PM's")
+    lr.add_argument("--session", help="only the PM this session is bound to")
+    lr.add_argument("--since", help="only from this UTC time on (ISO, like the log's)")
+    lr.add_argument("--limit", type=int, help="only the newest N")
+    lr.add_argument("--json", action="store_true", help='print {"pm", "today", "lines"}')
+    lr.set_defaults(func=lambda args: cmd_learned(oke, args))
     learn = sub.add_parser("learn", help="what sessions learned into the wikis (basic mode)")
     ls = learn.add_subparsers(dest="action")
     ls.required = True  # the keyword argument is Python 3.7+

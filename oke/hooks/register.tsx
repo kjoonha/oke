@@ -18,6 +18,12 @@ const since = atom({ plugin: 'oke', key: 'since' } as const, {} as Record<string
 const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
+// what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
+type Learned = { pm: string, today: number, lines: { text: string }[] }
+const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
+const learnedOpen = atom({ plugin: 'oke', key: 'learnedOpen' } as const, false as boolean, { shape: 'learned-open-1' })
+// the PM's learned lines the open band lists
+const LEARNED_SHOWN = 5
 // the board's PM sections the user folded, by name
 const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], { shape: 'folded-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
@@ -648,6 +654,37 @@ async function okeCall($: any, args: string[], mine?: { token?: boolean, stdin?:
     return { ok: r.exitCode === 0, out, err: String(r.stderr ?? '').trim() }
   } catch (e) {
     return { ok: false, out: null, err: String(e) }
+  }
+}
+
+/** A plain session's learned summary into `learned`: the PM it is bound to and what that PM learned today.
+ * Nothing (not bound, no OKe, a failing CLI) clears it; it never throws. */
+async function refreshLearned($: any): Promise<void> {
+  if (role !== null || !sessionId) return
+  let next: Learned | null = null
+  try {
+    if (await sessionBound($)) {
+      const out = await oke($, ['learned', '--session', sessionId, '--json', '--limit', String(LEARNED_SHOWN)])
+      if (out && typeof out.pm === 'string' && out.pm) {
+        next = { pm: out.pm, today: Number(out.today) || 0, lines: Array.isArray(out.lines) ? out.lines.map((l: any) => ({ text: String(l?.text ?? '') })) : [] }
+      }
+    }
+  } catch {
+    next = null
+  }
+  // the same answer redraws nothing
+  await update($, learned, old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
+}
+
+/** Whether this session's record in OKe's home names a PM: read directly, so an unbound session runs no python. */
+async function sessionBound($: any): Promise<boolean> {
+  const base = home ?? (await $.env.get('OKE_HOME'))
+    ?? `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
+  try {
+    const path = `${base}/sessions/${sessionId}.json`.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
+    return Boolean(JSON.parse(String(await $.fs.read(path)))?.pm)
+  } catch {
+    return false  // no record yet: not bound
   }
 }
 
@@ -2361,6 +2398,9 @@ export const register: Register = on => {
       if (role === 'orchestrator') void watchPms($).then(() => flushWaits($))
       return tick($)
     })
+    // a plain session's learned line: now, then every 30 s (and after each turn, in turn.complete)
+    await refreshLearned($)
+    $.clock.every(30_000, () => refreshLearned($))
     // a PM's mail on its own timer: a tick that fails or runs long does not hold it
     $.clock.every(TICK_MS, () => watchMail($))
     // The conductor moves while there is something to show; rest breathes at half speed.
@@ -2587,7 +2627,22 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (!role || e.props.hasSurvey) return next(e)
+    if (e.props.hasSurvey) return next(e)
+    if (!role) {
+      // a plain session bound to a PM: one line of what the PM learned today, opening to its last lines
+      const got = await read($, learned)
+      if (!got) return next(e)
+      const { Box, Text, Button } = $.ui.resolve(e) as any
+      const open = await read($, learnedOpen)
+      return (
+        <Box flexDirection="column">
+          <Button key="learned" plain onPress={() => void update($, learnedOpen, v => !v)}>
+            <Text dimColor wrap="truncate-end"><Text color="magenta">✦</Text>{` ${got.pm} · learned ${got.today} today`}</Text>
+          </Button>
+          {open ? got.lines.slice(-LEARNED_SHOWN).map(l => <Text dimColor wrap="truncate-end">{`• ${l.text}`}</Text>) : null}
+        </Box>
+      )
+    }
     const { Box, Text, Raster, Button } = $.ui.resolve(e) as any
     const tree = await read($, board)
     const unfolded = await read($, bandOpen)
@@ -2760,6 +2815,7 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e: any, next) => {
+    if (e.agentId === undefined) void refreshLearned($)
     // a subagent's turn ends with its own turn.complete: retry and compaction are the main loop's
     if (e.agentId !== undefined) {
       const id = String(e.agentId)

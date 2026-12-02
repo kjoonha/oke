@@ -32,12 +32,42 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook stop || python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook stop"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook prompt || python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook prompt"
+          }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end || python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook subagent-stop || python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook subagent-stop"
           }
         ]
       }
