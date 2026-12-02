@@ -2703,6 +2703,50 @@ def job_step(job, info, pm_report):
     return step
 
 
+MAIL_LATE = 120  # seconds a PM's oldest mail waits before the board shows it
+
+
+def mail_late(agent, now=None, live=True):
+    """{"age": seconds, "why": ...} when the oldest message in `agent`'s inbox has waited
+    MAIL_LATE or longer, else None. `why` is the last line its mod wrote to deliver.log
+    while this message waited (None when it wrote none); for a PM not running, that says so, as its
+    mod's last line may be from before it stopped."""
+    d = inbox_dir(agent)
+    try:
+        names = sorted(n for n in os.listdir(d) if n.endswith(".txt"))
+    except OSError:
+        return None
+    if not names:
+        return None
+    try:
+        sent = float(names[0].split("-", 1)[0])
+    except ValueError:
+        return None
+    age = (time.time() if now is None else now) - sent
+    if age < MAIL_LATE:
+        return None
+    if not live:
+        return {"age": int(age), "why": "its PM is not running"}
+    why = None
+    log = os.path.join(d, "deliver.log")
+    try:
+        if os.path.getmtime(log) >= sent:
+            with io.open(log, encoding="utf-8") as f:
+                lines = [l.strip() for l in f.read().splitlines() if l.strip()]
+            m = re.match(r"\S+ mail waits \d+s: (.*)$", lines[-1]) if lines else None
+            why = m.group(1) if m else None
+    except (IOError, OSError, UnicodeDecodeError):
+        pass
+    return {"age": int(age), "why": why}
+
+
+def mail_words(late):
+    """A PM's late mail in the status text: how long it waits, and why when its mod said."""
+    if not late:
+        return ""
+    return ", mail waiting %dm%s" % (late["age"] // 60, " (%s)" % late["why"] if late.get("why") else "")
+
+
 def board_node(role, name, key, record, agents):
     folder = agent_folder(role, name, key, record)
     a = live_agent(record, agents)
@@ -2724,6 +2768,7 @@ def board_node(role, name, key, record, agents):
             "report": (report or {}).get("type"), "board": board,
             "overdue": overdue(os.path.join(folder, "report.md"), report) if report else None,
             "revives": record.get("revives", 0),
+            "mail_late": mail_late(name, live=bool(a)) if role == "pm" else None,
             "cost": cost if isinstance(cost, (int, float)) else None,
             "todos": [{"content": str(t.get("content", "")), "status": str(t.get("status", "pending"))}
                       for t in todos]}
@@ -2894,9 +2939,10 @@ def board_lines(tree, full=False):
         return SAID + shown
 
     def agent(n, depth):
-        out.append((depth, "%s %s: %s%s%s%s" % (
+        out.append((depth, "%s %s: %s%s%s%s%s" % (
             n["role"], n["agent"], n["status"], ", report " + n["report"] if n.get("report") else "",
             ", waiting past its expected %s" % n["overdue"] if n.get("overdue") else "",
+            mail_words(n.get("mail_late")),
             ", $%.2f" % n["cost"] if n.get("cost") else "")))
         for t in n.get("todos") or []:
             out.append((depth + 1, "%s %s" % (TODO_MARKS.get(t["status"], "o"), t["content"])))

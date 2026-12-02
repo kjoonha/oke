@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, jobActive, pmActive, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, lastJson, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewJob, rmDenied, todoLine, subagentJob, userOnlyDenied, wantsSnapshot, withPlaces, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, jobActive, pmActive, mailBlock, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, lastJson, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewJob, rmDenied, todoLine, subagentJob, userOnlyDenied, wantsSnapshot, withPlaces, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -329,6 +329,28 @@ test('a PM section folds to one line, stays folded, and its spinners show while 
     expect(await ui.find({ key: 'open-job:calc-sub' })).toBeFalsy()  // the fold is kept
     await ui.press({ key: 'fold-toy' })
     expect(await ui.find({ key: 'open-job:calc-sub' })).toBeTruthy()
+    await ui.unmount()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
+  }
+})
+
+test('a PM whose mail waits shows it under its name, folded or not', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '', revives: 0,
+    todos: [], mail_late: { age: 185, why: 'oke tick fails: database is locked' } } }]
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const late = { type: 'Text', text: /✉ mail to its PM waits 3m.*: oke tick fails: database is locked/ }
+    expect(await ui.find(late)).toBeTruthy()
+    await ui.press({ key: 'fold-toy' })
+    expect(await ui.find(late)).toBeTruthy()
+    await ui.press({ key: 'fold-toy' })
     await ui.unmount()
   } finally {
     tickBoard = BOARD
@@ -1170,19 +1192,77 @@ test('without the new-mail file the mod runs no python for mail', async ($, on) 
   expect(s.takes().length).toBe(0)
 })
 
-test('a PM checks for mail every tick once idle, and not while the person types', async ($, on) => {
+test('a PM checks for mail every tick once idle, a draft in its prompt box or not', async ($, on) => {
   const s = await mailSession($, on, 'pm')
   await $.prompt.submit({ text: 'go' } as any)
   await $.turn.complete({ ...TURN, reason: 'answer' } as any)
   mailFlag = true
   draft = 'half a sentence'
-  await s.clock.advance(10_000)
-  expect(s.takes().length).toBe(0)
-  draft = ''
   mailText = 'OKe inbox: pm-toy: new instruction (seq 3).'
   await s.clock.advance(10_000)
   expect(s.prompts).toContain('OKe inbox: pm-toy: new instruction (seq 3).')
+  draft = ''
   mailFlag = false
+})
+
+test('a PM\'s mail goes in while its tick hangs or fails, and deliver.log says why mail waited', async ($, on) => {
+  const log: string[] = []
+  on('fs.write', (_: any, e: any) => {
+    if (String(e.path).replace(/\\/g, '/').endsWith('/inbox/pm-toy/deliver.log')) log.push(String(e.text))
+    return { value: undefined }
+  })
+  on('fs.read', () => ({ deny: 'missing' }))
+  const s = await mailSession($, on, 'pm')
+  await s.clock.advance(10_000)  // a tick learns its name
+  await $.prompt.submit({ text: 'go' } as any)
+  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+  let release = () => {}
+  tickGate = new Promise<void>(r => { release = r })
+  gatedTick = JSON.stringify(answer(['tick']))
+  try {
+    await s.clock.advance(10_000)
+    expect(gateHit).toBe(true)
+    mailFlag = true
+    mailText = 'OKe inbox: orchestrator: Job b: stop, the direction is wrong.'
+    await s.clock.advance(10_000)
+    expect(s.prompts).toContain('OKe inbox: orchestrator: Job b: stop, the direction is wrong.')
+  } finally {
+    tickGate = null
+    gateHit = false
+    release()
+  }
+  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+  failTick = true
+  try {
+    mailText = 'OKe inbox: orchestrator: Job b: and keep the tests.'
+    await s.clock.advance(10_000)
+    expect(s.prompts).toContain('OKe inbox: orchestrator: Job b: and keep the tests.')
+    // mail that waits past half a minute: the reason, then when it went in
+    mailText = 'OKe inbox: orchestrator: Job b: one more.'
+    await $.prompt.submit({ text: 'work' } as any)
+    await s.clock.advance(40_000)
+    expect(log.at(-1)).toMatch(/mail waits \d+s: the PM is in a turn/)
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await s.clock.advance(1)
+    expect(s.prompts).toContain('OKe inbox: orchestrator: Job b: one more.')
+    mailFlag = false
+    await s.clock.advance(10_000)
+    expect(log.at(-1)).toMatch(/mail went in after \d+s\n$/)
+  } finally {
+    failTick = false
+    mailFlag = false
+  }
+})
+
+test('mailBlock names what holds a PM\'s mail', () => {
+  const base = { inTurn: false, pending: false, taking: false, now: 100_000, tickStarted: 0, tickFailed: null, takeWhy: null }
+  expect(mailBlock({ ...base, inTurn: true })).toContain('in a turn')
+  expect(mailBlock({ ...base, inTurn: null })).toContain('Esc')
+  expect(mailBlock({ ...base, pending: true })).toContain('API error retry')
+  expect(mailBlock({ ...base, tickFailed: 'database is locked' })).toBe('oke tick fails: database is locked')
+  expect(mailBlock({ ...base, tickStarted: 50_000 })).toBe('oke tick has run 50s')
+  expect(mailBlock({ ...base, takeWhy: 'take-mail gave nothing (api retry pending)' })).toBe('take-mail gave nothing (api retry pending)')
+  expect(mailBlock(base)).toBe('unknown')
 })
 
 test('the orchestrator has no inbox to take', async ($, on) => {

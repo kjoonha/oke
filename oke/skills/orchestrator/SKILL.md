@@ -127,7 +127,7 @@ $OKE job give <job> <plan|execute|answer|curate> [--text "<details>"]
 
 ## Wait
 
-OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself. The wait also types queued messages into the PM when it is idle. What a wait returns comes to you as a prompt once your turn has ended: `OKe waits on your PMs for you ... These waits returned:`, one line per wait (`$OKE wait <pm> --jobs returned: <output>`), then the queue as it is now (see "Queue"). If the user speaks first, answer them; the waits keep running.
+OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself. The wait also types queued messages into the PM when it is idle, and the PM's own mod types them in as its turn ends, even while its subagents run: `oke send` printing `queued` is not a failure. A PM's mail that waits two minutes shows in `oke status` as `mail waiting <n>m (<why>)`: tell the user what holds it rather than typing the message into the PM's pane. What a wait returns comes to you as a prompt once your turn has ended: `OKe waits on your PMs for you ... These waits returned:`, one line per wait (`$OKE wait <pm> --jobs returned: <output>`), then the queue as it is now (see "Queue"). If the user speaks first, answer them; the waits keep running.
 
 | First line | Do |
 |---|---|

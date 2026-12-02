@@ -155,8 +155,8 @@ async function submitPm($: any, text: string): Promise<boolean> {
   return !dropped
 }
 
-/** Wake the PM with `text`: now when it is idle and nobody types at its prompt, else as its turn ends or at
- * the next tick (takeMail). */
+/** Wake the PM with `text`: now when it is idle, else as its turn ends or at the mail timer's next look
+ * (takeMail). */
 async function wakePm($: any, text: string): Promise<void> {
   pmWakes.push(text)
   await deliverWakes($)
@@ -166,8 +166,6 @@ async function deliverWakes($: any): Promise<void> {
   if (!pmWakes.length || role !== 'pm' || inTurn !== false || taking || naming || pending) return
   taking = true
   try {
-    if ((await $.prompt.read()).text.trim()) return  // the person is typing here
-    if (inTurn !== false) return
     const text = pmWakes.splice(0).join('\n\n')
     if (!(await submitPm($, text))) pmWakes.unshift(text)
   } finally {
@@ -675,13 +673,16 @@ async function tick($: any, fresh = false) {
   let finished = () => {}
   ticking = new Promise<void>(resolve => { finished = resolve })
   try {
+    tickStarted = await $.clock.now()
     if (role === null && !(await okeRunning($))) return
     const args = ['tick', ...here(), '--board']
     if (eventsOffset !== null) args.push('--events-from', String(eventsOffset))
     await userToken($)
     if (tokenNew) args.push('--new-token')
     // the token: the orchestrator's tick records its hash (a PM's is not looked at)
-    const out = await oke($, args, { token: true })
+    const call = await okeCall($, args, { token: true })
+    const out = call.ok ? call.out : null
+    tickFailed = out ? null : (call.err.split('\n').filter(Boolean).pop() ?? 'no output').slice(0, 200)
     if (!out) return
     if (out.token === true && tokenNew) {
       tokenNew = false
@@ -746,9 +747,9 @@ async function tick($: any, fresh = false) {
     }
   } finally {
     ticking = null
+    tickStarted = 0
     finished()
   }
-  await takeMail($)
 }
 
 /** Type the agent's queued mail in once its turn ended. The runtime may still call the
@@ -773,9 +774,12 @@ async function takeMail($: any) {
   try {
     const flag = `${home}/inbox/${agentName}/.new`.replace(/\\/g, '/')
     if (!(await $.fs.exists(flag))) return
-    if ((await $.prompt.read()).text.trim()) return  // the person is typing here
     const out = await oke($, ['take-mail', '--agent', agentName, '--pane', pane])
-    if (!out?.text) return
+    if (!out?.text) {
+      takeWhy = out ? `take-mail gave nothing${out.why ? ` (${out.why})` : ''}` : 'take-mail failed'
+      return
+    }
+    takeWhy = null
     const back = () => oke($, ['take-mail', '--agent', agentName as string, '--pane', pane as string,
       '--give-back', ...(out.names as string[])])
     if (inTurn !== false) {
@@ -783,10 +787,81 @@ async function takeMail($: any) {
       return
     }
     // a refused prompt (or one that throws): the mail goes back
-    if (!(await submitPm($, out.text))) await back()
+    if (!(await submitPm($, out.text))) {
+      takeWhy = 'the PM\'s prompt was refused'
+      await back()
+    } else {
+      tookMail = true
+    }
   } finally {
     taking = false
   }
+}
+
+// Mail that waits: since when, and the last reason written to its deliver.log
+const MAIL_LATE_MS = 30_000
+let mailSince: number | null = null
+let mailLogged = ''
+let takeWhy: string | null = null  // what the last take-mail answered when it took nothing
+let tookMail = false  // takeMail typed mail in since watchMail last looked
+let tickStarted = 0  // when the tick that runs now began (0: none runs)
+let tickFailed: string | null = null  // why the last `oke tick` gave nothing (null: it answered)
+
+/** Why a PM's mail has not gone in yet, in a few words for its deliver.log. */
+export function mailBlock(s: { inTurn: boolean | null, pending: boolean, taking: boolean, now: number,
+  tickStarted: number, tickFailed: string | null, takeWhy: string | null }): string {
+  if (s.inTurn === true) return 'the PM is in a turn: it goes in as the turn ends'
+  if (s.inTurn === null) return 'the person stopped the PM\'s turn (Esc) or it compacts: it goes in after its next turn'
+  if (s.pending) return 'an API error retry is armed: it goes in after the retry\'s turn'
+  if (s.taking) return 'a delivery is running'
+  const why = [s.takeWhy, s.tickFailed ? `oke tick fails: ${s.tickFailed}` : '',
+    s.tickStarted && s.now - s.tickStarted > 20_000 ? `oke tick has run ${Math.round((s.now - s.tickStarted) / 1000)}s` : '']
+  return why.filter(Boolean).join('; ') || 'unknown'
+}
+
+/** Add a line to the PM's deliver.log (its last 200 lines kept). */
+async function logMail($: any, line: string) {
+  const file = `${home}/inbox/${agentName}/deliver.log`.replace(/\\/g, '/')
+  let old = ''
+  try {
+    old = String(await $.fs.read(file))
+  } catch {
+    // a new log
+  }
+  try {
+    await $.fs.write(file, [...old.split('\n').filter(Boolean).slice(-199), line].join('\n') + '\n')
+  } catch {
+    // the log only explains a delay
+  }
+}
+
+/** A PM's own timer, apart from its tick (a tick that fails or hangs held its mail, seen live): take the
+ * inbox, and write to deliver.log why mail waits past half a minute and when it went in. */
+async function watchMail($: any) {
+  if (role !== 'pm' || !pane) return
+  await takeMail($)
+  if (!home || !agentName) return
+  const now = await $.clock.now()
+  const up = await $.fs.exists(`${home}/inbox/${agentName}/.new`.replace(/\\/g, '/'))
+  const took = tookMail
+  tookMail = false
+  if (took || !up) {
+    // what waited went in, or left the inbox another way (the orchestrator's wait, a cancelled job)
+    if (mailLogged && mailSince !== null) {
+      await logMail($, `${new Date(now).toISOString()} mail ${took ? 'went in' : 'left the inbox'} after `
+        + `${Math.round((now - mailSince) / 1000)}s`)
+    }
+    mailSince = null
+    mailLogged = ''
+    takeWhy = null
+    if (!up) return
+  }
+  mailSince ??= now
+  if (now - mailSince < MAIL_LATE_MS) return
+  const why = mailBlock({ inTurn, pending: !!pending, taking, now, tickStarted, tickFailed, takeWhy })
+  if (why === mailLogged) return
+  mailLogged = why
+  await logMail($, `${new Date(now).toISOString()} mail waits ${Math.round((now - mailSince) / 1000)}s: ${why}`)
 }
 
 // The orchestrator's PMs that no wait of its own watches: the mod waits on them (seen live:
@@ -2284,6 +2359,8 @@ export const register: Register = on => {
       if (role === 'orchestrator') void watchPms($).then(() => flushWaits($))
       return tick($)
     })
+    // a PM's mail on its own timer: a tick that fails or runs long does not hold it
+    $.clock.every(TICK_MS, () => watchMail($))
     // The conductor moves while there is something to show; rest breathes at half speed.
     $.clock.every(400, () => {
       if (!bandId || mood === 'stop') return
@@ -2943,6 +3020,11 @@ export const register: Register = on => {
                 </Text>
               : ''}
           </Box>
+          {pm?.mail_late
+            ? <Text color={INK.yellow} wrap="truncate-end">
+                {`  ✉ mail to its PM waits ${elapsed(pm.mail_late.age * 1000)}${pm.mail_late.why ? `: ${pm.mail_late.why}` : ''}`}
+              </Text>
+            : []}
           {pm && !running.length && !isShut ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
         </Box>,
       )
