@@ -142,7 +142,7 @@ class TestBasic(SpawnBase):
             self.assertIn("- backend: the API and its database", text)
             self.assertIn("- design: the web UI", text)
             self.assertIn("be <pm> --session s-%s" % source, text)
-            self.assertIn("be <pm> --subagent", text)
+            self.assertIn("work as a PM, bind it with", text)
             self.assertIn(os.path.join(oke.plugin_root(), "bin").replace("\\", "/") + "/oke.py", text)
             self.assertIsNone(self.session("s-" + source)["pm"])
             self.assertEqual(self.session("s-" + source)["transcript"], "/t/s-%s.jsonl" % source)
@@ -153,7 +153,10 @@ class TestBasic(SpawnBase):
         for source in ("startup", "resume", "clear", "compact"):
             text = self.hook("s1", source)
             self.assertIn("the API and its database", text)
-            self.assertNotIn("the web UI", text)
+            self.assertIn("- design: the web UI", text)  # the roster, for naming another PM
+            self.assertIn("session id s1", text)
+            self.assertIn("be <pm> --subagent", text)
+            self.assertIn(os.path.join(oke.plugin_root(), "bin").replace("\\", "/") + "/oke.py", text)
             self.assertNotIn("--session", text)
         self.assertEqual(self.session("s1")["pm"], "backend")
 

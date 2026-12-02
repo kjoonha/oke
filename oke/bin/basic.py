@@ -61,7 +61,7 @@ def set_transcript(oke, session, path):
     if old and old.get("transcript") == path:
         return  # unchanged: no write, so a hook on every turn does not race the extractor's offset
     if old:
-        touch_session(oke, session, transcript=path, offset=0)
+        touch_session(oke, session, transcript=path, offset=0, failed_at=None)
     else:
         touch_session(oke, session, transcript=path)
 
@@ -100,6 +100,19 @@ def preamble(oke, pm):
     return (PREAMBLE % pm) + "\n\n" + oke.memory_snapshot(pm, soul=True)
 
 
+def file_before_switch(oke, session, rec):
+    """What the session did as its old PM is extracted (as `oke learn extract --session`) before it
+    is bound to another PM, so the old PM's wiki gets it. A failure leaves the offset: not fatal."""
+    try:
+        if os.path.getsize(rec.get("transcript") or "") <= int(rec.get("offset") or 0):
+            return
+        import argparse
+        import learn  # imports this module: not at the top
+        learn.cmd_extract(oke, argparse.Namespace(session=session))
+    except Exception:
+        pass
+
+
 def cmd_be(oke, args):
     if args.none:
         if args.pm or args.subagent or not args.session:
@@ -116,6 +129,9 @@ def cmd_be(oke, args):
     if args.subagent:
         print(json.dumps({"pm": args.pm, "preamble": preamble(oke, args.pm)}, ensure_ascii=False))
         return 0
+    rec = read_session(oke, args.session) or {}
+    if rec.get("pm") and rec["pm"] != args.pm:
+        file_before_switch(oke, args.session, rec)
     touch_session(oke, args.session, pm=args.pm)
     print(json.dumps({"session": args.session, "pm": args.pm,
                       "snapshot": oke.memory_snapshot(args.pm, soul=True)}, ensure_ascii=False))
@@ -146,14 +162,17 @@ def start_context(oke, session, source):
     """The text a session starts with, or None."""
     state = oke.load_state()
     bound = (read_session(oke, session) or {}).get("pm")
-    if bound and bound in state["pms"]:
-        return "You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s" % (
-            bound, session, source, oke.memory_snapshot(bound, soul=True))
     rows = roster(oke, state)
-    if not rows:
-        return "OKe session id: %s" % session
     # the interpreter running this hook: `python3` may be a stub that fails (Windows Store alias)
     command = '"%s" "%s/bin/oke.py"' % (sys.executable.replace("\\", "/"), oke.plugin_root().replace("\\", "/"))
+    if bound and bound in state["pms"]:
+        return ("You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s\n\n"
+                "OKe PMs:\n%s\n\n"
+                "When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` prints "
+                "a preamble to put at the top of the Agent prompt." % (
+                    bound, session, source, oke.memory_snapshot(bound, soul=True), roster_text(rows), command))
+    if not rows:
+        return "OKe session id: %s" % session
     return (
         "OKe PMs (each has a soul and a memory that grows):\n%s\n\n"
         "This session (id %s) is not bound to a PM. Judge from the nature of the user's request, "
@@ -161,9 +180,8 @@ def start_context(oke, session, source):
         "If one fits, before working run `%s be <pm> --session %s`, read the snapshot it prints and "
         "work with that soul and memory, and tell the user in one line, in the user's language, "
         "which PM you work as. If none fits, work as usual. "
-        "When the user names another PM, run it as a subagent: `%s be <pm> --subagent` prints a "
-        "preamble to put at the top of the Agent prompt."
-        % (roster_text(rows), session, command, session, command))
+        "If the user asks you to work as a PM, bind it with `%s be <pm> --session %s`."
+        % (roster_text(rows), session, command, session, command, session))
 
 
 def spawn_extract(oke, session):
@@ -171,6 +189,11 @@ def spawn_extract(oke, session):
     cmd = [sys.executable, os.path.join(oke.plugin_root(), "bin", "oke.py"), "learn", "extract", "--session", session]
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if os.name == "nt":  # close_fds with redirected stdio raises on Windows before Python 3.7
+        for fd in (0, 1, 2):  # the hook's stdout pipe must not stay open in the detached extractor
+            try:
+                os.set_inheritable(fd, False)
+            except OSError:
+                pass
         kw["creationflags"] = DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kw["close_fds"] = True
@@ -189,7 +212,11 @@ def grown_enough(oke, session):
     offset = int(rec.get("offset") or 0)
     if size < offset:  # the file was replaced: it is read from its start
         offset = 0
-    return size - offset >= float(learn.settings(oke)["every_kb"]) * 1024
+    need = float(learn.settings(oke)["every_kb"]) * 1024
+    failed = int(rec.get("failed_at") or 0)  # the size a call that answered nothing useful was made at
+    if 0 < failed <= size and size - failed < need:
+        return False  # it would read nearly what failed before: not paid for again every turn
+    return size - offset >= need
 
 
 PROMPT_FACTS = 10  # the newest facts one prompt carries

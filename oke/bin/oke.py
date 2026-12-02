@@ -5796,9 +5796,8 @@ def remove_kept_worktree(job, kept, force):
         forget_worktree(wt, worktree_admins(main))
     if wt and os.path.isdir(wt):
         return False, None, error
-    p = subprocess.Popen(["git", "-C", main, "branch", "-D" if force else "-d", branch],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    _, err = p.communicate()
+    err = run_timed(["git", "-C", main, "branch", "-D" if force else "-d", branch],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE).stderr or b""
     left = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
     return True, branch if left else None, err.decode("utf-8", "replace").strip() if left else ""
 

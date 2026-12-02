@@ -113,5 +113,4 @@
 
 ## Open points (decide while implementing; ask the user if a choice changes what they see)
 
-- `soul.md` cap of 200 characters: a soul written by hire may need more. Raising it is a user-visible change, so ask.
 - Extraction cost on long sessions: watch `usage.csv` in the Phase 1 check and tune `learn.every_kb`.

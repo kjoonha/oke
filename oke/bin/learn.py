@@ -133,9 +133,10 @@ def build_prompt(oke, rec, text):
         head = f.read()
     if pm:
         w = oke.pm_wiki_path(pm)
-        who = "Bound to PM %s.\n\nsoul.md:\n%s\n\nmemory.md:\n%s" % (
+        who = "Bound to PM %s.\n\nsoul.md:\n%s\n\nmemory.md:\n%s\n\nindex.md (the pages):\n%s" % (
             pm, oke.wiki._read(os.path.join(w, "soul.md")) or "(none)",
-            oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)")
+            oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
+            oke.wiki._read(os.path.join(w, "index.md")) or "(no pages)")
     else:
         who = "Bound to no PM. The PMs:\n%s" % (basic.roster_text(basic.roster(oke, state)) or "(none yet)")
     if rec.get("agent"):
@@ -152,11 +153,18 @@ def learner_settings(oke):
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", OKE_TEAM="1", OKE_LEARNER="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     path = os.path.join(learn_dir(oke), "learner-settings.json")
+    tmp = "%s.%d.tmp" % (path, os.getpid())
     try:
-        oke.write_json_atomic(path, {"env": env})
+        os.makedirs(learn_dir(oke), exist_ok=True)
+        oke.write_private(tmp, json.dumps({"env": env}, ensure_ascii=False, indent=2, sort_keys=True) + NL)
+        oke.replace_file(tmp, path)  # atomic; the file may hold the user's keys, so owner-only
     except (IOError, OSError):
         return None
     return path
+
+
+class NotStarted(RuntimeError):
+    """claude could not start: the try cost nothing, so the next turn may make it again."""
 
 
 def run_model(oke, prompt):
@@ -168,14 +176,16 @@ def run_model(oke, prompt):
     lean = learner_settings(oke)
     if lean:  # the user's plugins and hooks stay out; `project` is the empty learn/ folder
         cmd += ["--setting-sources", "project", "--settings", lean]
-    env = dict((k, v) for k, v in os.environ.items() if not k.startswith("HERDR_"))
+    # no Claude session variables (the learner is not nested in this session), no herdr, no plugin dirs
+    env = dict((k, v) for k, v in oke.runtime_bg.child_env().items() if not k.startswith("HERDR_"))
+    env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     env["OKE_LEARNER"] = "1"
     kw = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         p = oke.run_timed(cmd, TIMEOUT, input=prompt.encode("utf-8"), stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, cwd=learn_dir(oke), env=env, **kw)
     except OSError as e:
-        raise RuntimeError("cannot run claude: %s" % e)
+        raise NotStarted("cannot run claude: %s" % e)
     if p.returncode == oke.TIMED_OUT:
         raise RuntimeError("claude -p took more than %d s" % TIMEOUT)
     out = p.stdout.decode("utf-8", "replace")
@@ -227,13 +237,18 @@ def cmd_extract(oke, args):
                 answer = run_model(oke, build_prompt(oke, rec, text))
             except RuntimeError as e:
                 note(oke, "extract %s failed: %s" % (session, e))
+                if not isinstance(e, NotStarted):  # a call that ran and gave nothing useful was billed:
+                    try:  # the Stop hook waits for `every_kb` more before it pays again
+                        basic.touch_session(oke, session, failed_at=os.path.getsize(rec["transcript"]))
+                    except (IOError, OSError):
+                        pass
                 return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
             if answer["items"]:
                 os.makedirs(queue_dir(oke), exist_ok=True)
                 name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
                 oke.write_json_atomic(os.path.join(queue_dir(oke), name),
                                       {"session": session, "pm": answer.get("pm"), "items": answer["items"]})
-        basic.touch_session(oke, session, offset=new_offset)
+        basic.touch_session(oke, session, offset=new_offset, failed_at=None)
         return apply_queue(oke)
     finally:
         oke.unlock("learn-" + session)
@@ -263,7 +278,7 @@ def match_pm(oke, state, new):
 
 def create_pm(oke, state, new):
     """`pm add` for the curator (the records lock is held by the caller); the PM's name, or None."""
-    name, about = str(new.get("name") or ""), str(new.get("about") or "")
+    name, about = norm_name(new.get("name") or "")[:24].strip("-"), str(new.get("about") or "")
     problem = oke.pm_name_problem(name) or oke.about_problem(about)
     if problem or name in state["pms"]:
         note(oke, "dropped a new PM %r: %s" % (name, problem or "it exists"))
@@ -289,8 +304,8 @@ def choose_pm(oke, state, entry):
     pm = None
     if bound:
         pm = bound  # the session's own PM, whatever the model named
-    elif isinstance(want, str) and want in state["pms"]:
-        pm = want
+    elif isinstance(want, str) and want.strip():
+        pm = next((n for n in sorted(state["pms"]) if norm_name(n) == norm_name(want)), None)
     elif isinstance(want, dict) and isinstance(want.get("new"), dict):
         pm = match_pm(oke, state, want["new"]) if state["pms"] else None
         if pm is None:
@@ -373,13 +388,18 @@ def apply_entry(oke, entry):
                      % json.dumps(item, ensure_ascii=False)[:200])
                 continue
             who = "shared" if item.get("target") == "user" else pm
-            if not pm:
+            if not pm and item.get("target") != "user":
                 note(oke, "dropped, no PM for session %s: %s" % (entry.get("session"), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
             try:
                 done = apply_item(oke, pm, item)
             except oke.wiki.WikiError as e:
-                note(oke, "dropped for %s: %s: %s" % (pm, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
+                note(oke, "dropped for %s: %s: %s" % (who, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
+                continue
+            except oke.StateError:
+                raise
+            except Exception as e:  # one bad item never stops the rest
+                note(oke, "failed for %s: %s: %s" % (who, e, json.dumps(item, ensure_ascii=False)[:200]))
                 continue
             if done:
                 os.makedirs(learn_dir(oke), exist_ok=True)
@@ -427,6 +447,15 @@ def apply_files(oke, skipped):
         except oke.StateError as e:
             note(oke, "kept %s: %s" % (name, e))
             skipped.add(name)
+            continue
+        except Exception as e:  # a file that cannot be applied is set aside: it never blocks the next runs
+            note(oke, "set aside %s in queue/bad: %s" % (name, e))
+            try:
+                bad = os.path.join(queue_dir(oke), "bad")
+                os.makedirs(bad, exist_ok=True)
+                oke.replace_file(path, os.path.join(bad, name))
+            except OSError:
+                skipped.add(name)
             continue
         try:
             os.remove(path)

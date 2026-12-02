@@ -56,6 +56,7 @@ let reviewedOut: any = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm
 // oke job autoreview: as oke.py prints it when the job needs no review of OKe's
 let autoreviewOut: any = { job: 'fix-a', review: false, why: 'a small job with a Check command: no review' }
 let learnedOut: any = { pm: null, today: 0, lines: [] }  // oke learned --session <id> --json
+let learnedGate: Promise<void> | null = null  // while set, an oke learned answers (as it was asked) only once it resolves
 let sessionRecord: string | null = null  // sessions/sid-1.json in OKe's home; null: no such file
 let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
 
@@ -99,6 +100,10 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
     if (e.argv[2] === 'learned' && learnedOut === 'fail') return { value: { exitCode: 2, stdout: '', stderr: 'boom' } }
+    if (e.argv[2] === 'learned' && learnedGate) {
+      const stdout = JSON.stringify(learnedOut)
+      return learnedGate.then(() => ({ value: { exitCode: 0, stdout, stderr: '' } }))
+    }
     if (e.argv[2] === 'wait') return { value: { exitCode: 0, stdout: waitOut, stderr: '' } }
     if (e.argv[2] === 'job' && e.argv[3] === 'reviewer' && reviewerErr) {
       return { value: { exitCode: 1, stdout: '', stderr: reviewerErr + '\n' } }  // as oke.py's fail()
@@ -613,6 +618,83 @@ test('a plain session bound to a PM shows what it learned today, opening to its 
     expect(await ui.find({ type: 'Text', text: '• fact 6' })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: '• fact 2' })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: '• fact 1' })).toBeFalsy()
+    await ui.unmount()
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
+test('an idle bound session runs oke learned at session.start and after a turn, never on a timer', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  learnedOut = LEARNED
+  sessionRecord = '{"pm": "toy"}'
+  const runs: Run[] = []
+  sessionFile(on)
+  engine(on, runs, [])
+  const calls = () => runs.filter(r => r.argv[2] === 'learned').length
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    expect(calls()).toBe(1)
+    await clock.advance(65_000)
+    expect(calls()).toBe(1)
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await clock.settle()
+    expect(calls()).toBe(2)
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
+test('two overlapping learned refreshes leave the newer answer', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  learnedOut = { ...LEARNED, today: 1 }
+  sessionRecord = '{"pm": "toy"}'
+  sessionFile(on)
+  engine(on, [], [])
+  let release = () => {}
+  learnedGate = new Promise<void>(resolve => { release = resolve })
+  try {
+    const started = $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await clock.settle()
+    learnedOut = { ...LEARNED, today: 2 }
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await clock.settle()
+    release()
+    await started
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: /toy · learned 2 today/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /learned 1 today/ })).toBeFalsy()
+    await ui.unmount()
+  } finally {
+    learnedGate = null
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
+test('a learned fact with a newline stays one row', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  learnedOut = { pm: 'toy', today: 1, lines: [{ text: 'first\nsecond  part' }] }
+  sessionRecord = '{"pm": "toy"}'
+  sessionFile(on)
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(BAND)
+    await ui.press({ key: 'learned' })
+    expect(await ui.find({ type: 'Text', text: '• first second part' })).toBeTruthy()
     await ui.unmount()
   } finally {
     learnedOut = { pm: null, today: 0, lines: [] }
@@ -1149,6 +1231,47 @@ test('a session with no team-mode role is refused nothing; a team worker still i
   // a team agent whose role the mod has not learned yet (OKE_TEAM in its env) is guarded as 'team'
   expect(userOnlyDenied('$OKE answered', 'team')).toMatch(/records the user's own decision/)
   expect(gitDenied('git reset --hard', 'team')).toMatch(/^OKe blocks `git /)
+})
+
+test('a session OKe started (OKE_TEAM) with no role yet is refused destructive git and whole-tree changes', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5', OKE_TEAM: '1' })
+  tickRole = null as any
+  engine(on, [], [])
+  on('tool.call', () => ({ result: { stdout: 'ran' } }))
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    for (const command of ['git push --force origin main', 'git reset --hard', 'git clean -fd']) {
+      for (const tool of ['Bash', 'PowerShell']) {
+        const r: any = await $.tool.call({ tool, command } as any)
+        expect([tool, command, r.deny]).toEqual([tool, command, expect.stringMatching(/^OKe blocks `git /)])
+      }
+    }
+    const r: any = await $.tool.call({ tool: 'Bash', command: '$OKE answered --pane w1:p5' } as any)
+    expect(r.deny).toMatch(/records the user's own decision/)
+  } finally {
+    tickRole = 'pm'
+  }
+})
+
+test('after a reload with a role kept in the who atom, a call before session.start is still guarded', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = null as any
+  engine(on, [], [])
+  on('state.set', (_: any, e: any, next: any) => { if (e.key === 'who') console.log('SET', JSON.stringify(e)); return next(e) })
+  let kept = false
+  on('state.get', (_: any, e: any, next: any) => kept && e.key === 'who'
+    ? { value: { value: { shape: 'who-2', value: { role: 'pm', folder: 'C:/oke/pms/toy', named: false } }, version: 1 } } : next(e))
+  try {
+    // the module holds no role; what an earlier copy kept is in the atom
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    kept = true
+    const r: any = await $.tool.call({ tool: 'Bash', command: 'git push --force origin main' } as any)
+    expect(r.deny).toMatch(/^OKe blocks `git /)
+  } finally {
+    tickRole = 'pm'
+  }
 })
 
 test('a model\'s oke answered is refused in every role; the mod still counts a popup the user answered', async ($, on) => {

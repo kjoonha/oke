@@ -602,26 +602,43 @@ async function okeCall($: any, args: string[], mine?: { token?: boolean, stdin?:
 /** A plain session's learned summary into `learned`: the PM it is bound to and what that PM learned today.
  * Nothing (not bound, no OKe, a failing CLI) clears it; it never throws. */
 async function refreshLearned($: any): Promise<void> {
+  // one call runs at a time; a call made meanwhile waits for it and the run goes once more, so the newest answer stays
+  if (learnedRun) {
+    learnedAgain = true
+    return learnedRun
+  }
+  learnedRun = (async () => {
+    do {
+      learnedAgain = false
+      await refreshLearnedOnce($)
+    } while (learnedAgain)
+  })().finally(() => { learnedRun = null })
+  return learnedRun
+}
+let learnedRun: Promise<void> | null = null
+let learnedAgain = false
+
+async function refreshLearnedOnce($: any): Promise<void> {
   if (role !== null || !sessionId) return
-  let next: Learned | null = null
   try {
+    let next: Learned | null = null
     if (await sessionBound($)) {
       const out = await oke($, ['learned', '--session', sessionId, '--json', '--limit', String(LEARNED_SHOWN)])
       if (out && typeof out.pm === 'string' && out.pm) {
         next = { pm: out.pm, today: Number(out.today) || 0, lines: Array.isArray(out.lines) ? out.lines.map((l: any) => ({ text: String(l?.text ?? '') })) : [] }
       }
     }
+    // the same answer redraws nothing
+    await update($, learned, old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
   } catch {
-    next = null
+    // a failing call or write leaves the line as it was
   }
-  // the same answer redraws nothing
-  await update($, learned, old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
 }
 
 /** Whether this session's record in OKe's home names a PM: read directly, so an unbound session runs no python. */
 async function sessionBound($: any): Promise<boolean> {
-  const base = home ?? (await $.env.get('OKE_HOME'))
-    ?? `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
+  const base = home || (await $.env.get('OKE_HOME'))
+    || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
   try {
     const path = `${base}/sessions/${sessionId}.json`.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
     return Boolean(JSON.parse(String(await $.fs.read(path)))?.pm)
@@ -633,8 +650,8 @@ async function sessionBound($: any): Promise<boolean> {
 /** Whether OKe runs on this machine at all: without its state.json no session is an
  * OKe agent, and the many plain sessions need not run python. */
 async function okeRunning($: any): Promise<boolean> {
-  const base = home ?? (await $.env.get('OKE_HOME'))
-    ?? `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
+  const base = home || (await $.env.get('OKE_HOME'))
+    || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
   try {
     // a Git Bash style /c/x home, as oke.py's native_path reads it
     return await $.fs.exists(`${base}/state.json`.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'))
@@ -2340,9 +2357,8 @@ export const register: Register = on => {
       if (role === 'orchestrator') void watchPms($).then(() => flushWaits($))
       return tick($)
     })
-    // a plain session's learned line: now, then every 30 s (and after each turn, in turn.complete)
+    // a plain session's learned line: now, and after each turn (in turn.complete)
     await refreshLearned($)
-    $.clock.every(30_000, () => refreshLearned($))
     // a PM's mail on its own timer: a tick that fails or runs long does not hold it
     $.clock.every(TICK_MS, () => watchMail($))
     // The conductor moves while there is something to show; rest breathes at half speed.
@@ -2577,7 +2593,7 @@ export const register: Register = on => {
           <Button key="learned" plain onPress={() => void update($, learnedOpen, v => !v)}>
             <Text dimColor wrap="truncate-end"><Text color="magenta">✦</Text>{` ${got.pm} · learned ${got.today} today`}</Text>
           </Button>
-          {open ? got.lines.slice(-LEARNED_SHOWN).map(l => <Text dimColor wrap="truncate-end">{`• ${l.text}`}</Text>) : null}
+          {open ? got.lines.slice(-LEARNED_SHOWN).map(l => <Text dimColor wrap="truncate-end">{`• ${l.text.replace(/\s+/g, ' ')}`}</Text>) : null}
         </Box>
       )
     }

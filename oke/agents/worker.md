@@ -32,4 +32,4 @@ type: done | question | failed
 - `done` only after the Check command passed.
 - Unclear requirement: answer `question`. Do not guess what the user wants.
 - Never force-push, delete a remote branch, `reset --hard`, `clean -f`, delete branches or drop stashes: OKe blocks them. If you think one is needed, answer `question`.
-- The `## wiki` lines are how OKe learns which pages help: a page nobody reads goes to the archive after 30 days, and a `wrong` page is fixed first.
+- The `## wiki` lines are how OKe learns which pages help: a page nobody reads goes to the archive after 30 days, and the PM fixes a `wrong` page before it closes the job.

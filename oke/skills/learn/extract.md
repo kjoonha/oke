@@ -5,7 +5,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 ## What the input holds
 
 - `## Session`: the condensed transcript. `user:` and `assistant:` lines are text, `tool:` lines are one tool call each (its name, its path or command, and `-> error: <first line>` when it failed). Tool output is cut.
-- `## The PM`: the bound PM's soul and memory, or, when the session is bound to none, the roster of PMs.
+- `## The PM`: the bound PM's soul, memory and page list (`index.md`), or, when the session is bound to none, the roster of PMs.
 - `## user.md`: what OKe knows about the user already.
 
 ## What is worth keeping
@@ -30,7 +30,8 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 
 - The session is bound to a PM: answer `"pm": null`; the items are its.
 - The session is bound to none and PMs exist: give the name of the one PM that fits, or `{"new": {"name": "<lowercase-name>", "about": "<the role this PM plays, at most 200 characters, in the user's language>"}}` only when none of them fits the nature of the work at all. Prefer an existing PM strongly.
-- No PMs yet: `{"new": ...}`.
+- No PMs yet, and there are PM items: `{"new": ...}`.
+- No PM fits, and every item is a `user` item (a preference of the user, not about this PM's work): `"pm": null`. No new PM is made for a user-only fact.
 - A PM is a role that outlives this task: name and describe the area of work (`shop`: "the shop module: prices, taxes and their tests"), never the task done in this session ("adding a tax function").
 - Nothing to keep: `"pm": null` and `"items": []`.
 
@@ -43,6 +44,9 @@ A session bound to a PM:
 
 A session bound to none, with no PM that fits (or no PMs at all):
 {"pm": {"new": {"name": "shop", "about": "..."}}, "items": [{"target": "page", "page": "tests.md", "text": "when: ...\n- ..."}]}
+
+A session bound to none, with no PM that fits, and only a fact about the user:
+{"pm": null, "items": [{"target": "user", "text": "..."}]}
 
 A session bound to none, with a PM that fits:
 {"pm": "shop", "items": [{"target": "memory", "text": "..."}]}

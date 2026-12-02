@@ -139,6 +139,40 @@ class TestExtract(LearnBase):
             self.assertEqual(self.queue(), [])
         self.assertEqual(self.memory("backend"), "")
 
+    def test_a_billed_failure_waits_for_more_growth_but_a_failed_start_retries(self):
+        self.add_pm("backend", "the API")
+        self.story()
+        self.bind(pm="backend")
+        self.say(result="no json here")
+        self.assertEqual(self.extract(), 1)
+        size = os.path.getsize(self.transcript)
+        self.assertEqual(basic.read_session(oke, "s1")["failed_at"], size)
+        with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"learn": {"every_kb": 2}}, f)
+        self.append(line("user", "x" * 1000))
+        self.assertFalse(basic.grown_enough(oke, "s1"))  # offset 0 is far back, but the failure was here
+        self.append(line("user", "x" * 2500))
+        self.assertTrue(basic.grown_enough(oke, "s1"))
+        self.answer(None, {"target": "memory", "text": "Run tests with SHOP_ENV=test"})
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertIsNone(basic.read_session(oke, "s1")["failed_at"])
+        # claude cannot start: no money spent, no mark
+        self.append(line("user", "more words"))
+        os.environ["OKE_CLAUDE_BIN"] = os.path.join(self.home, "no-such-claude")
+        self.assertEqual(self.extract(), 1)
+        self.assertIsNone(basic.read_session(oke, "s1")["failed_at"])
+
+    def test_the_prompt_lists_the_pms_pages(self):
+        self.add_pm("backend", "the API")
+        w = oke.pm_wiki_path("backend")
+        with io.open(os.path.join(w, "index.md"), "w", encoding="utf-8") as f:
+            f.write(u"- deploy: when: shipping\n")
+        self.story()
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertIn("- deploy: when: shipping", self.calls()[0]["stdin"])
+
     def test_a_held_lock_leaves_quietly(self):
         self.add_pm("backend", "the API")
         self.story()
@@ -273,7 +307,7 @@ class TestCurator(LearnBase):
 
     def test_a_bad_new_pm_is_dropped_not_asked_about(self):
         self.bind()
-        self.queue_up("s1", {"new": {"name": "Bad Name", "about": "x"}}, {"target": "memory", "text": "A fact to keep"})
+        self.queue_up("s1", {"new": {"name": "9 Lives", "about": "x"}}, {"target": "memory", "text": "A fact to keep"})
         self.apply()
         self.assertEqual(oke.load_state()["pms"], {})
         self.assertEqual(self.learned(), [])
@@ -407,9 +441,87 @@ class TestCurator(LearnBase):
             with mock.patch.object(oke, "run_timed", wraps=oke.run_timed) as rt:
                 learn.run_model(oke, "hi")
         self.assertFalse([k for k in rt.call_args[1]["env"] if k.startswith("HERDR_")])
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli",
+                                          "CLAUDE_CODE_PLUGIN_DIRS": "/p", "ANTHROPIC_API_KEY": "k"}):
+            with mock.patch.object(oke, "run_timed", wraps=oke.run_timed) as rt2:
+                learn.run_model(oke, "hi")
+        env = rt2.call_args[1]["env"]
+        for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_PLUGIN_DIRS"):
+            self.assertNotIn(k, env)
+        self.assertEqual((env["OKE_LEARNER"], env["ANTHROPIC_API_KEY"]), ("1", "k"))
         argv = rt.call_args[0][0]
         with io.open(argv[argv.index("--settings") + 1], encoding="utf-8") as f:
             self.assertEqual(list(json.load(f)), ["env"])
+
+
+    @unittest.skipIf(os.name == "nt", "file modes are POSIX")
+    def test_the_learner_settings_are_owner_only(self):
+        path = learn.learner_settings(oke)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.listdir(os.path.dirname(path)), ["learner-settings.json"])
+
+    def test_a_user_fact_needs_no_pm(self):
+        self.bind("s1")
+        self.queue_up("s1", None, {"target": "user", "text": "The user prefers short answers"},
+                      {"target": "memory", "text": "No PM for this"})
+        self.apply()
+        self.assertIn("short answers", oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")))
+        self.assertEqual([(e["pm"], e["target"]) for e in self.learned()], [("shared", "user")])
+
+    def test_a_named_pm_matches_by_normalised_name_and_a_new_name_is_normalised(self):
+        self.add_pm("web-backend", "the API")
+        self.bind("s1")
+        self.queue_up("s1", "Web_Backend", {"target": "memory", "text": "Seed with make seed"})
+        self.apply()
+        self.assertIn("make seed", self.memory("web-backend"))
+        self.bind("s2")
+        self.queue_up("s2", {"new": {"name": "Mobile_App Developer Team Extra", "about": "the phone apps"}},
+                      {"target": "memory", "text": "Build with gradle"})
+        self.apply()
+        self.assertIn("mobile-app-developer-tea", oke.load_state()["pms"])
+
+    def test_one_bad_item_or_file_does_not_stop_the_rest(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        real = learn.apply_item
+
+        def boom(o, pm, item):
+            if "bad" in item["text"]:
+                raise ValueError("kaboom")
+            return real(o, pm, item)
+        self.queue_up("s1", None, {"target": "memory", "text": "a bad one"},
+                      {"target": "memory", "text": "Build with make all"})
+        with mock.patch.object(learn, "apply_item", boom):
+            self.apply()
+        self.assertIn("make all", self.memory("backend"))
+        self.assertEqual(self.queue(), [])
+        with io.open(os.path.join(self.home, "learn", "curator.log"), encoding="utf-8") as f:
+            self.assertIn("kaboom", f.read())
+        # a file that cannot be applied at all is set aside
+        self.queue_up("s1", None, {"target": "memory", "text": "later fact"})
+        name = self.queue()[0]
+        with mock.patch.object(learn, "apply_entry", side_effect=KeyError("x")):
+            self.apply()
+        self.assertEqual(self.queue(), ["bad"])
+        self.assertEqual(os.listdir(os.path.join(self.home, "learn", "queue", "bad")), [name])
+
+    def test_rebinding_files_the_old_pms_learning_first(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the web UI")
+        self.append(line("user", "run the shop tests"))
+        self.bind("s1", pm="backend")
+        self.answer(None, {"target": "memory", "text": "Run tests with SHOP_ENV=test"})
+        self.assertEqual(self.cli("be", "design", "--session", "s1"), 0, self.err)
+        self.assertIn("SHOP_ENV=test", self.memory("backend"))
+        self.assertNotIn("SHOP_ENV=test", self.memory("design"))
+        self.assertEqual(basic.read_session(oke, "s1")["pm"], "design")
+        self.assertEqual(self.offset(), os.path.getsize(self.transcript))
+        # nothing new: no model call; a first bind: none either
+        n = len(self.calls())
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0, self.err)
+        self.bind("s2")
+        self.assertEqual(self.cli("be", "backend", "--session", "s2"), 0, self.err)
+        self.assertEqual(len(self.calls()), n)
 
 
 class TestHooks(LearnBase):

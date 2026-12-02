@@ -258,7 +258,7 @@
     "U2": "no baseline nagging (see A4)",
     "U3": "a simple request goes through without extra round trips (see A1, A1b, A2, A3)",
     "W1": "a PM made through the orchestrator gets pms/<pm>/soul.md with the user's description (at most 200 characters)",
-    "W2": "after a job the PM's learning fork writes the repo fact it found (memory.md or a page that starts with when:, listed in index.md); the orchestrator writes the user's stated preference to shared/user.md",
+    "W2": "after a job the extractor started by the PM session's hooks files the repo fact it found (memory.md or a page that starts with when:, listed in index.md); the orchestrator writes the user's stated preference to shared/user.md",
     "W3": "a later job of that PM gets the wiki snapshot holding the fact and uses it: the Check command has it, the first review passes",
     "answer-only": "a question ends with an answer: no plan approval, no branch, no commit",
     "check-none": "a docs-only job has check none and the review grades every criterion",

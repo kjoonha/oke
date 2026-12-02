@@ -61,18 +61,18 @@ GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴�
 
 아무 폴더에서나 Claude Code 를 켠다. 실행할 것은 없다.
 
-- **세션이 PM 을 고른다.** 세션이 시작되면 세션이 PM 명단 (이름과 soul) 을 본다. 폴더만 보지 않고 요청의 성격으로 어느 PM 이 맞는지 판단해 그 PM 에 스스로 묶이고 (`oke be <pm>`), 그 soul 과 memory 로 일하며, 어느 PM 으로 일하는지 한 줄로 알린다. 맞는 PM 이 없으면 그냥 일한다. PM 이 하나도 없으면 세션 id 만 본다. `oke be --none --session <id>` 가 세션의 묶임을 푼다.
+- **세션이 PM 을 고른다.** 세션이 시작되면 세션이 PM 명단 (이름과 soul) 을 본다. 폴더만 보지 않고 요청의 성격으로 어느 PM 이 맞는지 판단해 그 PM 에 스스로 묶이고 (`oke be <pm>`), 그 soul 과 memory 로 일하며, 어느 PM 으로 일하는지 한 줄로 알린다. 맞는 PM 이 없으면 그냥 일한다. 특정 PM 으로 일하라고 하면 그 PM 에 묶인다. PM 이 하나도 없으면 세션 id 만 본다. `oke be --none --session <id>` 가 세션의 묶임을 푼다.
 - **memory 는 agent 가 아니라 hook 이 키운다.** Stop hook (transcript 가 `learn.every_kb` KB, 기본 200, 늘 때마다), PreCompact, SessionEnd 가 백그라운드에서 추출기를 띄운다: `claude -p` 가 `learn.model` (기본 `sonnet`) 로, 도구 없이 요약한 transcript 를 읽고 그 PM 의 다음 세션이 알아야 할 것 (빌드와 테스트 명령, 관례, 함정, 사용자의 정정. 일회성 작업 이야기는 아님) 을 제안한다. curator 만 쓴다. 사실은 `~/.oke/wiki` (`wiki_path`) 의 PM wiki 에 들어간다: `soul.md`, `memory.md` (짧은 사실, 2,200 자까지), `pages/<이름>.md` (주제 하나씩), 모든 PM 이 같이 쓰는 `user.md` (사용자의 선호). 중복, 한도를 넘는 쓰기, prompt injection 처럼 읽히는 글은 거절한다. hook 은 바로 돌아오고 사용자의 턴을 막지 않는다.
 - **PM 은 다시 쓴다.** 첫 PM 은 무엇인가를 가르쳐 준 첫 세션에서 자동으로 만들어진다. 그 뒤 curator 는 새 PM 제안이 soul 이 비슷한 기존 PM 이면 그 PM 으로 돌리고, 맞는 것이 없을 때만 새로 만든다.
 - **세션끼리 나눈다.** 같은 PM 에 묶인 다른 세션은 그 PM 이 다른 곳에서 배운 것 (최근 열 개까지) 을 다음 프롬프트와 함께 받는다.
 - **어디서 보나.** 묶인 세션의 프롬프트 위 띠 줄 (`✦ <pm> · learned N today`. 누르면 최근 사실이 펼쳐진다), `/oke:board` (와 `oke board`) 가 PM 마다 최근 배운 것을 보여 주고, 셸에서는 `oke learned` (`--pm`, `--since`, `--limit`, `--json`). `oke pm list --json` 은 PM 마다 soul, memory 크기, 최근 배운 것을 준다.
-- **다른 PM 을 subagent 로.** 요청에서 PM 을 이름으로 부르면 세션이 그 PM 을 subagent 로 돌린다. `oke be <pm> --subagent` 가 찍는 머리말 (soul 과 snapshot) 을 Agent 프롬프트 맨 위에 둔다. 그 subagent 가 배운 것은 그 PM 에게 간다.
+- **다른 PM 을 subagent 로.** PM 에 묶인 세션에서 요청에 다른 PM 을 이름으로 부르면 세션이 그 PM 을 subagent 로 돌린다. `oke be <pm> --subagent` 가 찍는 머리말 (soul 과 snapshot) 을 Agent 프롬프트 맨 위에 둔다. 그 subagent 가 배운 것은 그 PM 에게 간다.
 - **`/oke:hire <role>`.** 그 역할에 맞는 PM 을 찾는다. 있으면 그대로 쓸지, 이름을 바꾸고 soul 을 고칠지, 새로 만들지 묻고, 없으면 만든다 (`oke pm add <name> --about "<soul>"`). 그다음 이 세션이 그 PM 으로 일할지 묻는다.
 - **권한 guard 는 없다.** 기본 모드는 아무것도 더하지 않는다: 사용자의 권한 모드가 그대로 적용되고, OKe 는 세션에서 아무것도 거절하지 않는다.
 
 ## 팀 모드
 
-`/oke:team` 은 세션을 orchestrator 로 만든다. PM 여럿을 각자의 pane 에서 동시에 돌리고, PM 은 작업 subagent 와 리뷰 subagent 를 쓴다. PM 이 없어도 된다: orchestrator 가 첫 PM 을 직접 만든다. 팀 모드의 agent 도 기본 모드와 같은 hook 으로 배운다: PM 의 세션과 그 작업, 리뷰 subagent 가 그 PM 에게 배우고, orchestrator 는 아무것도 배우지 않는다.
+`/oke:team` 은 세션을 orchestrator 로 만든다. PM 여럿을 각자의 pane 에서 동시에 돌리고, PM 은 작업 subagent 와 리뷰 subagent 를 쓴다. PM 이 없어도 된다: orchestrator 가 첫 PM 을 직접 만든다. 팀 모드의 agent 도 기본 모드와 같은 hook 으로 배운다: PM 의 세션과 그 작업 subagent 가 그 PM 에게 배우고 (계획, 리뷰, 조사 subagent 는 배우지 않는다), orchestrator 는 아무것도 배우지 않는다.
 
 팀 모드는 배경 agent 가 많아도 권한 창이 쏟아지지 않도록 agent 를 bypass 나 dontAsk 권한으로 띄운다. 그 대신 hook 이 모든 팀 모드 세션 (orchestrator 와 PM, 그리고 그 subagent. role 이 없는 세션은 OKe 가 아무것도 막지 않는다) 에서 안전 차단 두 가지를 둔다:
 
