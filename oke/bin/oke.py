@@ -5351,11 +5351,6 @@ def none_reason(line):
     return line[start + 1:].strip().rstrip("`").strip()
 
 
-def untracked_work(cwd):
-    code, out = git_out(cwd, "status", "--porcelain")
-    return [l[3:] for l in out.splitlines() if l.startswith("?? ") and not byproduct(l)] if code == 0 else []
-
-
 def is_link(path):
     """A symbolic link, or on Windows a junction: never followed when OKe removes a folder."""
     try:
@@ -5781,13 +5776,14 @@ def close_worktree_places(rt, main, wt, own=()):
 
 
 def remove_kept_worktree(job, kept, force):
-    """Remove a finished job's worktree (when it is still there) and its branch. With force (no
-    change was checked, or the user said to throw it away, or the branch is in its base) the
-    branch goes even when git calls it unmerged; otherwise only with -d. Returns (removed,
-    branch_left)."""
+    """Remove a finished job's worktree (when it is still there) and its branch, by git's own
+    rules: without force `git worktree remove` and `git branch -d` refuse what they refuse (a
+    changed worktree, an unmerged branch); with force (the user said to throw it away) both
+    go. Returns (removed, branch_left, error): git's last refusal text, else ""."""
     wt = native_path(kept["worktree"]["path"]) if (kept.get("worktree") or {}).get("path") else None
     main = native_path(repo_dir(kept["git_key"]))
     branch = job_branch(job, kept)
+    error = ""
     if wt and os.path.isdir(wt):
         # through the runtime first: herdr closes the worktree's tab and the panes in it (on
         # Windows git cannot delete a folder a shell still sits in). Found by its path, never
@@ -5797,27 +5793,29 @@ def remove_kept_worktree(job, kept, force):
             rt = runtime()
             close_worktree_places(rt, main, wt, own=own_places(kept))
             rt.worktree_remove(force=force, path=wt, repo=main)
-        except HerdrError:
-            pass  # herdr did not answer, or git refused: git is asked once more below
+        except HerdrError as e:
+            error = e.message  # herdr did not answer, or git refused: git is asked once more below
     if wt and os.path.isdir(wt):
         try:
             runtime_bg.git_worktree_remove(wt, main, force=force)
-        except HerdrError:
-            pass
+        except HerdrError as e:
+            error = e.message or error
     if wt:
         forget_worktree(wt, worktree_admins(main))
     if wt and os.path.isdir(wt):
-        return False, None
-    call_timed(["git", "-C", main, "branch", "-q", "-D" if force else "-d", branch],
-               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return False, None, error
+    p = subprocess.Popen(["git", "-C", main, "branch", "-D" if force else "-d", branch],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    _, err = p.communicate()
     left = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
-    return True, branch if left else None
+    return True, branch if left else None, err.decode("utf-8", "replace").strip() if left else ""
 
 
 def clean_job(job, force=False):
-    """`job clean <job>`: remove a finished job's worktree and branch (the user said so). A
-    branch that is not in its base branch, or a worktree with uncommitted files, goes only with
-    --force (the user agreed). What the user removed already counts as clean."""
+    """`job clean <job>`: remove a finished job's worktree and branch (the user said so), by
+    git's own rules: `git worktree remove` and `git branch -d` refuse a changed worktree and an
+    unmerged branch, and git's message goes to the caller. --force maps to git's --force and -D.
+    What the user removed already counts as clean."""
     info, folder = job_record(job)
     if info is None:
         return fail("job %s is no job OKe knows" % job)
@@ -5838,31 +5836,17 @@ def clean_job(job, force=False):
     branch = job_branch(job, info)
     has_dir = bool(wt) and os.path.isdir(native_path(wt))
     has_branch = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
-    if has_dir and not force:
-        cwd = native_path(wt)
-        code, dirty = git_out(cwd, "status", "--porcelain", "-uno")
-        loose = untracked_work(cwd)
-        if code != 0 or dirty or loose:
-            return fail("the worktree %s has uncommitted files (%s): ask the user; `$OKE job clean %s --force` "
-                        "deletes them" % (wt, ", ".join(([l[3:] for l in dirty.splitlines()] + loose)[:5]) or "git status failed",
-                                         job))
-    if has_branch and not force:
-        base = info.get("base")
-        merged = bool(base) and git_out(main, "merge-base", "--is-ancestor", "refs/heads/" + branch,
-                                        "refs/heads/" + base)[0] == 0
-        if not merged:
-            return fail("branch %s has commits that are not in %s (not merged): ask the user; `$OKE job clean %s "
-                        "--force` deletes it" % (branch, base or "its base branch", job))
     out = {"job": job}
+    refusal = ""
     if not has_dir and not has_branch:
         if wt:
             forget_worktree(native_path(wt), worktree_admins(main))
         out["result"] = "already clean"
     else:
-        # checked above: what goes is the user's call, or only byproducts and a merged branch
-        removed, branch_left = remove_kept_worktree(job, info, force=True)
+        # git decides: it refuses a changed worktree and an unmerged branch unless --force
+        removed, branch_left, refusal = remove_kept_worktree(job, info, force=force)
         if not removed:
-            return fail("could not remove %s: close what still runs in it, then run this again" % wt)
+            return fail("could not remove %s: %s" % (wt, refusal or "close what still runs in it, then run this again"))
         out.update(result="removed", worktree=wt if has_dir else None, branch=branch if has_branch else None)
         if branch_left:
             out["branch_left"] = branch_left
@@ -5875,6 +5859,8 @@ def clean_job(job, force=False):
             if job in state["jobs"]:
                 state["jobs"][job]["worktree_removed"] = True
                 save_state(state)
+    if refusal:  # the worktree is gone; git kept the branch
+        return fail("branch %s stays: %s" % (branch, refusal))
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -7209,7 +7195,7 @@ def build_parser():
     clean = job_sub.add_parser("clean", help="remove a finished job's worktree and branch (the user said so)")
     clean.add_argument("slug")
     clean.add_argument("--force", action="store_true",
-                       help="the user agreed: also an unmerged branch or uncommitted files")
+                       help="the user agreed: git's --force and -D, so a changed worktree or an unmerged branch goes too")
     size = job_sub.add_parser("size", help="the job's size, which the PM decides while planning")
     size.add_argument("slug")
     size.add_argument("size", choices=SIZES)

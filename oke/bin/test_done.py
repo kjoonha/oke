@@ -253,8 +253,8 @@ class TestClean(DoneBase):
     def test_an_unmerged_branch_goes_only_with_force(self):
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
         self.assertEqual(self.cli("job", "clean", "fix-a"), 1)
-        self.assertIn("not merged", self.err)
-        self.assertTrue(os.path.isdir(self.wt))
+        self.assertIn("not fully merged", self.err)  # git's own refusal
+        self.assertTrue(self.has_branch())
         self.assertEqual(self.cli("job", "clean", "fix-a", "--force"), 0, self.err)
         self.assertEqual(json.loads(self.out)["result"], "removed")
         self.assertFalse(os.path.isdir(self.wt))
@@ -280,7 +280,8 @@ class TestClean(DoneBase):
         with open(os.path.join(self.wt, "notes.txt"), "w") as f:
             f.write("the user's\n")
         self.assertEqual(self.cli("job", "clean", "fix-a"), 1)
-        self.assertIn("uncommitted", self.err)
+        self.assertIn("contains modified or untracked files", self.err)  # git's own refusal
+        self.assertTrue(os.path.isdir(self.wt))
         self.assertEqual(self.cli("job", "clean", "fix-a", "--force"), 0, self.err)
 
     def test_an_open_job_is_not_cleaned(self):

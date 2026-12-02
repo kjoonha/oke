@@ -1433,7 +1433,8 @@ const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignm
  * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may
  * rebase; a job's work subagent commits when the user asked for it. A PM and its subagents never
  * switch a branch. A PM's read-only subagent also changes no file of the checkout through git. */
-export function gitDenied(command: string, role?: string, subagent?: boolean, noCommit?: boolean): string | null {
+export function gitDenied(command: string, role?: string | null, subagent?: boolean, noCommit?: boolean): string | null {
+  if (!role) return null  // a session with no team-mode role is never refused: the user owns its safety net
   const text = unquoted(command)
   const readOnly = role === 'pm' && subagent && noCommit
   const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
@@ -1519,7 +1520,8 @@ const USER_ONLY = new RegExp(String.raw`(?:\boke(?:\.py)?|\$\{?(?:env:)?OKE\}?)[
 
 /** The refusal for a model's command that would record a decision as the user's, else null. Any
  * role, subagents too: only the user's answer in a popup (the mod then runs it) counts. */
-export function userOnlyDenied(command: string): string | null {
+export function userOnlyDenied(command: string, role: string | null): string | null {
+  if (!role) return null  // only team-mode agents are guarded
   const m = USER_ONLY.exec(command)
   return m ? `\`${m[2] ?? `oke ${m[1]!.replace(/\s+/g, ' ')}`}\` records the user's own decision: OKe runs it when the user `
     + 'answers. Ask the user with AskUserQuestion (the orchestrator), or report a question.' : null
@@ -2384,6 +2386,16 @@ export const register: Register = on => {
         const command = withPython(String(e.command), await findPython($))
         if (command !== e.command) e = { ...e, command }
       }
+      if (role === null) {
+        // a reload cleared the module state and a team agent's call came before session.start restored its
+        // role: ask the kept role first. Only a session with none kept is unguarded.
+        const was = await read($, who)
+        if (was) {
+          role = was.role
+          folder = was.folder
+          named = was.named
+        }
+      }
       const sub = loopId(e)
       // a PM's subagent writes and commits only as a working job's work subagent; a review subagent
       // runs by the reviewer's rules; the others read only
@@ -2392,7 +2404,7 @@ export const register: Register = on => {
       const writer = mine?.type === 'oke:worker' && (info?.phase === 'working' || info?.phase === 'reviewing')
       const work = writer ? { job: mine!.job, cwd: info!.cwd } : null
       if (e.tool === 'Bash' || e.tool === 'PowerShell') {
-        const denied = userOnlyDenied(String(e.command ?? ''))
+        const denied = userOnlyDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
       }
       if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm')) {

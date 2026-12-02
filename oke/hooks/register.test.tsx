@@ -1023,16 +1023,26 @@ test('only the user records a decision: no model runs oke answered or oke job ap
   for (const c of ['python /p/oke.py answered --pane w1:p1', '"$OKE" answered', '${OKE} answered --session s',
     '$OKE job approve j --by-user', 'python oke.py job approve add-mod --pane w7:p1 --session sid-1', 'python3 "C:/plug/bin/oke.py" job  approve j', '& $env:OKE answered',
     'cd /x && oke answered', 'OKE.PY Answered']) {
-    expect([c, userOnlyDenied(c)]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
+    expect([c, userOnlyDenied(c, 'pm')]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
   }
   for (const c of ['OKE_USER_TOKEN=abc $OKE tick --pane w1:p1',
     'env -u X OKE_USER_TOKEN=1 python oke.py job approve j']) {
-    expect([c, userOnlyDenied(c)]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
+    expect([c, userOnlyDenied(c, 'pm')]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
   }
   for (const c of ['$OKE pending', '$OKE job answer j --text "x"', '$OKE job brief j', 'echo answered',
     'grep -n answered oke/bin/test_oke.py']) {
-    expect([c, userOnlyDenied(c)]).toEqual([c, null])
+    expect([c, userOnlyDenied(c, 'pm')]).toEqual([c, null])
   }
+})
+
+test('a session with no team-mode role is refused nothing; a team worker still is', () => {
+  for (const c of ['git reset --hard', 'git checkout -- .', 'git push --force origin main', 'git clean -fd']) {
+    expect([c, gitDenied(c, null, false)]).toEqual([c, null])
+    expect([c, gitDenied(c, undefined, true, true)]).toEqual([c, null])
+    expect([c, gitDenied(c, 'pm', true)]).toEqual([c, expect.stringMatching(/^OKe blocks `git /)])
+  }
+  expect(userOnlyDenied('$OKE answered', null)).toBeNull()
+  expect(userOnlyDenied('$OKE answered', 'pm')).toMatch(/records the user's own decision/)
 })
 
 test('a model\'s oke answered is refused in every role; the mod still counts a popup the user answered', async ($, on) => {
