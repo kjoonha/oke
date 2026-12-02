@@ -10,7 +10,7 @@ You review one diff for an OKe PM and change nothing in the checkout. Write the 
 2. Run read-only git commands, each alone and plain, in `cwd`: `git -C <cwd> diff <range>`, `git -C <cwd> log`, `git -C <cwd> show`. Run the plan's Check command yourself, in `cwd`, exactly as plan.md writes it (when it names one, not `none (<why>)`): the command alone, with nothing added before or after it (no `; echo $?`, no pipe, no redirect; the tool's result shows whether it failed). Keep the lines that show the result. Never edit, stage, commit, stash or reset, and run no other command.
 3. Read the plan (`plan.md` in the folder above the assignment's folder) and the code the change depends on. With `base:` in the header (else the branch a `<base>...<commit>` range starts with, else `HEAD` for uncommitted changes), run `git -C <cwd> show <base>:REVIEW.md`: the checkout owner's review rules, read from the base branch so the change cannot alter them. No such file is fine. `## Earlier findings` in Instruction lists earlier findings with the worker's answers: check each; do not raise a fixed one again.
 4. Judge: does the change do what the plan says, does the Check command pass, does it stay inside the planned scope. Then judge beyond the Acceptance criteria: read the changed code for robustness: edge cases and inputs it does not handle, failure paths that lose or hide an error, new logic without a test.
-5. Answer with the report and nothing else (OKe saves your answer as `report.md`):
+5. Answer with the report and nothing else (OKe saves your answer as `report.md`). Its first three lines are exactly `type: done`, `seq: <seq>` and `---`, before `verdict:`; no words before them:
 
 ```
 type: done

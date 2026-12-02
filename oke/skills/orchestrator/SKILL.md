@@ -52,6 +52,7 @@ The OKe mod in every agent does this without you:
 - OKe never restarts a dead agent by itself: a dead PM reaches you as `gone` from its wait. The board shows a dead agent of an open job in red ("stuck").
 - An agent whose turn ends on an API error that clears by itself (rate limit, overload, server error) resubmits it, up to `api_retry_limit` (default 20) tries; then a PM reports `failed` with "API error" in the summary.
 - A PM that ends its turn without a readable report for a job gets one nudge from OKe; only a second one reaches you (`idle_no_report again`, below).
+- A PM whose report waits on a subagent that has ended is woken by OKe (its mod, then its wait); only when it still waits does it reach you (`stalled again`, below).
 - The user opens the board with `/oke:board` (a command of the mod, typed in this pane). A host that draws no mod pane (an SDK host) has none: there, when the user asks for the board or a job changes phase, run `$OKE board` and put its text in your reply.
 
 ## Intake
@@ -134,6 +135,7 @@ OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself
 | `finished <job> (...)` | OKe finished the job (done, then archive); the PM's report follows the line. Act as "Flow" says for a PM's answer or done report, with no `job finish` |
 | `blocked` | The PM itself is at a dialog. This comes before the queue. Ask: approve once / deny / go to that pane. Send the key yourself: `$OKE keys <pm> enter` to approve, `$OKE keys <pm> esc` to deny, or `$OKE attach <pm>` (then tell the user to answer the dialog there and to tell you when done, end your turn, and continue only after the user says so). Never send a second key for the same dialog. |
 | `idle_no_report again <job>`, `bad_report again <job> ...` | OKe nudged the PM once and it did not help. Do not nudge again: the queue lists that job as `silent`. Run the queue |
+| `stalled again <job> <id>` | The PM waits on subagent `<id>` of the job, which has ended; OKe told the PM and it still waits. The queue lists the job as `stalled` a few minutes after it ended. Run the queue. No choices in chat: a decision the user must make goes in an `AskUserQuestion` popup |
 | `peer_no_answer <job> <pm>` | PM `<pm>` did not answer a peer ask of job `<job>`, even after a reminder. It is also the `peer` item of the queue: handle it there |
 | `gone` | The PM died. If `autonomy` in `$OKE_HOME/config.json` is `full` (read the file now), first run `$OKE revive <pm> --auto`: on `revived` tell the user in one line ("<pm> died; resumed it"); on `alive`, `busy` or `not_needed`, nothing more. `ask`, `failed` or any other answer: ask as below. Ask once for all its open jobs: resume (`$OKE revive <pm> --reset`) / cancel (see "Giving up") / hold (`$OKE job hold <job>` for each of them, see "On hold") |
 | `{"deliver": {"to": ..., "text": ...}}` | The PM runs as a background session. Call `SendMessage` with `to` and `text` exactly as given. Not a result to show the user |
@@ -155,7 +157,7 @@ Run the queue after every wait result, after the start procedure, and after each
    - `blocked`: tell the user what stands in the way (the report's `rule:` line or Summary), and ask what to do: give the PM `kind: answer` with their choice, or give the job up (see "Giving up").
    - `failed`: show the summary (an "API error" summary means automatic retries ran out). Ask: retry (give the PM the same step again) / give up (see "Giving up") / later.
    - `split`: no question. Tell the user its `text` ("PM <pm> split job <job>: new job <new job> (<path>)"), then `$OKE job give <new job> plan`. Its interview is the old job's.
-   - `unsent`, `unassigned`, `silent` or `peer`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
+   - `unsent`, `unassigned`, `silent`, `stalled` or `peer`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
    - `plan`: write its `brief` (else the output of `$OKE job brief <job>`) into your chat reply (a tool's output is hidden from the user: only your own text shows), then ask the plan approval question (both in "Flow": the paragraph that starts "Before the plan approval popup"). The user approves what they read there. An item with `auto: approve` (OKe could not hand it over): write the brief into the chat the same way, ask nothing, and approve it as the "User approves" Flow row says, with one line that it went on without asking.
 4. When the user picks later, "look myself" or "discuss in the PM pane": `$OKE job defer <job>`. ("Hold" is always `job hold`, see "On hold"; a queue question offers "later" instead.) Do not ask a deferred item again unless the user brings it up. It stops being deferred by itself when its job moves on.
 5. Repeat until no item is left whose `deferred` is false.
