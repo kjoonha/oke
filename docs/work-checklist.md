@@ -56,7 +56,7 @@ orchestrator 에게 지시: `~/oke-toy 저장소에 sub(a, b) 함수와 unittest
 | 계획 뒤 | - [ ] 계획 승인 팝업에 job 의 경로 (`~/oke-toy`) 와 "checked by: `python3 -m unittest`" 가 나오고 미리보기에 검증 명령이 있다. 보드 맨 위가 `To do for you: 1 approval · 0 questions` 이다. 미리보기에 계획의 `## Workspace` (폴더, 제자리인지 새 worktree 인지, 이유) 가 나온다. 선택지는 승인, "승인하고 이 job 은 더 묻지 않기", PM pane 에서 상의이고, 바꿀 것은 Other 에 쓰라는 말이 있다 |
 | 승인 뒤 | - [ ] 크기와 상관없이 새 pane 이 뜨지 않는다: PM 의 작업 subagent (`oke:worker`) 가 일하고 리뷰 subagent 가 리뷰한다. 보드의 job 카드에 `<job>-worker-…` 가 working 으로 나온다 |
 | 리뷰 뒤 | - [ ] orchestrator 가 변경이 어디 있는지 (폴더, 브랜치, 바뀐 파일, 커밋 안 됨) 알려 준다. `~/.oke/jobs/<job>/<job>-rv/report.md` 에 `verdict:` 와 `## Check command` 의 통과 결과가 있고, 수용 기준마다 `VERIFIED` 와 근거가 있다 |
-| 끝난 뒤 | - [ ] `git -C ~/oke-toy log --oneline` 에 새 commit 이 없고 바뀐 파일은 커밋 안 된 채로 있다 (커밋을 부탁하지 않았다), PM 의 learning fork 가 배운 것이 있으면 `~/.oke/wiki/pms/toy/log.md` 에 줄이 늘고, `~/.oke/archive/` 에 job 폴더 |
+| 끝난 뒤 | - [ ] `git -C ~/oke-toy log --oneline` 에 새 commit 이 없고 바뀐 파일은 커밋 안 된 채로 있다 (커밋을 부탁하지 않았다), PM 세션의 훅이 돌린 추출기가 배운 것이 있으면 `~/.oke/wiki/pms/toy/log.md` 에 줄이 늘고, `~/.oke/archive/` 에 job 폴더 |
 
 멈추는 경우의 확인:
 

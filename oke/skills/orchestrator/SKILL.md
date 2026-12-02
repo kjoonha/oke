@@ -86,7 +86,7 @@ A new job while others run is normal: take it in at once.
 
 ### Pick the PM
 
-No PM exists yet (`$OKE pm list` prints `[]`): ask no question, go straight to "New PM" (step 3).
+No PM exists yet (`$OKE pm list` prints `[]`): ask no question. Make the first PM yourself from the request: a name for the role (the area of work, not this task) and a description of what it is for, in the user's words, then `$OKE pm add <name> --about "<description>"`, tell the user both in one line, and go on to the job.
 
 1. `$OKE pm list` lists every PM: `name`, `places` (the paths of its jobs so far, newest first), `alive`, `open_jobs`. When the user said a path, run `$OKE pm list --path <path>`: each PM also gets `recommended` and `only_fit`.
    - The user named an existing PM ("give it to backend"), or exactly one PM has `only_fit: true`: take that PM, ask nothing, and name it in one line ("PM backend takes it.").

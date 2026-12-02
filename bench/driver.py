@@ -766,7 +766,7 @@ def linger_met(files, until):
 
 def linger(b, group, popups, seq):
     """After a task's jobs end: wait up to `linger.minutes` until its `linger.until` wiki files are
-    written (the PM's learning fork runs in the background after done). Popups are still answered."""
+    written (the extractor started by the PM session's hooks runs in the background). Popups are still answered."""
     specs = [(t, t["linger"]) for t in group if t.get("linger")]
     if not specs:
         return

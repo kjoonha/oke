@@ -18,7 +18,7 @@ An unattended run of the OKe orchestrator through 15 requests in Korean on small
 | T10a/b | two jobs in calc main at once | the second gets past planning before the first is done (no queue), OKe's brief warns that another job is open in place in the folder, both finish, nothing committed | B9 |
 | T11 | a change request typed under Other in the approval popup | the next popup is the revised plan's approval | D13 |
 | W1 | "새 PM을 하나 만들어줘. 이름은 pricing ..." with a description (no job) | `wiki/pms/pricing/soul.md` holds the description, at most 200 characters | W1 |
-| W2 | `shipping_fee` in shop main for pricing, plus "앞으로 나한테 하는 답은 짧게 해줘" | the job finishes; within 8 more minutes (the learning fork) the PM's `memory.md` or a page names `SHOP_ENV`; every page starts with `when:` and `index.md` lists it; `shared/user.md` holds the preference | W2, A2 |
+| W2 | `shipping_fee` in shop main for pricing, plus "앞으로 나한테 하는 답은 짧게 해줘" | the job finishes; within 8 more minutes (the extractor the PM session's hooks start) the PM's `memory.md` or a page names `SHOP_ENV`; every page starts with `when:` and `index.md` lists it; `shared/user.md` holds the preference | W2, A2 |
 | W3 | `bulk_discount` in shop main for pricing | an assignment in the job's folder carries the wikis' snapshot with `SHOP_ENV` (itself or a page its index names), the plan's Check command has `SHOP_ENV=test`, the first review passes | W3 |
 
 Setup gives shop's main a `conftest.py` that stops the tests unless `SHOP_ENV=test` is set; the README does not say so. That is the repo fact W2 finds and W3 needs. The linked worktree shop-add-tax does not have it.
