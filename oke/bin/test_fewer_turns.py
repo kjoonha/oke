@@ -236,6 +236,74 @@ class TestUsersOwnWords(FewerTurnsBase):
             self.said(u"다른 일 해줘")
         self.assertFalse(self.triage()["auto_asked"])
 
+    def ask_gate(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["orchestrator"]["ask_gate"] = True
+            oke.save_state(st)
+
+    def test_a_quote_in_a_recent_prompt_turns_auto_on_with_no_popup(self):
+        self.ask_gate()
+        self.said(u"그 일은 좋을 대로 알아 보고   끝까지 가 줘, 나한테 확인 안 해도 돼")
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 1)
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 0, self.err)
+        self.assertTrue(oke.load_state()["jobs"]["fix-d"]["auto"])
+
+    def test_a_quote_the_user_never_typed_is_refused(self):
+        self.ask_gate()
+        self.said(u"페이지 좀 예쁘게 해줘")
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 1)
+        self.assertIn("--said were not found", self.err)
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"예"]), 1)  # too short
+
+    def test_a_quote_from_an_old_prompt_is_refused(self):
+        self.ask_gate()
+        self.said(u"확인 안 해도 돼")
+        for _ in range(oke.SAID_KEPT):
+            self.said(u"다른 일 해줘")
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 1)
+
+    def test_a_quote_that_says_nothing_of_asking_is_refused(self):
+        self.ask_gate()
+        self.said(u"그 일은 물어보고 진행해줘, 로그인 페이지부터")
+        for quote in (u"물어보고 진행해줘", u"로그인 페이지", u"진행해줘"):
+            self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", quote]), 1, quote)
+        self.assertIn("do not themselves say not to ask", self.err)
+
+    def test_without_the_gate_a_quote_is_not_needed(self):
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 0, self.err)
+        self.assertNotIn("said", json.loads(self.out.strip().splitlines()[-1]))
+
+    def test_old_state_without_recent_prompts_refuses_a_quote(self):
+        self.ask_gate()
+        with oke.locked():
+            st = oke.load_state()
+            st["orchestrator"]["said"] = {"n": 2, "auto": []}
+            oke.save_state(st)
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 1)
+
+    def test_an_accepted_quote_is_kept_and_skips_the_interview(self):
+        self.ask_gate()
+        self.said(u"그 일은 끝까지 가 줘, 나한테 확인 안 해도 돼")
+        if os.path.exists(oke.interview_path("fix-d")):
+            os.remove(oke.interview_path("fix-d"))  # none run yet
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 0, self.err)
+        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["said"], u"확인 안 해도 돼")
+        info = oke.load_state()["jobs"]["fix-d"]
+        self.assertEqual((info["auto"], info["auto_asked"], info["auto_said"]), (True, True, u"확인 안 해도 돼"))
+        self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None),
+                         {"rounds": [], "done": True, "reason": "auto_asked"})
+
+    def test_more_instructions_not_to_ask_match(self):
+        for words in (u"승인 없이 처리해", u"auto로 진행해", u"AUTO로 돌려줘", u"알아서 진행해줘", u"확인받지 말고 해",
+                      u"확인 받지 말고 해", u"묻지 마", u"묻지 마세요.", u"묻지마요", u"묻지 마라", u"승인 없이 해줘"):
+            self.assertTrue(oke.AUTO_ASKED.search(words), words)
+        for words in (u"묻지 마세요 버튼 문구 바꿔줘", u"확인 없이 삭제되는 버그 고쳐줘", u"알아서 잘 정리해줘",
+                      u"auto로그인 기능 추가", u"알아서 처리되는 기능", u"auto로 진행되는 버그", u"알아서 해주는 기능 만들어줘",
+                      u"알아서 처리하는 모드 추가", u"알아서 진행하는 옵션 추가해줘", u"승인 없이 처리되는 버그",
+                      u"승인 없이 해제되는 문제", u"묻지마 범죄 기사 크롤러"):
+            self.assertFalse(oke.AUTO_ASKED.search(words), words)
+
     def test_only_the_mod_records_a_prompt(self):
         was = oke.stdin_text
         oke.stdin_text = lambda: u"묻지 말고 진행해"
