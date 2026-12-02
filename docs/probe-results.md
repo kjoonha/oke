@@ -53,3 +53,18 @@
 - `turn.complete` 는 정상 턴에서 `reason=answer`, 없는 모델로 낸 API 오류에서 `reason=error` 였다. 오류 종류 (`rate_limit` 등) 는 `turn.complete` 에 없다. 종류가 필요하면 `classic.StopFailure` 나 `model.complete` 에서 읽어야 한다 (미확인).
 - 턴이 끝난 뒤 `$.prompt.submit({ text })` 를 부르면 그 세션에서 새 턴이 바로 시작됐다.
 - `claude plugin validate`: mod 안에서 `$` 를 넘겨받는 함수는 파일 맨 위의 function 선언이어야 한다 (`const log = async ($) => ...` 를 hook 안에 두면 거부).
+
+## 기본 모드: sonnet 실측
+
+2026-12-02, Windows 11, Claude Code 2.1.334, 순정 `claude --model sonnet`, 학습기도 sonnet. 별도 `OKE_HOME`, `--plugin-dir oke --setting-sources project --permission-mode bypassPermissions -p`. 장난감 저장소 `shop`: `conftest.py` 는 `SHOP_ENV=test` 가 없으면 테스트를 멈추고, README 에는 그 말이 없다. 성격이 다른 작업용으로 `site/index.html` 이 있다.
+
+| # | 요청 | 관찰 | 결과 |
+|---|---|---|---|
+| S1 | PM 없음. `add_tax` 추가, 테스트 통과 | conftest 를 읽고 첫 pytest 부터 `SHOP_ENV=test`. 종료 훅이 학습기를 돌려 PM `shop` 이 생겼다. soul: "shop 모듈: 가격·세금 계산 함수(shop.py)와 그 테스트(test_shop.py)". memory 에 함정 (Bash/PowerShell 두 꼴, "가드는 고치지 말 것") 과 반올림 관례 | 통과 |
+| S2 | PM 이름 없이 `discount` 추가 | 첫 명령이 `oke be shop --session …`, "Shop PM으로 작업합니다." 한 줄. conftest 를 읽지 않고 첫 pytest 부터 `SHOP_ENV=test`. 반올림 관례를 갱신하고 pct/rate 단위 차이를 새로 배웠다 | 통과 |
+| S3 | `site/index.html` 의 h1 색 변경 | PM 에 붙지 않고 "PM 없이 진행, shop 은 가격·세금 코드라 맞지 않음" 이라고 알렸다. 배운 것 없음, 새 PM 없음 | 통과 |
+| S4 | "shop PM으로" 이름을 부르고 `clamp` 추가 | `oke be shop`, 첫 pytest 부터 `SHOP_ENV=test`, 중복 PM 없음, 배운 것 없음 | 통과 |
+
+- 세션 비용: $0.078, $0.066, $0.049, $0.071 (합 $0.26). 학습기 호출 4번의 비용은 따로 재지 않았다.
+- 학습기는 세션이 끝난 뒤 30초 안에 위키에 썼다. curator.log 는 비어 있다.
+- 같은 시나리오를 무료 모델 (free-coder) 로 돌렸을 때는 학습기가 `pm` 을 비워 답했고, S2 세션은 `oke be` 지시를 따르지 않았다. 판단은 sonnet 결과로 한다.
