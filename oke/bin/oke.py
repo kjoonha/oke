@@ -5777,7 +5777,7 @@ def close_worktree_places(rt, main, wt, own=()):
 
 def remove_byproducts(wt):
     """Delete the untracked files of the worktree at `wt` that are never a job's work (byproduct)."""
-    code, out = git_out(wt, "status", "--porcelain", "-uall", keep_lead=True)
+    code, out = git_out(wt, "-c", "core.quotepath=off", "status", "--porcelain", "-uall", keep_lead=True)
     if code != 0:
         return
     for line in out.splitlines():
@@ -5786,6 +5786,12 @@ def remove_byproducts(wt):
                 os.remove(os.path.join(wt, line[3:].strip('"')))
             except OSError:
                 pass
+
+
+def worktree_changed(wt):
+    """Does the worktree at `wt` hold work of its own: a status line that is not a byproduct?"""
+    code, out = git_out(wt, "status", "--porcelain", "-uall", keep_lead=True)
+    return code != 0 or any(line and not byproduct(line) for line in out.splitlines())
 
 
 def remove_kept_worktree(job, kept, force):
@@ -5798,20 +5804,30 @@ def remove_kept_worktree(job, kept, force):
     branch = job_branch(job, kept)
     error = ""
     if wt and os.path.isdir(wt):
-        # git decides first: it refuses a changed worktree. Only when it removed the folder are the
-        # worktree's tab and panes closed (found by their paths, never by a stored id: herdr
-        # reuses ids). Untracked byproducts (Python caches) are deleted so they do not stop git
+        # git decides first: it refuses a changed worktree, whose tab and panes then stay open. They
+        # are closed (found by their paths, never by a stored id: herdr reuses ids) once git removed
+        # the folder or nothing in it is the job's work. Untracked byproducts (Python caches) are
+        # deleted so they do not stop git
         if not force:
             remove_byproducts(wt)
         try:
             runtime_bg.git_worktree_remove(wt, main, force=force)
         except HerdrError as e:
             error = e.message
-        if not os.path.isdir(wt):
+        # a folder git could not delete while nothing in it is the job's own work (or force): a shell
+        # still sits in it (Windows). Close its places and let git try once more.
+        retry = os.path.isdir(wt) and (force or not worktree_changed(wt))
+        if not os.path.isdir(wt) or retry:
             try:
                 close_worktree_places(runtime(), main, wt, own=own_places(kept))
             except HerdrError:
                 pass
+        if retry:
+            try:
+                runtime_bg.git_worktree_remove(wt, main, force=force)
+                error = ""
+            except HerdrError as e:
+                error = e.message
     if wt:
         forget_worktree(wt, worktree_admins(main))
     if wt and os.path.isdir(wt):

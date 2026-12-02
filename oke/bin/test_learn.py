@@ -464,7 +464,7 @@ class TestHooks(LearnBase):
             self.assertEqual(kw[k], basic.subprocess.DEVNULL)
         if os.name == "nt":
             self.assertNotIn("close_fds", kw)  # Python 3.6 raises for it with redirected stdio
-            self.assertTrue(kw["creationflags"] & basic.subprocess.DETACHED_PROCESS)
+            self.assertTrue(kw["creationflags"] & basic.DETACHED_PROCESS)
         else:
             self.assertTrue(kw["close_fds"])
             self.assertTrue(kw["start_new_session"])
@@ -475,6 +475,11 @@ class TestHooks(LearnBase):
         self.assertEqual(self.offset(), 500)
         basic.set_transcript(oke, "s1", "b.jsonl")
         self.assertEqual(self.offset(), 0)
+
+    def test_a_hook_without_a_transcript_path_keeps_the_offset(self):
+        basic.touch_session(oke, "s1", transcript="a.jsonl", offset=500)
+        basic.set_transcript(oke, "s1", None)
+        self.assertEqual(self.offset(), 500)
 
     def test_a_failed_extraction_is_in_the_log(self):
         self.bind()

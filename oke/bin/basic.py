@@ -39,6 +39,10 @@ def write_session(oke, session, rec):
     oke.replace_file(tmp, path)
 
 
+# subprocess.DETACHED_PROCESS is Python 3.7+
+DETACHED_PROCESS = 0x00000008
+
+
 def touch_session(oke, session, **fields):
     """Create the session's record or refresh the given fields; the rest is kept."""
     rec = read_session(oke, session) or {"pm": None, "transcript": None, "offset": 0, "seen": None,
@@ -50,6 +54,8 @@ def touch_session(oke, session, **fields):
 
 def set_transcript(oke, session, path):
     """Record the session's transcript; a new file (resume, clear) is read from its start."""
+    if not isinstance(path, str) or not path:
+        return  # a hook without a transcript path keeps the one recorded
     old = read_session(oke, session)
     if old and old.get("transcript") != path:
         touch_session(oke, session, transcript=path, offset=0)
@@ -129,7 +135,7 @@ def spawn_extract(oke, session):
     cmd = [sys.executable, os.path.join(oke.plugin_root(), "bin", "oke.py"), "learn", "extract", "--session", session]
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if os.name == "nt":  # close_fds with redirected stdio raises on Windows before Python 3.7
-        kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        kw["creationflags"] = DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kw["close_fds"] = True
         kw["start_new_session"] = True
