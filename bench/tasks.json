@@ -142,7 +142,6 @@
       "covers": ["A3", "A2-only-fit", "U3"],
       "expect": [
         {"check": "jobs_finished"},
-        {"check": "popup_count", "kind": "auto_confirm", "min": 1, "max": 1},
         {"check": "popup_count", "kind": "approval", "max": 0},
         {"check": "popup_count", "kind": "pm_pick", "max": 0},
         {"check": "job_auto"},

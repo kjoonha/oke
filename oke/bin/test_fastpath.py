@@ -70,38 +70,6 @@ class TestTriage(unittest.TestCase):
         self.assertTrue(oke.triage("make the whole report page work the way our customers expect, "
                                    + " ".join(["more"] * 50))["interview"])
 
-    def test_auto_is_asked_in_the_words(self):
-        self.assertTrue(oke.triage(u"README.md 오타 묻지 말고 고쳐줘")["auto_asked"])
-        self.assertTrue(oke.triage(u"README.md 확인 없이 바로 고쳐줘")["auto_asked"])
-        self.assertTrue(oke.triage(u"승인 없이 진행해줘")["auto_asked"])
-        self.assertTrue(oke.triage("fix README.md, no need to ask")["auto_asked"])
-        self.assertTrue(oke.triage("fix README.md, don't ask me")["auto_asked"])
-        self.assertTrue(oke.triage("fix README.md without asking me")["auto_asked"])
-        self.assertFalse(oke.triage("fix README.md")["auto_asked"])
-        self.assertTrue(oke.triage(u"README.md 고쳐줘, 자동 승인")["auto_asked"])
-        self.assertTrue(oke.triage(u"자동승인으로 진행해줘")["auto_asked"])
-        self.assertTrue(oke.triage("fix README.md, auto-approve")["auto_asked"])
-        self.assertTrue(oke.triage("fix README.md, auto approve the plan")["auto_asked"])
-        self.assertTrue(oke.triage("fix README.md and autoapprove this job")["auto_asked"])
-
-    def test_words_that_say_not_to_ask_need_no_interview(self):
-        self.assertTrue(oke.triage("make it nicer")["interview"])
-        self.assertFalse(oke.triage("make it nicer, don't ask me")["interview"])
-        self.assertFalse(oke.triage(u"더 보기 좋게 해줘, 묻지 말고")["interview"])
-
-    def test_auto_words_that_ask_for_a_feature_are_not_auto(self):
-        for words in (u"저장하면 자동으로 백업되게 해줘", u"알아서 잘 정리해줘", u"자동 완성 기능 추가",
-                      u"안 물어보는 팝업 문제 고쳐줘", u"묻지 마세요 버튼 문구 바꿔줘",
-                      u"자동승인 버튼 추가해줘", u"자동 승인 기능을 고쳐줘", "add an auto-approve button",
-                      "add an auto-save option", "the dialog should not ask twice",
-                      u"확인 없이 삭제되는 버그 고쳐줘", "the app deletes files without asking",
-                      "improve the UI/UX of the iOS app",
-                      # a feature that approves by itself is not an instruction to OKe
-                      u"자동 승인해주는 버튼을 추가해줘", u"자동승인하고 머지되는 워크플로 만들어",
-                      "Add a setting so dependabot PRs auto-approve.", "make the bot auto-approve it when CI passes",
-                      "add a \"don't ask me again\" checkbox to the dialog"):
-            self.assertFalse(oke.triage(words)["auto_asked"], words)
-
 
 class TriageBase(S3Base):
     def setUp(self):
@@ -131,39 +99,6 @@ class TestJobTriage(TriageBase):
         self.intake("fix-b", "make the page feel the way our customers expect " + " ".join(["more"] * 60))
         self.assertEqual(self.cli("job", "triage", "fix-b"), 0, self.err)
         self.assertTrue(json.loads(self.out)["interview"])
-
-    def test_words_that_say_not_to_ask_let_planning_start_without_an_interview(self):
-        self.assertEqual(self.cli("job", "new", "fix-d", "--repo", self.repo), 0, self.err)
-        self.intake("fix-d", u"make the page feel nicer, 묻지 말고 진행해")
-        self.assertEqual(self.cli("job", "triage", "fix-d"), 0, self.err)
-        out = json.loads(self.out)
-        self.assertEqual((out["interview"], out["auto_asked"]), (False, True))
-        self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None)["reason"], "auto_asked")
-        self.assertEqual(self.cli("job", "phase", "fix-d", "planning"), 0, self.err)
-
-    def test_new_words_that_ask_again_bring_the_interview_back(self):
-        self.assertEqual(self.cli("job", "new", "fix-e", "--repo", self.repo), 0, self.err)
-        self.intake("fix-e", "make the page feel nicer, don't ask me")
-        self.assertEqual(self.cli("job", "triage", "fix-e"), 0, self.err)
-        self.assertFalse(json.loads(self.out)["interview"])
-        self.intake("fix-e", "make the page feel nicer")
-        self.assertEqual(self.cli("job", "triage", "fix-e"), 0, self.err)
-        self.assertTrue(json.loads(self.out)["interview"])
-
-    def test_words_that_say_not_to_ask_turn_auto_on_with_no_popup(self):
-        # the mod counts popup answers (`ask_gate`); triage read "don't ask" in the words, so none is needed
-        self.assertEqual(self.cli("job", "new", "fix-f", "--repo", self.repo), 0, self.err)
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"]["ask_gate"] = True
-            oke.save_state(st)
-        self.intake("fix-f", "fix src/report.py")
-        self.assertEqual(self.cli("job", "triage", "fix-f"), 0, self.err)
-        self.assertEqual(self.cli("job", "auto", "fix-f"), 1)  # nothing in the words: a popup first
-        self.intake("fix-f", "fix src/report.py, auto-approve")
-        self.assertEqual(self.cli("job", "triage", "fix-f"), 0, self.err)
-        self.assertEqual(self.cli("job", "auto", "fix-f"), 0, self.err)
-        self.assertTrue(oke.load_state()["jobs"]["fix-f"]["auto"])
 
     def test_the_orchestrator_may_still_interview_an_anchored_request(self):
         self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo), 0, self.err)

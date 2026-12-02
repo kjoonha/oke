@@ -3558,7 +3558,7 @@ def caller_is_orchestrator(state, save=True):
 ORCHESTRATOR_ACTIONS = {
     "phase": "only the orchestrator sets a job's phase: write your report (`type: done`) and the orchestrator "
              "moves the job",
-    "auto": "only the orchestrator turns `job auto` on or off, when the user asks for it",
+    "auto": "only the orchestrator turns `job auto` on or off, from the user's words",
 }
 
 
@@ -3570,7 +3570,7 @@ def review_limit(info):
 def user_decision(state, args):
     """The user-only decision this `oke job` call records, or None: plan approval (`phase working`
     from awaiting_approval, unless the job is auto or autonomy is full), `phase failed` (giving the
-    job up, as `job cancel`), `auto` on and a review round limit raised (`rounds`)."""
+    job up, as `job cancel`) and a review round limit raised (`rounds`)."""
     info = state["jobs"].get(getattr(args, "slug", None) or "") or {}
     if args.action == "rounds":
         # more review rounds than the job has: the user allowed them (`asks: review_cap`)
@@ -3584,12 +3584,6 @@ def user_decision(state, args):
                 or load_config().get("autonomy") == "full":
             return None
         return "approve"
-    if args.action == "auto":
-        # the user's own words asked for it ("don't ask"): `job triage` read them in the intake
-        # or the orchestrator quoted them (`--said`) and they are in the user's latest prompts
-        if args.off or info.get("auto_asked") or user_said_quote(state, getattr(args, "said", None)):
-            return None
-        return "auto"
     return None
 
 
@@ -3681,84 +3675,6 @@ def register_user_token(session, new=False):
     return True
 
 
-SAID_KEPT = 3  # the user's latest prompts a don't-ask phrase counts from
-
-
-def cmd_user_said(args):
-    """The orchestrator's mod: a prompt the user typed (stdin). OKe keeps the ones that say not to ask,
-    so `job triage` takes a don't-ask phrase only when the user said it, not when an intake made it up."""
-    text = stdin_text()
-    with locked():
-        state = load_state()
-        me, _ = whoami(state, args.pane, args.session)
-        if me is None or me[0] != "orchestrator" or not from_the_mod(state):
-            return fail(MOD_ONLY)
-        said = state["orchestrator"].setdefault("said", {"n": 0, "auto": []})
-        said["n"] = said.get("n", 0) + 1
-        said["recent"] = [a for a in said.get("recent") or [] if a.get("n", 0) > said["n"] - SAID_KEPT] + [
-            {"n": said["n"], "text": (text or "")[:4000]}]
-        if AUTO_ASKED.search(text or ""):
-            said["auto"] = [a for a in said.get("auto") or [] if a.get("n", 0) > said["n"] - SAID_KEPT] + [
-                {"n": said["n"], "text": text[:4000]}]
-        save_state(state)
-    print(json.dumps({"recorded": True}))
-    return 0
-
-
-def plain_words(text):
-    return re.sub(r"\s+", " ", text or "").strip().lower()
-
-
-SAID_SHARE = 0.5  # of the intake's words a prompt holds to be the one the intake took them from
-
-
-def word_share(words, text):
-    """The share of the distinct words of `words` that `text` holds too (1 when `words` has none)."""
-    mine = set(re.findall(r"\w+", plain_words(words), re.U))
-    return len(mine & set(re.findall(r"\w+", plain_words(text), re.U))) / float(len(mine)) if mine else 1.0
-
-
-def user_said_it(state, phrase, words):
-    """Is the don't-ask phrase `phrase` in one of the user's own latest prompts, the one the intake's
-    `words` (its `## User's words`) come from? A phrase said for an earlier request does not count. Without
-    the orchestrator's mod (no token recorded) OKe has no prompts to look at, and takes the intake's words."""
-    orch = state.get("orchestrator") or {}
-    if not orch.get("user_token"):
-        return True
-    said = orch.get("said") or {}
-    return any(a.get("n", 0) > said.get("n", 0) - SAID_KEPT and plain_words(phrase) in plain_words(a.get("text"))
-               and word_share(words, a.get("text")) >= SAID_SHARE for a in said.get("auto") or [])
-
-
-SAID_MIN = 4  # non-space characters a quoted don't-ask phrase needs
-
-
-SAID_ASK = re.compile(u"묻|물어|확인|승인|컨펌|ask|confirm|approv", re.I)
-SAID_NO = re.compile(u"없이|말고|마(?:세요|요|라)?(?![가-힣])|안\\s*해도|필요\\s*없|don'?t|do not|no need|without|never", re.I)
-
-
-def said_quote_problem(state, quote):
-    """Why `quote` (the user's words the orchestrator copied, `job auto --said`) does not count, or None
-    when it is a don't-ask phrase in one of the user's latest prompts. Without the orchestrator's mod
-    there are no prompts to look at."""
-    said = (state.get("orchestrator") or {}).get("said") or {}
-    mine = plain_words(quote)
-    if len(re.sub(r"\s", "", mine)) < SAID_MIN or not (SAID_ASK.search(mine) and SAID_NO.search(mine)):
-        return ("the words quoted with --said are too short or do not themselves say not to ask: quote the "
-                "user's own words that do, or ask with AskUserQuestion (a popup, not a chat question) whether "
-                "to stop asking for this job, then run this again with their answer. Never decide it for them")
-    if any(a.get("n", 0) > said.get("n", 0) - SAID_KEPT and mine in plain_words(a.get("text"))
-           for a in said.get("recent") or []):
-        return None
-    return ("the words quoted with --said were not found in the user's last prompts: ask them with "
-            "AskUserQuestion (a popup, not a chat question) whether to stop asking for this job, then "
-            "run this again with their answer. Never decide it for them")
-
-
-def user_said_quote(state, quote):
-    return said_quote_problem(state, quote) is None
-
-
 def cmd_answered(args):
     """The mod: the orchestrator's user answered an AskUserQuestion popup; `--plans`: the jobs whose
     plans it showed (an approval of each, as the plan is now)."""
@@ -3825,8 +3741,6 @@ def cmd_job(args):
             return fail(ORCHESTRATOR_ACTIONS[args.action])
         decision = user_decision(state, args)
         missing = decision and user_answer_missing(state, args.slug, decision)
-        if missing and decision == "auto" and getattr(args, "said", None):
-            missing = said_quote_problem(state, args.said) or missing
         if missing:
             return fail(missing)
         args.decision = decision
@@ -5694,21 +5608,6 @@ ANCHORS = (  # (kind, pattern or function): something concrete the PM can start 
     ("issue", re.compile(r"(?<![\w&])#\d+\b")),
 )
 NUMBERED_STEP = re.compile(r"^\s*\d+[.)]\s+\S", re.M)
-# only the explicit phrases: "자동으로 저장되게" or "알아서 잘" asks for a feature or for care, not for no questions
-# said to the agent: "확인 없이 삭제되는 버그" or "deletes files without asking" describes the program
-AUTO_ASKED = re.compile(
-    u"묻지\\s*말고|물어보지\\s*말고|확인\\s*없이\\s*(?:바로\\s*)?(?:진행(?!되|하는)|해(?!주는|결|석|제)|고쳐|처리(?!되|하는))|"
-    u"승인\\s*없이\\s*(?:바로\\s*)?(?:진행(?!되|하는)|해(?!주는|결|석|제)|처리(?!되|하는))|"
-    # said to the agent: "auto로 진행해", "알아서 진행해", "확인받지 말고", "묻지 마"
-    u"\\bauto\\s*로\\s*(?:진행(?!되|하는)|해(?!주는|결|석|제)|돌려|처리(?!되|하는))|알아서\\s*(?:진행(?!되|하는)|해(?!주는|결|석|제|하는)|처리(?!되|하는))|확인\\s*받지\\s*말고|묻지\\s*마(?:세요|요|라)?(?![가-힣])(?!\\s*(?:범죄|폭행|살인|관광))(?!\\s*(?:버튼|문구|팝업|옵션|체크|메시지|항목))|"
-    # "자동 승인" only as an instruction of its own: "자동 승인해주는 버튼" asks for a feature
-    u"자동\\s*승인으로\\s*(?:진행|해|가|처리)|(?:^|[,;]\\s*)자동\\s*승인\\s*[.!]?\\s*$|"
-    # a quoted phrase is a label in the program ("a 'don't ask me again' checkbox")
-    u"\\bno need to ask\\b|(?<![\"'\u201c\u2018])\\bdon[\u2019']?t ask me\\b|\\bdo not ask me\\b|"
-    u"\\bwithout asking me\\b|"
-    # "auto-approve" only as an instruction about this work: "PRs auto-approve" asks for a feature
-    u"\\bauto[- ]?approve (?:the|this|my) (?:plans?|jobs?)\\b|(?:^|[,;]\\s*)auto[- ]?approve\\s*[.!]?\\s*$",
-    re.I | re.M)
 # interview.json reasons for an interview `job triage` skipped
 TRIAGE_SKIPS = ("anchored", "small", "auto_asked")
 
@@ -5750,12 +5649,9 @@ def anchors_in(words):
 def triage(words):
     hint, why = size_hint(words)
     anchors = anchors_in(words)
-    auto = bool(AUTO_ASKED.search(words))
     return {"size_hint": hint, "why": why, "anchors": anchors,
-            # an interview whenever the words name nothing concrete, whatever their size, unless
-            # they said not to ask: then nobody is there to answer, and the PM plans from the words
-            "interview": not anchors and not auto,
-            "auto_asked": auto}
+            # an interview whenever the words name nothing concrete, whatever their size
+            "interview": not anchors}
 
 
 def skip_interview(job, reason):
@@ -5778,19 +5674,16 @@ def cmd_triage(job):
         state = load_state()
         if job not in state["jobs"]:
             return fail("unknown job: %s" % job)
-        phrase = AUTO_ASKED.search(words)
-        if phrase and not user_said_it(state, phrase.group(0), words):
-            # the intake says it, the user's own latest prompts do not: OKe asks as usual
-            out.update(auto_asked=False, interview=not out["anchors"],
-                       note="`%s` is not in the user's own latest prompts: the user is asked as usual"
-                       % phrase.group(0))
-        state["jobs"][job].update(size_hint=out["size_hint"], anchors=[a["kind"] for a in out["anchors"]],
-                                  auto_asked=out["auto_asked"])
+        info = state["jobs"][job]
+        # a job on `job auto` (the user said not to ask) gets no interview: the PM plans from the words
+        auto = bool(info.get("auto"))
+        out.update(auto_asked=auto, interview=out["interview"] and not auto)
+        info.update(size_hint=out["size_hint"], anchors=[a["kind"] for a in out["anchors"]])
         save_state(state)
     data = read_json(interview_path(job), None)
     asked = isinstance(data, dict) and data.get("rounds")
     if not out["interview"] and not asked:
-        skip_interview(job, "anchored" if out["anchors"] else "auto_asked")
+        skip_interview(job, "auto_asked" if out["auto_asked"] or not out["anchors"] else "anchored")
     elif out["interview"] and not asked and isinstance(data, dict) and data.get("reason") in TRIAGE_SKIPS:
         os.remove(interview_path(job))  # new words that name nothing concrete: the interview runs
     print(json.dumps(out, ensure_ascii=False))
@@ -6215,19 +6108,15 @@ def job_locked(args):
             info.pop("auto", None)
         else:
             info["auto"] = True
-        out = {"job": args.slug, "auto": bool(info.get("auto"))}
-        said = getattr(args, "said", None)
-        if said and not args.off and user_said_quote(state, said):
-            # the user's own words said not to ask, in a wording triage does not know: no interview either
-            quote = said.strip()
-            info.update(auto_said=quote, auto_asked=True)
-            out["said"] = quote
-            log_event("job %s: don't ask again, the user said: %s" % (args.slug, quote))
-            data = read_json(interview_path(args.slug), None)
-            if not (isinstance(data, dict) and data.get("rounds")):
+        data = read_json(interview_path(args.slug), None)
+        if not (isinstance(data, dict) and data.get("rounds")):
+            if not args.off:
+                # the user said not to ask: no interview either, the PM plans from the words
                 skip_interview(args.slug, "auto_asked")
+            elif isinstance(data, dict) and data.get("reason") == "auto_asked"                     and info.get("phase") in ("intake", "planning"):
+                os.remove(interview_path(args.slug))  # asked again: the interview runs
         save_state(state)
-        print(json.dumps(out, ensure_ascii=False))
+        print(json.dumps({"job": args.slug, "auto": bool(info.get("auto"))}))
         return 0
     if args.action == "answer":
         return answer_job(state, args.slug, undo=args.undo)
@@ -7325,8 +7214,6 @@ def build_parser():
                                "with a recommended option)")
     jauto.add_argument("slug")
     jauto.add_argument("--off", action="store_true", help="ask again")
-    jauto.add_argument("--said", help="the user's own words, copied from their latest prompts, that said "
-                       "not to ask (no popup then)")
     job.set_defaults(func=cmd_job)
 
     wk = sub.add_parser("wiki", help="read and write a wiki (shared, or a PM's): memory entries, pages with a "
@@ -7437,11 +7324,6 @@ def build_parser():
     tick.add_argument("--new-token", action="store_true",
                       help="the mod made its token at its start, finding none: it replaces its session's")
     tick.set_defaults(func=cmd_tick)
-
-    said = sub.add_parser("user-said", help="a prompt the orchestrator's user typed, on stdin (mod)")
-    said.add_argument("--pane", required=True)
-    said.add_argument("--session")
-    said.set_defaults(func=cmd_user_said)
 
     answered = sub.add_parser("answered", help="the orchestrator's user answered a popup (mod)")
     answered.add_argument("--pane", required=True)

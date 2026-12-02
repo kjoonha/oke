@@ -2,10 +2,12 @@
 """Routine steps OKe runs in one command: the orchestrator's hand-off (`job give`), finishing (`job finish`), the PM's waiting report (`job waiting`), its plan
 check (`job planned`), its review assignment (`job reviewer`), a new job with its intake, mail that
 carries the files it names, and the nudges a wait sends itself."""
+import contextlib
 import io
 import json
 import os
 import unittest
+from unittest import mock
 
 from test_slice3 import InboxBase, REPORT
 from test_oke import AG, AGENT, J
@@ -187,131 +189,75 @@ class TestUserToken(FewerTurnsBase):
         self.assertNotEqual(oke.load_state()["orchestrator"]["user_token"]["hash"], first)
 
 
-class TestUsersOwnWords(FewerTurnsBase):
-    """A don't-ask phrase in the intake counts only when the user typed it (the mod records the
-    user's prompts); a phrase the orchestrator wrote into the intake does not."""
+class TestJobAuto(FewerTurnsBase):
+    """`job auto` is the orchestrator's judgement of the user's words: no popup, no string matching."""
 
     def setUp(self):
         FewerTurnsBase.setUp(self)
-        self.as_orchestrator_mod()
         self.job("fix-d", "intake")
+        if os.path.exists(oke.interview_path("fix-d")):
+            os.remove(oke.interview_path("fix-d"))
         self.put(os.path.join(self.home, "jobs", "fix-d", "intake.md"),
-                 u"## User's words\n페이지 좀 예쁘게 해줘, 묻지 말고 진행해\n")
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"]["user_token"] = {"hash": oke.token_hash(self.MOD_TOKEN), "session": None}
-            oke.save_state(st)
-
-    def said(self, text):
-        was = oke.stdin_text
-        oke.stdin_text = lambda: text
-        try:
-            return self.mod_cli("user-said", "--pane", "w7:p1")
-        finally:
-            oke.stdin_text = was
-
-    def triage(self):
-        self.assertEqual(self.cli("job", "triage", "fix-d"), 0, self.err)
-        return json.loads(self.out.strip().splitlines()[-1])
-
-    def test_a_phrase_the_user_never_typed_is_not_auto(self):
-        self.assertEqual(self.said(u"페이지 좀 예쁘게 해줘"), 0, self.err)
-        out = self.triage()
-        self.assertEqual((out["auto_asked"], out["interview"]), (False, True))
-        self.assertFalse(oke.load_state()["jobs"]["fix-d"]["auto_asked"])
-
-    def test_a_phrase_the_user_typed_is_auto(self):
-        self.assertEqual(self.said(u"페이지 좀 예쁘게 해줘, 묻지  말고 진행해"), 0, self.err)
-        self.assertTrue(self.triage()["auto_asked"])
-
-    def test_a_phrase_said_for_an_earlier_request_does_not_count(self):
-        # the user said not to ask about another job; this request, typed next, said nothing of it
-        self.said(u"README 오타 고쳐줘, 묻지 말고 진행해")
-        self.said(u"페이지 좀 예쁘게 해줘")
-        self.assertFalse(self.triage()["auto_asked"])
-
-    def test_an_old_prompt_no_longer_counts(self):
-        self.said(u"그거 묻지 말고 진행해")
-        for _ in range(oke.SAID_KEPT):
-            self.said(u"다른 일 해줘")
-        self.assertFalse(self.triage()["auto_asked"])
-
-    def ask_gate(self):
+                 u"## User's words\n페이지 좀 예쁘게 해줘\n")
         with oke.locked():
             st = oke.load_state()
             st["orchestrator"]["ask_gate"] = True
             oke.save_state(st)
 
-    def test_a_quote_in_a_recent_prompt_turns_auto_on_with_no_popup(self):
-        self.ask_gate()
-        self.said(u"그 일은 좋을 대로 알아 보고   끝까지 가 줘, 나한테 확인 안 해도 돼")
-        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 1)
-        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 0, self.err)
+    def test_auto_needs_no_popup_answer(self):
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 0, self.err)
         self.assertTrue(oke.load_state()["jobs"]["fix-d"]["auto"])
 
-    def test_a_quote_the_user_never_typed_is_refused(self):
-        self.ask_gate()
-        self.said(u"페이지 좀 예쁘게 해줘")
-        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 1)
-        self.assertIn("--said were not found", self.err)
-        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"예"]), 1)  # too short
-
-    def test_a_quote_from_an_old_prompt_is_refused(self):
-        self.ask_gate()
-        self.said(u"확인 안 해도 돼")
-        for _ in range(oke.SAID_KEPT):
-            self.said(u"다른 일 해줘")
-        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 1)
-
-    def test_a_quote_that_says_nothing_of_asking_is_refused(self):
-        self.ask_gate()
-        self.said(u"그 일은 물어보고 진행해줘, 로그인 페이지부터")
-        for quote in (u"물어보고 진행해줘", u"로그인 페이지", u"진행해줘"):
-            self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", quote]), 1, quote)
-        self.assertIn("do not themselves say not to ask", self.err)
-
-    def test_without_the_gate_a_quote_is_not_needed(self):
+    def test_auto_before_triage_skips_the_interview_and_triage_keeps_it_skipped(self):
         self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 0, self.err)
-        self.assertNotIn("said", json.loads(self.out.strip().splitlines()[-1]))
+        skipped = {"rounds": [], "done": True, "reason": "auto_asked"}
+        self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None), skipped)
+        self.assertEqual(self.cli("job", "triage", "fix-d"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual((out["interview"], out["auto_asked"]), (False, True))
+        self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None), skipped)
 
-    def test_old_state_without_recent_prompts_refuses_a_quote(self):
-        self.ask_gate()
+    def test_triage_without_auto_runs_the_interview(self):
+        self.assertEqual(self.cli("job", "triage", "fix-d"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual((out["interview"], out["auto_asked"]), (True, False))
+
+    def test_auto_off_asks_again(self):
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 0, self.err)
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--off"]), 0, self.err)
+        self.assertEqual(self.cli("job", "triage", "fix-d"), 0, self.err)
+        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["interview"])
+
+    def test_auto_off_without_a_triage_brings_the_interview_back(self):
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 0, self.err)
+        self.assertTrue(os.path.exists(oke.interview_path("fix-d")))
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--off"]), 0, self.err)
+        self.assertFalse(os.path.exists(oke.interview_path("fix-d")))
+
+    def test_auto_leaves_an_interview_with_rounds_alone(self):
+        data = {"rounds": [{"round": 0, "scores": {}, "ambiguity": 0.5, "question": "q", "answer": None}],
+                "done": False}
+        oke.write_json_atomic(oke.interview_path("fix-d"), data)
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 0, self.err)
+        self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None), data)
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--off"]), 0, self.err)
+        self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None), data)
+
+    def test_a_finished_job_takes_no_auto(self):
         with oke.locked():
             st = oke.load_state()
-            st["orchestrator"]["said"] = {"n": 2, "auto": []}
+            st["jobs"]["fix-d"]["phase"] = "done"
             oke.save_state(st)
-        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 1)
+        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d"]), 1)
+        self.assertIn("finished", self.err)
 
-    def test_an_accepted_quote_is_kept_and_skips_the_interview(self):
-        self.ask_gate()
-        self.said(u"그 일은 끝까지 가 줘, 나한테 확인 안 해도 돼")
-        if os.path.exists(oke.interview_path("fix-d")):
-            os.remove(oke.interview_path("fix-d"))  # none run yet
-        self.assertEqual(self.as_orchestrator(["job", "auto", "fix-d", "--said", u"확인 안 해도 돼"]), 0, self.err)
-        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["said"], u"확인 안 해도 돼")
-        info = oke.load_state()["jobs"]["fix-d"]
-        self.assertEqual((info["auto"], info["auto_asked"], info["auto_said"]), (True, True, u"확인 안 해도 돼"))
-        self.assertEqual(oke.read_json(oke.interview_path("fix-d"), None),
-                         {"rounds": [], "done": True, "reason": "auto_asked"})
-
-    def test_more_instructions_not_to_ask_match(self):
-        for words in (u"승인 없이 처리해", u"auto로 진행해", u"AUTO로 돌려줘", u"알아서 진행해줘", u"확인받지 말고 해",
-                      u"확인 받지 말고 해", u"묻지 마", u"묻지 마세요.", u"묻지마요", u"묻지 마라", u"승인 없이 해줘"):
-            self.assertTrue(oke.AUTO_ASKED.search(words), words)
-        for words in (u"묻지 마세요 버튼 문구 바꿔줘", u"확인 없이 삭제되는 버그 고쳐줘", u"알아서 잘 정리해줘",
-                      u"auto로그인 기능 추가", u"알아서 처리되는 기능", u"auto로 진행되는 버그", u"알아서 해주는 기능 만들어줘",
-                      u"알아서 처리하는 모드 추가", u"알아서 진행하는 옵션 추가해줘", u"승인 없이 처리되는 버그",
-                      u"승인 없이 해제되는 문제", u"묻지마 범죄 기사 크롤러"):
-            self.assertFalse(oke.AUTO_ASKED.search(words), words)
-
-    def test_only_the_mod_records_a_prompt(self):
-        was = oke.stdin_text
-        oke.stdin_text = lambda: u"묻지 말고 진행해"
-        try:
-            self.assertEqual(self.cli("user-said", "--pane", "w7:p1"), 1)
-        finally:
-            oke.stdin_text = was
-        self.assertFalse(self.triage()["auto_asked"])
+    def test_a_pm_cannot_turn_auto_on(self):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "someone-else"}),                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = oke.main(["job", "auto", "fix-d"])
+        self.assertEqual(code, 1)
+        self.assertIn("only the orchestrator", err.getvalue())
+        self.assertNotIn("auto", oke.load_state()["jobs"]["fix-d"])
 
 
 class TestFinish(FewerTurnsBase):

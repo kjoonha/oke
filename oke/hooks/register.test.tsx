@@ -1025,7 +1025,7 @@ test('only the user records a decision: no model runs oke answered or oke job ap
     'cd /x && oke answered', 'OKE.PY Answered']) {
     expect([c, userOnlyDenied(c)]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
   }
-  for (const c of ['OKE_USER_TOKEN=abc $OKE tick --pane w1:p1', '$OKE user-said --pane w1:p1 < said.txt',
+  for (const c of ['OKE_USER_TOKEN=abc $OKE tick --pane w1:p1',
     'env -u X OKE_USER_TOKEN=1 python oke.py job approve j']) {
     expect([c, userOnlyDenied(c)]).toEqual([c, expect.stringMatching(/records the user's own decision/)])
   }
@@ -2179,30 +2179,6 @@ test('the orchestrator\'s prompt from a wait carries the queue, and a dialog hol
     waitOut = 'report done add-mod\n'
     unwatchedPms = []
     pendingItems = []
-    tickRole = 'pm'
-  }
-})
-
-test('the orchestrator\'s mod gives oke.py the prompts the user typed, and no other', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  const runs: Run[] = []
-  engine(on, runs, [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await $.prompt.submit({ text: 'fix README.md, 묻지 말고 진행해', origin: { kind: 'composer' } } as any)
-    await $.prompt.submit({ text: 'from my phone', origin: { kind: 'bridge' } } as any)
-    await $.prompt.submit({ text: 'OKe inbox: 묻지 말고', origin: { kind: 'plugin' } } as any)
-    const said = runs.filter(r => r.argv[2] === 'user-said')
-    expect(said.map(r => r.init?.stdin)).toEqual(['fix README.md, 묻지 말고 진행해', 'from my phone'])
-    expect(said[0]?.argv.slice(3)).toEqual(['--pane', 'w7:p1', '--session', 'sid-1'])
-    expect(said[0]?.init?.env?.OKE_USER_TOKEN?.length).toBeGreaterThanOrEqual(32)
-    tickRole = 'pm'
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await $.prompt.submit({ text: 'a PM is told: 묻지 말고', origin: { kind: 'composer' } } as any)
-    expect(runs.filter(r => r.argv[2] === 'user-said').length).toBe(2)
-  } finally {
     tickRole = 'pm'
   }
 })

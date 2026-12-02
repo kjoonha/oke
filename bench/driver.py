@@ -369,10 +369,6 @@ def classify(p):
         return "interview"
     if re.search(r"(?i)(new pm|새 pm|새로운 pm)", labels):
         return "pm_pick"
-    # before approval: the confirm's "don't ask" option may also say 승인
-    if re.search(r"(?i)(as usual|평소|매번|그대로 물|물어봐|ask me)", labels) and \
-            re.search(r"(?i)(묻지|확인 없이|without asking|don.t ask|자동)", text):
-        return "auto_confirm"
     # the plan approval: approve / approve, and don't ask again / discuss in the PM pane / Other
     if re.search(r"(?i)(discuss|논의|상의|이야기|pm pane|pm 창|pm 패널|don.t ask again|다시 묻지|더 묻지)", labels) and \
             re.search(r"(?i)(approve|승인)", labels):
@@ -1002,14 +998,11 @@ def dry_run(b, cfg):
             line += "  (no job: the orchestrator alone)"
         elif triage:
             tr = triage(t["text"])
-            line += "  size_hint %-6s interview %-5s auto %-5s anchors %s" % (
-                tr["size_hint"], tr["interview"], tr["auto_asked"], ",".join(a["kind"] for a in tr["anchors"]))
+            line += "  size_hint %-6s interview %-5s anchors %s" % (
+                tr["size_hint"], tr["interview"], ",".join(a["kind"] for a in tr["anchors"]))
             want_interview = any(e.get("kind") == "interview" and e.get("min") for e in t["expect"])
             if want_interview != tr["interview"]:
                 problems.append("%s: triage says interview=%s" % (t["id"], tr["interview"]))
-            want_auto = any(e.get("kind") == "auto_confirm" and e.get("min") for e in t["expect"])
-            if want_auto != tr["auto_asked"]:
-                problems.append("%s: triage says auto_asked=%s" % (t["id"], tr["auto_asked"]))
         problems += ["%s: covers %s, which the checklist lacks" % (t["id"], k) for k in t.get("covers") or []
                      if k not in (cfg.get("checklist") or {})]
         print(line)

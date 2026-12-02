@@ -1515,7 +1515,7 @@ export function withReviewerModel(e: any, configured: string | null): any {
 
 // `oke` commands that record the user's own decision: only the mod runs them, on the user's answer. OKe
 // itself refuses them without the mod's token; this catches the plain spellings early with a reason.
-const USER_ONLY = new RegExp(String.raw`(?:\boke(?:\.py)?|\$\{?(?:env:)?OKE\}?)["']?\s+(answered|user-said|job\s+approve)\b|(OKE_USER_TOKEN)`, 'i')
+const USER_ONLY = new RegExp(String.raw`(?:\boke(?:\.py)?|\$\{?(?:env:)?OKE\}?)["']?\s+(answered|job\s+approve)\b|(OKE_USER_TOKEN)`, 'i')
 
 /** The refusal for a model's command that would record a decision as the user's, else null. Any
  * role, subagents too: only the user's answer in a popup (the mod then runs it) counts. */
@@ -2722,9 +2722,7 @@ export const register: Register = on => {
       await update($, who, () => ({ role: said.role, folder: said.folder, named: true }))
     }
     if (role === 'orchestrator' && pane && ['composer', 'bridge'].includes((e as any).origin?.kind)) {
-      // the user's own prompt (typed, or from their phone): OKe takes a don't-ask phrase in an intake only
-      // when the user said it
-      await oke($, ['user-said', ...here()], { token: true, stdin: String((e as any).text ?? '') })
+      // the user's own prompt (typed, or from their phone)
       if (approvalNotes.length) {
         // what OKe noted since the orchestrator's last prompt goes with this one
         const notes = approvalNotes.splice(0)
