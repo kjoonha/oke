@@ -275,18 +275,6 @@ def create_pm(oke, state, new):
     return name
 
 
-GENERAL = {"name": "general", "about": "Work no role took yet. Rename or split it with /oke:hire."}
-
-
-def fallback_pm(oke, state):
-    """The PM for items whose extraction named none: the only PM there is, else `general` (made once)."""
-    if len(state["pms"]) == 1:
-        return next(iter(state["pms"]))
-    if GENERAL["name"] in state["pms"]:
-        return GENERAL["name"]
-    return create_pm(oke, state, GENERAL)
-
-
 def choose_pm(oke, state, entry):
     """The PM an extraction's items belong to (reuse first), or None."""
     srec = basic.read_session(oke, entry.get("session")) or {}
@@ -301,8 +289,6 @@ def choose_pm(oke, state, entry):
         pm = match_pm(oke, state, want["new"]) if state["pms"] else None
         if pm is None:
             pm = create_pm(oke, state, want["new"])
-    if pm is None and any(isinstance(i, dict) and i.get("target") != "user" for i in entry.get("items") or []):
-        pm = fallback_pm(oke, state)  # what was learned is never dropped for want of a PM
     if pm and not bound and entry.get("session"):
         basic.touch_session(oke, entry["session"], pm=pm)
     return pm
