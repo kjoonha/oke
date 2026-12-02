@@ -28,9 +28,6 @@ exit code: 0
 ## Questions
 none
 
-## Learned
-{learned}
-
 ## wiki
 none
 """
@@ -47,8 +44,6 @@ verdict: pass
 The change is the one line, as planned.
 ## Findings
 {findings}
-## Learned
-none
 ## wiki
 none
 """
@@ -66,8 +61,8 @@ class CodeDoneBase(FewerTurnsBase):
         self.put(os.path.join(self.repo, "a.txt"), u"hello\n")
         self.worked()
 
-    def worked(self, learned=u"none"):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(learned=learned))
+    def worked(self):
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE)
 
     def made_small(self, rework=True):
         """Job fix-a as it goes to work as a small job (its plan has a Check command): OKe records then that it
@@ -193,84 +188,6 @@ class TestReviewedByCode(CodeDoneBase):
         self.put(os.path.join(self.repo, "a.txt"), u"hello again\n")
         self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
         self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["done"])
-
-
-class TestLearn(CodeDoneBase):
-    """`job learn`: the PM's mod asks whether a finished job holds anything for the PM's wiki."""
-
-    def learn(self):
-        self.assertEqual(self.cli("job", "learn", "fix-a"), 0, self.err)
-        return json.loads(self.out.strip().splitlines()[-1])
-
-    def test_a_job_with_nothing_learned_starts_no_learning_fork(self):
-        self.assertTrue(self.reviewed()["done"])
-        out = self.learn()
-        self.assertFalse(out["learn"], out)
-
-    def test_a_learned_line_starts_the_learning_fork_once(self):
-        self.worked(learned=u"- the tests run with `python -m pytest -q`")
-        self.assertTrue(self.reviewed()["done"])
-        out = self.learn()
-        self.assertTrue(out["learn"], out)
-        self.assertTrue(out["prompt"].startswith(u"Learn from job fix-a."), out["prompt"])
-        self.assertIn(u"wiki.md", out["prompt"])
-        self.assertNotIn(u"${CLAUDE_PLUGIN_ROOT}", out["prompt"])
-        self.assertFalse(self.learn()["learn"])  # one learning fork per job
-
-    def test_a_page_marked_wrong_starts_the_learning_fork(self):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(
-            learned=u"none").replace(u"## wiki\nnone", u"## wiki\n- C:/oke/wiki/pms/k/pages/build.md: wrong: make check"))
-        self.assertTrue(self.reviewed()["done"])
-        self.assertTrue(self.learn()["learn"])
-
-    def test_learned_shared_in_the_pms_report_counts(self):
-        self.assertTrue(self.reviewed()["done"])
-        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nok\n## Learned\nnone\n"
-                                u"## Learned (shared)\n- the user wants Korean commit messages\n")
-        self.assertTrue(self.learn()["learn"])
-
-    def test_a_pms_done_before_its_review_passed_is_no_finished_job(self):
-        self.worked(learned=u"- something")
-        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nok\n")  # no review ran
-        out = self.learn()
-        self.assertFalse(out["learn"])
-        self.assertIn("not finished", out["why"])
-
-    def test_a_direct_jobs_done_before_its_review_passed_is_no_finished_job(self):
-        # seen in review: any done report of a direct job counted as finished
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"]["direct"] = True
-            oke.save_state(st)
-        self.worked(learned=u"- something")
-        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nok\n")
-        out = self.learn()
-        self.assertFalse(out["learn"])
-        self.assertIn("not finished", out["why"])
-
-    def test_an_archived_job_is_read_from_its_own_archive(self):
-        # seen in review: `fix-z` read the archive of `fix-z-docs`, whose name starts so
-        arch = os.path.join(self.home, "archive")
-        self.put(os.path.join(arch, "fix-z-20261201-101010", "job.json"), u'{"phase": "done", "pm": "pm-toy"}')
-        self.put(os.path.join(arch, "fix-z-20261201-101010", "pm", "report.md"),
-                 u"type: done\nseq: 2\n---\n## Summary\nok\n## Learned\nnone\n")
-        self.put(os.path.join(arch, "fix-z-docs-20261201-101010", "job.json"), u'{"phase": "done", "pm": "pm-toy"}')
-        self.put(os.path.join(arch, "fix-z-docs-20261201-101010", "pm", "report.md"),
-                 u"type: done\nseq: 2\n---\n## Summary\nok\n## Learned\n- the docs build with make\n")
-        self.assertEqual(self.cli("job", "learn", "fix-z"), 0, self.err)
-        out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertFalse(out["learn"], out)
-        self.assertIn("learned nothing", out["why"])
-
-    def test_a_plans_done_report_is_no_finished_job(self):
-        self.worked(learned=u"- something")
-        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nok\n")
-        state = oke.load_state()
-        state["jobs"]["fix-a"]["phase"] = "awaiting_approval"
-        oke.save_state(state)
-        out = self.learn()
-        self.assertFalse(out["learn"])
-        self.assertIn("not finished", out["why"])
 
 
 class TestReviewerFromPrompt(CodeDoneBase):
@@ -472,7 +389,7 @@ class TestSmallByCode(CodeDoneBase):
 
     def test_a_failed_work_answer_is_no_done(self):
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.format(learned=u"none").replace(u"type: done", u"type: failed"))
+                 WORK_DONE.replace(u"type: done", u"type: failed"))
         self.assertIn("not done", oke.review_block("fix-a"))
         self.assertFalse(self.reported()["done"])
 
@@ -481,7 +398,7 @@ class TestSmallByCode(CodeDoneBase):
         for output in (u"3 passed in 0.03s\n",  # an answer with no exit code line
                        u"1 failed, 2 passed in 0.03s (pre-existing: test_b)\nexit code: 1\n",
                        u"1 failed, 2 passed in 0.03s (pre-existing: test_b)\nexit code: 0\n"):
-            self.put(work, WORK_DONE.format(learned=u"none").replace(u"3 passed in 0.03s\nexit code: 0\n", output))
+            self.put(work, WORK_DONE.replace(u"3 passed in 0.03s\nexit code: 0\n", output))
             out = self.reported()
             self.assertFalse(out["done"], output)
             self.assertIn("exit code: 0", out["why"])
@@ -492,8 +409,7 @@ class TestSmallByCode(CodeDoneBase):
         # seen in review: the PM set the Check command to none, the work subagent "checked by hand", and the
         # PM's done was archived with no review
         self.no_check()
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(
-            learned=u"none").replace(u"`python -m pytest -q`\n\n3 passed in 0.03s\nexit code: 0\n", u"checked by hand\n"))
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.replace(u"`python -m pytest -q`\n\n3 passed in 0.03s\nexit code: 0\n", u"checked by hand\n"))
         self.assertFalse(self.reported()["done"])
         self.assertIn("no review report", oke.review_block("fix-a"))
         self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nfixed\n")
@@ -518,8 +434,7 @@ class TestSmallByCode(CodeDoneBase):
         self.assertIn("no review report", oke.review_block("fix-a"))
 
     def test_a_work_answer_that_no_change_was_needed_goes_to_its_pm(self):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(
-            learned=u"none").replace(u"`div(a, 0)` now", u"No change needed: `div(a, 0)` already"))
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.replace(u"`div(a, 0)` now", u"No change needed: `div(a, 0)` already"))
         out = self.reported()
         self.assertFalse(out["done"])
         self.assertIn("no change", out["why"])
@@ -531,7 +446,7 @@ class TestSmallByCode(CodeDoneBase):
 
     def test_a_work_answer_with_no_check_output_goes_to_its_pm(self):
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.format(learned=u"none").replace(u"## Check output", u"## Other"))
+                 WORK_DONE.replace(u"## Check output", u"## Other"))
         out = self.reported()
         self.assertFalse(out["done"])
         self.assertIn("Check output", out["why"])
@@ -603,7 +518,7 @@ class TestWorkFiles(CodeDoneBase):
         self.made_small(rework=False)
         self.tracked("data.txt")
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.format(learned=u"none").replace(u"`a.txt`", u"`data.txt`"))
+                 WORK_DONE.replace(u"`a.txt`", u"`data.txt`"))
         self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent a4c\n---\n## Summary\nw\n")
         self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
         self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["done"])
@@ -799,8 +714,7 @@ class TestReviewByCode(CodeDoneBase):
         self.assertIn(u"in the language of the user's words: fix a.txt please", self.auto()["prompt"])
 
     def test_a_work_answer_that_no_change_was_needed_goes_to_its_pm(self):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.format(
-            learned=u"none").replace(u"`div(a, 0)` now", u"No change needed: `div(a, 0)` already"))
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.replace(u"`div(a, 0)` now", u"No change needed: `div(a, 0)` already"))
         out = self.auto()
         self.assertFalse(out["review"])
         self.assertIn(u"no change", out["why"])
@@ -819,12 +733,12 @@ class TestReviewByCode(CodeDoneBase):
 
     def test_a_work_answer_that_is_no_done_goes_to_its_pm(self):
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.format(learned=u"none").replace(u"type: done", u"type: question"))
+                 WORK_DONE.replace(u"type: done", u"type: question"))
         self.assertFalse(self.auto()["review"])
 
     def test_a_work_answer_with_no_check_output_goes_to_its_pm(self):
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.format(learned=u"none").replace(u"## Check output", u"## Other"))
+                 WORK_DONE.replace(u"## Check output", u"## Other"))
         self.assertIn(u"Check output", self.auto()["why"])
 
 

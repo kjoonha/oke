@@ -131,6 +131,17 @@ def is_team_agent(oke, session):
     return any(rec.get("session") == session for _, _, _, rec in oke.records(state) if session)
 
 
+def team_pm(oke, session):
+    """The PM a team-mode session belongs to: a PM's pane session, which its work and review subagents
+    share (they report under the PM's session id). None for the orchestrator and for a session state
+    does not know."""
+    state = oke.load_state()
+    for role, _, key, rec in oke.records(state):
+        if role == "pm" and key in state["pms"] and rec.get("session") == session:
+            return key
+    return None
+
+
 def start_context(oke, session, source):
     """The text a session starts with, or None."""
     state = oke.load_state()
@@ -255,12 +266,13 @@ def subagent_pm(path):
     return None
 
 
-def subagent_stop(oke, session, data):
-    """A subagent that worked as a PM learns into that PM, under a session record of its own."""
+def subagent_stop(oke, session, data, team=None):
+    """A subagent that worked as a PM learns into that PM, under a session record of its own.
+    `team`: the PM whose session the subagent belongs to in team mode."""
     path, agent = data.get("agent_transcript_path"), data.get("agent_id")
     if not isinstance(path, str) or not path or not isinstance(agent, str) or not agent:
         return
-    pm = subagent_pm(path)
+    pm = team or subagent_pm(path)
     if not pm or pm not in oke.load_state()["pms"]:
         return
     sub = "%s-agent-%s" % (session, agent)
@@ -280,10 +292,14 @@ def cmd_hook(oke, args):
         if args.event == "prompt":  # every prompt of every session: the cheap checks first, in there
             prompt_context(oke, session)
             return 0
-        if is_team_agent(oke, session):
-            return 0
+        team = is_team_agent(oke, session)
+        pm = team_pm(oke, session) if team else None
+        if team and (pm is None or args.event == "session-start"):
+            return 0  # no roster for a team agent; the orchestrator learns nothing
+        if pm and (read_session(oke, session) or {}).get("pm") != pm:
+            touch_session(oke, session, pm=pm)  # the PM's own session learns into that PM
         if args.event == "subagent-stop":
-            subagent_stop(oke, session, data)
+            subagent_stop(oke, session, data, pm)
             return 0
         if args.event != "session-start":  # pre-compact, session-end, stop
             if isinstance(data.get("transcript_path"), str):

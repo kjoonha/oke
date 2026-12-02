@@ -447,6 +447,61 @@ class TestHooks(LearnBase):
         oke.save_state(st)
         self.assertEqual(self.hook("session-end", "orch").call_count, 0)
 
+    def team(self):
+        """A team: the orchestrator's session `orch`, PM backend's session `pmsess`."""
+        self.add_pm("backend", "the API")
+        st = oke.load_state()
+        st["orchestrator"]["session"] = "orch"
+        st["pms"]["backend"]["pm"] = {"agent": "backend", "session": "pmsess"}
+        oke.save_state(st)
+
+    def test_a_team_pm_session_learns_into_its_pm_and_the_orchestrator_learns_nothing(self):
+        self.team()
+        for event in ("pre-compact", "session-end"):
+            spawn = self.hook(event, "pmsess")
+            self.assertEqual(spawn.call_count, 1, event)
+            self.assertEqual(spawn.call_args[0][1], "pmsess")
+        rec = basic.read_session(oke, "pmsess")
+        self.assertEqual((rec["pm"], rec["transcript"]), ("backend", self.transcript))
+        self.assertEqual(self.hook("session-end", "orch").call_count, 0)
+        self.assertIsNone(basic.read_session(oke, "orch"))
+        # a session state does not know, started by OKe: nothing to bind it to
+        os.environ["OKE_TEAM"] = "1"
+        self.addCleanup(os.environ.pop, "OKE_TEAM", None)
+        self.assertEqual(self.hook("session-end", "stranger").call_count, 0)
+
+    def test_a_team_pm_session_is_extracted_into_its_pm_whatever_the_model_names(self):
+        self.team()
+        self.say(result=json.dumps({"pm": {"new": {"name": "other", "about": "elsewhere entirely"}},
+                                    "items": [{"target": "memory", "text": "Run make check before a push"}]}))
+        self.append(json.dumps({"type": "user", "message": {"role": "user", "content": "run the tests"}}))
+        self.hook("session-end", "pmsess")
+        self.assertEqual(self.cli("learn", "extract", "--session", "pmsess", "--wait"), 0, self.err)
+        self.assertIn("make check", self.memory("backend"))
+        self.assertEqual(sorted(oke.load_state()["pms"]), ["backend"])
+
+    def test_a_team_pms_work_subagent_learns_into_that_pm(self):
+        self.team()
+        path = self.subagent("Job fix-a: do the plan")
+        spawn = self.hook("subagent-stop", "pmsess", agent_id="w1", agent_transcript_path=path)
+        self.assertEqual(spawn.call_count, 1)
+        sub = spawn.call_args[0][1]
+        self.assertEqual(sub, "pmsess-agent-w1")
+        self.assertEqual(basic.read_session(oke, sub)["pm"], "backend")
+        # the orchestrator's own subagents belong to no PM
+        self.assertEqual(self.hook("subagent-stop", "orch", agent_id="w1", agent_transcript_path=path).call_count, 0)
+
+    def test_team_sessions_get_no_roster_and_no_prompt_delta(self):
+        self.team()
+        self.bind("pmsess", pm="backend", seen=0)
+        os.makedirs(os.path.dirname(learn.learned_path(oke)), exist_ok=True)
+        with io.open(learn.learned_path(oke), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"time": "t", "pm": "backend", "target": "memory", "text": "a fact", "session": "x"}) + "\n")
+        self.assertEqual(self.hook("session-start", "pmsess").call_count, 0)
+        self.assertEqual(self.out.strip(), "")
+        self.hook("prompt", "pmsess")
+        self.assertEqual(self.out.strip(), "")
+
     def test_a_broken_stdin_still_exits_zero(self):
         old = sys.stdin
         sys.stdin = io.StringIO("not json")

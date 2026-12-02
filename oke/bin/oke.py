@@ -4864,8 +4864,6 @@ def cmd_reviewed(args):
              u"## Findings", u"\n".join(findings) or u"none",
              u"## Where the changes are"] + where + [
              u"## Questions", u"none",
-             u"## Learned", section_or_none(work, u"Learned"),
-             u"## Learned (shared)", u"none",
              u"## wiki", u"\n".join(wiki) or u"none"]
     report = os.path.join(pm_job_dir(args.slug), "report.md")
 
@@ -4996,67 +4994,9 @@ def cmd_autoreview(args):
     return 0
 
 
-LEARN_PROMPT = (u"Learn from job {job}. Read {root}/skills/pm/references/wiki.md and do what it says: from the "
-                u"job's reports (its folder {home}/jobs/{job}/, or {home}/archive/{job}-<time>/ once it was "
-                u"archived), their Learned and the pages they marked wrong, change your wiki only with $OKE wiki "
-                u"... --job {job}. Write no other file except page drafts under {home}/tmp/. Answer with one line "
-                u"per change, or none. ($OKE is `python3 \"{root}/bin/oke.py\"`.)")
-
-
-def learned_something(job_dir):
-    """Does a report of the job (its PM's, its work subagent's, its reviews') hold a Learned or Learned (shared)
-    line, or a wiki page it marked wrong? Else the learning fork has nothing to do."""
-    for path in glob.glob(os.path.join(glob.escape(job_dir), "*", "report.md")):
-        body = report_body(path)
-        for name in (u"Learned", u"Learned (shared)"):
-            if section_or_none(body, name) != u"none":
-                return True
-        if any(re.search(r":\s*wrong\b", l, re.I) for l in (text_section(body, u"wiki") or u"").splitlines()):
-            return True
-    return False
-
-
-def cmd_learn(args):
-    """`job learn`: the PM's mod, once a job's `done` report is written. Prints {"learn": true, "prompt"} once per
-    job when the job is finished and learned something (the mod starts the PM's learning fork with that
-    prompt), else {"learn": false, "why"}."""
-    job = args.slug
-
-    def say(learn, why=None, prompt=None):
-        out = {"job": job, "learn": learn}
-        out.update({"why": why} if why else {"prompt": prompt})
-        print(json.dumps(out, ensure_ascii=False))
-        return 0
-    with locked():
-        state = load_state()
-        info = state["jobs"].get(job)
-        job_dir = os.path.join(oke_home(), "jobs", job)
-        if info is None:
-            info = archived_job(job)
-            job_dir = archived_dir(job)  # its own archive, never another job's whose name starts so
-            if info is None or job_dir is None:
-                return say(False, "no job %s" % job)
-        if info.get("learned"):
-            return say(False, "its learning fork already started")
-        header = read_header(os.path.join(job_dir, "pm", "report.md")) or {}
-        # a done report while it works counts once its review passed (a small job: its work answered done)
-        finished = header.get("type") == "done" and (
-            is_answer(info) or info.get("phase") == "done"
-            or (info.get("phase") in ("working", "reviewing") and job in state["jobs"]
-                and review_block(job) is None))
-        if not finished:
-            return say(False, "job %s is not finished" % job)
-        if not learned_something(job_dir):
-            return say(False, "its reports learned nothing")
-        if job in state["jobs"]:
-            state["jobs"][job]["learned"] = True
-            save_state(state)
-    return say(True, prompt=LEARN_PROMPT.format(job=job, root=plugin_root().replace("\\", "/"),
-                                                home=oke_home().replace("\\", "/")))
-
 JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, waiting=cmd_waiting,
                     planned=cmd_planned, reviewer=cmd_reviewer, reviewed=cmd_reviewed,
-                    learn=cmd_learn, workbase=cmd_workbase, autoreview=cmd_autoreview)
+                    workbase=cmd_workbase, autoreview=cmd_autoreview)
 
 def latest_report(job_dir, pattern):
     """(mtime, path) of the newest report.md in the job's folders matching pattern."""
@@ -6501,8 +6441,8 @@ def archived_job(job):
 
 
 def wiki_job(state, job):
-    """(record, open) of `job` for a wiki write: an open job, or one archived meanwhile (a PM's
-    learning fork may write after the orchestrator archived the job)."""
+    """(record, open) of `job` for a wiki write: an open job, or one archived meanwhile (a PM may
+    write after the orchestrator archived the job)."""
     if job in state["jobs"]:
         return state["jobs"][job], True
     return archived_job(job), False
@@ -7321,8 +7261,6 @@ def build_parser():
                      "`Earlier findings:` and what follows); - reads stdin")
     job_sub.add_parser("reviewed", help="the PM's mod: a review answered; a passing one with nothing else to do "
                        "is reported done by OKe").add_argument("slug")
-    job_sub.add_parser("learn", help="the PM's mod: whether a finished job learned something for the PM's "
-                       "wiki, and the learning fork's prompt").add_argument("slug")
     job_sub.add_parser("autoreview", help="the PM's mod, as a work subagent answers done: the job's next "
                        "review round, which the mod starts itself").add_argument("slug")
     job_sub.add_parser("workbase", help="the PM's mod, as a work subagent starts: the job's folder as it is "

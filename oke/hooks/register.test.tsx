@@ -50,7 +50,6 @@ let reviewRounds = { round: 1, limit: 5 }  // oke job rounds <job>: the job's re
 let briefsOut: any = { briefs: [], jobs: [] }  // oke job brief --json: the plans awaiting approval, every job
 let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
 let reviewerErr = ''  // oke job reviewer: its refusal (exit 1), else it writes the assignment
-let learnOut: any = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }  // oke job learn
 // oke job reviewed: as oke.py answers a passing review, or a small job's work answer whose Check output ends
 // `exit code: 0`
 let reviewedOut: any = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }
@@ -81,7 +80,6 @@ function answer(args: readonly string[]) {
   if (args[0] === 'job' && args[1] === 'brief' && args.includes('--json')) return briefsOut
   if (args[0] === 'answered') return { counted: true }
   if (args[0] === 'job' && args[1] === 'reviewed') return reviewedOut
-  if (args[0] === 'job' && args[1] === 'learn') return learnOut
   if (args[0] === 'job' && args[1] === 'autoreview') return autoreviewOut
   if (args[0] === 'wiki' && args[1] === 'snapshot' && snapshotOut) return snapshotOut
   if (args[0] === 'job' && args[1] === 'reviewer') return { job: args[2], assignment: `C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, seq: 1, limit: 5, prompt: `Review: C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, other_changes: [] }
@@ -1921,7 +1919,6 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   }
   tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'planning', check: null } }
   expect((await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', prompt: 'Job fix-a: look around' } as any) as any).deny).toBeUndefined()
-  expect((await $.tool.call({ tool: 'Agent', subagent_type: 'fork', prompt: 'Learn from job fix-a. Read' } as any) as any).deny).toBeUndefined()
   // a peer answer's search belongs to no job of this PM's: in the foreground it needs no job line, and it
   // may not name the asking PM's job (its mod would write that job's report)
   const explore = (prompt: string, run_in_background?: boolean) => $.tool.call(
@@ -2048,7 +2045,7 @@ test('withReviewerModel sets the configured model, or drops the PM\'s when Agent
   expect(withReviewerModel(call, null)).not.toHaveProperty('model')
 })
 
-test('a PM\'s learning fork may run `$OKE wiki` and write its page file in OKe\'s tmp, nothing else', () => {
+test('a PM\'s subagent may run `$OKE wiki` and write its page file in OKe\'s tmp, nothing else', () => {
   const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/pms/a', 'C:/oke/tmp'], memories: [] }
   const fork = { agentId: 'f1' }  // a subagent loop, not a small job's work subagent: writer false
   for (const command of [
@@ -2242,8 +2239,6 @@ test('OKe writes a job\'s waiting report as the PM starts or messages its subage
     await $.agent.spawn({ prompt: 'Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md', subagentType: 'oke:reviewer' } as any)
     next = 'x1'
     await $.agent.spawn({ prompt: 'Job fix-a: where is the parser?', subagentType: 'Explore' } as any)
-    next = 'l1'
-    await $.agent.spawn({ prompt: 'Learn from job fix-a. Read', fork: true } as any)  // nobody waits on learning
     expect(waits()).toEqual(['fix-a --on planner subagent p1', 'fix-a --on work subagent w1',
       'fix-a --on review subagent r1', 'fix-a --on explore subagent x1'].map(w => `${w} --pane w1:p5 --session sid-1`))
     // findings sent back to the work subagent: the PM waits on it again
@@ -2264,7 +2259,6 @@ test('a planning prompt gets the PM\'s places and its other open jobs', () => {
   expect(withPlaces('Job fix-a: do it', ['C:/r'], jobs, 'fix-a')).toBe('Job fix-a: do it')
   expect(subagentJob('fork', 'Plan job fix-a. Read')).toEqual({ job: 'fix-a', kind: 'planner' })
   expect(subagentJob('oke:researcher', 'Job fix-a: what does the API say')).toEqual({ job: 'fix-a', kind: 'research' })
-  expect(subagentJob('fork', 'Learn from job fix-a.')).toEqual({ job: 'fix-a', kind: null })
   expect(subagentJob('general-purpose', 'look around')).toBeNull()
 })
 
@@ -2601,7 +2595,7 @@ test('a job OKe finished while the orchestrator is idle starts its turn to tell 
 
 // the e2e's real reviewer answer and task notification (div-valueerror)
 const REVIEW_ANSWER = 'type: done\nseq: 1\n---\nverdict: pass\n## Check command\n`python -m pytest -q`: passed (exit 0).\n'
-  + '## Acceptance criteria\n- 1: VERIFIED, div raises.\n## Summary\nas planned\n## Findings\nnone\n## Learned\nnone\n## wiki\nnone\n'
+  + '## Acceptance criteria\n- 1: VERIFIED, div raises.\n## Summary\nas planned\n## Findings\nnone\n## wiki\nnone\n'
 const NOTIFY = (id: string) => `<task-notification> <task-id>${id}</task-id> <tool-use-id>toolu_018q</tool-use-id> `
   + `<output-file>C:/Users/u/${id}.output</output-file> <status>completed</status> </task-notification>`
 
@@ -2616,7 +2610,7 @@ test('a small job OKe reported done on its work subagent\'s done wakes no PM', a
     // done for it, as reviewedOut does here
     await $.turn.complete({ ...TURN, reason: 'answer', agentId: 'w1',
       answer: 'type: done\n---\n## Summary\nfixed\n## Check output\n`pytest -q`\n\n3 passed\nexit code: 0\n'
-        + '## Questions\nnone\n## Learned\nnone\n## wiki\nnone\n' } as any)
+        + '## Questions\nnone\n## wiki\nnone\n' } as any)
     expect(s.runs.some(r => r.argv.slice(2, 5).join(' ') === 'job reviewed fix-a')).toBe(true)
     const n = s.prompts.length
     const r: any = await $.prompt.submit({ text: NOTIFY('w1'), origin: { kind: 'task-notification' } } as any)
@@ -2642,7 +2636,7 @@ test('a subagent\'s notification that comes while its usage line is written is s
     await $.agent.spawn({ prompt: 'Job fix-a: do the plan', subagentType: 'oke:worker' } as any)
     const ended = $.turn.complete({ ...TURN, reason: 'answer', agentId: 'w1', usage: { model: 'm', input_tokens: 1 },
       answer: 'type: done\n---\n## Summary\nfixed\n## Check output\n`pytest -q`\n\n3 passed\nexit code: 0\n'
-        + '## Questions\nnone\n## Learned\nnone\n## wiki\nnone\n' } as any)
+        + '## Questions\nnone\n## wiki\nnone\n' } as any)
     for (let i = 0; i < 50; i++) await Promise.resolve()
     const n = s.prompts.length
     const told = $.prompt.submit({ text: NOTIFY('w1'), origin: { kind: 'task-notification' } } as any)
@@ -2697,7 +2691,7 @@ test('a work subagent\'s done of a job that needs its review: OKe starts the rev
   }))
   const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
   const WORK = 'type: done\n---\n## Summary\nfixed\n## Check output\n`pytest -q`\n\n3 passed\n## Questions\nnone\n'
-    + '## Learned\nnone\n## wiki\nnone\n'
+    + '## wiki\nnone\n'
   try {
     reviewedOut = { job: 'fix-a', done: false, why: 'its PM\'s report does not wait on the review' }
     autoreviewOut = { job: 'fix-a', review: true, seq: 1, files: ['calc.py'],
@@ -2753,86 +2747,6 @@ test('a work subagent\'s done of a job that needs its review: OKe starts the rev
   }
 })
 
-test('a learning fork OKe cannot start goes to the PM; one OKe started is the only one', async ($, on) => {
-  // seen in review: OKe marked the job learned, both spawns failed, and nothing learned from it
-  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null },
-    'fix-b': { cwd: 'C:/repo', phase: 'working', check: null } }
-  tickAreas = ['C:/oke/pms/toy', 'C:/oke/tmp', 'C:/oke/jobs/fix-a', 'C:/oke/jobs/fix-b']
-  let refuse = true
-  const s = await mailSession($, on, 'pm', () => {
-    on('agent.spawn', () => refuse ? { deny: 'no forks here' } : { model: 'm', agentId: 'l1' })
-    on('tool.call', () => ({ result: { success: true } }))
-  })
-  const PROMPT = 'Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md'
-  const learnCall = (job: string) => $.tool.call({ tool: 'Agent', subagent_type: 'fork', prompt: `Learn from job ${job}. Read`,
-    run_in_background: true } as any) as Promise<any>
-  try {
-    await $.prompt.submit({ text: 'go' } as any)
-    learnOut = { job: 'fix-a', learn: true, prompt: PROMPT }
-    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-a/pm/report.md', content: 'type: done\nseq: 3\n---\n' } as any)
-    contexts = []
-    await $.prompt.submit({ text: 'OKe inbox: orchestrator: Job b: assignment updated (seq 1).' } as any)
-    const note = contexts.at(-1)?.join('\n') ?? ''
-    expect(note).toContain('could not start the learning fork of job fix-a')
-    expect(note).toContain(PROMPT)
-    expect((await learnCall('fix-a')).deny).toBeUndefined()  // so the PM starts it
-    // a job whose fork OKe started: the PM's own is refused
-    refuse = false
-    learnOut = { job: 'fix-b', learn: true, prompt: 'Learn from job fix-b. Read' }
-    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-b/pm/report.md', content: 'type: done\nseq: 3\n---\n' } as any)
-    expect((await learnCall('fix-b')).deny).toMatch(/started the learning fork of job fix-b already/)
-    expect(s.prompts.length).toBeGreaterThan(0)
-  } finally {
-    tickJobs = {}
-    learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
-    tickAreas = null
-    tickRole = 'pm'
-  }
-})
-
-test('OKe starts the learning fork only for a finished job that learned something, and its answer wakes no PM', async ($, on) => {
-  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
-  tickAreas = ['C:/oke/pms/toy', 'C:/oke/tmp', 'C:/oke/jobs/fix-a']  // a PM writes its open jobs' folders
-  const spawned: any[] = []
-  let next = 'r1'
-  const s = await mailSession($, on, 'pm', () => {
-    on('agent.spawn', (_: any, e: any) => {
-      spawned.push(e)
-      return { model: 'm', agentId: next }
-    })
-    on('tool.call', () => ({ result: { success: true } }))
-  })
-  const learns = () => s.runs.filter(r => r.argv.slice(2, 4).join(' ') === 'job learn').map(r => r.argv[4])
-  try {
-    await $.prompt.submit({ text: 'go' } as any)
-    // nothing learned: no fork
-    await $.agent.spawn({ prompt: 'Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md', subagentType: 'oke:reviewer' } as any)
-    await $.turn.complete({ ...TURN, reason: 'answer', answer: REVIEW_ANSWER, agentId: 'r1' } as any)
-    expect(learns()).toEqual(['fix-a'])
-    expect(spawned.length).toBe(1)
-    // the PM reports a job done itself: OKe asks again, and this time there is something to learn
-    learnOut = { job: 'fix-a', learn: true, prompt: 'Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md' }
-    next = 'l1'
-    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-a/pm/report.md', content: 'type: done\nseq: 3\n---\n' } as any)
-    expect(learns()).toEqual(['fix-a', 'fix-a'])
-    expect(spawned.length).toBe(2)
-    expect(spawned[1].prompt).toBe('Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md')
-    expect(spawned[1].subagentType ?? spawned[1].subagent_type).toBe('fork')
-    // a report the PM writes for another reason asks nothing
-    await $.tool.call({ tool: 'Write', file_path: 'C:/oke/jobs/fix-a/plan.md', content: 'x' } as any)
-    expect(learns().length).toBe(2)
-    const n = s.prompts.length
-    const r: any = await $.prompt.submit({ text: NOTIFY('l1'), origin: { kind: 'task-notification' } } as any)
-    expect(r.drop).toBeDefined()
-    expect(s.prompts.length).toBe(n)
-  } finally {
-    tickJobs = {}
-    learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
-    tickAreas = null
-    tickRole = 'pm'
-  }
-})
-
 test('a PM\'s `Review job <job>.` call gets its review assignment from OKe: no `job reviewer` turn first', async ($, on) => {
   const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
   const called: any[] = []
@@ -2882,7 +2796,7 @@ test('a second `Review job <job>.` while the job\'s review subagent runs is refu
     on('tool.call', () => ({ result: { success: true } }))
   })
   const WORK = 'type: done\n---\n## Summary\nfixed\n## Check output\n`pytest -q`\n\n3 passed\nexit code: 0\n'
-    + '## Questions\nnone\n## Learned\nnone\n## wiki\nnone\n'
+    + '## Questions\nnone\n## wiki\nnone\n'
   const call = () => $.tool.call({ tool: 'Agent', subagent_type: 'oke:reviewer', run_in_background: true,
     prompt: 'Review job fix-a.\nFiles: calc.py' } as any) as Promise<any>
   try {
@@ -2939,7 +2853,7 @@ test('a work subagent the PM resumed wakes the PM with its new answer, though OK
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', agentId: 'w1',
       answer: 'type: done\n---\n## Summary\nfixed\n## Check output\n`pytest -q`\n\n3 passed\nexit code: 0\n'
-        + '## Questions\nnone\n## Learned\nnone\n## wiki\nnone\n' } as any)
+        + '## Questions\nnone\n## wiki\nnone\n' } as any)
     expect(((await $.prompt.submit({ text: NOTIFY('w1'), origin: { kind: 'task-notification' } } as any)) as any).drop)
       .toBeDefined()
     // the PM sends it a commit (SendMessage resumes it); its answer's notification comes first
@@ -2950,58 +2864,6 @@ test('a work subagent the PM resumed wakes the PM with its new answer, though OK
     expect(s.prompts.length).toBe(n + 1)
   } finally {
     tickJobs = {}
-    tickRole = 'pm'
-  }
-})
-
-test('a learning fork OKe cannot start for an idle PM starts its turn with the note', async ($, on) => {
-  // seen in review: the note waited for a prompt an idle PM might never get
-  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
-  let refuse = false
-  const s = await mailSession($, on, 'pm', () => on('agent.spawn', () => refuse ? { deny: 'no forks here' } : { model: 'm', agentId: 'r1' }))
-  const PROMPT = 'Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md'
-  try {
-    await $.prompt.submit({ text: 'go' } as any)
-    await $.agent.spawn({ prompt: 'Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md', subagentType: 'oke:reviewer' } as any)
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)  // the PM is idle
-    refuse = true
-    learnOut = { job: 'fix-a', learn: true, prompt: PROMPT }
-    const n = s.prompts.length
-    contexts = []
-    await $.turn.complete({ ...TURN, reason: 'answer', answer: REVIEW_ANSWER, agentId: 'r1' } as any)
-    expect(s.prompts.length).toBe(n + 1)
-    expect(s.prompts.at(-1)).toContain('could not start the learning fork of job fix-a')
-    expect(s.prompts.at(-1)).toContain(PROMPT)
-    // OKe's done note rides along, in the text: a prompt the mod submits passes no prompt.submit hook of its own
-    expect(s.prompts.at(-1)).toContain('job fix-a is done')
-  } finally {
-    tickJobs = {}
-    learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
-    tickRole = 'pm'
-  }
-})
-
-test('a done report the PM writes with Bash starts its learning fork too', async ($, on) => {
-  tickJobs = { 'fix-a': { cwd: 'C:/repo', phase: 'working', check: null } }
-  tickAreas = ['C:/oke/pms/toy', 'C:/oke/tmp', 'C:/oke/jobs/fix-a']
-  const spawned: any[] = []
-  const s = await mailSession($, on, 'pm', () => {
-    on('agent.spawn', (_: any, e: any) => {
-      spawned.push(e)
-      return { model: 'm', agentId: 'l1' }
-    })
-    on('tool.call', () => ({ result: { stdout: '' } }))
-  })
-  try {
-    await $.prompt.submit({ text: 'go' } as any)
-    learnOut = { job: 'fix-a', learn: true, prompt: 'Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md' }
-    await $.tool.call({ tool: 'Bash', command: "cat > C:/oke/jobs/fix-a/pm/report.md <<'END'\ntype: done\nseq: 3\n---\nEND" } as any)
-    expect(s.runs.some(r => r.argv.slice(2, 5).join(' ') === 'job learn fix-a')).toBe(true)
-    expect(spawned.length).toBe(1)
-  } finally {
-    tickJobs = {}
-    tickAreas = null
-    learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
     tickRole = 'pm'
   }
 })
@@ -3050,7 +2912,6 @@ function ownReviewDone() {
   tickJobs = {}
   reviewedOut = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }
   autoreviewOut = { job: 'fix-a', review: false, why: 'a small job with a Check command: no review' }
-  learnOut = { job: 'fix-a', learn: false, why: 'its reports learned nothing' }
   tickStalled = []
   tickRole = 'pm'
 }
@@ -3104,26 +2965,6 @@ test('a review OKe started that passes and finishes the job wakes no PM', async 
     await $.turn.complete({ ...TURN, reason: 'answer', agentId: 'r1', answer: REVIEW_ANSWER } as any)
     await s.clock.advance(10_000)
     expect(s.prompts.length).toBe(n)
-  } finally {
-    ownReviewDone()
-  }
-})
-
-test('a learning fork OKe started that ends with an error wakes the idle PM to start it', async ($, on) => {
-  try {
-    const { s, spawned } = await ownReview($, on)
-    const PROMPT = 'Learn from job fix-a. Read C:/p/skills/pm/references/wiki.md'
-    learnOut = { job: 'fix-a', learn: true, prompt: PROMPT }
-    reviewedOut = { job: 'fix-a', done: true, report: 'C:/oke/jobs/fix-a/pm/report.md' }
-    await s.clock.advance(1)
-    const n = s.prompts.length
-    await $.turn.complete({ ...TURN, reason: 'answer', agentId: 'r1', answer: REVIEW_ANSWER } as any)
-    expect(spawned.length).toBe(3)  // the learning fork, with r1's id from the mock
-    expect(s.prompts.length).toBe(n)
-    await $.turn.complete({ ...TURN, reason: 'error', agentId: 'r1', answer: '' } as any)
-    expect(s.prompts.length).toBe(n + 1)
-    expect(s.prompts.at(-1)).toContain('learning fork of job fix-a that OKe started ended with no answer (error)')
-    expect(s.prompts.at(-1)).toContain(PROMPT)
   } finally {
     ownReviewDone()
   }

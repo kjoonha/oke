@@ -166,7 +166,7 @@ class TestVerdict(SpawnBase):
     def test_a_pass_may_carry_suggest_findings_never_an_important_one(self):
         head = "type: done\nseq: 1\n---\nverdict: pass\n## Summary\nok\n## Findings\n"
         suggest = "- [suggest] calc.py:3: name the constant\n- [pre-existing] io.py:9: leaks a handle\n"
-        self.assertEqual(oke.review_verdict(self.report(head + suggest + "## Learned\nnone\n")), "pass")
+        self.assertEqual(oke.review_verdict(self.report(head + suggest + "## Notes\nnone\n")), "pass")
         for line in ("- [important] calc.py:7: divides by zero on an empty list\n",
                      "1. **[important]** calc.py:7: no test for the empty list\n",
                      "[Important] calc.py:7: the error is swallowed\n"):
@@ -176,12 +176,12 @@ class TestVerdict(SpawnBase):
                  "## Findings\nnone\n"
         self.assertEqual(oke.review_verdict(self.report(quoted)), "pass")
         self.assertEqual(oke.important_findings(["## Findings", "- [important] a", "- [suggest] b",
-                                                 "## Learned", "- [important] c"]), ["- [important] a"])
+                                                 "## Notes", "- [important] c"]), ["- [important] a"])
 
     def test_important_findings_under_subheadings_and_after_their_place_count(self):
         body = ["## Findings", "### a.py", "- [suggest] a.py:3 name it", "### b.py",
                 "- b.py:12 [important] divides by zero", "- `c.py:4`: **[important]** swallows the error",
-                "- No [important] findings in d.py", "## Learned", "- e.py:1 [important] not a finding"]
+                "- No [important] findings in d.py", "## Notes", "- e.py:1 [important] not a finding"]
         self.assertEqual(oke.important_findings(body), ["- b.py:12 [important] divides by zero",
                                                         "- `c.py:4`: **[important]** swallows the error"])
 

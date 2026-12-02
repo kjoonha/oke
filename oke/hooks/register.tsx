@@ -92,47 +92,10 @@ const usageJobs = new Map<string, string>()
 // reviewed`), so the answer's task notification starts no PM turn
 const doneByCode = new Map<string, Promise<boolean>>()
 const pmNotes: string[] = []  // what OKe did for the PM meanwhile: they go with its next prompt
-const learnedJobs = new Set<string>()  // jobs whose learning fork OKe asked for
-const learnStarted = new Set<string>()  // those whose learning fork OKe started: the PM starts none of its own
-const learnForks = new Set<string>()  // their ids: a learning fork's answer needs nothing from the PM
-
-/** A finished job's learning: `oke job learn` says whether its reports learned anything; then OKe starts
- * the PM's learning fork itself (a general-purpose subagent where a fork is refused). */
-async function learnFrom($: any, job: string): Promise<void> {
-  if (learnedJobs.has(job)) return
-  const out = await oke($, ['job', 'learn', job])
-  if (!out?.learn || typeof out.prompt !== 'string') return
-  learnedJobs.add(job)
-  for (const subagentType of ['fork', 'general-purpose']) {
-    // its id goes in learnForks and ownSpawns (agent.spawn): its answer comes to no one but this mod
-    spawningOwn.set(out.prompt, { job, kind: 'learn', prompt: out.prompt })
-    try {
-      const r: any = await $.agent.spawn({ prompt: out.prompt, subagentType, description: `Learn from job ${job}` })
-      if (r && r.deny === undefined) {
-        learnStarted.add(job)
-        return
-      }
-    } catch {
-      // refused: try the next kind
-    } finally {
-      spawningOwn.delete(out.prompt)
-    }
-  }
-  // OKe marked the job learned: only the PM can start it now. An idle PM may get no prompt for a long time:
-  // the note starts its turn (OKe's other notes ride along)
-  const note = LEARN_FAILED_NOTE(job, out.prompt)
-  if (role === 'pm' && inTurn === false) await wakePm($, note)
-  else pmNotes.push(note)
-}
-
-export const LEARN_FAILED_NOTE = (job: string, prompt: string) => `OKe could not start the learning fork of job ${job}: `
-  + 'start it yourself now, in the background (a fork of yourself; general-purpose where a fork is refused), with '
-  + `this prompt:\n${prompt}`
-
-/** The subagents this mod started itself (a review round, a learning fork) by id. The runtime sends no
+/** The subagents this mod started itself (a review round) by id. The runtime sends no
  * completion notification for them to anyone (seen live: a review OKe started answered `changes`, and its
  * PM waited ten minutes): whatever of their answer code does not settle wakes the PM (`wakePm`). */
-export type OwnSpawn = { job: string, kind: 'review' | 'learn', seq?: number, prompt?: string }
+export type OwnSpawn = { job: string, kind: 'review', seq?: number, prompt?: string }
 const ownSpawns = new Map<string, OwnSpawn>()
 // those being started, by prompt: the agent.spawn hook moves each to ownSpawns under the id it got
 const spawningOwn = new Map<string, OwnSpawn>()
@@ -196,10 +159,6 @@ export function reviewWake(job: string, id: string, seq: number | undefined, rea
     + `Call the review again now (\`Review job ${job}.\`, the same round).`
 }
 
-export const LEARN_ENDED_NOTE = (job: string, reason: string, prompt: string) => `OKe: the learning fork of job ${job} `
-  + `that OKe started ended with no answer (${reason}): start it yourself now, in the background (a fork of `
-  + `yourself; general-purpose where a fork is refused), with this prompt:\n${prompt}`
-
 /** A work subagent answered done for a job that needs its review: `oke job autoreview` writes the next review
  * round (the files git shows the job changed, the earlier findings, the round limit), and OKe starts the
  * review subagent itself, as the PM's own call would (the agent.spawn hook runs it in the job's folder on
@@ -225,17 +184,6 @@ async function reviewByCode($: any, job: string): Promise<boolean> {
   return true
 }
 
-/** The job whose PM report a Write, an Edit or a Bash write (`bashWrites`) changes
- * (`.../jobs/<job>/pm/report.md`), else null. */
-export function pmReportJob(e: any): string | null {
-  const files = e?.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
-    : e?.tool === 'Write' || e?.tool === 'Edit' ? [String(e.file_path ?? '')] : []
-  for (const f of files) {
-    const m = /[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/]pm[\\/]report\.md$/.exec(f)
-    if (m) return m[1]!
-  }
-  return null
-}
 let taking = false
 let naming = false  // a tick run by takeMail to learn agentName
 
@@ -466,15 +414,13 @@ export function workJob(type: string, prompt: string): string | null {
 }
 
 /** The job a PM's Agent call works for and the kind of subagent it starts (planner, work, review,
- * research, explore; null for the learning fork, which nobody waits on), else null: its prompt does
+ * research, explore), else null: its prompt does
  * not name a job in a form OKe reads. */
-export function subagentJob(type: string, prompt: string): { job: string, kind: string | null } | null {
+export function subagentJob(type: string, prompt: string): { job: string, kind: string } | null {
   const review = reviewAssignment({ subagent_type: type, prompt })
   if (review) return { job: review.job, kind: 'review' }
   const plan = /^\s*Plan job\s+([a-z0-9][a-z0-9-]*)/i.exec(prompt)
   if (plan) return { job: plan[1]!.toLowerCase(), kind: 'planner' }
-  const learn = /^\s*Learn from job\s+([a-z0-9][a-z0-9-]*)/i.exec(prompt)
-  if (learn) return { job: learn[1]!.toLowerCase(), kind: null }
   const work = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
   if (!work) return null
   const kind = type === 'oke:worker' ? 'work' : type === 'oke:researcher' ? 'research'
@@ -486,10 +432,6 @@ export const JOB_FORM = 'OKe: every subagent of yours works for one job, and its
   + 'writes the job\'s `waiting` report for you: start the prompt with `Plan job <job>.` (planning), '
   + '`Job <job>:` (work, research, explore), or, for oke:reviewer, `Review job <job>.`. A subagent for no job of yours (a peer answer\'s search) runs '
   + 'in the foreground (`run_in_background: false`) with no such line.'
-
-/** The refusal of a PM's own learning fork for a job whose learning fork OKe started. */
-export const LEARN_STARTED = (job: string) => `OKe: OKe started the learning fork of job ${job} already: start none `
-  + 'of your own.'
 
 /** The refusal of a subagent whose prompt names a job that is not one of this PM's open jobs. */
 export const NOT_MY_JOB = (job: string) => `OKe: job ${job} is no open job of yours, so this subagent cannot work `
@@ -2564,7 +2506,6 @@ export const register: Register = on => {
         const job = review?.job ?? null
         const named = subagentJob(String(e.subagent_type ?? 'general-purpose'), String(e.prompt ?? ''))
         if (!named && !e.resume && !joblessCall(e)) return { deny: JOB_FORM }
-        if (named && named.kind === null && learnStarted.has(named.job)) return { deny: LEARN_STARTED(named.job) }
         if (named?.kind && !(named.job in jobInfo)) {
           await tick($, true)  // a job given to this PM a moment ago
           if (!(named.job in jobInfo)) return { deny: NOT_MY_JOB(named.job) }
@@ -2609,9 +2550,6 @@ export const register: Register = on => {
       if (role === 'pm' && !sub && e.tool === 'SendMessage' && ran?.deny === undefined && !ran?.isError) {
         await waitingOn($, String(e.to ?? e.recipient ?? ''))
       }
-      // a job's done report the PM wrote: OKe starts its learning fork when the job learned something
-      const reported = role === 'pm' && !sub && ran?.deny === undefined && !ran?.isError ? pmReportJob(e) : null
-      if (reported) await learnFrom($, reported)
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
@@ -2750,8 +2688,6 @@ export const register: Register = on => {
     }
     // the PM waits on it: OKe writes the job's `waiting` report (a resumed one: the same again)
     if (id && named?.kind) waitOn.set(id, { job: named.job, kind: named.kind })
-    if (id && named && named.kind === null) learnForks.add(id)  // a learning fork: nobody waits on it
-    // the job's own steps (not the learning fork, which may outlive the job's folder)
     const usageJob = mine?.job ?? (named?.kind ? named.job : null)
     if (id && usageJob) usageJobs.set(id, usageJob)
     if (id && (named?.kind || e.resume)) await waitingOn($, id)
@@ -2768,8 +2704,7 @@ export const register: Register = on => {
     if (role === 'pm' && (e as any).origin?.kind === 'task-notification') {
       // the answer of a review whose job OKe reported done: nothing is left for the PM to do
       const ids = [...String((e as any).text ?? '').matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => m[1]!.trim())
-      // and a learning fork's: it changes the PM's wiki alone
-      if (ids.length && (await Promise.all(ids.map(id => learnForks.has(id) || (doneByCode.get(id) ?? false))))
+      if (ids.length && (await Promise.all(ids.map(id => doneByCode.get(id) ?? false)))
         .every(Boolean)) {
         for (const id of ids) doneByCode.delete(id)  // that answer's notification came: its next one is the PM's
         return { drop: 'OKe handled what the PM\'s subagent answered' }
@@ -2859,7 +2794,6 @@ export const register: Register = on => {
             const out = ok ? await oke($, ['job', 'reviewed', mine.job]) : null
             if (out?.done) {
               pmNotes.push(REVIEWED_NOTE(mine.job))
-              await learnFrom($, mine.job)
               return true
             }
             if (own?.kind === 'review') {
@@ -2874,12 +2808,6 @@ export const register: Register = on => {
             return ok && mine.type === 'oke:worker' ? reviewByCode($, mine.job) : false
           }))
         }
-      }
-      if (own?.kind === 'learn' && (reason !== 'answer' || !String(e.answer ?? '').trim())) {
-        // a learning fork OKe started that ended with no answer: the PM starts it itself
-        const note = LEARN_ENDED_NOTE(own.job, reason === 'answer' ? 'an empty answer' : reason, own.prompt ?? '')
-        if (role === 'pm' && inTurn === false) await wakePm($, note)
-        else pmNotes.push(note)
       }
       await usage
       await saved

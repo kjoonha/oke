@@ -610,7 +610,7 @@ class TestWiki(SpawnBase):
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
 
     def test_report_entries(self):
-        text = "## Summary\n- a.md: ok\n## wiki\n- `b.md`: ok\n* c.md: wrong - stale flag\n- d.md: unused\n## Learned\n- e.md: ok\n"
+        text = "## Summary\n- a.md: ok\n## wiki\n- `b.md`: ok\n* c.md: wrong - stale flag\n- d.md: unused\n## Notes\n- e.md: ok\n"
         self.assertEqual(wiki.report_entries(text),
                          [(None, "b.md", "ok", ""), (None, "c.md", "wrong", "stale flag"), (None, "d.md", "unused", "")])
         text = ("## wiki\n- pages/a.md: ok\n- shared/pages/b.md: ok\n- C:/Users/me/.oke/wiki/pms/web/pages/c.md: ok\n"

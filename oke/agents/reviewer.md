@@ -21,7 +21,6 @@ verdict: pass | changes        (this exact line, first after ---)
 ## Acceptance criteria     (one line per item of plan.md's Acceptance criteria: `- <n>: VERIFIED | PARTIAL | MISSING — <evidence>`)
 ## Summary
 ## Findings          (one line each: `[important]`, `[suggest]` or `[pre-existing]`, file:line, the problem, how to fix it; or none)
-## Learned       (or none)
 ## wiki          (each wiki page you read, by the path you opened: `- <path>: ok`, or `- <path>: wrong: <what is true instead>`; or none)
 ```
 

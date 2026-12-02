@@ -67,8 +67,6 @@ on: <what you wait for, when type is waiting>
 ## Summary
 ## Check output
 ## Questions
-## Learned
-## Learned (shared)   (in a done report: what holds beyond you as a PM, or none)
 ## wiki          (each wiki page you, your planning fork or your work subagent opened for this job so far, by its path: `- <path>: ok`, or `- <path>: wrong: <what is true instead>`; or none)
 ```
 
@@ -175,7 +173,7 @@ The plan's Check command is run by the work subagent and again by the reviewer, 
 2. Call Agent in the background with `subagent_type: oke:worker` and a prompt that starts `Job <job>:`, then holds: the intake's `## User's words` as they are, the path `$OKE_HOME/jobs/<job>/plan.md`, `cwd: <the worktree path, or the job's path>`, the language, and what to do now ("Do the plan."; later: the review's findings, a commit, an answer to its question). OKe runs it in `cwd` and adds the wikis' snapshot to the prompt. It runs on your model; pass `model` (`sonnet`, `haiku`) only when this job needs a cheaper one.
 3. End your turn.
 
-When it finishes, OKe saves its answer as `$OKE_HOME/jobs/<job>/<job>-w/report.md`. A `done` of a `small` job with a Check command, whose Check output shows the command passing (its last line `exit code: 0`, no failure), and nothing else to do (no commit or push asked, changes made, no peer answers owed), when OKe can tell the job's files: OKe writes your `done` report itself and you get no turn for it, only a note with your next prompt. A completion notification can still reach you for an answer OKe handled (after OKe's mod reloaded): the job's report is already `done` and OKe wrote it, or it is `waiting` on a review subagent (OKe started the review), or a note says OKe started the review or the learning fork: do nothing for it. A review call for a job whose review subagent has not answered yet is refused: wait for its answer. Your report waits on a subagent that has ended and no answer reached you: OKe wakes you with a prompt that says so (and where its answer is, if OKe saved one); go on with the job from it. Otherwise act on its `type:` line:
+When it finishes, OKe saves its answer as `$OKE_HOME/jobs/<job>/<job>-w/report.md`. A `done` of a `small` job with a Check command, whose Check output shows the command passing (its last line `exit code: 0`, no failure), and nothing else to do (no commit or push asked, changes made, no peer answers owed), when OKe can tell the job's files: OKe writes your `done` report itself and you get no turn for it, only a note with your next prompt. A completion notification can still reach you for an answer OKe handled (after OKe's mod reloaded): the job's report is already `done` and OKe wrote it, or it is `waiting` on a review subagent (OKe started the review), or a note says OKe started the review: do nothing for it. A review call for a job whose review subagent has not answered yet is refused: wait for its answer. Your report waits on a subagent that has ended and no answer reached you: OKe wakes you with a prompt that says so (and where its answer is, if OKe saved one); go on with the job from it. Otherwise act on its `type:` line:
 
 | Answer | Do |
 |---|---|
@@ -213,9 +211,9 @@ Read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/curate.md`.
 
 ## Wiki
 
-Your wiki is yours as a PM, one wiki for all your jobs (the `wiki` in your assignments): `memory.md`, `pages/`, and `soul.md`, which says who you are (never change it). Only you and your learning fork write it, and only through `$OKE wiki` (never Edit or Write on its files). Never write `shared_wiki`: the orchestrator keeps it. Your assignment ends with a snapshot of the wikis, frozen for this session (see `references/wiki.md`).
+Your wiki is yours as a PM, one wiki for all your jobs (the `wiki` in your assignments): `memory.md`, `pages/`, and `soul.md`, which says who you are (never change it). OKe's hooks write it from your sessions, and you write it only through `$OKE wiki` (never Edit or Write on its files). Never write `shared_wiki`: the orchestrator keeps it. Your assignment ends with a snapshot of the wikis, frozen for this session (see `references/wiki.md`).
 
-Once a job's `done` report is written, OKe starts your learning fork itself when the job's reports hold a Learned or Learned (shared) line or a wiki page marked wrong (its prompt starts `Learn from job <job>.`; it follows `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/wiki.md`). Start none yourself; its completion notification does not reach you. Never set a job's phase yourself: your report moves it. What holds beyond you as a PM goes into your done report's Learned (shared); the orchestrator keeps the shared wiki.
+What you learn needs no report section: OKe's hooks read your session and its subagents at compaction, mid-session and at its end, and write your wiki (following `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/wiki.md`). Write it yourself with `$OKE wiki` only when the user tells you to keep something. Never set a job's phase yourself: your report moves it. The orchestrator keeps the shared wiki.
 
 ## Autonomy
 
