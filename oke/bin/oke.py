@@ -3020,8 +3020,6 @@ def cmd_tick(args):
                 update_record(t_role, t_key, t_name, {"session": session_of(a)})
         if args.board and role in ("orchestrator", "pm"):
             out["board"] = board_tree(state, agents, key if role == "pm" else None)
-        if role == "orchestrator":
-            out["approvals"] = panel_plans(state, config)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -3389,7 +3387,7 @@ def cmd_compact_hook(args):
 # ---------------------------------------------------------------- job
 
 # what the user decides on first, the steps last: a long brief is cut short in the popup
-# what the plan changes for other code first: a short view (the panel's) must not cut it off
+# what the plan changes for other code first: the popup's preview must not cut it off
 BRIEF_SECTIONS = ("Impact elsewhere", "Workspace", "Approach", "Acceptance criteria", "Check command",
                   "Questions for the user", "Steps")
 
@@ -3590,7 +3588,7 @@ def spend_user_answer(slug, decision):
 
 USER_TOKEN_ENV = "OKE_USER_TOKEN"
 _user_token = [None]  # the orchestrator's mod's token, taken out of the environment by main()
-MOD_ONLY = ("only OKe's mod runs this, when the user answers in a popup or presses a button in the OKe panel: "
+MOD_ONLY = ("only OKe's mod runs this, when the user answers in a popup: "
             "ask the user with AskUserQuestion (the orchestrator), or report a question")
 
 
@@ -3846,10 +3844,7 @@ def stdin_text():
 # the phase a kind of assignment moves its job to (other kinds leave the phase alone)
 GIVE_PHASE = {"plan": "planning", "execute": "working"}
 GIVE_KINDS = ("plan", "execute", "answer", "curate")
-APPROVED_ALREADY = ("job %s was approved already (the user approved it in the OKe panel) and its PM has its "
-                    "work: nothing to do for it")
-UNSENT_WORK = ("job %s was approved, but its PM never got the work (the hand-off failed): once the PM runs, "
-               "send it again with `$OKE job give %s execute`")
+APPROVED_ALREADY = "job %s was approved already and its PM has its work: nothing to do for it"
 
 
 def work_sent(job, info):
@@ -3931,7 +3926,8 @@ def give_lock(job):
 
 def give_job(job, kind, text, gated=True):
     """Hand `kind` of `job` to its PM: the phase the kind belongs to, its assignment with the next seq,
-    the PM running, and the message. `gated` False: the user's own click (the panel), or OKe itself."""
+    the PM running, and the message. `gated` False: OKe's own hand-offs (auto-approve, re-plan), which
+    skip the ask gate."""
     with give_lock(job):
         return give_job_locked(job, kind, text, gated)
 
@@ -3979,9 +3975,8 @@ def intake_in_message(job):
     return u" Its intake is long: read %s." % intake.replace("\\", "/") + known
 
 
-def give_job_locked(job, kind, text, gated=True, session=None):
-    """give_job, its caller holding give_lock(job). `session`: the caller's Claude session, when the mod
-    runs it (the message names who sent it)."""
+def give_job_locked(job, kind, text, gated=True):
+    """give_job, its caller holding give_lock(job)."""
     state = load_state()
     info = state["jobs"].get(job)
     if info is None:
@@ -4017,7 +4012,7 @@ def give_job_locked(job, kind, text, gated=True, session=None):
     message = hand_off_message(job, seq, shown, kind, text)
     first = never_started(load_state(), info["pm"]) is not None
     if first:  # queued before it starts: its first prompt carries it
-        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=session,
+        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None,
                                                        unstarted=True, handoff=True))
         if code:
             return code
@@ -4030,7 +4025,7 @@ def give_job_locked(job, kind, text, gated=True, session=None):
         return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once the PM runs: "
                     "`$OKE send %s --job %s \"%s\"`" % (job, seq, e, info["pm"], job, message))
     if not first:
-        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=session,
+        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None,
                                                        handoff=True))
         if code:
             return code
@@ -4047,63 +4042,9 @@ def cmd_give(args):
     return give_job(args.slug, args.kind, text)
 
 
-def cmd_approve(args):
-    """`job approve`: the user pressed Approve in the orchestrator's OKe panel (only the mod runs it;
-    a model's Bash is refused it). The job goes to work as an approval in a popup makes it go."""
-    state = load_state()
-    me, _ = whoami(state, args.pane, args.session)
-    if me is None or me[0] != "orchestrator" or not from_the_mod(state):
-        return fail("only the user approves a plan, from the orchestrator's OKe panel")
-    with give_lock(args.slug):  # a second press waits, then finds the work given
-        return approve_locked(args)
-
-
-def approve_locked(args):
-    info = load_state()["jobs"].get(args.slug)
-    if info is None:
-        return fail("unknown job: %s" % args.slug)
-    if info.get("phase") != "awaiting_approval":
-        if info.get("phase") in ("working", "reviewing"):
-            if work_sent(args.slug, info):
-                return fail(APPROVED_ALREADY % args.slug)
-            return fail(UNSENT_WORK % (args.slug, args.slug))
-        return fail("job %s has no plan waiting for approval (phase %s)" % (args.slug, info.get("phase")))
-    if info.get("held"):
-        return fail("job %s is on hold" % args.slug)
-    if args.seen:
-        try:
-            now = plan_sum(args.slug)
-        except (StateError, IOError, OSError, ValueError):
-            now = None
-        if now != args.seen:
-            return fail("the plan of job %s changed since the panel showed it: read it again in the panel"
-                        % args.slug)
-    code = give_job_locked(args.slug, "execute", "The user approved the plan.", gated=False, session=args.session)
-    if code == 0:
-        log_event("approved %s in the panel" % args.slug)
-    return code
-
-
-def panel_plans(state, config):
-    """The plans the orchestrator's panel offers the user to approve: each job awaiting approval that the
-    user decides (not `job auto`, not autonomy full, not held), with its brief."""
-    if config.get("autonomy") == "full":
-        return []
-    out = []
-    for job, info in sorted(state["jobs"].items()):
-        if info.get("phase") != "awaiting_approval" or info.get("auto") or info.get("held"):
-            continue
-        try:
-            brief, sum_ = job_brief(job), plan_sum(job)
-        except (StateError, IOError, OSError, ValueError):
-            continue
-        out.append({"job": job, "brief": brief, "sum": sum_})
-    return out
-
-
 def plan_sum(job):
     """A short fingerprint of what the user approves: the job's plan.md as a whole, its path and how it is
-    checked. The panel's Approve names the one it showed; other jobs' phases are no part of it."""
+    checked. A popup's answer approves the plan as the popup showed it; other jobs' phases are no part of it."""
     info = load_state()["jobs"].get(job)
     if info is None:
         raise StateError("no job " + job)
@@ -5101,7 +5042,7 @@ def cmd_learn(args):
     return say(True, prompt=LEARN_PROMPT.format(job=job, root=plugin_root().replace("\\", "/"),
                                                 home=oke_home().replace("\\", "/")))
 
-JOB_COMMANDS.update(give=cmd_give, approve=cmd_approve, finish=cmd_finish, waiting=cmd_waiting,
+JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, waiting=cmd_waiting,
                     planned=cmd_planned, reviewer=cmd_reviewer, reviewed=cmd_reviewed,
                     learn=cmd_learn, workbase=cmd_workbase, autoreview=cmd_autoreview)
 
@@ -7450,11 +7391,6 @@ def build_parser():
     jg.add_argument("slug")
     jg.add_argument("kind", choices=GIVE_KINDS)
     jg.add_argument("--text", help="the instruction's details (an answer's text); - reads them from stdin")
-    jap = job_sub.add_parser("approve", help="the user pressed Approve in the orchestrator's panel (mod)")
-    jap.add_argument("slug")
-    jap.add_argument("--pane", required=True)
-    jap.add_argument("--session")
-    jap.add_argument("--seen", help="the `sum` of the brief the panel showed: a plan changed since is refused")
     job_sub.add_parser("finish", help="a finished job: phase done, then its archive").add_argument("slug")
     jw = job_sub.add_parser("waiting", help="the PM's mod: the PM waits on a subagent for the job")
     jw.add_argument("slug")

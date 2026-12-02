@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Routine steps OKe runs in one command: the orchestrator's hand-off (`job give`), the user's approval from
-the panel (`job approve`), finishing (`job finish`), the PM's waiting report (`job waiting`), its plan
+"""Routine steps OKe runs in one command: the orchestrator's hand-off (`job give`), finishing (`job finish`), the PM's waiting report (`job waiting`), its plan
 check (`job planned`), its review assignment (`job reviewer`), a new job with its intake, mail that
 carries the files it names, and the nudges a wait sends itself."""
 import io
@@ -48,7 +47,7 @@ class FewerTurnsBase(InboxBase):
         path = os.path.join(oke.pm_job_dir(job), "report.md")
         return oke.read_header(path), oke.report_body(path)
 
-    def as_user_in_panel(self):
+    def as_orchestrator_mod(self):
         was = oke.whoami
         self.addCleanup(setattr, oke, "whoami", was)
         oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
@@ -96,80 +95,11 @@ class TestGive(FewerTurnsBase):
         self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "awaiting_approval")
 
 
-class TestApprove(FewerTurnsBase):
+class TestBrief(FewerTurnsBase):
     def setUp(self):
         FewerTurnsBase.setUp(self)
         self.job("fix-b", "awaiting_approval")
         self.pm_job("fix-b", 1, REPORT("done", 1))  # the plan it was given
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"]["ask_gate"] = True  # a model's approval needs the user's popup answer
-            oke.save_state(st)
-
-    def test_the_panel_approves_once_and_the_job_works(self):
-        self.as_user_in_panel()
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--session", "s1"), 0, self.err)
-        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "working")
-        self.assertIn("kind: execute", self.assignment_of("fix-b"))
-        self.assertIn("The user approved the plan.", self.assignment_of("fix-b"))
-        # approved already: neither the panel nor the orchestrator hands it over again
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1"), 1)
-        self.assertIn("approved already", self.err)
-        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "execute"]), 1)
-        self.assertIn("approved already", self.err)
-
-    def test_an_approval_whose_pm_did_not_start_says_how_to_send_the_work_again(self):
-        self.as_user_in_panel()
-
-        def down(pm):
-            raise oke.StateError("the PM cannot start")
-        oke.pm_running = down
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1"), 1)
-        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "working")
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1"), 1)
-        self.assertNotIn("approved already", self.err)
-        self.assertIn("job give fix-b execute", self.err)
-        oke.pm_running = lambda pm: "alive"
-        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "execute"]), 0, self.err)
-        self.assertTrue(any("Job fix-b: assignment updated" in t for t in self.texts("pm-toy")))
-
-    def test_a_panel_showing_an_older_plan_cannot_approve_the_new_one(self):
-        self.as_user_in_panel()
-        seen = oke.panel_plans(oke.load_state(), oke.load_config())[0]["sum"]
-        self.plan("fix-b")  # the PM wrote the plan again meanwhile
-        self.assertNotEqual(oke.panel_plans(oke.load_state(), oke.load_config())[0]["sum"], seen)
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--seen", seen), 1)
-        self.assertIn("changed since", self.err)
-        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "awaiting_approval")
-        now = oke.panel_plans(oke.load_state(), oke.load_config())[0]["sum"]
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--seen", now), 0, self.err)
-
-    def test_an_edit_past_what_the_brief_shows_is_a_new_plan_and_other_jobs_are_not(self):
-        # the fingerprint was the brief's: cut at 40 lines a section, and holding other jobs' phases
-        path = self.plan("fix-b")
-        with io.open(path, encoding="utf-8") as f:
-            text = f.read() + u"## Steps\n" + u"".join(u"- step %d\n" % i for i in range(60))
-        self.put(path, text)
-        self.job("fix-c", "planning")  # in place in the same folder: the brief names its phase
-        self.as_user_in_panel()
-        seen = oke.panel_plans(oke.load_state(), oke.load_config())[0]["sum"]
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-c"]["phase"] = "awaiting_approval"
-            oke.save_state(st)
-        self.assertEqual([p["sum"] for p in oke.panel_plans(oke.load_state(), oke.load_config())
-                          if p["job"] == "fix-b"], [seen])
-        self.put(path, text.replace(u"- step 55\n", u"- step 55: delete the database\n"))
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--seen", seen), 1)
-        self.assertIn("changed since", self.err)
-
-    def test_a_second_press_waits_for_the_first(self):
-        # two quick presses: the second must see the first's hand-off, never send the work again
-        self.as_user_in_panel()
-        held = []
-        oke.pm_running = lambda pm: held.append(oke.lock_path("give-fix-b") in oke._lock_fds) or "alive"
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1"), 0, self.err)
-        self.assertEqual(held, [True])  # checks and hand-off under one lock
 
     def test_the_brief_says_a_direct_job_has_no_undo_and_shows_impact_first(self):
         self.plan("fix-b")
@@ -181,37 +111,19 @@ class TestApprove(FewerTurnsBase):
             st["jobs"]["fix-b"].update(direct=True, path=self.repo.replace("\\", "/"))
             oke.save_state(st)
         brief = oke.job_brief("fix-b")
-        self.assertIn("no branch and no undo", brief.split("\n\n")[0])  # in the header the panel always shows
+        self.assertIn("no branch and no undo", brief.split("\n\n")[0])  # in the header the popup always shows
         self.assertLess(brief.index("## Impact elsewhere"), brief.index("## Approach"))
-
-    def test_only_the_orchestrators_panel_approves(self):
-        was = oke.whoami
-        self.addCleanup(setattr, oke, "whoami", was)
-        oke.whoami = lambda state, pane, session=None: (("pm", "pm-toy", "k", {}), [])
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w1:p3"), 1)
-        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "awaiting_approval")
-
-    def test_the_panel_offers_plans_the_user_decides(self):
-        config = oke.load_config()
-        self.assertEqual([p["job"] for p in oke.panel_plans(oke.load_state(), config)], ["fix-b"])
-        self.assertIn("job: fix-b", oke.panel_plans(oke.load_state(), config)[0]["brief"])
-        self.as_user_in_panel()
-        self.assertEqual(self.mod_cli("answered", "--pane", "w7:p1"), 0, self.err)  # the user said: no need to ask
-        self.assertEqual(self.cli("job", "auto", "fix-b"), 0, self.err)
-        self.assertEqual(oke.panel_plans(oke.load_state(), config), [])  # job auto: never asked
-        config["autonomy"] = "full"
-        self.assertEqual(oke.panel_plans(oke.load_state(), config), [])
 
 
 class TestUserToken(FewerTurnsBase):
-    """`job approve` and `answered` record the user's own decisions: they need the token only the
+    """`answered` records the user's own decisions: it needs the token only the
     orchestrator's mod holds (its tick records the hash); a model's shell has none."""
 
     def setUp(self):
         FewerTurnsBase.setUp(self)
         self.job("fix-b", "awaiting_approval")
         self.pm_job("fix-b", 1, REPORT("done", 1))
-        self.as_user_in_panel()
+        self.as_orchestrator_mod()
 
     def tick(self, token, session, new=False):
         os.environ[oke.USER_TOKEN_ENV] = token
@@ -230,7 +142,7 @@ class TestUserToken(FewerTurnsBase):
         self.assertTrue(self.tick(restarted, "s1", new=True))
         self.assertEqual(oke.load_state()["orchestrator"]["user_token"]["hash"], oke.token_hash(restarted))
         os.environ[oke.USER_TOKEN_ENV] = restarted  # the restarted mod's own calls
-        self.assertEqual(self.cli("job", "approve", "fix-b", "--pane", "w7:p1"), 0, self.err)
+        self.assertEqual(self.cli("answered", "--pane", "w7:p1"), 0, self.err)
         self.assertTrue(self.tick(restarted, "s1"))  # its later ticks: the same token, recorded
 
     def test_the_tick_tells_the_mod_whether_its_token_is_recorded(self):
@@ -245,18 +157,15 @@ class TestUserToken(FewerTurnsBase):
             self.assertEqual(self.cli(*args), 0, self.err)
             self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["token"], recorded)
 
-    def test_without_the_mods_token_approve_and_answered_are_refused(self):
+    def test_without_the_mods_token_answered_is_refused(self):
         self.tick(self.MOD_TOKEN, "s1")
         # however the command is spelled, a model's shell has no token
-        self.assertEqual(self.cli("job", "approve", "fix-b", "--pane", "w7:p1"), 1)
-        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "awaiting_approval")
         self.assertEqual(self.cli("answered", "--pane", "w7:p1"), 1)
         self.assertNotIn("answers", oke.load_state()["orchestrator"])
         os.environ[oke.USER_TOKEN_ENV] = "a-token-the-model-made-up-" + "x" * 20
         self.assertEqual(self.cli("answered", "--pane", "w7:p1"), 1)
         self.assertEqual(self.mod_cli("answered", "--pane", "w7:p1"), 0, self.err)
         self.assertEqual(oke.load_state()["orchestrator"]["answers"], 1)
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1"), 0, self.err)
 
     def test_with_no_token_recorded_nothing_is_the_mods(self):
         os.environ[oke.USER_TOKEN_ENV] = self.MOD_TOKEN
@@ -284,7 +193,7 @@ class TestUsersOwnWords(FewerTurnsBase):
 
     def setUp(self):
         FewerTurnsBase.setUp(self)
-        self.as_user_in_panel()
+        self.as_orchestrator_mod()
         self.job("fix-d", "intake")
         self.put(os.path.join(self.home, "jobs", "fix-d", "intake.md"),
                  u"## User's words\n페이지 좀 예쁘게 해줘, 묻지 말고 진행해\n")
@@ -767,17 +676,9 @@ class TestSender(FewerTurnsBase):
         self.assertEqual(self.texts("pm-toy"), ["orchestrator: hi"])
 
     def test_the_orchestrators_pane_without_a_session_sends_as_the_orchestrator(self):
-        # the mod's own runs (a wait, a panel press) carry no CLAUDE_CODE_SESSION_ID
+        # the mod's own runs (a wait) carry no CLAUDE_CODE_SESSION_ID
         self.assertEqual(self.cli("send", "pm-toy", "hi"), 0, self.err)
         self.assertEqual(self.texts("pm-toy"), ["orchestrator: hi"])
-
-    def test_the_panels_approval_reaches_the_pm_from_the_orchestrator(self):
-        self.job("fix-b", "awaiting_approval")
-        self.pm_job("fix-b", 1, REPORT("done", 1))
-        self.plan("fix-b")
-        self.assertEqual(self.mod_cli("job", "approve", "fix-b", "--pane", "w7:p1", "--session", "s-orch"), 0, self.err)
-        mail = [t for t in self.texts("pm-toy") if "assignment updated" in t]
-        self.assertTrue(mail and mail[-1].startswith("orchestrator: Job fix-b: assignment updated (seq 2)"), mail)
 
     def test_another_pane_is_still_unverified(self):
         os.environ["HERDR_PANE_ID"] = "w1:p9"

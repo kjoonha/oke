@@ -40,14 +40,12 @@ let tickStalled: any[] = []  // oke tick stalled: a PM's jobs that wait on a sub
 let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
 let tickAreas: string[] | null = null  // oke tick home_areas, else the folder and tmp/
 let waitOut = 'report done add-mod\n'  // what an oke wait prints
-let tickApprovals: any[] = []  // oke tick approvals: plans for the orchestrator's panel
 let contexts: (readonly string[] | undefined)[] = []  // the context each prompt carried
 let tickGate: Promise<void> | null = null  // while set, an oke tick hangs until it resolves
 let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
 let gateHit = false  // a tick hangs on the gate
 let tickReviewerModel = 'opus'  // oke tick reviewer_model: config models.reviewer
 let tickToken = false  // oke tick token: oke.py holds the orchestrator mod's token
-let approveGate: Promise<void> | null = null  // while set, an oke job approve hangs until it resolves
 let reviewRounds = { round: 1, limit: 5 }  // oke job rounds <job>: the job's review round and its limit
 let briefsOut: any = { briefs: [], jobs: [] }  // oke job brief --json: the plans awaiting approval, every job
 let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
@@ -66,7 +64,7 @@ function answer(args: readonly string[]) {
     // as oke.py's tick: the orchestrator has no folder of its own and no home_areas; it learns whether its
     // token is the one recorded
     const orch = tickRole === 'orchestrator'
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: orch ? undefined : tickAreas ?? [tickFolder, 'C:/oke/tmp'], token: orch ? tickToken : undefined, aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, stalled: tickStalled, reviewer_model: tickReviewerModel, approvals: tickApprovals }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', claude_dir: 'C:/Users/u/.claude', job: 'calc-sub', seq: 2, events: [], events_offset: 0, home_areas: orch ? undefined : tickAreas ?? [tickFolder, 'C:/oke/tmp'], token: orch ? tickToken : undefined, aliases: tickAliases, memories: ['C:/Users/u/.claude/projects/x/memory', 'C:/Users/u/.claude/projects/C--repo/memory'], board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, stalled: tickStalled, reviewer_model: tickReviewerModel }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -100,9 +98,6 @@ function engine(on: any, runs: Run[], prompts: string[]) {
     }
     if (e.argv[2] === 'answered' && answeredExit) {
       return { value: { exitCode: answeredExit, stdout: '', stderr: 'only OKe\'s mod runs this' } }
-    }
-    if (e.argv[2] === 'job' && e.argv[3] === 'approve' && approveGate) {
-      return approveGate.then(() => ({ value: { exitCode: 0, stdout: '{}', stderr: '' } }))
     }
     if (e.argv[2] === 'tick' && tickGate) {
       gateHit = true
@@ -1221,40 +1216,10 @@ test('a wait result not yet in a prompt survives a mod reload or a restart', asy
   }
 })
 
-test('a restarted orchestrator keeps the wait results it finds, though it writes the file within its first tick', async ($, on) => {
-  // seen in review: an Approve press within 10 s of a restart wrote the file from empty memory: a {"deliver"}
-  // line was lost, and the PM never got its mail
-  const deliver = '{"deliver": {"to": "calc", "text": "OKe inbox: orchestrator: Job b: assignment updated (seq 2)."}}'
-  const file = '/oke/orchestrator/waits.json'
-  const files: Record<string, string> = { [file]: JSON.stringify({ waits: [`$OKE wait calc --jobs returned: ${deliver}`], notes: [] }) }
-  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r', sum: 'b1' }]
-  try {
-    await mailSession($, on, 'orchestrator', () => {
-      const at = (path: string) => String(path).replace(/\\/g, '/').replace(/^[a-z]:/i, '')
-      on('fs.read', (_: any, e: any) => (at(e.path) in files ? { value: files[at(e.path)] } : { deny: 'missing' }))
-      on('fs.write', (_: any, e: any) => {
-        files[at(e.path)] = e.text
-        return { value: undefined }
-      })
-    })
-    const ui = await $.ui.mount(BAND)
-    tickApprovals = []
-    await ui.press({ key: 'approve-add-mod' })
-    await ui.unmount()
-    const kept = JSON.parse(files[file]!)
-    expect(kept.waits).toEqual([`$OKE wait calc --jobs returned: ${deliver}`])
-    expect(kept.notes.join('\n')).toContain('The user approved the plan of job add-mod in the OKe panel')
-  } finally {
-    tickApprovals = []
-    tickRole = 'pm'
-  }
-})
-
-test('a popup about a plan the user just approved in the panel is refused; one about a waiting plan names it', async ($, on) => {
+test('a popup about a waiting plan names it; one about another job names no plan', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
-  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r', sum: 'b1' }]
   const runs: Run[] = []
   engine(on, runs, [])
   on('tool.call', (_: any, e: any) => e.tool === 'AskUserQuestion'
@@ -1268,20 +1233,11 @@ test('a popup about a plan the user just approved in the panel is refused; one a
     expect((await ask('fix-b')).deny).toBeUndefined()
     expect(runs.filter(r => r.argv[2] === 'answered').at(-1)?.argv.slice(3))
       .toEqual(['--pane', 'w7:p1', '--session', 'sid-1', '--plans', 'fix-b'])
-    // the user pressed Approve on add-mod while the orchestrator's turn ran
-    const ui = await $.ui.mount(BAND)
-    tickApprovals = []
-    await ui.press({ key: 'approve-add-mod' })
-    await ui.unmount()
-    const n = runs.filter(r => r.argv[2] === 'answered').length
-    expect((await ask('add-mod')).deny).toMatch(/approved the plan of job add-mod in the OKe panel/)
-    expect(runs.filter(r => r.argv[2] === 'answered').length).toBe(n)  // nothing was answered
     // a question about another job is asked as usual, and names no plan
     expect((await ask('other')).deny).toBeUndefined()
     expect(runs.filter(r => r.argv[2] === 'answered').at(-1)?.argv.slice(3)).toEqual(['--pane', 'w7:p1', '--session', 'sid-1'])
   } finally {
     briefsOut = { briefs: [], jobs: [] }
-    tickApprovals = []
     tickRole = 'pm'
   }
 })
@@ -2100,39 +2056,6 @@ test('the orchestrator\'s prompt from a wait carries the queue, and a dialog hol
   }
 })
 
-test('a plan waiting for approval shows in the orchestrator\'s panel, and Approve hands it to the PM', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r\nchecked by: `pytest`\n\n## Approach\nsize: small - one line', sum: 'b1' }]
-  const runs: Run[] = []
-  const prompts: string[] = []
-  engine(on, runs, prompts)
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    const ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: 'Plan of job add-mod waits for your approval' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: 'checked by: `pytest`' })).toBeTruthy()
-    tickApprovals = []
-    await ui.press({ key: 'approve-add-mod' })
-    const approve = runs.find(r => r.argv[2] === 'job' && r.argv[3] === 'approve')
-    expect(approve?.argv.slice(2)).toEqual(['job', 'approve', 'add-mod', '--pane', 'w7:p1', '--session', 'sid-1', '--seen', 'b1'])
-    expect(approve?.init?.env?.OKE_USER_TOKEN?.length).toBeGreaterThanOrEqual(32)
-    expect(await ui.find({ type: 'Text', text: 'Plan of job add-mod waits for your approval' })).toBeFalsy()
-    // the note alone starts no turn: it goes with the user's next prompt
-    expect(prompts.some(p => p.includes('The user approved the plan'))).toBe(false)
-    contexts = []
-    await $.prompt.submit({ text: 'thanks', origin: { kind: 'composer' } } as any)
-    expect(contexts.at(-1)?.join('\n')).toContain('The user approved the plan of job add-mod in the OKe panel')
-    expect(contexts.at(-1)?.join('\n')).toContain('`{"deliver"}` line for its PM still goes out')
-    await ui.unmount()
-  } finally {
-    tickApprovals = []
-    tickRole = 'pm'
-  }
-})
-
 test('the orchestrator\'s mod gives oke.py the prompts the user typed, and no other', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
@@ -2157,22 +2080,6 @@ test('the orchestrator\'s mod gives oke.py the prompts the user typed, and no ot
   }
 })
 
-test('a PM\'s panel shows no plan to approve: only the orchestrator\'s does', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'pm'
-  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod' }]
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /waits for your approval/ })).toBeFalsy()
-    await ui.unmount()
-  } finally {
-    tickApprovals = []
-  }
-})
-
 test('the mod reads a command\'s last JSON line, or its whole output when that is indented JSON', () => {
   expect(lastJson('note\n{"a": 1}\n')).toEqual({ a: 1 })
   expect(lastJson('{\n  "items": [\n    1\n  ]\n}\n')).toEqual({ items: [1] })
@@ -2194,34 +2101,6 @@ test('a restarted orchestrator\'s mod asks oke.py to take its new token, until o
     expect(ticks().at(-1)?.argv).not.toContain('--new-token')
   } finally {
     tickToken = false
-    tickRole = 'pm'
-  }
-})
-
-test('two quick presses of Approve hand the work over once', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickApprovals = [{ job: 'add-mod', brief: 'job: add-mod\npath: C:/r', sum: 'b1' }]
-  const runs: Run[] = []
-  engine(on, runs, [])
-  let release = () => {}
-  approveGate = new Promise<void>(r => { release = r })
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount(BAND)
-    const approves = () => runs.filter(r => r.argv[2] === 'job' && r.argv[3] === 'approve').length
-    const first = ui.press({ key: 'approve-add-mod' })
-    for (let i = 0; i < 20 && !approves(); i++) await clock.advance(1)
-    expect(approves()).toBe(1)  // the first press runs `job approve`, still running
-    await ui.press({ key: 'approve-add-mod' })
-    expect(approves()).toBe(1)
-    release()
-    await first
-    await ui.unmount()
-  } finally {
-    approveGate = null
-    tickApprovals = []
     tickRole = 'pm'
   }
 })
@@ -2393,7 +2272,7 @@ test('a popup the user dismissed is not "no popup asked": no nudge for what it w
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
     // the user's own prompt, then a nudge for the question the dismissed popup never asked; the plan waits in
-    // the panel
+    // the queue
     expect(s.prompts.length).toBe(n + 2)
     expect(s.prompts.at(-1)).toContain('job calc-sub')
     expect(s.prompts.at(-1)).not.toContain('job add-mod')

@@ -56,9 +56,6 @@ export type BoardJob = {
 
 export type BoardPm = { name: string; key: string; pm: BoardNode | null; jobs: BoardJob[] }
 
-/** A plan waiting for the user's approval, as the orchestrator's panel shows it (`oke job brief`). */
-export type PanelPlan = { job: string; brief: string; sum: string }
-
 /** When an agent's herdr status last changed, for the elapsed time shown beside it. */
 export type Since = { status: string; at: number }
 
@@ -71,8 +68,6 @@ declare module 'claude-code' {
       todos: Shaped<Todo[]>
       /** Whether the band's folded job rows are open. */
       bandOpen: Shaped<boolean>
-      /** The plans the orchestrator's panel offers the user to approve. */
-      plans: Shaped<PanelPlan[]>
       /** The `job:seq` assignments this agent had answered at its last task boundary. */
       answered: Shaped<string[]>
       /** This agent's role and folder, kept across a hot reload so the guards hold before the first tick. */

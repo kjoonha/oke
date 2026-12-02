@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardJob, BoardNode, BoardPm, PanelPlan, Since, Todo } from '../types'
+import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -18,8 +18,6 @@ const since = atom({ plugin: 'oke', key: 'since' } as const, {} as Record<string
 const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
-// the plans waiting for the user's approval in the orchestrator's panel (tick), with their briefs
-const plans = atom({ plugin: 'oke', key: 'plans' } as const, [] as PanelPlan[], { shape: 'plans-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
 // the secret the mod passes to the oke calls that record the user's own decisions (env, never an argument
@@ -727,11 +725,6 @@ async function tick($: any, fresh = false) {
         pmWakes.push(`OKe: ${st.text}`)
       }
     }
-    if (role === 'orchestrator' && Array.isArray(out.approvals)) {
-      const now = (out.approvals as any[]).filter(p => p?.job).map(p => ({ job: String(p.job), brief: String(p.brief ?? ''), sum: String(p.sum ?? '') }))
-      const was = await read($, plans)
-      if (JSON.stringify(was) !== JSON.stringify(now)) await update($, plans, () => now)
-    }
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
@@ -802,8 +795,8 @@ const waitResults: string[] = []
 // no popup asked the user (seen live: a plan shown in chat with "approve?" and no popup). Once each.
 const nudged = new Set<string>()
 const nudges: string[] = []
-// the user dismissed the orchestrator's last popup (Esc, or no answer): a popup did ask, and they chose the
-// panel or later; what is pending at the next turn's end gets no nudge
+// the user dismissed the orchestrator's last popup (Esc, or no answer): a popup did ask, and they chose
+// later; what is pending at the next turn's end gets no nudge
 let popupDismissed = false
 
 async function checkPending($: any) {
@@ -831,7 +824,7 @@ async function checkPending($: any) {
 const paused = new Map<string, 'waiting' | 'sent'>()
 const afterBlocked = new Set<string>()  // its next wait leaves the dialog just answered alone
 const PAUSE = /^(blocked|gone|deliver_failed)\b/
-// plans the user approved in the panel, and jobs OKe finished: the orchestrator's next prompt says so
+// plans OKe approved without asking, and jobs OKe finished: the orchestrator's next prompt says so
 const approvalNotes: string[] = []
 const FINISHED_NOTE = 'OKe finished job'
 const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no wait result goes in sooner
@@ -1005,7 +998,6 @@ async function flushWaits($: any) {
   try {
     if ((await $.prompt.submit({ text }))?.drop === undefined) {
       for (const [pm, how] of paused) if (how === 'waiting') paused.set(pm, 'sent')
-      if (sentNotes.length) panelApproved.clear()
       await keepWaits($)
       return
     }
@@ -1036,36 +1028,8 @@ async function waitingOn($: any, id: string) {
   if (w) await oke($, ['job', 'waiting', w.job, '--on', `${w.kind} subagent ${id}`, ...here()])
 }
 
-const approving = new Set<string>()  // jobs whose Approve press runs now
-// jobs the user approved in the panel whose note is not in a prompt yet: a popup about them is refused
-const panelApproved = new Set<string>()
 let shownPlans: string[] = []  // the plans the orchestrator's last popup showed
 let popupJobs: string[] = []  // the jobs the orchestrator's last popup named
-
-/** The user pressed Approve on a plan in the orchestrator's panel. */
-async function approveFromPanel($: any, job: string, sum: string) {
-  // a second press while the first runs, or before the panel drops the plan, does nothing (oke.py also holds
-  // the job's hand-off under one lock)
-  if (approving.has(job)) return
-  approving.add(job)
-  try {
-    // the plan the panel showed: a plan the PM wrote again since is not the one the user approved
-    const r = await okeCall($, ['job', 'approve', job, ...here(), ...(sum ? ['--seen', sum] : [])], { token: true })
-    if (!r.ok) {
-      $.ui.status(`OKe: ${r.err.split('\n').pop() || `could not approve job ${job}`}`)
-      return
-    }
-    await update($, plans, old => old.filter(p => p.job !== job))
-  } finally {
-    approving.delete(job)
-  }
-  panelApproved.add(job)
-  approvalNotes.push(`The user approved the plan of job ${job} in the OKe panel. OKe set it working and gave its `
-    + 'PM the work (`kind: execute`): ask nothing about this plan and do not hand it the work again. A `{"deliver"}` '
-    + 'line for its PM still goes out as usual.')
-  await keepWaits($)  // rides on the orchestrator's next prompt
-  void tick($)
-}
 
 let asked: Set<string> | null = null
 
@@ -1235,7 +1199,6 @@ const APPROVALS = ['plan']
 const QUESTIONS = ['question', 'blocked', 'failed', 'peer', 'silent']
 /** Characters of the user's words a folded job shows. */
 const WORDS_SHORT = 100
-const PANEL_LINES = 12  // of a plan's brief in the panel
 
 /** The user's words for a job, cut at WORDS_SHORT unless the job is open. */
 export function jobWords(job: { job: string, words?: string }, full = false): string {
@@ -1580,21 +1543,6 @@ function briefsOf(q: any, briefs: Brief[], jobs: string[]): Brief[] {
  * may approve those plans (`oke answered --plans`). */
 export function plansShown(questions: any[], briefs: Brief[], jobs: string[] = []): string[] {
   return [...new Set(questions.flatMap(q => briefsOf(q, briefs, jobs).map(b => b.job)))].sort()
-}
-
-/** The refusal for a popup that asks about a plan the user approved in the OKe panel a moment ago (the
- * orchestrator's turn ran meanwhile, and the note about it is not in a prompt yet), else null. */
-export function approvedInPanelDenied(questions: any[], approved: string[], briefs: Brief[]): string | null {
-  const awaiting = new Set(briefs.map(b => b.job))
-  for (const q of questions) {
-    const words = withoutPaths(`${q?.question ?? ''} ${q?.header ?? ''}`.toLowerCase().replace(/\\/g, '/'))
-    const job = approved.find(j => !awaiting.has(j) && holdsWord(words, j.toLowerCase()))
-    if (job) {
-      return `OKe: the user approved the plan of job ${job} in the OKe panel a moment ago: OKe set it working and gave `
-        + 'its PM the work (`kind: execute`). Ask nothing about that plan and do not hand it the work again.'
-    }
-  }
-  return null
 }
 
 /** The plan approval popup shows the plan itself: a question that names a job awaiting
@@ -2379,8 +2327,6 @@ export const register: Register = on => {
           const out = await oke($, ['job', 'brief', '--json'])
           const briefs: Brief[] = Array.isArray(out?.briefs) ? out.briefs : []
           const jobs: string[] = Array.isArray(out?.jobs) ? out.jobs : []
-          const late = out ? approvedInPanelDenied((e as any).questions, [...panelApproved], briefs) : null
-          if (late) return { deny: late }
           shownPlans = plansShown((e as any).questions, briefs, jobs)
           popupJobs = [...new Set([...shownPlans, ...jobsNamed((e as any).questions, jobs)])]
           const questions = briefs.length ? withBriefs((e as any).questions, briefs, jobs) : null
@@ -2558,23 +2504,6 @@ export const register: Register = on => {
         </Button>]
       : []
     const [word, color] = words[mood]
-    // the orchestrator's panel: each plan waiting for the user, approved with one press
-    const panel = role === 'orchestrator' ? (await read($, plans)).map(p => {
-      const lines = p.brief.split('\n').filter(l => l.trim())
-      const shown = lines.slice(0, PANEL_LINES)
-      return (
-        <Box key={`plan-${p.job}`} flexDirection="column" marginTop={1}>
-          <Text bold color="yellow">{`Plan of job ${p.job} waits for your approval`}</Text>
-          {shown.map(l => <Text wrap="truncate-end">{l}</Text>)}
-          {lines.length > shown.length ? <Text dimColor>{`… ${lines.length - shown.length} more lines: the whole plan is in its plan.md`}</Text> : ''}
-          <Box flexDirection="row">
-            <Button key={`approve-${p.job}`} label="Approve" onPress={() => void approveFromPanel($, p.job, p.sum)} />
-            <Button key={`change-${p.job}`} label="Change" onPress={() =>
-              $.ui.status(`OKe: type what to change in job ${p.job}'s plan, and the orchestrator passes it on`)} />
-          </Box>
-        </Box>
-      )
-    }) : []
     return (
       <Box flexDirection="row">
         <Raster key="conductor" columns={W} rows={4} cells={frameCells(mood, frame)} />
@@ -2583,7 +2512,6 @@ export const register: Register = on => {
           <Text dimColor>{line}</Text>
           {chart}
           {toggle}
-          {panel}
         </Box>
       </Box>
     )
@@ -2676,9 +2604,8 @@ export const register: Register = on => {
       // when the user said it
       await oke($, ['user-said', ...here()], { token: true, stdin: String((e as any).text ?? '') })
       if (approvalNotes.length) {
-        // what the user approved in the panel since the orchestrator's last prompt goes with this one
+        // what OKe noted since the orchestrator's last prompt goes with this one
         const notes = approvalNotes.splice(0)
-        panelApproved.clear()
         for (const n of notes) delivering.add(n)
         try {
           await keepWaits($)
