@@ -21,7 +21,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 
 ## Where an item goes
 
-- `memory`: a short fact every session of this PM should know (one line, at most about 200 characters; the whole memory is capped at 2,200).
+- `memory`: a short fact every session of this PM should know (one line, at most about 200 characters; the whole memory is capped at 2,200). A trap that breaks the usual way of working (tests that refuse to run without a variable, a build step that must come first) goes here, not in a page: a page is read only when its `when:` line fits.
 - `user`: a preference or correction of the user that holds for every PM (one line).
 - `page`: a topic of its own, with `"page": "<name>.md"` (lower case letters, digits, `-`). For a new page, `text` starts with `when: <when to read it, the trigger first>` (at most 120 characters) and goes on with one fact per line. For a page that exists, `text` is only the new lines.
 - `replaces`: a piece of an existing memory entry (or page text) that your `text` replaces.
@@ -29,8 +29,9 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 ## Which PM
 
 - The session is bound to a PM: answer `"pm": null`; the items are its.
-- The session is bound to none and PMs exist: give the name of the one PM that fits, or `{"new": {"name": "<lowercase-name>", "about": "<what this PM is for, at most 200 characters, in the user's words>"}}` only when none of them fits the nature of the work at all. Prefer an existing PM strongly.
+- The session is bound to none and PMs exist: give the name of the one PM that fits, or `{"new": {"name": "<lowercase-name>", "about": "<the role this PM plays, at most 200 characters, in the user's language>"}}` only when none of them fits the nature of the work at all. Prefer an existing PM strongly.
 - No PMs yet: `{"new": ...}`.
+- A PM is a role that outlives this task: name and describe the area of work (`shop`: "the shop module: prices, taxes and their tests"), never the task done in this session ("adding a tax function").
 - Nothing to keep: `"pm": null` and `"items": []`.
 
 ## Answer

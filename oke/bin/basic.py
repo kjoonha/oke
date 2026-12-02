@@ -117,7 +117,8 @@ def start_context(oke, session, source):
     rows = roster(oke, state)
     if not rows:
         return "OKe session id: %s" % session
-    command = 'python3 "%s/bin/oke.py"' % oke.plugin_root().replace("\\", "/")
+    # the interpreter running this hook: `python3` may be a stub that fails (Windows Store alias)
+    command = '"%s" "%s/bin/oke.py"' % (sys.executable.replace("\\", "/"), oke.plugin_root().replace("\\", "/"))
     return (
         "OKe PMs (each has a soul and a memory that grows):\n%s\n\n"
         "This session (id %s) is not bound to a PM. Judge from the nature of the user's request, "
