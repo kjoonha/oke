@@ -35,6 +35,13 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 
 ## Answer
 
-JSON only, no prose, no code fence:
+JSON only, no prose, no code fence. Pick the `pm` form by the rules above.
 
-{"pm": null, "items": [{"target": "memory", "text": "..."}, {"target": "page", "page": "tests.md", "text": "when: ...\n- ..."}]}
+A session bound to a PM:
+{"pm": null, "items": [{"target": "memory", "text": "..."}]}
+
+A session bound to none, with no PM that fits (or no PMs at all):
+{"pm": {"new": {"name": "shop", "about": "..."}}, "items": [{"target": "page", "page": "tests.md", "text": "when: ...\n- ..."}]}
+
+A session bound to none, with a PM that fits:
+{"pm": "shop", "items": [{"target": "memory", "text": "..."}]}

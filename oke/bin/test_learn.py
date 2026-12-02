@@ -222,17 +222,30 @@ class TestCurator(LearnBase):
         self.assertEqual(basic.read_session(oke, "s1")["pm"], "backend")
         self.assertEqual(self.queue(), [])
 
-    def test_pm_null_goes_to_the_bound_pm_else_is_dropped_and_logged(self):
+    def test_pm_null_goes_to_the_bound_pm_else_to_the_only_pm(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
         self.bind("s2")
         self.queue_up("s1", None, {"target": "memory", "text": "Lint with ruff check ."})
-        self.queue_up("s2", None, {"target": "memory", "text": "Dropped fact about nothing"})
+        self.queue_up("s2", None, {"target": "memory", "text": "Format with ruff format ."})
         self.apply()
         self.assertIn("ruff check", self.memory("backend"))
-        self.assertNotIn("Dropped fact", self.memory("backend"))
-        with io.open(os.path.join(self.home, "learn", "curator.log"), encoding="utf-8") as f:
-            self.assertIn("no PM for session s2", f.read())
+        self.assertIn("ruff format", self.memory("backend"))
+        self.assertEqual(basic.read_session(oke, "s2")["pm"], "backend")
+
+    def test_pm_null_with_no_pm_or_several_goes_to_general(self):
+        self.bind("s1")
+        self.queue_up("s1", None, {"target": "memory", "text": "Tests need SHOP_ENV=test set"})
+        self.apply()
+        self.assertEqual(sorted(oke.load_state()["pms"]), ["general"])
+        self.assertIn("SHOP_ENV=test", self.memory("general"))
+        self.assertEqual(basic.read_session(oke, "s1")["pm"], "general")
+        self.add_pm("design", "the web UI")
+        self.bind("s2")
+        self.queue_up("s2", None, {"target": "memory", "text": "Build with make all first"})
+        self.apply()
+        self.assertEqual(sorted(oke.load_state()["pms"]), ["design", "general"])
+        self.assertIn("make all", self.memory("general"))
 
     def test_the_first_pm_is_created_and_the_session_bound(self):
         self.bind()
@@ -269,12 +282,12 @@ class TestCurator(LearnBase):
         self.assertIn("make thumbs", self.memory("photos"))
         self.assertEqual(basic.read_session(oke, "s1")["pm"], "photos")
 
-    def test_a_bad_new_pm_is_dropped_not_asked_about(self):
+    def test_a_bad_new_pm_goes_to_general_not_asked_about(self):
         self.bind()
         self.queue_up("s1", {"new": {"name": "Bad Name", "about": "x"}}, {"target": "memory", "text": "A fact to keep"})
         self.apply()
-        self.assertEqual(oke.load_state()["pms"], {})
-        self.assertEqual(self.learned(), [])
+        self.assertEqual(sorted(oke.load_state()["pms"]), ["general"])
+        self.assertIn("A fact to keep", self.memory("general"))
         self.assertEqual(self.queue(), [])
 
     def test_a_duplicate_is_skipped_silently(self):
