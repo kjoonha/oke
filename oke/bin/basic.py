@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -114,6 +115,17 @@ def start_context(oke, session, source):
         % (roster_text(rows), session, command, session, command))
 
 
+def spawn_extract(oke, session):
+    """`oke learn extract` for `session`, detached: the hook returns at once, the model call runs on."""
+    cmd = [sys.executable, os.path.join(oke.plugin_root(), "bin", "oke.py"), "learn", "extract", "--session", session]
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen(cmd, **kw)
+
+
 def cmd_hook(oke, args):
     try:
         if os.environ.get("OKE_LEARNER") == "1":
@@ -121,6 +133,11 @@ def cmd_hook(oke, args):
         data = json.loads(sys.stdin.read() or "{}")
         session = data.get("session_id")
         if not isinstance(session, str) or not session or is_team_agent(oke, session):
+            return 0
+        if args.event != "session-start":  # pre-compact, session-end
+            if isinstance(data.get("transcript_path"), str):
+                touch_session(oke, session, transcript=data["transcript_path"])
+            spawn_extract(oke, session)
             return 0
         touch_session(oke, session, transcript=data.get("transcript_path"))
         text = start_context(oke, session, str(data.get("source") or ""))
@@ -140,5 +157,7 @@ def add_parser(sub, oke):
     be.add_argument("--subagent", action="store_true", help="print the preamble to run the PM as a subagent")
     be.set_defaults(func=lambda args: cmd_be(oke, args))
     hook = sub.add_parser("hook", help="plugin hooks (basic mode)")
-    hook.add_argument("event", choices=["session-start"])
+    hook.add_argument("event", choices=["session-start", "pre-compact", "session-end"])
     hook.set_defaults(func=lambda args: cmd_hook(oke, args))
+    import learn  # imports this module: not at the top
+    learn.add_parser(sub, oke)

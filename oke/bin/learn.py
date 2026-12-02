@@ -1,0 +1,399 @@
+"""Basic mode's learning: `oke learn extract` reads what a session did and asks a small model what
+is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki from it.
+`oke` is the oke module itself (passed in: this file is imported by basic.py)."""
+import difflib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+import basic
+
+CAP_CHARS = 60000  # of the condensed transcript one extraction reads; the newest part stays
+LINE_CHARS = 2000  # of one text of the transcript
+NL = chr(10)
+TIMEOUT = 300  # seconds the model call may take
+MATCH_RATIO = 0.6  # a new PM's soul line this close to an existing PM's is that PM
+LEARN_DEFAULTS = {"model": "sonnet", "every_kb": 200}
+
+
+def learn_dir(oke):
+    return os.path.join(oke.oke_home(), "learn")
+
+
+def queue_dir(oke):
+    return os.path.join(learn_dir(oke), "queue")
+
+
+def settings(oke):
+    return dict(LEARN_DEFAULTS, **(oke.load_config().get("learn") or {}))
+
+
+def note(oke, text):
+    """A line in learn/curator.log: what the curator dropped or could not do."""
+    os.makedirs(learn_dir(oke), exist_ok=True)
+    with io.open(os.path.join(learn_dir(oke), "curator.log"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(u"%s %s\n" % (oke.wiki.stamp(), " ".join(str(text).split())))
+
+
+# ---------------------------------------------------------------- the transcript
+
+def first_line(text, limit=200):
+    for line in str(text or "").splitlines():
+        if line.strip():
+            return line.strip()[:limit]
+    return ""
+
+
+def block_text(content):
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    return str(content or "")
+
+
+def tool_line(block):
+    args = block.get("input") if isinstance(block.get("input"), dict) else {}
+    for key in ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt"):
+        if args.get(key):
+            return "tool: %s %s" % (block.get("name", "?"), first_line(args[key]))
+    return "tool: %s" % block.get("name", "?")
+
+
+def condense(raw_lines):
+    """The transcript's JSONL lines as short text: user and assistant text, one line per tool
+    call (with the first line of its error), no tool output."""
+    out, calls = [], {}
+    for raw in raw_lines:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        kind = rec.get("type") if isinstance(rec, dict) else None
+        msg = rec.get("message") if kind in ("user", "assistant") else None
+        if not isinstance(msg, dict) or rec.get("isMeta"):
+            continue
+        content = msg.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
+        for b in blocks:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "text" and str(b.get("text") or "").strip():
+                text = str(b["text"]).strip()
+                if not text.startswith("<system-reminder"):
+                    out.append("%s: %s" % (kind, text[:LINE_CHARS]))
+            elif b.get("type") == "tool_use":
+                calls[b.get("id")] = len(out)
+                out.append(tool_line(b))
+            elif b.get("type") == "tool_result" and b.get("is_error") and b.get("tool_use_id") in calls:
+                out[calls[b["tool_use_id"]]] += " -> error: " + first_line(block_text(b.get("content")))
+    return out
+
+
+def cap_newest(text, cap=CAP_CHARS):
+    if len(text) <= cap:
+        return text
+    text = text[-cap:]
+    return text[text.find("\n") + 1:] if "\n" in text else text
+
+
+def read_new(path, offset):
+    """(complete JSONL lines after byte `offset`, the offset after them). A file shorter than
+    the offset was replaced: read it from the start."""
+    size = os.path.getsize(path)
+    if size < offset:
+        offset = 0
+    with open(path, "rb") as f:
+        f.seek(offset)
+        data = f.read()
+    end = data.rfind(b"\n") + 1  # a line still being written waits for the next extraction
+    lines = data[:end].decode("utf-8", "replace").splitlines()
+    return lines, offset + end
+
+
+# ---------------------------------------------------------------- the model call
+
+def claude_command():
+    """OKE_CLAUDE_BIN (a JSON list or one path; tests point it at fake/claude.py), else `claude`."""
+    raw = os.environ.get("OKE_CLAUDE_BIN") or "claude"
+    if raw.startswith("["):
+        return [str(x) for x in json.loads(raw)]
+    return [shutil.which(raw) or raw]
+
+
+def build_prompt(oke, rec, text):
+    state = oke.load_state()
+    pm = rec.get("pm") if rec.get("pm") in state["pms"] else None
+    with io.open(os.path.join(oke.plugin_root(), "skills", "learn", "extract.md"), encoding="utf-8") as f:
+        head = f.read()
+    if pm:
+        w = oke.pm_wiki_path(pm)
+        who = "Bound to PM %s.\n\nsoul.md:\n%s\n\nmemory.md:\n%s" % (
+            pm, oke.wiki._read(os.path.join(w, "soul.md")) or "(none)",
+            oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)")
+    else:
+        who = "Bound to no PM. The PMs:\n%s" % (basic.roster_text(basic.roster(oke, state)) or "(none yet)")
+    user = oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")) or "(empty)"
+    return "%s\n\n## Session\n\n%s\n\n## The PM\n\n%s\n\n## user.md\n\n%s\n" % (head, text, who, user)
+
+
+def run_model(oke, prompt):
+    """The model's answer as a dict; raises RuntimeError with the reason when there is none."""
+    cfg = settings(oke)
+    os.makedirs(learn_dir(oke), exist_ok=True)
+    lean = oke.write_lean_settings(learn_dir(oke))
+    cmd = claude_command() + ["-p", "--model", str(cfg["model"]), "--output-format", "json",
+                              "--tools", "", "--no-session-persistence", "--disable-slash-commands"]
+    if lean:  # the user's plugins and hooks stay out; `project` is the empty learn/ folder
+        cmd += ["--setting-sources", "project", "--settings", lean]
+    env = dict(os.environ, OKE_LEARNER="1")
+    try:
+        p = subprocess.run(cmd, input=prompt.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           cwd=learn_dir(oke), env=env, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("claude -p took more than %d s" % TIMEOUT)
+    except OSError as e:
+        raise RuntimeError("cannot run claude: %s" % e)
+    out = p.stdout.decode("utf-8", "replace")
+    if p.returncode != 0:
+        raise RuntimeError("claude -p exited %d: %s" % (p.returncode, first_line(p.stderr.decode("utf-8", "replace") or out)))
+    try:
+        env_json = json.loads(out)
+    except ValueError:
+        raise RuntimeError("claude -p printed no JSON: %s" % first_line(out))
+    if not isinstance(env_json, dict) or env_json.get("is_error"):
+        raise RuntimeError("claude -p failed: %s" % first_line(out))
+    return parse_answer(env_json.get("result"))
+
+
+def parse_answer(text):
+    """The extractor's JSON from the model's text, which may sit in a ```json fence."""
+    text = str(text or "")
+    a, b = text.find("{"), text.rfind("}")
+    try:
+        answer = json.loads(text[a:b + 1]) if 0 <= a < b else None
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict) or not isinstance(answer.get("items", []), list):
+        raise RuntimeError("the model's answer is not the JSON asked for: %s" % first_line(text))
+    answer.setdefault("items", [])
+    return answer
+
+
+# ---------------------------------------------------------------- extract
+
+def cmd_extract(oke, args):
+    session = args.session
+    rec = basic.read_session(oke, session)
+    if not rec or not rec.get("transcript"):
+        return oke.fail("no transcript known for session %s" % session)
+    if not oke.try_lock("learn-" + session):
+        return 0  # another extraction of this session is running
+    try:
+        try:
+            lines, new_offset = read_new(rec["transcript"], int(rec.get("offset") or 0))
+        except (IOError, OSError) as e:
+            return oke.fail("cannot read the transcript: %s" % e)
+        text = cap_newest("\n".join(condense(lines)))
+        if text.strip():
+            try:
+                answer = run_model(oke, build_prompt(oke, rec, text))
+            except RuntimeError as e:
+                return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
+            if answer["items"]:
+                os.makedirs(queue_dir(oke), exist_ok=True)
+                name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
+                oke.write_json_atomic(os.path.join(queue_dir(oke), name),
+                                      {"session": session, "pm": answer.get("pm"), "items": answer["items"]})
+        basic.touch_session(oke, session, offset=new_offset)
+        return apply_queue(oke)
+    finally:
+        oke.unlock("learn-" + session)
+
+
+# ---------------------------------------------------------------- the curator
+
+def stem(name):
+    return name.split("-")[0]
+
+
+def match_pm(oke, state, new):
+    """The existing PM a proposed new one is, by name stem or by how close the soul lines are."""
+    name = str(new.get("name") or "")
+    about = " ".join(str(new.get("about") or "").lower().split())
+    best, best_ratio = None, 0.0
+    for existing in sorted(state["pms"]):
+        if existing == name or stem(existing) == stem(name):
+            return existing
+        soul = (oke.wiki.soul_about(oke.pm_wiki_path(existing)) or "").lower()
+        ratio = difflib.SequenceMatcher(None, about, soul).ratio() if about and soul else 0.0
+        if ratio >= MATCH_RATIO and ratio > best_ratio:
+            best, best_ratio = existing, ratio
+    return best
+
+
+def create_pm(oke, state, new):
+    """`pm add` for the curator (the records lock is held by the caller); the PM's name, or None."""
+    name, about = str(new.get("name") or ""), str(new.get("about") or "")
+    problem = oke.pm_name_problem(name) or oke.about_problem(about)
+    if problem or name in state["pms"]:
+        note(oke, "dropped a new PM %r: %s" % (name, problem or "it exists"))
+        return None
+    try:
+        oke.wiki.write_soul(oke.wiki_dir(name), name, about)
+    except oke.wiki.WikiError as e:
+        note(oke, "dropped a new PM %r: %s" % (name, e))
+        return None
+    state["pms"][name] = {"pm": {}, "places": []}
+    oke.save_state(state)
+    oke.write_pm_assignment(state, name)
+    return name
+
+
+def choose_pm(oke, state, entry):
+    """The PM an extraction's items belong to (reuse first), or None."""
+    srec = basic.read_session(oke, entry.get("session")) or {}
+    bound = srec.get("pm") if srec.get("pm") in state["pms"] else None
+    want = entry.get("pm")
+    pm = None
+    if isinstance(want, str) and want in state["pms"]:
+        pm = want
+    elif isinstance(want, dict) and isinstance(want.get("new"), dict):
+        pm = match_pm(oke, state, want["new"]) if state["pms"] else None
+        if pm is None and bound:
+            pm = bound  # the user's own choice of PM for this session stands
+        if pm is None:
+            pm = create_pm(oke, state, want["new"])
+    else:
+        pm = bound
+    if pm and not bound and entry.get("session"):
+        basic.touch_session(oke, entry["session"], pm=pm)
+    return pm
+
+
+def slug_page(oke, text):
+    """A page name for a topic: the first words of its text."""
+    body = text.split("\n", 1)[-1] if text.startswith("when:") else text
+    name = oke.slug(" ".join(body.split()[:4]), 36)
+    return (name if name != "x" else "notes") + ".md"
+
+
+def put_page(oke, folder, page, text, replaces=None):
+    """Write `text` to a page: a new page, the lines appended to the one there, or `replaces` swapped."""
+    w = oke.wiki
+    page = page if page.endswith(".md") else page + ".md"
+    cur = w.read(folder, page)
+    if cur["text"] and replaces:
+        return w.patch(folder, page, replaces, text, "learn", note="learned")
+    if cur["text"]:  # the page has its `when:` line; only the new facts go in
+        lines = text.splitlines()
+        add = NL.join(lines[1:] if lines and lines[0].startswith("when:") else lines)
+        return w.write(folder, page, cur["text"].rstrip(NL) + NL + add.strip(NL) + NL, cur["base"],
+                       "learn", "learned")
+    if not text.startswith("when:"):
+        text = "when: notes on %s" % page[:-3].replace("-", " ") + NL + text
+    return w.write(folder, page, text.rstrip(NL) + NL, "new", "learn", "learned")
+
+
+def apply_item(oke, pm, item):
+    """One item into the wiki. Returns the target written, or None when it was said already."""
+    w = oke.wiki
+    target = item.get("target")
+    text = str(item.get("text") or "").strip()
+    if target != "page":
+        text = " ".join(text.split())
+    if target not in ("memory", "user", "page") or not text:
+        raise w.WikiError("an item with target %r and text %r" % (target, text[:40]))
+    folder = oke.shared_wiki() if target == "user" else oke.wiki_dir(pm)
+    replaces = item.get("replaces") if isinstance(item.get("replaces"), str) and item.get("replaces") else None
+    try:
+        if target == "page":
+            put_page(oke, folder, str(item.get("page") or slug_page(oke, text)), text, replaces)
+            return target
+        if replaces:
+            try:
+                r = w.memory_patch(folder, target, replaces, text, "learn")
+            except w.WikiError as e:
+                if "matches 0 entries" not in str(e):
+                    raise
+                r = w.memory_add(folder, target, text, "learn")
+        else:
+            r = w.memory_add(folder, target, text, "learn")
+        return None if "no duplicate added" in str(r.get("note", "")) else target
+    except w.WikiError as e:
+        msg = str(e)
+        if "repeat what the wiki holds" in msg:
+            return None
+        if "over its cap" in msg and target != "page":  # the topic gets a page instead
+            put_page(oke, folder, slug_page(oke, text),
+                     "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text)
+            return "page"
+        raise
+
+
+def apply_entry(oke, entry):
+    with oke.locked():
+        state = oke.load_state()
+        pm = choose_pm(oke, state, entry)
+        for item in entry.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            who = "shared" if item.get("target") == "user" else pm
+            if not pm:
+                note(oke, "dropped, no PM for session %s: %s" % (entry.get("session"), json.dumps(item, ensure_ascii=False)[:200]))
+                continue
+            try:
+                done = apply_item(oke, pm, item)
+            except oke.wiki.WikiError as e:
+                note(oke, "dropped for %s: %s: %s" % (pm, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
+                continue
+            if done:
+                os.makedirs(learn_dir(oke), exist_ok=True)
+                with io.open(os.path.join(learn_dir(oke), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
+                    f.write(json.dumps({"time": oke.wiki.stamp(), "pm": who, "target": done,
+                                        "text": " ".join(str(item.get("text") or "").split())},
+                                       ensure_ascii=False) + u"\n")
+
+
+def apply_queue(oke):
+    """Every queued extraction, oldest first, under one curator lock; a held lock leaves the files
+    to the curator that holds it."""
+    if not oke.try_lock("learn-apply"):
+        return 0
+    try:
+        try:
+            names = sorted(n for n in os.listdir(queue_dir(oke)) if n.endswith(".json"))
+        except OSError:
+            names = []
+        for name in names:
+            path = os.path.join(queue_dir(oke), name)
+            try:
+                with io.open(path, encoding="utf-8") as f:
+                    entry = json.load(f)
+                if isinstance(entry, dict):
+                    apply_entry(oke, entry)
+            except (IOError, OSError, ValueError) as e:
+                note(oke, "unreadable queue file %s: %s" % (name, e))
+            except oke.StateError as e:
+                note(oke, "kept %s: %s" % (name, e))
+                continue
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    finally:
+        oke.unlock("learn-apply")
+    return 0
+
+
+def add_parser(sub, oke):
+    learn = sub.add_parser("learn", help="what sessions learned into the wikis (basic mode)")
+    ls = learn.add_subparsers(dest="action", required=True)
+    ex = ls.add_parser("extract", help="ask a small model what a session learned, then apply it")
+    ex.add_argument("--session", required=True)
+    ex.add_argument("--wait", action="store_true", help="accepted for callers that wait; it always runs to the end")
+    ex.set_defaults(func=lambda args: cmd_extract(oke, args))
+    ap = ls.add_parser("apply", help="the curator: write the queued extractions into the wikis")
+    ap.set_defaults(func=lambda args: apply_queue(oke))

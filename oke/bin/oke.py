@@ -119,6 +119,9 @@ def load_config():
         # a PM, worker or reviewer compacts at a task boundary only from this much context used
         "compact_min_percent": 30,
         "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
+        # basic mode's learning: the model that reads a session at compact and end, and the KB a
+        # transcript grows by before the Stop hook extracts mid-session
+        "learn": {"model": "sonnet", "every_kb": 200},
     }
     try:
         with io.open(os.path.join(home, "config.json"), encoding="utf-8") as f:

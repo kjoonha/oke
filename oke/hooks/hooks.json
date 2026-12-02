@@ -21,6 +21,26 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook pre-compact || python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook pre-compact"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end || python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end"
+          }
+        ]
+      }
     ]
   }
 }
