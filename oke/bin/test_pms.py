@@ -711,7 +711,8 @@ class TestTickAreas(PmBase):
         info = out["job_info"]
         self.assertEqual(sorted(info), ["code", "notes"])
         self.assertEqual((info["notes"]["phase"], info["code"]["phase"]), ("working", "planning"))
-        self.assertEqual(info["notes"]["cwd"], oke.job_cwd(oke.load_state()["jobs"]["notes"]))
+        # as the disk spells it: a subagent started in it runs there
+        self.assertEqual(info["notes"]["cwd"], oke.shown_path(oke.job_cwd(oke.load_state()["jobs"]["notes"])))
         self.assertTrue(info["notes"]["cwd"] and "\\" not in info["notes"]["cwd"])
         self.assertEqual(info["notes"]["check"], "python -m unittest")  # the one command a reviewer runs
         self.assertIsNone(info["code"]["check"])  # no plan yet
@@ -995,7 +996,7 @@ class TestWorkplace(PmBase):
                    u"## Impact elsewhere\nnone (nothing)\n## Questions for the user\nnone\n")
         self.assertEqual(self.cli("job", "brief", "small"), 0, self.err)
         lines = self.out.splitlines()
-        self.assertEqual(lines[1], "path: " + oke.native_path(oke.load_state()["jobs"]["small"]["path"]))
+        self.assertEqual(lines[1], "path: " + oke.shown_path(oke.load_state()["jobs"]["small"]["path"]))
         self.assertIn(u"1. 고친다", self.out)
         self.assertIn("## Workspace" + chr(10) + "main checkout", self.out)  # the plan's own words
         self.assertIn("## Check command", self.out)

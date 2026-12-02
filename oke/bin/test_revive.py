@@ -495,6 +495,8 @@ class TestTick(ReviveBase):
         info = out["job_info"]["fix-a"]
         self.assertEqual(info["phase"], "working")
         self.assertEqual(os.path.normcase(info["cwd"]), os.path.normcase(self.repo.replace("\\", "/")))
+        # the folder as it is spelled on disk: seen live, a lower-cased one was "no git repository" to a subagent
+        self.assertEqual(info["cwd"].rstrip("/"), os.path.realpath(self.repo).replace("\\", "/").rstrip("/"))
 
     def test_new_events_from_offset(self):
         oke.log_event("revived pm-toy pane w1:p3")

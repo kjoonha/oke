@@ -26,7 +26,9 @@ class TestTriage(unittest.TestCase):
         self.assertEqual(oke.size_hint("look at the entire codebase for dead code")[0], "large")
         self.assertEqual(oke.size_hint(" ".join(["word"] * 201))[0], "large")
         self.assertEqual(oke.size_hint("fix the typo " + " ".join(["word"] * 60))[0], "small")
-        self.assertEqual(oke.size_hint("add a csv export")[0], "small")  # 50 words or fewer
+        # few words are no small change (seen live: a short request for a simple CLI was a new file)
+        self.assertEqual(oke.size_hint("add a csv export")[0], "normal")
+        self.assertEqual(oke.size_hint(u"간단한 CLI 만들어줘")[0], "normal")
         self.assertEqual(oke.size_hint(" ".join(["word"] * 80))[0], "normal")
 
     def test_size_hint_reads_korean(self):
@@ -34,7 +36,7 @@ class TestTriage(unittest.TestCase):
         self.assertEqual(oke.size_hint(u"함수 이름 바꿔줘")[0], "small")
         self.assertEqual(oke.size_hint(u"인증 모듈 리팩터링해줘")[0], "large")
         self.assertEqual(oke.size_hint(u"전체 구조를 다시 짜줘")[0], "large")
-        self.assertEqual(oke.size_hint(u"구조체 필드 하나 추가해줘")[0], "small")  # a struct is not the structure
+        self.assertEqual(oke.size_hint(u"구조체 필드 하나 추가해줘")[0], "normal")  # a struct is not the structure
 
     def test_anchors_are_concrete_things(self):
         kinds = lambda words: [a["kind"] for a in oke.anchors_in(words)]
