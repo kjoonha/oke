@@ -191,10 +191,18 @@ class TestClaudeDevFixes(unittest.TestCase):
 
     def denied(self, role, folder=None):
         args = oke.launch_args(role, self.config, "/h", "/p", folder=folder)
-        return args[args.index("--disallowedTools") + 1:]
+        return args[args.index("--disallowedTools") + 1:] if "--disallowedTools" in args else []
 
-    def test_a_pm_gets_the_git_deny_rules(self):
-        for role in ("pm",):
+    def test_a_pm_gets_no_launch_deny_rules_for_its_subagents_would_get_them(self):
+        # a deny rule given at launch reaches the PM's work subagent too: the mod refuses the PM itself
+        for mode in ("conservative", "balanced"):
+            args = oke.launch_args("pm", dict(self.config, autonomy=mode), "/h", "/p")
+            self.assertNotIn("--disallowedTools", args)
+        self.assertEqual(self.denied("pm"), [])
+        self.assertNotIn("--disallowedTools", oke.launch_args("pm", dict(self.config, lean_launch=True), "/h", "/p"))
+
+    def test_the_orchestrator_gets_the_git_deny_rules(self):
+        for role in ("orchestrator",):
             self.assertIn("Bash(git push --force:*)", self.denied(role))
             self.assertIn("Bash(git push * --delete*)", self.denied(role))
             self.assertIn("Bash(git push * +*)", self.denied(role))
@@ -205,13 +213,12 @@ class TestClaudeDevFixes(unittest.TestCase):
             self.assertIn("Bash(git reset --hard:*)", self.denied(role))
             self.assertIn("Bash(git branch --delete --force:*)", self.denied(role))
         for mode in ("conservative", "balanced"):
-            args = oke.launch_args("pm", dict(self.config, autonomy=mode), "/h", "/p")
+            args = oke.launch_args("orchestrator", dict(self.config, autonomy=mode), "/h", "/p")
             self.assertIn("Bash(git push --force:*)", args[args.index("--disallowedTools") + 1:])
 
-    def test_the_pm_keeps_its_own_whole_tree_calls(self):
-        # the PM cleans its own worktrees: whole-tree checkout and stash stay its own call
-        self.assertNotIn("Bash(git stash:*)", self.denied("pm"))
-        self.assertNotIn("Bash(git checkout -- .)", self.denied("pm"))
+    def test_the_orchestrator_keeps_whole_tree_calls(self):
+        self.assertNotIn("Bash(git stash:*)", self.denied("orchestrator"))
+        self.assertNotIn("Bash(git checkout -- .)", self.denied("orchestrator"))
 
     def test_effort_per_role_is_the_effort_flag(self):
         # the flag takes max too (effortLevel in settings does not), and works without lean

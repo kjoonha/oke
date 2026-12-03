@@ -693,6 +693,7 @@ class TestTickAreas(PmBase):
     def test_tick_names_the_pms_jobs_and_its_live_subagents(self):
         st = oke.load_state()
         st["jobs"]["code"]["phase"] = "planning"
+        st["jobs"]["notes"]["size"] = "small"
         st["jobs"]["notes"]["subagents"] = {
             "w1": {"type": "oke:worker", "at": 1},
             "w0": {"type": "oke:worker", "at": 0, "ended": 1},
@@ -711,6 +712,8 @@ class TestTickAreas(PmBase):
         info = out["job_info"]
         self.assertEqual(sorted(info), ["code", "notes"])
         self.assertEqual((info["notes"]["phase"], info["code"]["phase"]), ("working", "planning"))
+        # the mod lets a PM edit and commit in a small job's folder itself
+        self.assertEqual((info["notes"]["size"], info["code"]["size"]), ("small", None))
         # as the disk spells it: a subagent started in it runs there
         self.assertEqual(info["notes"]["cwd"], oke.shown_path(oke.job_cwd(oke.load_state()["jobs"]["notes"])))
         self.assertTrue(info["notes"]["cwd"] and "\\" not in info["notes"]["cwd"])

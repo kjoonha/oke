@@ -480,7 +480,8 @@ def agent_command(role, config, home, plugin_dir, folder, resume=None):
 
 
 # The mod's GIT_DENIED as permission rules, which Claude Code enforces itself (the mod's
-# check reads the command text only). shortcut: prefix rules miss `git -C <dir> push` and
+# check reads the command text only). Only the orchestrator is launched with them (see launch_args).
+# shortcut: prefix rules miss `git -C <dir> push` and
 # git run from a script; the mod's regex still catches the first.
 # a plain `git push` is allowed; a push that rewrites or deletes what the remote has is not.
 # A rule cannot name a `:ref` delete push (a rule ending in `:*` is a prefix rule, so `* :*`
@@ -873,8 +874,11 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
         args += ["--permission-mode", "dontAsk", "--allowedTools"] + tools
     else:
         args += ["--permission-mode", "bypassPermissions"]
-    # deny rules beat allow rules and bypass mode; `git diff/log/show --output=<file>` writes a file
-    args += ["--disallowedTools"] + GIT_DENY_RULES
+    # deny rules beat allow rules and bypass mode, and reach the session's subagents too: only a role
+    # with none that need git gets them. A PM's work subagent runs destructive git when the job needs
+    # it, so the mod's gitDenied refuses it to the PM itself instead (never to its subagents).
+    if role != "pm":
+        args += ["--disallowedTools"] + GIT_DENY_RULES
     return args
 
 
@@ -3071,7 +3075,8 @@ def cmd_tick(args):
             # its work and review subagents, and what their rules need: where each job works and its phase
             out["subagents"] = job_subagents(state, key)
             out["job_info"] = dict((n, {"cwd": shown_path(job_cwd(state["jobs"][n])),
-                                        "phase": state["jobs"][n].get("phase")})
+                                        "phase": state["jobs"][n].get("phase"),
+                                        "size": state["jobs"][n].get("size")})
                                    for n in open_jobs(state, key))
             out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
             # jobs whose PM waits on a subagent that ended: the mod wakes the PM once for each
