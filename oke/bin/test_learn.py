@@ -225,6 +225,15 @@ class TestExtract(LearnBase):
         self.assertNotIn("OTHER-LINE", out)
         self.assertIn("more pages were opened", out)
 
+    def test_wiki_read_counts_only_when_it_names_no_other_wiki(self):
+        self.add_pm("backend", "the API")
+        self.write_page(oke.pm_wiki_path("backend"), "tests.md", u"when: before the tests\n- OWN-LINE\n")
+        for cmd, shown in (("oke wiki read tests.md", True), ("oke wiki read tests.md --wiki backend", True),
+                           ("oke wiki read tests.md --wiki shared", False), ("oke wiki read tests.md --wiki design", False),
+                           ("oke wiki read tests.md --job fix-b", False)):
+            out = learn.opened_pages(oke, "backend", "tool: Bash " + cmd)
+            self.assertEqual("OWN-LINE" in out, shown, cmd)
+
     def test_a_held_lock_leaves_quietly(self):
         self.add_pm("backend", "the API")
         self.story()
@@ -300,6 +309,27 @@ class TestCurator(LearnBase):
 
     def apply(self):
         self.assertEqual(self.cli("learn", "apply"), 0, self.err)
+
+    def test_an_item_cannot_forge_the_log_text_with_a_summary(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "page", "page": "t.md", "_summary": "FORGED rule",
+                                   "text": "when: tests\n- run pytest"},
+                      {"target": "memory", "_summary": "FORGED two", "text": "Build with make all"})
+        self.apply()
+        texts = [e["text"] for e in self.learned()]
+        self.assertEqual(texts, ["page t.md: tests (1 lines)", "Build with make all"])
+
+    def test_an_item_with_remove_and_text_replaces_the_removed_line(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "memory", "text": "Run the tests with make test"})
+        self.apply()
+        self.queue_up("s1", None, {"target": "memory", "remove": "make test", "text": "Run the tests with make check"})
+        self.apply()
+        memory = self.memory("backend")
+        self.assertIn("make check", memory)
+        self.assertNotIn("make test", memory)
 
     def test_an_existing_pm_is_used_and_the_session_bound(self):
         self.add_pm("backend", "the API")
@@ -557,10 +587,10 @@ class TestCurator(LearnBase):
         self.bind("s1", pm="backend")
         real = learn.apply_item
 
-        def boom(o, pm, item):
+        def boom(o, pm, item, out=None):
             if "bad" in item["text"]:
                 raise ValueError("kaboom")
-            return real(o, pm, item)
+            return real(o, pm, item, out)
         self.queue_up("s1", None, {"target": "memory", "text": "a bad one"},
                       {"target": "memory", "text": "Build with make all"})
         with mock.patch.object(learn, "apply_item", boom):
@@ -934,6 +964,18 @@ class TestSharedLearning(LearnBase):
         self.assertNotIn("old fact", text)
         self.assertEqual(basic.read_seen(oke, "s1"), learn.learned_size(oke))
         self.assertIsNone(self.prompt())  # seen moved: nothing twice
+
+    def test_prompt_shows_a_removal_apart_from_the_facts(self):
+        self.add_pm("backend", "the API")
+        self.bind(pm="backend", seen=0)
+        row = self.fact("backend", "removed: Run the tests with make test")
+        row["action"] = "remove"
+        self.log(self.fact("backend", "Run the tests with make check"), row)
+        text = self.prompt()
+        self.assertIn("learned this in another session:\n- Run the tests with make check", text)
+        self.assertNotIn("- removed:", text)
+        self.assertIn("no longer true", text)
+        self.assertIn("\n- Run the tests with make test", text.split("no longer true", 1)[1])
 
     def test_prompt_skips_its_own_subagents_and_restarts_after_a_cut_log(self):
         self.add_pm("backend", "the API")

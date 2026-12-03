@@ -518,6 +518,34 @@ class TestReviewer(FewerTurnsBase):
         self.assertRegex(text, r"\(cut: 71 more bytes; read \S*n\.py with Read\)")
         self.assertIn(u"read %s with Read)" % work.replace("\\", "/"), text)
 
+    def test_the_reviewer_gets_review_md_as_it_is_at_the_base_not_the_checkouts(self):
+        self.put(os.path.join(self.repo, "REVIEW.md"), u"## rules\nOWNER-RULE\n")
+        self.put(os.path.join(self.repo, "a.txt"), u"a\n")
+        self.git(self.repo, "add", "a.txt", "REVIEW.md")
+        self.git(self.repo, "commit", "-q", "-m", "a")
+        self.put(os.path.join(self.repo, "REVIEW.md"), u"WORKER-REWRITE\n")
+        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, ["HEAD", "--", "a.txt"], [], self.home, "HEAD"))
+        self.assertIn(u"## Review rules (REVIEW.md at HEAD)\n    ## rules\n    OWNER-RULE", text)
+        self.assertNotIn(u"WORKER-REWRITE", text)
+
+    def test_a_failed_git_diff_is_not_shown_as_no_changes(self):
+        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, ["no-such-ref", "--"], [], self.home))
+        self.assertIn(u"(git diff failed: exit ", text)
+        self.assertNotIn(u"no changes", text)
+
+    def test_new_files_stop_at_a_total_budget_and_are_read_only_to_their_cap(self):
+        self.addCleanup(setattr, oke, "ASSIGN_NEW_BUDGET", oke.ASSIGN_NEW_BUDGET)
+        self.addCleanup(setattr, oke, "ASSIGN_FILE_CAP", oke.ASSIGN_FILE_CAP)
+        oke.ASSIGN_NEW_BUDGET = 50
+        oke.ASSIGN_FILE_CAP = 30
+        self.put(os.path.join(self.repo, "n1.py"), u"a" * 100 + u"\n")
+        self.put(os.path.join(self.repo, "n2.py"), u"b" * 100 + u"\n")
+        self.put(os.path.join(self.repo, "n3.py"), u"c" * 100 + u"\n")
+        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, None, ["n1.py", "n2.py", "n3.py"], self.home))
+        self.assertIn(u"cut: 71 more bytes", text)
+        self.assertIn(u"### n3.py\n(over the new files' budget", text)
+        self.assertNotIn(u"c" * 10, text)
+
     def test_a_new_dotfile_in_place_is_listed(self):
         os.makedirs(os.path.join(self.repo, ".github"))
         self.put(os.path.join(self.repo, ".github", "ci.yml"), u"on: push\n")

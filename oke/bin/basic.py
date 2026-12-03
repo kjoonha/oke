@@ -289,11 +289,20 @@ def prompt_context(oke, session):
         return
     write_seen(oke, session, end)
     own = (session, session + "-agent-")  # this session and its own subagents
-    facts = [r["text"] for r in lines
-             if r.get("pm") == pm and not (r.get("session") == own[0] or str(r.get("session") or "").startswith(own[1]))]
-    if facts:
-        text = "OKe: your PM %s learned this in another session:\n%s" % (
-            pm, "\n".join("- %s" % t for t in facts[-PROMPT_FACTS:]))
+    mine = [r for r in lines
+            if r.get("pm") == pm and not (r.get("session") == own[0] or str(r.get("session") or "").startswith(own[1]))]
+    facts = [r["text"] for r in mine if r.get("action") != "remove"]
+    gone = [r["text"][len("removed: "):] if r["text"].startswith("removed: ") else r["text"]
+            for r in mine if r.get("action") == "remove"]
+    if facts or gone:
+        parts = []
+        if facts:
+            parts.append("OKe: your PM %s learned this in another session:\n%s" % (
+                pm, "\n".join("- %s" % t for t in facts[-PROMPT_FACTS:])))
+        if gone:  # a removal is no rule: it says a line was dropped as untrue
+            parts.append("OKe: no longer true, removed from your PM %s's wiki in another session:\n%s" % (
+                pm, "\n".join("- %s" % t for t in gone[-PROMPT_FACTS:])))
+        text = "\n".join(parts)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": text}}, ensure_ascii=False))
 

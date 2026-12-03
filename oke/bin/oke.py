@@ -4439,14 +4439,15 @@ def review_prompt_parts(text):
 ASSIGN_DIFF_CAP = 200 * 1024
 ASSIGN_FILE_CAP = 50 * 1024
 ASSIGN_CHECK_CAP = 20 * 1024
+ASSIGN_NEW_BUDGET = 200 * 1024  # all the new files together: past it a file is listed by path only
 
 
-def capped_text(data, limit, path):
-    """`data` (bytes) as text, cut at `limit` bytes with a note that says where to Read the rest."""
+def capped_text(data, limit, path, total=None):
+    """`data` (bytes) as text, cut at `limit` bytes with a note that says where to Read the rest (`total`: its size, when `data` is only its start)."""
     if len(data) <= limit:
         return data.decode("utf-8", "replace")
     return "%s\n(cut: %d more bytes; read %s with Read)" % (
-        data[:limit].decode("utf-8", "ignore"), len(data) - limit, path.replace("\\", "/"))
+        data[:limit].decode("utf-8", "ignore"), (total or len(data)) - limit, path.replace("\\", "/"))
 
 
 def indented(text):
@@ -4454,14 +4455,24 @@ def indented(text):
     return u"\n".join(u"    " + l for l in text.split(u"\n"))
 
 
-def assignment_evidence(job, cwd, diff_args, new, folder):
+def assignment_evidence(job, cwd, diff_args, new, folder, base=None):
     """The sections of a review assignment that hold what the reviewer reads (it has no Bash): `## Diff`
-    (`git diff` of `diff_args` in `cwd`, run here), `## New files` (each file whole) and the work subagent's
+    (`git diff` of `diff_args` in `cwd`, run here), `## New files` (each file whole, within a total budget),
+    `## Review rules` (the checkout's REVIEW.md as it is at `base`: the worker cannot rewrite it) and the work subagent's
     latest `## Check output`. A part over its cap is cut, with a note naming the file to Read."""
     out = []
+    if base and diff_args is not None:
+        p = run_timed(["git", "-C", native_path(cwd), "show", "%s:REVIEW.md" % base], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if p.returncode == 0 and p.stdout.strip():
+            out += [u"## Review rules (REVIEW.md at %s)" % base,
+                    indented(capped_text(p.stdout, ASSIGN_FILE_CAP, "REVIEW.md at " + base))]
     if diff_args is not None:
-        p = run_timed(["git", "-C", native_path(cwd), "diff"] + list(diff_args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        diff = p.stdout if p.returncode == 0 else b""
+        p = run_timed(["git", "-C", native_path(cwd), "diff", "--no-ext-diff", "--no-textconv", "--no-color"] + list(diff_args),
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        diff = p.stdout
+        if p.returncode != 0:
+            err = (p.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            diff = (u"(git diff failed: exit %s: %s)" % (p.returncode, err[0] if err else u"no message")).encode("utf-8")
         full = os.path.join(folder, "diff.patch")
         if len(diff) > ASSIGN_DIFF_CAP:
             with io.open(full, "wb") as f:
@@ -4469,19 +4480,27 @@ def assignment_evidence(job, cwd, diff_args, new, folder):
         out += [u"## Diff", capped_text(diff, ASSIGN_DIFF_CAP, full) if diff.strip() else u"(no changes to tracked files)"]
     if new:
         out += [u"## New files"]
+        budget = ASSIGN_NEW_BUDGET
         for f in new:
             path = os.path.join(native_path(cwd), f)
-            try:
-                with io.open(path, "rb") as fh:
-                    data = fh.read()
-            except (IOError, OSError):
-                data = None
-            if data is None:
-                body = u"(unreadable)"
-            elif b"\x00" in data[:8192]:
-                body = u"(binary file, %d bytes)" % len(data)
+            data = None
+            if budget <= 0:
+                body = u"(over the new files' budget: not embedded; read %s with Read)" % path.replace("\\", "/")
+            elif not os.path.isfile(path):  # a FIFO, a device, a link to one: never opened
+                body = u"(not a regular file)"
             else:
-                body = indented(capped_text(data, ASSIGN_FILE_CAP, path))
+                try:
+                    with io.open(path, "rb") as fh:
+                        data = fh.read(ASSIGN_FILE_CAP + 1)
+                except (IOError, OSError):
+                    data = None
+                if data is None:
+                    body = u"(unreadable)"
+                elif b"\x00" in data[:8192]:
+                    body = u"(binary file)"
+                else:
+                    budget -= len(data)
+                    body = indented(capped_text(data, ASSIGN_FILE_CAP, path, os.path.getsize(path)))
             out += [u"### %s" % f.replace("\\", "/"), body]
     work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
     check = text_section(report_body(work), u"Check output")
@@ -4561,7 +4580,7 @@ def cmd_reviewer(args):
              u"cwd: %s" % cwd, u"base: %s" % base, u"---", u"## Instruction"] + what + [
         u"## Earlier findings", earlier or u"none"]
     # last: a line of a file or a diff never ends a section the PM's checks read
-    lines += assignment_evidence(args.slug, cwd, diff_args, new, folder)
+    lines += assignment_evidence(args.slug, cwd, diff_args, new, folder, diff_args[0] if wt.get('path') and diff_args else base)
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)

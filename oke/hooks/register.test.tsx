@@ -1042,6 +1042,17 @@ test('a PM\'s work subagent runs git commands that lose or publish work, and swi
   tickSubagents = {}
 })
 
+test('a PM\'s non-writer subagent gets the PM\'s git refusals and no git that changes files or refs', () => {
+  for (const cmd of ['git commit -m x', 'git switch main', 'git checkout -b x', 'git stash drop', 'git checkout -- .',
+    'git restore .', 'git reset --hard', 'git push --force', 'git branch -D x', 'git add a.py', 'git merge x', 'git stash', 'git stash push -m x']) {
+    expect([cmd, gitDenied(cmd, 'pm', true, undefined, true)]).toEqual([cmd, expect.stringMatching(/^OKe blocks/)])
+  }
+  for (const ok of ['git status', 'git diff main...HEAD', 'git log -3', 'git show HEAD', 'git -C r diff HEAD -- a.py'])
+    expect([ok, gitDenied(ok, 'pm', true, undefined, true)]).toEqual([ok, null])
+  // the work subagent (readOnly false) is refused none
+  expect(gitDenied('git commit -m x', 'pm', true, undefined, false)).toBeNull()
+})
+
 test('a PM\'s subagents run any git, destructive git and a branch switch too', () => {
   const free = ['git stash', 'git stash push -m x', 'git -C r stash pop', 'git checkout -- .', 'git checkout .',
     'git restore .', 'git restore --staged .', 'git restore -- ./', 'cd r && git checkout -- . && ls',
@@ -1827,9 +1838,10 @@ test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, g
       const sed = await call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py', agentId: id })
       expect(sed.deny).toMatch(/subagents read only/)
       for (const git of ['git -C C:/repo commit -m x', 'git rebase main', 'git merge x', 'git stash', 'git reset --hard']) {
-        expect((await call({ tool: 'Bash', command: git, agentId: id })).deny).toBeUndefined()  // no git refusal for a subagent
+        expect([id, git, (await call({ tool: 'Bash', command: git, agentId: id })).deny])
+          .toEqual([id, git, expect.stringMatching(/^OKe blocks/)])  // a read-only subagent runs no git that writes
       }
-      expect((await call({ tool: 'Bash', command: 'git switch main', agentId: id })).deny).toBeUndefined()
+      expect((await call({ tool: 'Bash', command: 'git switch main', agentId: id })).deny).toMatch(/^OKe blocks/)
       expect((await call({ tool: 'Bash', command: 'git -C C:/repo status', agentId: id })).deny).toBeUndefined()
     }
   } finally {

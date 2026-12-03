@@ -139,11 +139,14 @@ def opened_pages(oke, pm, text, cap=OPENED_CHARS):
         return ""
     own = oke.pm_wiki_path(pm)
     out, used = [], 0
+    # `wiki read` of another wiki (`--wiki`, or another PM's `--job`) opens that one's page, not this PM's
+    calls_own = [c for c in calls if not re.search(r"\s--job(?![\w-])", c)
+                 and all(w == pm for w in re.findall(r"--wiki[ =](\S+)", c))]
     for label, wiki, marker in (("", own, "pms/%s/pages/" % pm),):
         for name in oke.wiki.pages(wiki):
             hit = any(marker + name in c for c in calls)
             if not hit and wiki == own:  # `oke wiki read <name>` opens the PM's own page
-                hit = any(re.search(r"wiki read\s+(?:\S*/)?%s(?:\s|$)" % re.escape(name), c) for c in calls)
+                hit = any(re.search(r"wiki read\s+(?:\S*/)?%s(?:\s|$)" % re.escape(name), c) for c in calls_own)
             body = oke.wiki._read(oke.wiki.page_path(wiki, name)) if hit else None
             if not body:
                 continue
@@ -432,9 +435,9 @@ def remove_item(oke, folder, item):
     return gone.lstrip("-* ").strip()
 
 
-def apply_item(oke, pm, item):
+def apply_item(oke, pm, item, out=None):
     """One item into the wiki. Returns the target written, or None when it was said already.
-    A page item gets `_summary`: the line learned.log shows for it."""
+    `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it."""
     w = oke.wiki
     target = item.get("target")
     text = str(item.get("text") or "").strip()
@@ -446,7 +449,7 @@ def apply_item(oke, pm, item):
     replaces = item.get("replaces") if isinstance(item.get("replaces"), str) and item.get("replaces") else None
     try:
         if target == "page":
-            put_page(oke, folder, str(item.get("page") or slug_page(oke, text)), text, replaces, item)
+            put_page(oke, folder, str(item.get("page") or slug_page(oke, text)), text, replaces, out)
             return target
         if replaces:
             try:
@@ -464,7 +467,7 @@ def apply_item(oke, pm, item):
             return None
         if "over its cap" in msg and target != "page":  # the topic gets a page instead
             put_page(oke, folder, slug_page(oke, text),
-                     "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text, None, item)
+                     "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text, None, out)
             return "page"
         raise
 
@@ -478,6 +481,9 @@ def apply_entry(oke, entry):
         for item in entry.get("items") or []:
             if not isinstance(item, dict):
                 continue
+            item.pop("_summary", None)  # the log line is OKe's: a model's own is never used
+            if item.get("remove") and item.get("text") and not item.get("replaces"):
+                item["replaces"] = item["remove"]  # remove + text: the text takes the removed line's place
             removing = bool(item.get("remove")) and not item.get("text")
             if removing:
                 removals += 1
@@ -502,7 +508,7 @@ def apply_entry(oke, entry):
                     gone = remove_item(oke, folder, item)
                     done = item["target"]
                 else:
-                    done = apply_item(oke, pm, item)
+                    done = apply_item(oke, pm, item, extra)
             except oke.wiki.WikiError as e:
                 note(oke, "dropped for %s: %s: %s" % (who, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
@@ -516,8 +522,8 @@ def apply_entry(oke, entry):
                 with io.open(os.path.join(learn_dir(oke), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
                     row = {"time": oke.wiki.stamp(), "pm": who, "session": entry.get("session"), "target": done,
                            "text": " ".join(str(item.get("text") or "").split())}
-                    if item.get("_summary"):  # a page: one line, not its flattened body
-                        row["text"] = item["_summary"]
+                    if extra.get("_summary"):  # a page: one line, not its flattened body
+                        row["text"] = extra["_summary"]
                     if removing:  # the text says it, for the band and the sessions that show only text
                         row.update(action="remove", text="removed: " + " ".join(gone.split()))
                     f.write(json.dumps(row, ensure_ascii=False) + u"\n")

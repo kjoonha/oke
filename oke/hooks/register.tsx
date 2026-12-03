@@ -1338,6 +1338,14 @@ const PM_COMMIT_DENIED =new RegExp(GIT_START + String.raw`(commit)(?![\w-])`)
 // seen live: a planning PM ran `git checkout -b` in the user's checkout: OKe makes a job's branch and worktree
 const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?:-[bB]|--orphan))(?![\w-])`)
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
+// git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
+// uncommitted lines are there)
+// and git that moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
+// `prune`, `tag -d`) or stages files (`add`)
+const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
+  + String.raw`|add|bisect|stash(?![\w-])(?!\s+(?:list|show)(?![\w-]))|update-ref|gc|prune|reflog(?=\s+(?:expire|delete)\b)`
+  + String.raw`|branch(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[fdDmMcC](?![\w-])|--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description)\b))`
+  + String.raw`|tag(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[df](?![\w-])|--(?:delete|force)\b)))(?![\w-])`)
 
 /** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
  * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
@@ -1407,28 +1415,33 @@ const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignm
   + 'job\'s own worktree) and, from round 2, `Earlier findings:` with each earlier finding and the work subagent\'s answer.'
 
 /** The refusal for a git command an agent must not run, else null. Destructive git (GIT_DENIED, PUSH_DENIED)
- * is refused to the orchestrator and a PM themselves; a subagent is refused none of it. `noCommit`: the
+ * is refused to the orchestrator and a PM themselves, and to a PM's subagent that is not the job's work
+ * subagent (`readOnly`: it also gets no commit, branch switch, or git that changes the checkout's files or
+ * refs); the work subagent is refused none of it. `noCommit`: the
  * orchestrator (no commit, revert, merge or rebase). A PM itself never commits but may rebase;
  * its subagents commit when the user asked for it. A PM itself never switches a branch. */
-export function gitDenied(command: string, role?: string | null, subagent?: boolean, noCommit?: boolean): string | null {
+export function gitDenied(command: string, role?: string | null, subagent?: boolean, noCommit?: boolean, readOnly?: boolean): string | null {
   if (!role) return null  // a session with no team-mode role is never refused: the user owns its safety net
   const text = unquoted(command)
   // destructive git is refused to the orchestrator and a PM themselves (and a team session with no role yet),
   // never to a subagent or another role; a subagent is refused no git at all
-  const m = subagent || !['orchestrator', 'pm', 'team'].includes(role)
+  const m = (subagent && !readOnly) || !['orchestrator', 'pm', 'team'].includes(role)
     ? null : GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
-  const c = m ? null : noCommit ? COMMIT_DENIED.exec(text)
+  const c = m ? null : noCommit || readOnly
+    ? COMMIT_DENIED.exec(text) ?? (readOnly ? READ_ONLY_GIT_DENIED.exec(text) : null)
     : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
-  const b = !m && !c && role === 'pm' && !subagent ? PM_BRANCH_DENIED.exec(text) : null
+  const b = !m && !c && role === 'pm' && (!subagent || readOnly) ? PM_BRANCH_DENIED.exec(text) : null
   if (b) {
     return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. `
       + 'OKe makes a job\'s branch and worktree when its plan is approved; while it plans, only write plan.md and report done.'
   }
   if (c) {
     return `OKe blocks \`git ${c[1]}\` here: `
-      + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
+      + (readOnly ? 'only the job\'s work subagent commits, switches a branch or changes files and refs through git; '
+        + 'this subagent reads. Report what you found; the PM tells the work subagent.'
+        : role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
         + 'it made after the review passed; the user commits their own work themselves.'
         : 'a PM never commits. When the user asked for a commit, the job\'s work subagent commits after the review '
           + 'passed, when you tell it to.')
@@ -2363,7 +2376,7 @@ export const register: Register = on => {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator'
         const denied = gitDenied(String(e.command ?? ''), role ?? 'team',
-          sub !== undefined, noCommit)
+          sub !== undefined, noCommit, role === 'pm' && sub !== undefined && !writer)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
       }
