@@ -57,39 +57,11 @@ class CodeDoneBase(FewerTurnsBase):
         FewerTurnsBase.setUp(self)
         self.plan("fix-a")
         self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: review subagent a4c096ed8f941cf36\n---\n## Summary\nw\n")
-        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)  # the mod, as the work subagent starts
         self.put(os.path.join(self.repo, "a.txt"), u"hello\n")
         self.worked()
 
     def worked(self):
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE)
-
-    def made_small(self, rework=True):
-        """Job fix-a as it goes to work as a small job (its plan has a Check command): OKe records then that it
-        has no review; its work subagent answers after that (`rework`)."""
-        work = os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md")
-        if os.path.exists(work):
-            os.remove(work)
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"].update(phase="awaiting_approval", size="small")
-            oke.save_state(st)
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
-        self.tracked("a.txt")  # a small job changes a file there was: a new one is reviewed
-        if rework:
-            self.worked()
-
-    def tracked(self, *names):
-        """Commit `names` as they were before the job (one line each), their content now left as it is."""
-        for name in names:
-            path = os.path.join(self.repo, name)
-            if os.path.exists(path) and not oke.git_out(self.repo, "ls-files", "--", name)[1]:
-                with io.open(path, encoding="utf-8") as f:
-                    now = f.read()
-                self.put(path, u"before\n")
-                self.git(self.repo, "add", "--", name)
-                self.git(self.repo, "commit", "-q", "-m", "before", "--", name)
-                self.put(path, now)
 
     def reviewed(self, findings=u"none", verdict=None):
         self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
@@ -125,9 +97,6 @@ class TestReviewedByCode(CodeDoneBase):
         out = self.reviewed(u"- [important] a.txt:1 wrong word", verdict=u"changes")
         self.assertFalse(out["done"])
         self.assertEqual(self.report_of("fix-a")[0]["type"], "waiting")
-
-    def test_an_important_finding_under_a_pass_leaves_the_job_to_its_pm(self):
-        self.assertFalse(self.reviewed(u"- [important] a.txt:1 wrong word")["done"])
 
     def test_a_commit_the_user_asked_for_leaves_the_job_to_its_pm(self):
         intake = os.path.join(self.home, "jobs", "fix-a", "intake.md")
@@ -229,17 +198,6 @@ class TestReviewerFromPrompt(CodeDoneBase):
         self.assertEqual(self.from_prompt(u"Review job fix-a."), 1)
         self.assertIn(u"Files:", self.err)
 
-    def test_the_round_limit_still_holds(self):
-        state = oke.load_state()
-        state["jobs"]["fix-a"]["review_rounds"] = 1
-        oke.save_state(state)
-        self.assertEqual(self.from_prompt(u"Review job fix-a.\nFiles: a.txt"), 0, self.err)
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
-                 REVIEW_PASS.format(seq=1, findings=u"- [important] a.txt:1 x"))
-        self.assertEqual(self.from_prompt(u"Review job fix-a.\nFiles: a.txt"), 1)
-        self.assertIn(u"review_cap", self.err)
-
-
 class TestPmStart(SpawnBase):
     """A PM starts with its skill and standing assignment in its system prompt, and its first job in its first
     prompt: no Skill call, no Read of the assignment, no turn to set up."""
@@ -294,293 +252,6 @@ class TestFirstJobBeforeTheStart(FewerTurnsBase):
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["pm_started"], "spawned")
 
 
-class TestSmallByCode(CodeDoneBase):
-    """A small job has no review: its work subagent's done is the job's done, reported by OKe."""
-
-    def setUp(self):
-        CodeDoneBase.setUp(self)
-        self.made_small()
-        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent a4c096ed8f941cf36\n---\n## Summary\nw\n")
-
-    def reported(self):
-        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
-        return json.loads(self.out.strip().splitlines()[-1])
-
-    def test_its_work_subagents_done_is_reported_done_by_oke(self):
-        out = self.reported()
-        self.assertTrue(out["done"], out)
-        header, body = self.report_of("fix-a")
-        self.assertEqual((header["type"], header["seq"]), ("done", 2))
-        self.assertIn(u"a small job", oke.text_section(body, u"Summary"))
-        self.assertIn(u"3 passed", oke.text_section(body, u"Check output"))
-        self.assertIn(u"a.txt", oke.text_section(body, u"Where the changes are"))
-        self.assertIn(u"\n   M a.txt", oke.text_section(body, u"Where the changes are"))  # git's first column kept
-        self.assertEqual(oke.report_problem(os.path.join(oke.pm_job_dir("fix-a"), "report.md"), header), None)
-        self.assertIsNone(oke.review_block("fix-a"))  # `job finish` takes it with no review
-
-    def test_a_small_job_that_adds_a_file_is_reviewed(self):
-        # seen live: a new CLI planned small would have gone unreviewed; its review found a real bug
-        self.put(os.path.join(self.repo, "cli.py"), u"print('hi')\n")
-        self.assertIn("adds a file (cli.py)", oke.small_outgrown("fix-a", oke.load_state()["jobs"]["fix-a"]))
-        self.assertFalse(self.reported()["done"])
-        self.assertIn("adds a file", oke.review_block("fix-a"))
-        self.assertEqual(self.cli("job", "autoreview", "fix-a"), 0, self.err)
-        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["review"])
-
-    def test_a_small_job_that_changes_many_lines_is_reviewed(self):
-        self.put(os.path.join(self.repo, "a.txt"), u"".join(u"line %d\n" % i for i in range(30)))
-        self.assertIn("31 lines", oke.small_outgrown("fix-a", oke.load_state()["jobs"]["fix-a"]))
-        self.assertFalse(self.reported()["done"])
-
-    def test_a_normal_job_still_waits_for_its_review(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"]["size"] = "normal"  # the work showed it is bigger
-            st["jobs"]["fix-a"].pop("no_review", None)
-            oke.save_state(st)
-        out = self.reported()
-        self.assertFalse(out["done"])
-        self.assertIsNotNone(oke.review_block("fix-a"))
-
-    def no_check(self):
-        plan = os.path.join(self.home, "jobs", "fix-a", "plan.md")
-        with io.open(plan, encoding="utf-8") as f:
-            text = f.read()
-        self.put(plan, oke.re.sub(u"## Check command\n[^#]*", u"## Check command\nnone (a text change)\n\n", text))
-        self.assertEqual(oke.check_spec("fix-a")[0], "none")
-        return plan, text
-
-    def test_a_small_job_with_no_check_command_is_reviewed(self):
-        self.no_check()
-        self.made_small()
-        self.assertFalse(self.reported()["done"])
-
-    def test_a_check_command_written_after_the_approval_still_has_it_reviewed(self):
-        plan, text = self.no_check()
-        self.made_small()
-        self.put(plan, text)  # the PM wrote a Check command into the approved plan
-        self.assertEqual(oke.check_spec("fix-a")[0], "command")
-        self.assertFalse(self.reported()["done"])
-        self.assertIn("no review report", oke.review_block("fix-a"))
-
-    def test_a_pm_done_before_its_work_subagent_answered_is_no_done(self):
-        # seen in review: the PM wrote done right after the execute, and OKe finished the job
-        self.made_small(rework=False)
-        self.assertIn("not done", oke.review_block("fix-a"))
-        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
-        self.assertIn("small job with no review", self.err)
-
-    def test_a_work_answer_from_before_the_work_is_no_done(self):
-        with oke.locked():  # the job goes to work again (a re-plan): the answer there is an earlier step's
-            st = oke.load_state()
-            st["jobs"]["fix-a"]["phase"] = "awaiting_approval"
-            oke.save_state(st)
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
-        self.assertIn("since the job went to work", oke.review_block("fix-a"))
-        self.assertFalse(self.reported()["done"])
-
-    def test_a_failed_work_answer_is_no_done(self):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.replace(u"type: done", u"type: failed"))
-        self.assertIn("not done", oke.review_block("fix-a"))
-        self.assertFalse(self.reported()["done"])
-
-    def test_a_check_output_that_shows_no_pass_goes_to_its_pm(self):
-        work = os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md")
-        for output in (u"3 passed in 0.03s\n",  # an answer with no exit code line
-                       u"1 failed, 2 passed in 0.03s (pre-existing: test_b)\nexit code: 1\n",
-                       u"1 failed, 2 passed in 0.03s (pre-existing: test_b)\nexit code: 0\n"):
-            self.put(work, WORK_DONE.replace(u"3 passed in 0.03s\nexit code: 0\n", output))
-            out = self.reported()
-            self.assertFalse(out["done"], output)
-            self.assertIn("exit code: 0", out["why"])
-            # a check that did not pass is no done with no review: the PM has the job reviewed
-            self.assertIn("exit code: 0", oke.review_block("fix-a"))
-
-    def test_a_check_command_removed_after_the_approval_has_it_reviewed(self):
-        # seen in review: the PM set the Check command to none, the work subagent "checked by hand", and the
-        # PM's done was archived with no review
-        self.no_check()
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.replace(u"`python -m pytest -q`\n\n3 passed in 0.03s\nexit code: 0\n", u"checked by hand\n"))
-        self.assertFalse(self.reported()["done"])
-        self.assertIn("no review report", oke.review_block("fix-a"))
-        self.pm_job("fix-a", 2, u"type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
-
-    def test_a_check_command_changed_after_the_approval_has_it_reviewed(self):
-        plan = os.path.join(self.home, "jobs", "fix-a", "plan.md")
-        with io.open(plan, encoding="utf-8") as f:
-            text = f.read()
-        self.put(plan, text.replace(u"`python -m pytest`", u"`true`"))
-        self.assertFalse(self.reported()["done"])
-        self.assertIn("no review report", oke.review_block("fix-a"))
-
-    def test_a_small_size_the_approved_plan_does_not_say_has_it_reviewed(self):
-        # seen in review: `job size small` while the plan waited for the user, whose plan said normal
-        plan = os.path.join(self.home, "jobs", "fix-a", "plan.md")
-        with io.open(plan, encoding="utf-8") as f:
-            text = f.read()
-        self.put(plan, text.replace(u"size: small", u"size: normal"))
-        self.made_small()
-        self.assertFalse(self.reported()["done"])
-        self.assertIn("no review report", oke.review_block("fix-a"))
-
-    def test_a_work_answer_that_no_change_was_needed_goes_to_its_pm(self):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"), WORK_DONE.replace(u"`div(a, 0)` now", u"No change needed: `div(a, 0)` already"))
-        out = self.reported()
-        self.assertFalse(out["done"])
-        self.assertIn("no change", out["why"])
-
-    def test_a_small_job_the_pm_sent_to_review_is_finished_by_its_review(self):
-        self.reviewed()  # its PM waits on the work subagent: the review's answer reports nothing
-        self.assertIsNotNone(oke.latest_report(os.path.join(self.home, "jobs", "fix-a"), r"-rv\d*$"))
-        self.assertFalse(self.reported()["done"])
-
-    def test_a_work_answer_with_no_check_output_goes_to_its_pm(self):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.replace(u"## Check output", u"## Other"))
-        out = self.reported()
-        self.assertFalse(out["done"])
-        self.assertIn("Check output", out["why"])
-
-
-class TestWorkFiles(CodeDoneBase):
-    """The files an in-place job changed: what git shows changed in its folder since its work started, the
-    folder's changes from before left out."""
-
-    def again(self):
-        """The folder as the work starts again from now: a.txt counts as from before the job."""
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"].pop("work_base", None)
-            oke.save_state(st)
-        os.remove(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"))  # no work answered yet
-        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)
-        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["recorded"])
-        self.worked()
-
-    def files(self):
-        return oke.job_files("fix-a", oke.load_state()["jobs"]["fix-a"])
-
-    def test_the_files_changed_since_the_work_started(self):
-        self.assertEqual(self.files(), (["a.txt"], None))
-        self.again()
-        self.put(os.path.join(self.repo, "sub", "c.txt"), u"new\n")
-        self.assertEqual(self.files(), (["sub/c.txt"], None))
-
-    def test_the_first_record_stays(self):
-        self.put(os.path.join(self.repo, "b.txt"), u"b\n")
-        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)  # a second work subagent
-        self.assertEqual(sorted(self.files()[0]), ["a.txt", "b.txt"])
-
-    def test_a_file_changed_before_the_job_that_changes_again_is_the_jobs(self):
-        # seen live: in-place jobs one after another on the same uncommitted files each went to their PM
-        self.again()
-        self.put(os.path.join(self.repo, "a.txt"), u"hello again\n")
-        self.put(os.path.join(self.repo, "b.txt"), u"b\n")
-        self.assertEqual(sorted(self.files()[0]), ["a.txt", "b.txt"])
-        self.assertEqual(oke.carried_files("fix-a", oke.load_state()["jobs"]["fix-a"]), ["a.txt"])
-
-    def test_a_file_changed_before_the_job_that_is_back_as_committed_is_unsure(self):
-        self.again()
-        os.remove(os.path.join(self.repo, "a.txt"))  # untracked before: gone now, as HEAD has it
-        self.put(os.path.join(self.repo, "b.txt"), u"b\n")
-        files, why = self.files()
-        self.assertIsNone(files)
-        self.assertIn("a.txt", why)
-
-    def test_a_file_the_job_leaves_as_it_was_is_not_the_jobs(self):
-        self.again()
-        self.put(os.path.join(self.repo, "b.txt"), u"b\n")
-        self.assertEqual(self.files(), (["b.txt"], None))
-
-    def test_no_record_no_files(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"].pop("work_base", None)
-            oke.save_state(st)
-        files, why = self.files()
-        self.assertIsNone(files)
-        self.assertIn("before the job's work", why)
-
-    def test_a_small_jobs_done_report_names_its_files_not_one_a_name_contains(self):
-        # seen in review: the work answer's "data.txt" took in the user's own "a.txt"
-        self.again()  # a.txt is the user's
-        self.put(os.path.join(self.repo, "data.txt"), u"d\n")
-        self.made_small(rework=False)
-        self.tracked("data.txt")
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.replace(u"`a.txt`", u"`data.txt`"))
-        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent a4c\n---\n## Summary\nw\n")
-        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
-        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["done"])
-        where = oke.text_section(self.report_of("fix-a")[1], u"Where the changes are")
-        self.assertIn(u"data.txt", where)
-        self.assertNotIn(u" a.txt", where)
-
-    def test_a_small_job_whose_files_oke_cannot_tell_goes_to_its_pm(self):
-        self.made_small()
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"].pop("work_base", None)
-            oke.save_state(st)
-        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent a4c\n---\n## Summary\nw\n")
-        self.assertEqual(self.cli("job", "reviewed", "fix-a"), 0, self.err)
-        out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertFalse(out["done"])
-        self.assertIn("before the job's work", out["why"])
-
-    def test_a_job_that_worked_before_gets_no_record(self):
-        # seen in review: a job that worked before (an older OKe, a hold) took its own edits for the user's
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"].pop("work_base", None)
-            oke.save_state(st)
-        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)
-        self.assertFalse(json.loads(self.out.strip().splitlines()[-1])["recorded"])
-        files, why = self.files()
-        self.assertIsNone(files)
-        self.assertIn("before the job's work", why)
-
-    def test_another_open_job_in_place_in_the_same_checkout_makes_it_unsure(self):
-        self.job("fix-c", "working")  # works in place in the same checkout, since after fix-a's work started
-        self.put(os.path.join(self.repo, "c.txt"), u"fix-c's\n")
-        files, why = self.files()
-        self.assertIsNone(files)
-        self.assertIn("fix-c", why)
-
-    def finished(self, job):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"][job]["phase"] = "done"
-            oke.save_state(st)
-
-    def test_another_job_that_worked_in_place_since_and_finished_first_makes_it_unsure(self):
-        # seen in review: fix-c's files counted as fix-a's once fix-c was done
-        self.job("fix-c", "working")
-        self.assertEqual(self.cli("job", "workbase", "fix-c"), 0, self.err)  # the mod, as fix-c's worker starts
-        self.put(os.path.join(self.repo, "c.txt"), u"fix-c's\n")
-        self.finished("fix-c")
-        files, why = self.files()
-        self.assertIsNone(files)
-        self.assertIn("fix-c", why)
-
-    def test_a_job_working_in_place_as_the_record_is_made_makes_it_unsure(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"].pop("work_base", None)
-            oke.save_state(st)
-        os.remove(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"))
-        self.job("fix-c", "working")
-        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)
-        self.put(os.path.join(self.repo, "c.txt"), u"fix-c's\n")
-        self.finished("fix-c")
-        files, why = self.files()
-        self.assertIsNone(files)
-        self.assertIn("fix-c", why)
-
-
 class TestReviewByCode(CodeDoneBase):
     """A job that needs its review: as its work subagent answers done, the PM's mod has OKe write the review
     round (`job autoreview`) and starts the review subagent itself, so the PM does not wake for the work answer."""
@@ -621,14 +292,6 @@ class TestReviewByCode(CodeDoneBase):
         self.assertIn(u"Write your answer's prose in Korean", prompt)
         self.assertIn(u"`type: done`, `seq: 1` and `---`", prompt)
 
-    def test_files_changed_before_the_work_are_named_to_the_reviewer(self):
-        self.reset_base()
-        self.put(os.path.join(self.repo, "a.txt"), u"hello again\n")
-        out = self.auto()
-        self.assertTrue(out["review"], out)
-        self.assertEqual(out["files"], ["a.txt"])
-        self.assertIn(u"uncommitted changes from before this job's work, from earlier work: `a.txt`", out["prompt"])
-
     def test_a_later_round_carries_the_earlier_findings_and_the_work_answer(self):
         self.reviewed(u"- [important] a.txt:1 wrong word", verdict=u"changes")
         self.waits_on_work()
@@ -641,50 +304,12 @@ class TestReviewByCode(CodeDoneBase):
         self.assertIn(u"wrong word", earlier)
         self.assertIn(u"ValueError", earlier)  # the work subagent's answer
 
-    def test_a_job_whose_files_oke_cannot_tell_goes_to_its_pm(self):
-        self.reset_base()
-        os.remove(os.path.join(self.repo, "a.txt"))  # changed before the work, now as HEAD has it
-        out = self.auto()
-        self.assertFalse(out["review"])
-        self.assertIn(u"a.txt", out["why"])
-        self.assertFalse(os.path.exists(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md")))
-
-    def reset_base(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"].pop("work_base", None)
-            oke.save_state(st)
-        os.remove(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"))  # no work answered yet
-        self.assertEqual(self.cli("job", "workbase", "fix-a"), 0, self.err)
-        self.worked()
-
-    def test_a_job_that_changed_no_file_goes_to_its_pm(self):
-        self.reset_base()  # a.txt is from before the work
-        out = self.auto()
-        self.assertFalse(out["review"])
-        self.assertIn(u"no file", out["why"])
-
-    def test_a_round_past_the_limit_goes_to_its_pm(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"]["review_rounds"] = 1
-            oke.save_state(st)
-        self.reviewed(u"- [important] a.txt:1 wrong word", verdict=u"changes")
-        self.waits_on_work()
-        out = self.auto()
-        self.assertFalse(out["review"])
-        self.assertIn(u"asks: review_cap", out["why"])
-
     def test_a_small_job_is_not_reviewed(self):
-        self.made_small()
-        self.assertFalse(self.auto()["review"])
-
-    def test_a_size_set_small_while_it_works_is_reviewed(self):
-        with oke.locked():  # as an older OKe let a PM do
+        with oke.locked():
             st = oke.load_state()
             st["jobs"]["fix-a"]["size"] = "small"
             oke.save_state(st)
-        self.assertTrue(self.auto()["review"])
+        self.assertFalse(self.auto()["review"])
 
     def test_a_file_name_with_a_space_is_one_file(self):
         self.put(os.path.join(self.repo, "my notes.txt"), u"n\n")
@@ -728,12 +353,6 @@ class TestReviewByCode(CodeDoneBase):
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
                  WORK_DONE.replace(u"type: done", u"type: question"))
         self.assertFalse(self.auto()["review"])
-
-    def test_a_work_answer_with_no_check_output_goes_to_its_pm(self):
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 WORK_DONE.replace(u"## Check output", u"## Other"))
-        self.assertIn(u"Check output", self.auto()["why"])
-
 
 class TestIntakeInThePlanMessage(FewerTurnsBase):
     """A plan's message holds the job's intake, path and size guess: the PM reads no file for them."""
@@ -865,15 +484,17 @@ class TestFinishedByCode(FlowWait):
         # seen live: "its review passed" was said of a small job that had no review
         self.passed()
         os.remove(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"))
-        saved = oke.finish_by_code, oke.unreviewed, oke.review_block
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"]["size"] = "small"
+            oke.save_state(st)
+        saved = oke.finish_by_code
         oke.finish_by_code = lambda job: (False, "stopped")
-        oke.unreviewed = lambda job, info: True
-        oke.review_block = lambda job, **kw: None
         try:
             out = self.wait()
         finally:
-            oke.finish_by_code, oke.unreviewed, oke.review_block = saved
-        self.assertTrue(out.startswith("report done fix-a (a small job with no review: its Check command passed: "
+            oke.finish_by_code = saved
+        self.assertTrue(out.startswith("report done fix-a (a small job with no review: "
                                        "run `$OKE job finish fix-a`"), out)
 
     def test_an_answer_is_finished_too(self):

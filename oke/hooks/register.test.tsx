@@ -46,7 +46,6 @@ let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
 let gateHit = false  // a tick hangs on the gate
 let tickReviewerModel = 'opus'  // oke tick reviewer_model: config models.reviewer
 let tickToken = false  // oke tick token: oke.py holds the orchestrator mod's token
-let reviewRounds = { round: 1, limit: 5 }  // oke job rounds <job>: the job's review round and its limit
 let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
 let reviewerErr = ''  // oke job reviewer: its refusal (exit 1), else it writes the assignment
 // oke job reviewed: as oke.py answers a passing review, or a small job's work answer whose Check output ends
@@ -76,7 +75,6 @@ function answer(args: readonly string[]) {
   if (args[0] === 'learned') return learnedOut
   if (args[0] === 'unwatched') return { pms: unwatchedPms }
   // as oke.py prints them
-  if (args[0] === 'job' && args[1] === 'rounds') return { job: args[2], round: reviewRounds.round, limit: reviewRounds.limit }
   if (args[0] === 'answered') return { counted: true }
   if (args[0] === 'job' && args[1] === 'reviewed') return reviewedOut
   if (args[0] === 'job' && args[1] === 'autoreview') return autoreviewOut
@@ -1645,15 +1643,6 @@ test('a write lands in its home areas and its memory; a work subagent writes any
   }
 })
 
-test('only the orchestrator sets a job\'s review round limit', () => {
-  const set = '$OKE job rounds j 7'
-  expect(jobActionDenied(set, 'pm')).not.toBeNull()
-  expect(jobActionDenied(set, 'orchestrator')).toBeNull()
-  for (const c of ['python /p/oke.py job phase j done', '${OKE} job phase j working', '$OKE job rounds j', 'echo job phase']) {
-    expect([c, jobActionDenied(c, 'pm')]).toEqual([c, null])
-  }
-})
-
 test('the write guard: a PM itself is refused a repository write, its working job\'s work subagent writes that job\'s folder', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
@@ -1899,30 +1888,6 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   tickRole = 'pm'
 })
 
-test('OKe records the job\'s folder before its work subagent starts, so it can tell the job\'s files later', async ($, on) => {
-  let started = -1
-  const s = await mailSession($, on, 'pm', () => on('tool.call', () => {
-    started = s.runs.length
-    return { result: { success: true } }
-  }))
-  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'working', check: null } }
-  try {
-    const work = (prompt: string) => $.tool.call({ tool: 'Agent', subagent_type: 'oke:worker', prompt } as any) as Promise<any>
-    expect((await work('Job fix-a: do the plan')).deny).toBeUndefined()
-    const at = s.runs.findIndex(r => r.argv.slice(2, 5).join(' ') === 'job workbase fix-a')
-    expect(at).toBeGreaterThanOrEqual(0)
-    expect(at).toBeLessThan(started)
-    // a refused call records nothing
-    tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'planning', check: null } }
-    const n = s.runs.filter(r => r.argv[3] === 'workbase').length
-    expect((await work('Job fix-a: do the plan')).deny).toMatch(/phase planning/)
-    expect(s.runs.filter(r => r.argv[3] === 'workbase').length).toBe(n)
-  } finally {
-    tickJobs = {}
-    tickRole = 'pm'
-  }
-})
-
 test('a work subagent waits for a tick in flight, then reads its job anew', async ($, on) => {
   // seen in review: a tick in flight answered the call with what it knew before the approval
   mock.clock(on)
@@ -1974,30 +1939,6 @@ test('a PM\'s review subagent runs on models.reviewer, whatever model the PM pas
       expect(seen.at(-1)?.model).toBe('opus')
     }
   } finally {
-    existing = []
-    tickJobs = {}
-    tickRole = 'pm'
-  }
-})
-
-test('a review past the job\'s round limit is refused; the last round allowed runs', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
-  tickRole = 'pm'
-  engine(on, [], [])
-  on('tool.call', () => ({ result: { stdout: '' } }))
-  const path = 'C:/oke/jobs/fix-a/fix-a-rv/assignment.md'
-  existing = [path]
-  tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'reviewing', check: null } }
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const review = () => $.tool.call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: `Review: ${path}` } as any) as Promise<any>
-    reviewRounds = { round: 6, limit: 5 }
-    expect((await review()).deny).toMatch(/job fix-a: review round 6 is past its limit of 5: .*asks: review_cap/)
-    reviewRounds = { round: 5, limit: 5 }
-    expect((await review()).deny).toBeUndefined()
-  } finally {
-    reviewRounds = { round: 1, limit: 5 }
     existing = []
     tickJobs = {}
     tickRole = 'pm'
@@ -2252,16 +2193,6 @@ test('the mod reads a command\'s last JSON line, or its whole output when that i
   expect(lastJson('note\n{"a": 1}\n')).toEqual({ a: 1 })
   expect(lastJson('{\n  "items": [\n    1\n  ]\n}\n')).toEqual({ items: [1] })
   expect(() => lastJson('no json')).toThrow()
-})
-
-test('a PM never raises its own review round limit; reading it is anyone\'s', () => {
-  for (const c of ['$OKE job rounds fix-a 9', 'python /p/oke.py job rounds fix-a 12', '"$OKE" job rounds j 6']) {
-    expect([c, jobActionDenied(c, 'pm')]).toEqual([c, expect.stringContaining('review round limit')])
-    expect(jobActionDenied(c, 'orchestrator')).toBeNull()
-  }
-  for (const c of ['$OKE job rounds fix-a', '$OKE job rounds fix-a && echo 5']) {
-    expect([c, jobActionDenied(c, 'pm')]).toEqual([c, null])
-  }
 })
 
 test('a review subagent starts on models.reviewer, a full model id too', async ($, on) => {
@@ -2656,12 +2587,11 @@ test('a PM\'s `Review job <job>.` call gets its review assignment from OKe: no `
     expect(setup.argv.slice(4)).toEqual(['fix-a', '--prompt', '-'])
     expect(setup.init?.stdin).toBe(prompt)
     expect(called.at(-1).prompt).toBe(`Review: ${path}\n\n${prompt}`)
-    // OKe's refusal reaches the PM as it is: the round limit with its review_cap question too
-    reviewerErr = 'job fix-a: review round 6 is past its limit of 5: report `question` for job fix-a now, one block '
-      + 'with the open findings and how the rounds went and the line `asks: review_cap`; the user may allow more'
+    // OKe's refusal reaches the PM as it is
+    reviewerErr = 'job fix-a has no path yet'
     const n = called.length
     const denied = (await call('Review job fix-a.\nFiles: calc.py')).deny
-    expect(denied).toContain('asks: review_cap')
+    expect(denied).toContain('has no path yet')
     expect(called.length).toBe(n)
     // another PM's job: refused before OKe writes a review round for it
     reviewerErr = ''

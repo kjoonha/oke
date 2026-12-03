@@ -331,30 +331,6 @@ class TestState(Base):
         self.assertEqual(set(got), set("abcd"))
         self.assertFalse(any("lane" in v for v in got.values()))
 
-    def test_review_rounds_stop_at_the_limit_until_the_user_allows_more(self):
-        repo = self.git_repo("r")
-        self.assertEqual(self.cli("job", "new", "j", "--repo", repo), 0)
-        rv = os.path.join(self.home, "jobs", "j", "j-rv")
-        os.makedirs(rv)
-        with open(os.path.join(rv, "assignment.md"), "w") as f:
-            f.write("agent: j-rv\nrole: reviewer\nseq: 11\n---\n")
-        self.assertEqual(oke.review_round("j"), 11)
-        info = oke.load_state()["jobs"]["j"]
-        self.assertIsNone(oke.over_rounds("j", info, oke.load_config(), 5))
-        self.assertIn("review round 6 is past its limit of 5", oke.over_rounds("j", info, oke.load_config(), 6))
-        # a PM (any caller but the orchestrator) never raises its own review cap; it may read it
-        self.assertEqual(self.cli("job", "rounds", "j", "15"), 1)
-        self.assertIn("only the orchestrator", self.err)
-        self.assertNotIn("job rounds", oke.over_rounds("j", info, oke.load_config(), 6))
-        self.assertEqual(self.cli("job", "rounds", "j"), 0, self.err)
-        self.assertEqual(self.as_orchestrator(["job", "rounds", "j", "15"]), 0, self.err)
-        self.assertEqual(json.loads(self.out.strip().splitlines()[-1]), {"job": "j", "round": 11, "limit": 15})
-        self.assertIsNone(oke.over_rounds("j", oke.load_state()["jobs"]["j"], oke.load_config(), 11))
-        self.assertNotEqual(self.as_orchestrator(["job", "rounds", "j", "0"]), 0)
-        self.assertEqual(self.as_orchestrator(["job", "rounds", "j", "10"]), 0, self.err)
-        self.assertIn("review round 11 is past its limit of 10",
-                      oke.over_rounds("j", oke.load_state()["jobs"]["j"], oke.load_config(), 11))
-
     def test_a_job_records_its_work_and_review_subagents(self):
         repo = self.git_repo("r")
         self.assertEqual(self.cli("job", "new", "j", "--repo", repo), 0)

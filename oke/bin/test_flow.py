@@ -171,62 +171,6 @@ class TestAnswerPending(S3Base):
         self.assertEqual(oke.pending_item("fix", oke.load_state()["jobs"]["fix"])["kind"], "report_done")
 
 
-NO_CHECK_PLAN = (u"job: fix-a\n---\n## Acceptance criteria\n1. the README says how to install\n"
-                 u"2. the README names the requirements\n## Check command\nnone (a document: nothing runs it)\n")
-
-
-class TestNoCheck(DoneBase):
-    def no_check_plan(self):
-        with io.open(os.path.join(self.jobs, "plan.md"), "w", encoding="utf-8") as f:
-            f.write(NO_CHECK_PLAN)
-
-    def graded(self, seq, lines, verdict="pass"):
-        """A review that grades the criteria."""
-        return self.review(seq, "verdict: %s\n## Acceptance criteria\n%s" % (verdict, lines))
-
-    def test_the_check_spec_reads_a_command_or_none(self):
-        self.assertEqual(oke.check_spec("fix-a"), ("command", "test -f a.txt"))
-        self.no_check_plan()
-        self.assertEqual(oke.check_spec("fix-a"), ("none", "a document: nothing runs it"))
-
-    def test_done_takes_the_graded_review_as_the_check(self):
-        self.no_check_plan()
-        self.order(self.report("fix-a-w1", 1), self.graded(1, "- 1: VERIFIED - README.md:3\n- 2: PARTIAL - no Python"))
-        self.assertEqual(self.done(), 1)  # PARTIAL reads as changes
-        self.order(self.report("fix-a-w1", 2), self.graded(2, "- 1: VERIFIED - README.md:3"))
-        self.assertEqual(self.done(), 1)  # a criterion left ungraded
-        self.assertIn("criteria 2 are not graded VERIFIED", self.err)
-        self.assertIn("`- <n>: VERIFIED | PARTIAL | MISSING - <evidence>`", self.err)  # the form to use
-        self.order(self.report("fix-a-w1", 3),
-                   self.graded(3, "- 1: VERIFIED - README.md:3\n- 2: VERIFIED - README.md:9"))
-        self.assertEqual(self.done(), 0, self.err)
-
-    def test_a_plan_with_a_command_needs_only_the_passing_review(self):
-        # the reviewer ran the command itself and reported it with its grades
-        self.order(self.report("fix-a-w1", 1), self.review(1))
-        self.assertEqual(self.done(), 0, self.err)
-
-
-class TestGrades(DoneBase):
-    def verdict(self, body):
-        return oke.review_verdict(self.report("fix-a-rv", 1, body))
-
-    def test_a_partial_or_missing_criterion_is_never_a_pass(self):
-        self.assertEqual(self.verdict("verdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1"), "pass")
-        self.assertEqual(self.verdict("verdict: pass\n## Acceptance criteria\n- 1: VERIFIED - x\n- 2: PARTIAL - y"),
-                         "changes")
-        self.assertEqual(self.verdict("verdict: pass\n## Acceptance criteria\n- 1: MISSING - nothing"), "changes")
-        self.assertEqual(self.verdict("verdict: changes\n## Acceptance criteria\n- 1: VERIFIED - x"), "changes")
-
-    def test_the_older_pass_and_fail_grades_still_read(self):
-        self.assertEqual(self.verdict("verdict: pass\n## Acceptance criteria\n- 1: pass - a.txt exists"), "pass")
-        self.assertEqual(self.verdict("verdict: pass\n## Acceptance criteria\n- 1: fail - no a.txt"), "changes")
-        self.assertEqual(self.verdict("verdict: pass"), "pass")  # no criteria section at all
-        self.assertEqual(oke.review_grades(self.report("fix-a-rv", 1, "verdict: pass\n## Acceptance criteria\n"
-                                                       "- **1**: **VERIFIED** - x\n- 2: fail - y")),
-                         {1: "verified", 2: "fail"})
-
-
 class TestBoardWords(S3Base):
     def intake(self, job, words):
         self.put(os.path.join(self.home, "jobs", job, "intake.md"),
@@ -311,14 +255,6 @@ class TestReviewRound1(S3Base):
     def plan(self, job, check):
         self.put(os.path.join(self.home, "jobs", job, "plan.md"),
                  u"job: %s\n---\n## Acceptance criteria\n1. x\n## Check command\n%s\n" % (job, check))
-
-    def test_none_in_backticks_is_never_run_as_a_command(self):
-        self.job("fix-a", "working")
-        for check in ("`none (docs only)`", "`none` (docs only)", "none (docs only)", "`none (docs only)`."):
-            self.plan("fix-a", check)
-            self.assertEqual(oke.check_spec("fix-a"), ("none", "docs only"), check)
-        self.plan("fix-a", "`none (docs only)` since nothing runs")  # its first line is more than that
-        self.assertEqual(oke.check_spec("fix-a"), ("none", "docs only"))  # still never a command
 
     def test_no_worktree_before_the_plan_or_for_an_answer(self):
         self.job("fix-a", "planning")
@@ -414,28 +350,6 @@ class TestLenientForms(S3Base):
         self.assertIn("`job: <the user's own words for the job, short>` / `decide:", why)
         self.assertIn("`- <option>: <what happens if the user picks it>`", why)
 
-    def grades(self, lines):
-        path = self.put(self.path("rv/report.md"), u"type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n"
-                        + u"\n".join(lines) + u"\n")
-        return oke.review_grades(path), oke.review_verdict(path)
-
-    def test_grades_may_be_a_table_or_marked_up(self):
-        grades, verdict = self.grades([u"| # | grade | evidence |", u"|---|---|---|", u"| 1 | PARTIAL | half |",
-                                       u"AC2: `VERIFIED` — a.py:3", u"#3: MISSING - none", u"- **4**: **VERIFIED**",
-                                       u"| 5 | Login works | `VERIFIED` | a.py:9 |"])
-        self.assertEqual(grades, {1: "partial", 2: "verified", 3: "missing", 4: "verified", 5: "verified"})
-        self.assertEqual(verdict, "changes")
-
-    def test_a_restated_criterion_is_never_read_as_its_grade(self):
-        for line in (u"1. Verified users can log in — MISSING", u"1. Missing files are reported: VERIFIED",
-                     u"- 1: Verified users can log in — MISSING", u"- 1: Missing files are reported: VERIFIED"):
-            self.assertEqual(self.grades([line])[0], {}, ascii(line))  # ungraded: a `none` job stays refused
-
-    def test_a_criterion_graded_twice_keeps_its_worst_grade(self):
-        self.assertEqual(self.grades([u"- 1: MISSING - none", u"- 1: VERIFIED - a.py:3"])[0], {1: "missing"})
-        self.assertEqual(self.grades([u"- 1: VERIFIED - a", u"| 1 | PARTIAL | b |"])[0], {1: "partial"})
-
-
 class TestWarnings(FlowWait):
     def rewrite(self, text):
         report = self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "report.md"), text)
@@ -465,18 +379,6 @@ class TestReviewRound2(S3Base):
     def plan(self, job, check, criteria=u"1. x\n"):
         self.put(os.path.join(self.home, "jobs", job, "plan.md"),
                  u"job: %s\n---\n## Acceptance criteria\n%s## Check command\n%s\n" % (job, criteria, check))
-
-    def test_a_first_line_starting_with_none_is_never_a_command(self):
-        self.job("fix-a", "working")
-        for check, why in ((u"none (see `README`)", u"see `README`"),
-                           (u"none (docs only) - the reviewer reads it", u"docs only"),
-                           (u"`none` (a doc (one page))", u"a doc (one page)"),
-                           (u"`none (docs only)`", u"docs only"),
-                           (u"none (docs only)\n`make test`", u"docs only")):
-            self.plan("fix-a", check)
-            self.assertEqual(oke.check_spec("fix-a"), ("none", why), check)
-        self.plan("fix-a", u"`nonexistent --x`")
-        self.assertEqual(oke.check_spec("fix-a"), ("command", u"nonexistent --x"))
 
     def test_question_options_count_only_under_options(self):
         body = NL.join(["job: add a button", "- context: the old one is gone", "- note: users asked",

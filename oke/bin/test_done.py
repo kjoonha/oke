@@ -107,24 +107,28 @@ class TestDone(DoneBase):
         self.assertEqual(self.done(), 1)
         self.assertIn("did not pass", self.err)
 
-    def test_a_criterion_graded_short_of_verified_is_not_a_pass(self):
-        self.order(self.report("fix-a-w1", 1),
-                   self.review(1, "verdict: pass\n## Acceptance criteria\n- 1: PARTIAL - half of it"))
-        self.assertEqual(self.done(), 1)
-        self.assertIn("did not pass", self.err)
+    def test_a_small_job_finishes_with_no_review(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"]["size"] = "small"
+            oke.save_state(st)
+        self.assertIsNone(oke.review_block("fix-a"))
+        self.assertEqual(self.cli("job", "finish", "fix-a"), 0, self.err)
+
+    def test_a_normal_job_needs_a_newest_review_that_passes(self):
+        self.order(self.report("fix-a-w1", 1), self.review(1))
+        self.assertEqual(self.done(), 0, self.err)
+
+    def test_an_important_finding_does_not_override_a_pass(self):
+        self.order(self.report("fix-a-w1", 1), self.review(1, "verdict: pass\n## Findings\n- [important] a.txt:1 x"))
+        self.assertEqual(self.done(), 0, self.err)
+
+    def test_a_criterion_grade_line_is_not_read(self):
+        self.order(self.report("fix-a-w1", 1), self.review(1, "verdict: pass\n## Acceptance criteria\n- 1: PARTIAL - half"))
+        self.assertEqual(self.done(), 0, self.err)
 
     def test_a_worker_report_after_the_passing_review_does_not_block_done(self):
         self.order(self.review(1), self.report("fix-a-w1", 2))  # the commit the PM asked for
-        self.assertEqual(self.done(), 0, self.err)
-
-    def test_without_a_check_command_every_criterion_is_graded_verified(self):
-        self.set_plan("none (a wording change only)", "1. a.txt exists\n2. it says a")
-        self.order(self.report("fix-a-w1", 1),
-                   self.review(1, "verdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt is there"))
-        self.assertEqual(self.done(), 1)
-        self.assertIn("criteria 2 are not graded VERIFIED", self.err)
-        self.review(1, "verdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt is there\n"
-                       "- 2: VERIFIED - it says a")
         self.assertEqual(self.done(), 0, self.err)
 
     def test_done_asks_for_no_wiki_line(self):

@@ -39,31 +39,25 @@ class TestOrchestratorAfterRestart(SpawnBase):
     def test_a_new_session_in_the_recorded_pane_is_the_orchestrator(self):
         os.environ.update(HERDR_PANE_ID="w7:p1", CLAUDE_CODE_SESSION_ID="s-new")
         self.agents(AG(name=None, pane="w7:p1", session="s-new"))
-        code, _, err = run_main(["job", "rounds", "q", "7"])
-        self.assertEqual(code, 0, err)
-        st = oke.load_state()
-        self.assertEqual(st["jobs"]["q"]["review_rounds"], 7)
-        self.assertEqual(st["orchestrator"]["session"], "s-new")
+        self.assertTrue(oke.caller_is_orchestrator(oke.load_state()))
+        self.assertEqual(oke.load_state()["orchestrator"]["session"], "s-new")
         # herdr gone now: the recorded session alone still says who it is
         self.fake({})
-        self.assertEqual(run_main(["job", "rounds", "q", "8"])[0], 0)
+        self.assertTrue(oke.caller_is_orchestrator(oke.load_state()))
 
     def test_a_pm_pane_is_still_refused(self):
         os.environ.update(HERDR_PANE_ID="w2:p1", CLAUDE_CODE_SESSION_ID="s-w")
         self.agents(AG(name="pm-toy", pane="w2:p1", session="s-w"), AG(name=None, pane="w7:p1", session="s-old"))
-        code, _, err = run_main(["job", "rounds", "q", "7"])
-        self.assertEqual(code, 1)
-        self.assertIn("only the orchestrator", err)
+        self.assertFalse(oke.caller_is_orchestrator(oke.load_state()))
         self.assertEqual(oke.load_state()["orchestrator"]["session"], "s-old")
 
     def test_a_pm_in_a_pane_id_that_came_back_is_refused(self):
         os.environ.update(HERDR_PANE_ID="w7:p1", CLAUDE_CODE_SESSION_ID="s-w")
         self.agents(AG(name="pm-toy", pane="w7:p1", session="s-w"))
-        self.assertEqual(run_main(["job", "rounds", "q", "7"])[0], 1)
+        self.assertFalse(oke.caller_is_orchestrator(oke.load_state()))
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s-other"
         self.agents(AG(name="some-agent", pane="w7:p1", session="s-other"))
-        self.assertEqual(run_main(["job", "rounds", "q", "7"])[0], 1)
-        self.assertNotIn("review_rounds", oke.load_state()["jobs"]["q"])
+        self.assertFalse(oke.caller_is_orchestrator(oke.load_state()))
 
     def test_the_claim_records_the_callers_session(self):
         os.environ.update(HERDR_PANE_ID="w5:p1", CLAUDE_CODE_SESSION_ID="s-claim")

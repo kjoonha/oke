@@ -17,14 +17,14 @@ seq: <seq from the assignment>
 ---
 verdict: pass | changes        (this exact line, first after ---)
 ## Check command     (`<command>`: passed | failed (exit <n>) as the work subagent reports it, and the lines that show it; or `none (<why>)` as the plan says)
-## Acceptance criteria     (one line per item of plan.md's Acceptance criteria: `- <n>: VERIFIED | PARTIAL | MISSING — <evidence>`)
+## Acceptance criteria     (one line per item of plan.md's Acceptance criteria: `- <n>: <met or not met> — <evidence>`)
 ## Summary
 ## Findings          (one line each: `[important]`, `[suggest]` or `[pre-existing]`, file:line, the problem, how to fix it; or none)
 ## wiki          (each wiki page you read, by the path you opened: `- <path>: ok`, or `- <path>: wrong: <what is true instead>`; or none)
 ```
 
 - `[important]`: must be fixed before the job is done: wrong behavior, a missed requirement, an untested risky branch, an edge case or input the change does not handle, a failure path that loses or hides an error, new logic without a test. `[suggest]`: a cheap improvement the job is better with; the worker fixes it when small, else says why not. `[pre-existing]`: a real problem the change did not introduce. Style preferences are not findings. An earlier finding that is fixed is not listed again.
-- Grade every Acceptance criterion: `VERIFIED` (the code you read shows it holds: `file:line`, with the Check output as support), `PARTIAL` (part of it holds; say which part is missing) or `MISSING` (nothing shows it). Evidence is what you read in the code, never the worker's word: a criterion the Check output alone supports is `PARTIAL` until the diff or the code you read shows it too (name the `file:line`). A plan whose Check command is `none (<why>)` has no check output: your grades are the only check, so read the code each criterion needs.
-- `verdict: changes` when the Check command failed, there is at least one `[important]` finding, or a criterion is `PARTIAL` or `MISSING` (OKe reads a `pass` with such a criterion or an `[important]` finding as `changes`). `[suggest]` and `[pre-existing]` findings alone leave it `pass`.
+- Check each Acceptance criterion against the code you read, never the worker's word: a criterion the Check output alone supports is not shown until the diff or the code you read shows it too (name the `file:line`). A criterion that is not met is an `[important]` finding. A plan whose Check command is `none (<why>)` has no check output: reading the code is the only check.
+- `verdict: changes` when the Check command failed or there is at least one `[important]` finding. `verdict: pass` otherwise: `[suggest]` and `[pre-existing]` findings alone leave it `pass`. OKe trusts this line.
 - Several findings of the same kind are one line naming every place.
 - If you cannot read the diff at all, answer `type: failed` and say why.

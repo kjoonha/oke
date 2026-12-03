@@ -1431,10 +1431,6 @@ export function gitDenied(command: string, role?: string | null, subagent?: bool
       : 'If you really need it, report a question instead.') : null
 }
 
-// `oke job` actions only the orchestrator runs, by oke.py or $OKE
-// (`job rounds <job>` alone reads the round and the limit: anyone may)
-const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(rounds(?=\s+[^\s;&|]+\s+\d))\b`)
-
 /** The PM a command's `oke wait <pm> --jobs` waits on, else null. */
 export function waitTarget(command: string): string | null {
   const m = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+wait\s+([A-Za-z0-9][\w-]*)\b[^;&|\n]*--jobs\b`).exec(command)
@@ -1454,21 +1450,14 @@ export const waitRunningDenied = (pm: string) => `A wait on ${pm} runs already: 
 // `oke job` actions only a PM runs
 const PM_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+answer\b`)
 
-/** The refusal for an `oke job` action only the orchestrator runs, from another role, else null.
- * oke.py refuses it as well, by who calls. */
+/** The refusal for an `oke job` action only a PM runs, from the orchestrator, else null. */
 export function jobActionDenied(command: string, role: string | null): string | null {
   if (role === 'orchestrator') {
     // seen live: an orchestrator whose PM had not reported ended a change job as an answer itself
     return PM_JOB.test(command) ? 'Only the job\'s PM runs `oke job answer`, once it investigated the job: wait '
       + 'for its report (`$OKE wait <pm> --jobs`, then end your turn).' : null
   }
-  const m = ORCH_JOB.exec(command)
-  if (m?.[1] === 'rounds') {
-    return 'Only the OKe orchestrator sets a job\'s review round limit, once the user allowed more rounds: report '
-      + '`question` with the open findings and the line `asks: review_cap`.'
-  }
-  return m ? `Only the OKe orchestrator runs \`oke job ${m[1]}\`: report to it instead (a question for `
-    + "the user's answer, or your done report)." : null
+  return null
 }
 
 // the models the Agent tool's `model` takes
@@ -2345,15 +2334,6 @@ export const register: Register = on => {
             // unsure: the prompt names one
           }
           if (!there) return { deny: review ? `${REVIEW_PROMPT} (${review.path} does not exist.)` : REVIEW_PROMPT }
-          if (review) {
-            // a job's reviews stop at its round limit: then the PM asks the user
-            const rounds = await oke($, ['job', 'rounds', review.job])
-            if (rounds && typeof rounds.limit === 'number' && rounds.round > rounds.limit) {
-              return { deny: `OKe: job ${review.job}: review round ${rounds.round} is past its limit of ${rounds.limit}: `
-                + 'report `question` for the job now, one block with the open findings and how the rounds went and the line '
-                + '`asks: review_cap`; the user may allow more.' }
-            }
-          }
           e = withReviewerModel(e, reviewerModel)
         }
         const job = review?.job ?? null
@@ -2374,9 +2354,6 @@ export const register: Register = on => {
           await tick($, true)
           const denied = workCallDenied(String(e.prompt ?? ''), jobInfo)
           if (denied) return { deny: denied }
-          // the job's folder as it is before its work: OKe tells the job's files from the user's own by it
-          const working = workJob('oke:worker', String(e.prompt ?? ''))
-          if (working && !e.resume) await oke($, ['job', 'workbase', working])
         }
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         if (agentName && wantsSnapshot(e)) {

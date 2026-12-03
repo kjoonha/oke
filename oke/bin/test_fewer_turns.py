@@ -409,16 +409,6 @@ class TestReviewer(FewerTurnsBase):
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             self.assertIn(u"diff HEAD -- 'my notes.txt' a.txt`", f.read())
 
-    def test_a_round_past_the_limit_is_refused(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"]["review_rounds"] = 1
-            oke.save_state(st)
-        self.verified("fix-a")  # round 1 has a report
-        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 1)
-        self.assertIn("asks: review_cap", self.err)
-
-
 class TestMailCarriesFiles(FewerTurnsBase):
     def test_a_file_in_a_folder_beside_oke_home_stays_out(self):
         # `<home>-other` starts with the home's path: a bare prefix test let it in
