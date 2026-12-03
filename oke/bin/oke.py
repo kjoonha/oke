@@ -1300,6 +1300,9 @@ def cmd_pm(args):
                 entry["only_fit"] = fits == [entry["name"]]
         print(json.dumps(out, ensure_ascii=False))
         return 0
+    if args.action in ("export", "import"):
+        import learn  # imports basic: not at the top
+        return (learn.cmd_export if args.action == "export" else learn.cmd_import)(sys.modules[__name__], args)
     with locked():
         state = load_state()
         if args.action == "add":
@@ -7534,6 +7537,16 @@ def build_parser():
     p = pm_sub.add_parser("rename")
     p.add_argument("name")
     p.add_argument("new")
+    p = pm_sub.add_parser("export", help="write a PM's soul, memory and pages as one JSON bundle")
+    p.add_argument("name")
+    p.add_argument("-o", "--output", metavar="FILE", help="write the bundle here, not to stdout")
+    p = pm_sub.add_parser("import", help="make or extend a PM from a bundle, or seed one from notes with --from")
+    p.add_argument("file", nargs="?", help="a bundle from `pm export` (- is stdin)")
+    p.add_argument("--from", dest="from_path", metavar="PATH",
+                   help="a CLAUDE.md, an AGENTS.md or a Claude Code memory folder: a model keeps the durable facts")
+    p.add_argument("--as", dest="as_name", metavar="NAME",
+                   help="the PM to make or extend (default: the bundle's name, or the model's pick)")
+    p.add_argument("--about", help="with --from: the soul of a PM made now (at most 200 characters)")
     p = pm_sub.add_parser("remove")
     p.add_argument("name")
     p.add_argument("--cancel", action="store_true", help="the user agreed: cancel its open and held jobs")
