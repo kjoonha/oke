@@ -719,8 +719,17 @@ FACTS = ["Deploys go through the staging branch first", "Lint with ruff before e
          "Migrations need a downgrade path", "Secrets live in vault, never in .env", "The API answers in UTC"]
 
 
-class TestTrust(TestCurator):
+class TestTrust(LearnBase):
     """undo, forget, the extractor's cost, and the notice of a session's first learning."""
+
+    def queue_up(self, sid, pm, *items):
+        os.makedirs(os.path.join(self.home, "learn", "queue"), exist_ok=True)
+        name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), sid)
+        with io.open(os.path.join(self.home, "learn", "queue", name), "w", encoding="utf-8") as f:
+            json.dump({"session": sid, "pm": pm, "items": list(items)}, f)
+
+    def apply(self):
+        self.assertEqual(self.cli("learn", "apply"), 0, self.err)
 
     def soul_page(self):
         self.add_pm("backend", "the API")
@@ -849,11 +858,128 @@ class TestTrust(TestCurator):
         self.queue_up("s1", None, {"target": "memory", "text": "Only fact"})
         self.apply()
         self.cli("learned", "--session", "s1", "--json")
-        basic.touch_session(oke, "s1", learned=False)
+        os.remove(learn.notice_path(oke, "s1", "noticed"))
         self.queue_up("s1", None, {"remove": "Only fact", "target": "memory"})
         self.apply()
         self.cli("learned", "--session", "s1", "--json")
         self.assertNotIn("notice", json.loads(self.out))
+
+
+class TestTrustFixes(TestTrust):
+    """What the review of undo, forget, the cost and the notice found."""
+
+    def test_undo_and_forget_reach_a_page_the_shared_wiki_got_from_user_md(self):
+        self.soul_page()
+        filler = "".join("- user fact number %02d is %s\n" % (i, "w" * 50) for i in range(20))
+        with io.open(os.path.join(oke.shared_wiki(), "user.md"), "w", encoding="utf-8") as f:
+            f.write(filler)
+        self.queue_up("s1", None, {"target": "user", "text": "Prefers uv for venvs and never pip"})
+        self.apply()
+        pages = oke.wiki.pages(oke.shared_wiki())
+        self.assertTrue(pages)
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
+        self.assertEqual(oke.wiki.pages(oke.shared_wiki()), [])
+        self.queue_up("s1", None, {"target": "user", "text": "Prefers uv for venvs and never pip"})
+        self.apply()
+        self.assertTrue(oke.wiki.pages(oke.shared_wiki()))
+        self.assertEqual(self.cli("forget", "never pip"), 0, self.err)
+        self.assertEqual(oke.wiki.pages(oke.shared_wiki()), [])
+
+    def test_forget_takes_the_exact_entry_when_it_is_a_piece_of_another(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Use uv"}, {"target": "memory", "text": "Use uv for venvs"},
+                      {"target": "page", "page": "p.md", "text": "when: x\n- Use pip\n- Use pip for builds"})
+        self.apply()
+        self.assertEqual(self.cli("forget", "Use uv", "--pm", "backend"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["removed"], "Use uv")
+        self.assertIn("Use uv for venvs", self.memory("backend"))
+        self.assertEqual(self.cli("forget", "Use pip"), 0, self.err)
+        self.assertIn("Use pip for builds", self.wiki_text("pages", "p.md"))
+
+    def test_the_notice_leaves_the_session_record_alone(self):
+        self.soul_page()
+        before = basic.read_session(oke, "s1")
+        self.queue_up("s1", None, {"target": "memory", "text": "A fact"})
+        self.apply()
+        self.assertEqual(basic.read_session(oke, "s1"), before)
+        self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0)
+        self.assertEqual(json.loads(self.out)["notice"], "A fact")
+        self.assertEqual(basic.read_session(oke, "s1"), before)
+
+    def test_a_failing_undo_changes_nothing_and_can_be_retried(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Seed"})
+        self.apply()
+        self.queue_up("s1", None, {"target": "memory", "text": "Fact one"},
+                      {"target": "page", "page": "p.md", "text": "when: x\n- line"})
+        self.apply()
+        memory, page = self.memory("backend"), self.wiki_text("pages", "p.md")
+        real, calls = oke.replace_file, []
+
+        def flaky(src, dst):
+            calls.append(dst)
+            if len(calls) == 1:
+                raise OSError("locked")
+            return real(src, dst)
+        with mock.patch.object(oke, "replace_file", flaky):
+            self.assertEqual(self.cli("undo", "--pm", "backend"), 1)
+        self.assertIn("nothing changed", self.err)
+        self.assertEqual(self.memory("backend"), memory)
+        self.assertEqual(self.wiki_text("pages", "p.md"), page)
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
+        self.assertNotIn("Fact one", self.memory("backend"))
+
+    def test_a_hand_edit_between_the_check_and_the_swap_is_not_clobbered(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Fact one"})
+        self.apply()
+        memory, real, seen = self.memory("backend"), oke.wiki._read, {}
+
+        def racing(path):  # the second read of a file is after a hand edit
+            seen[path] = seen.get(path, 0) + 1
+            return real(path) if seen[path] < 2 else "- edited by hand\n"
+        with mock.patch.object(oke.wiki, "_read", racing):
+            self.assertEqual(self.cli("undo", "--pm", "backend"), 1)
+        self.assertIn("changed meanwhile", self.err)
+        self.assertEqual(self.memory("backend"), memory)
+
+    def test_only_the_newest_undo_records_of_a_pm_are_kept(self):
+        self.soul_page()
+        for i in range(learn.UNDO_KEEP + 3):
+            self.queue_up("s1", None, {"target": "memory", "text": "Fact number %d" % i})
+            self.apply()
+        self.assertEqual(len(os.listdir(learn.undo_dir(oke))), learn.UNDO_KEEP)
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
+
+    def test_two_extractions_in_one_millisecond_keep_both_records(self):
+        self.soul_page()
+        with mock.patch.object(learn.time, "time", return_value=1700000000.5):
+            self.queue_up("s1", None, {"target": "memory", "text": "First"})
+            self.apply()
+            self.queue_up("s1", None, {"target": "memory", "text": "Second"})
+            self.apply()
+        self.assertEqual(len(os.listdir(learn.undo_dir(oke))), 2)
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
+        self.assertIn("First", self.memory("backend"))
+        self.assertNotIn("Second", self.memory("backend"))
+
+    def test_removals_are_not_counted_as_learned_today(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Only fact"})
+        self.apply()
+        self.assertEqual(self.cli("forget", "Only fact"), 0, self.err)
+        self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0)
+        out = json.loads(self.out)
+        self.assertEqual(out["today"], 1)
+        self.assertEqual(len(out["lines"]), 2)
+
+    def test_a_billed_call_with_an_unreadable_answer_is_still_costed(self):
+        self.add_pm("backend", "the API")
+        self.append(line("user", "run the tests"), line("assistant", "ok"))
+        self.bind(pm="backend")
+        self.say(result="no json here", envelope={"total_cost_usd": 0.05})
+        self.assertEqual(self.extract(), 1)
+        self.assertAlmostEqual(self.cost_of(), 0.05)
 
 
 class TestHooks(LearnBase):

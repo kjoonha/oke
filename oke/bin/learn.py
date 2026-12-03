@@ -207,7 +207,7 @@ class NotStarted(RuntimeError):
     """claude could not start: the try cost nothing, so the next turn may make it again."""
 
 
-def run_model(oke, prompt):
+def run_model(oke, prompt, session=None):
     """The model's answer as a dict; raises RuntimeError with the reason when there is none."""
     cfg = settings(oke)
     os.makedirs(learn_dir(oke), exist_ok=True)
@@ -235,14 +235,14 @@ def run_model(oke, prompt):
         env_json = json.loads(out)
     except ValueError:
         raise RuntimeError("claude -p printed no JSON: %s" % first_line(out))
+    if isinstance(env_json, dict):  # a call that ran was billed, whatever its answer is
+        try:
+            add_cost(oke, session, max(0.0, float(env_json.get("total_cost_usd") or 0)))
+        except (TypeError, ValueError):
+            pass
     if not isinstance(env_json, dict) or env_json.get("is_error"):
         raise RuntimeError("claude -p failed: %s" % first_line(out))
-    answer = parse_answer(env_json.get("result"))
-    try:
-        answer["_cost"] = max(0.0, float(env_json.get("total_cost_usd") or 0))
-    except (TypeError, ValueError):
-        answer["_cost"] = 0.0
-    return answer
+    return parse_answer(env_json.get("result"))
 
 
 def parse_answer(text):
@@ -286,7 +286,7 @@ def extract_locked(oke, session):
     text = cap_newest("\n".join(condense(lines)))
     if text.strip():
         try:
-            answer = run_model(oke, build_prompt(oke, rec, text))
+            answer = run_model(oke, build_prompt(oke, rec, text), session)
         except RuntimeError as e:
             note(oke, "extract %s failed: %s" % (session, e))
             if not isinstance(e, NotStarted):  # a call that ran and gave nothing useful was billed:
@@ -295,7 +295,6 @@ def extract_locked(oke, session):
                 except (IOError, OSError):
                     pass
             return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
-        add_cost(oke, session, answer.pop("_cost", 0))
         if answer["items"]:
             os.makedirs(queue_dir(oke), exist_ok=True)
             name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
@@ -442,6 +441,7 @@ def put_page(oke, folder, page, text, replaces=None, out=None):
 
 # removals one extraction may make: a model that turns on the wiki takes out a few lines, never the lot
 MAX_REMOVALS = 3
+UNDO_KEEP = 20  # undo records kept per PM
 
 
 def remove_item(oke, folder, item):
@@ -462,6 +462,8 @@ def remove_item(oke, folder, item):
         raise w.WikiError("no page %s" % page)
     lines = cur["text"].splitlines()
     hits = [i for i, l in enumerate(lines) if i > 0 and piece in " ".join(l.split())]
+    exact = [i for i in hits if BULLET.sub("", " ".join(lines[i].split())) == piece]
+    hits = exact if len(hits) > 1 and len(exact) == 1 else hits
     if len(hits) != 1:
         raise w.WikiError("`remove` stands on %d lines of %s: it names one line" % (len(hits), page))
     gone = lines[hits[0]].strip()
@@ -530,13 +532,12 @@ def apply_item(oke, pm, item, out=None):
 
 
 def snapshot(oke, pm):
-    """{path: text} of the PM's .md files (log.md aside) and the shared user.md."""
+    """{path: text} of the PM's and the shared wiki's .md files (log.md aside)."""
     out = {}
-    folders = ([(oke.wiki_dir(pm), None)] if pm else []) + [(oke.shared_wiki(), "user.md")]
-    for folder, only in folders:
+    for folder in ([oke.wiki_dir(pm)] if pm else []) + [oke.shared_wiki()]:
         for root, _, names in os.walk(folder):
             for n in names:
-                if n.endswith(".md") and n != "log.md" and (only is None or n == only):
+                if n.endswith(".md") and n != "log.md":
                     path = os.path.join(root, n)
                     out[path] = oke.wiki._read(path)
     return out
@@ -553,9 +554,54 @@ def save_undo(oke, pm, session, before, after, facts):
                  for p in set(before) | set(after) if before.get(p) != after.get(p))
     if files:
         os.makedirs(undo_dir(oke), exist_ok=True)
-        oke.write_json_atomic(os.path.join(undo_dir(oke), "%013d.json" % int(time.time() * 1000)),
-                              {"time": oke.wiki.stamp(), "pm": pm, "session": session, "files": files, "facts": facts})
+        stamp = int(time.time() * 1000)
+        while True:  # sorted by time; two in one millisecond differ by the counter
+            path = os.path.join(undo_dir(oke), "%013d-%s.json" % (stamp, safe_name(session or "x")))
+            if not os.path.exists(path):
+                break
+            stamp += 1
+        oke.write_json_atomic(path, {"time": oke.wiki.stamp(), "pm": pm, "session": session, "files": files,
+                                     "facts": facts})
+        mine = []
+        for n in sorted(os.listdir(undo_dir(oke))):
+            try:
+                with io.open(os.path.join(undo_dir(oke), n), encoding="utf-8") as f:
+                    if json.load(f).get("pm") == pm:
+                        mine.append(n)
+            except (IOError, OSError, ValueError):
+                continue
+        for n in mine[:-UNDO_KEEP]:
+            try:
+                os.remove(os.path.join(undo_dir(oke), n))
+            except OSError:
+                pass
 
+
+def safe_name(text):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", str(text))[:64]
+
+
+def notice_path(oke, session, kind="notice"):
+    return os.path.join(learn_dir(oke), "%s-%s" % (kind, safe_name(session)))
+
+
+def set_notice(oke, session, text):
+    """The band's one-time line for a session: a file of its own, so it never races the session record's offset."""
+    os.makedirs(learn_dir(oke), exist_ok=True)
+    for kind, body in (("notice", text), ("noticed", "")):
+        with io.open(notice_path(oke, session, kind), "w", encoding="utf-8", newline="\n") as f:
+            f.write(body)
+
+
+def take_notice(oke, session):
+    path = notice_path(oke, session)
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+        os.remove(path)
+        return text
+    except (IOError, OSError):
+        return ""
 
 def add_cost(oke, session, cost):
     """One line in learn/cost.log: what an extraction's model call cost."""
@@ -648,10 +694,10 @@ def apply_entry(oke, entry):
         rec = basic.read_session(oke, session) if session else None
         if rec and pm:  # the band says it once: a new PM, else the session's first fact
             created = pm not in known
-            if created or (facts and not rec.get("learned")):
+            if created or (facts and not os.path.exists(notice_path(oke, session, "noticed"))):
                 notice = ("new PM %s: %s" % (pm, oke.wiki.soul_about(oke.pm_wiki_path(pm)) or "") if created
                           else facts[0])
-                basic.touch_session(oke, session, notice=notice, learned=True)
+                set_notice(oke, session, notice)
 
 
 def apply_queue(oke):
@@ -807,17 +853,16 @@ def cmd_learned(oke, args):
     if pm:
         lines = [r for r in lines if r.get("pm") == pm]
     today = time.strftime("%Y-%m-%d")
-    count = len([r for r in lines if same_local_day(r.get("time"), today)])
+    count = len([r for r in lines if r.get("action") != "remove" and same_local_day(r.get("time"), today)])
     if args.since:  # UTC, like the log's times
         lines = [r for r in lines if str(r.get("time") or "") >= args.since]
     if args.limit:
         lines = lines[-args.limit:]
     if args.json:
         out = {"pm": pm or None, "today": count, "cost": cost_today(oke), "lines": lines}
-        rec = basic.read_session(oke, args.session) if args.session else None
-        if rec and rec.get("notice"):  # shown once: the next call finds it gone
-            out["notice"] = rec["notice"]
-            basic.touch_session(oke, args.session, notice=None)
+        notice = take_notice(oke, args.session) if args.session else ""
+        if notice:  # shown once: the next call finds it gone
+            out["notice"] = notice
         print(json.dumps(out, ensure_ascii=False))
     else:
         for r in lines:
@@ -862,11 +907,37 @@ def cmd_undo(oke, args):
         moved = [p for p, c in sorted(rec["files"].items()) if oke.wiki._read(p) != c["after"]]
         if moved:
             return oke.fail("cannot undo: changed since: %s" % ", ".join(os.path.basename(p) for p in moved))
-        for p, c in rec["files"].items():
-            if c["before"] is None:
-                os.remove(p)
-            else:
-                oke.wiki._write(p, c["before"])
+        staged, done = {}, []
+        try:
+            for p, c in rec["files"].items():  # every text is written aside first: a failure here changes nothing
+                if c["before"] is not None:
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    staged[p] = "%s.%d.undo" % (p, os.getpid())
+                    with io.open(staged[p], "w", encoding="utf-8", newline="\n") as f:
+                        f.write(c["before"])
+            for p, c in rec["files"].items():
+                if oke.wiki._read(p) != c["after"]:  # a hand edit since the check above
+                    raise IOError("%s changed meanwhile" % os.path.basename(p))
+                if c["before"] is None:
+                    os.remove(p)
+                else:
+                    oke.replace_file(staged.pop(p), p)
+                done.append(p)
+        except (IOError, OSError) as e:
+            for p in done:  # put back what was swapped: no half-restored wiki
+                try:
+                    if rec["files"][p]["after"] is None:
+                        os.remove(p)
+                    else:
+                        oke.wiki._write(p, rec["files"][p]["after"])
+                except (IOError, OSError):
+                    pass
+            for tmp in staged.values():
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            return oke.fail("cannot undo, nothing changed: %s" % e)
         os.remove(os.path.join(undo_dir(oke), n))
         oke.wiki.log(oke.wiki_dir(pm), "undo", "undid what was learned at %s (%d files)" % (rec["time"], len(rec["files"])))
         log_removed(oke, pm, rec.get("session"), "; ".join(rec.get("facts") or []) or "what was learned at " + rec["time"])
@@ -885,16 +956,22 @@ def cmd_forget(oke, args):
     with oke.locked():
         mine, shared, hits = oke.wiki_dir(pm), oke.shared_wiki(), []
         for target, folder in (("memory", mine), ("user", shared)):
-            hits += [{"target": target} for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
-        for name in w.pages(mine):
-            lines = (w._read(w.page_path(mine, name)) or "").splitlines()[1:]
-            hits += [{"target": "page", "page": name} for l in lines if piece in " ".join(l.split())]
+            hits += [({"target": target}, folder, " ".join(e.split()) == piece)
+                     for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
+        for folder in (mine, shared):
+            for name in w.pages(folder):
+                lines = (w._read(w.page_path(folder, name)) or "").splitlines()[1:]
+                hits += [({"target": "page", "page": name}, folder, BULLET.sub("", " ".join(l.split())) == piece)
+                         for l in lines if piece in " ".join(l.split())]
+        if len(hits) != 1:  # "Use uv" is also a piece of "Use uv for venvs": the one equal line is the one meant
+            hits = [h for h in hits if h[2]] if len([h for h in hits if h[2]]) == 1 else hits
         if len(hits) != 1:
             return oke.fail("%s holds that text on %d lines: give more of it" % (pm, len(hits)) if hits
                             else "nothing in PM %s holds that text" % pm)
-        item = dict(hits[0], remove=piece)
+        item, folder, _ = hits[0]
+        item = dict(item, remove=piece)
         try:
-            gone = remove_item(oke, shared if item["target"] == "user" else mine, item)
+            gone = remove_item(oke, folder, item)
         except w.WikiError as e:
             return oke.fail(first_line(e))
         log_removed(oke, pm, None, gone)
