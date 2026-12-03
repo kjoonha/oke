@@ -36,19 +36,6 @@ class PmBase(SpawnBase):
         self.assertEqual(self.cli("job", "phase", job, "planning"), 0, self.err)
         self.assertEqual(self.cli("job", "answer", job), 0, self.err)
 
-    def started(self, job, **marks):
-        """An older research job that went to working under an older OKe (no plan to approve then)."""
-        st = oke.load_state()
-        st["jobs"][job].update(phase="working", **marks)
-        oke.save_state(st)
-
-    def old_research(self, job, pm, *extra):
-        """A job an older OKe saved as research (`size: research`): read as an answer."""
-        self.assertEqual(self.new(job, pm, *extra), 0, self.err)
-        st = oke.load_state()
-        st["jobs"][job]["size"] = "research"
-        oke.save_state(st)
-
     def places(self, name):
         return oke.load_state()["pms"][name]["places"]
 
@@ -409,17 +396,6 @@ class TestJobPath(PmBase):
         self.planned("calc2")
         self.assertEqual(self.cli("job", "phase", "calc2", "working"), 0, self.err)
 
-    def test_an_older_research_job_sets_its_path_while_it_works(self):
-        self.old_research("look", "a")
-        self.started("look")
-        self.assertEqual(self.cli("job", "path", "look", self.repo), 0, self.err)
-        self.assertEqual(oke.load_state()["jobs"]["look"]["path"], self.norm(self.repo))
-        self.assertEqual(self.cli("job", "path", "look", self.folder("other")), 1)  # set once it works
-        self.assertIn("it keeps its path; report a question", self.err)
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.advance("fix-a", "working")
-        self.assertEqual(self.cli("job", "path", "fix-a", self.folder("again")), 1)  # only research
-
     def launch(self, role, folder):
         """The added folders an agent of `role` starting in `folder` gets."""
         args = oke.agent_command(role, oke.load_config(), oke.oke_home(), oke.plugin_root(), folder)
@@ -542,8 +518,6 @@ class TestJobPath(PmBase):
         self.git(self.repo, "branch", "oke/look")  # an answer never makes a branch
         self.answered("look", "a")
         self.assertEqual(self.cli("job", "path", "look", self.repo), 0, self.err)
-        self.old_research("peek", "a", "--path", self.repo)  # an older research job too
-        self.assertEqual(oke.load_state()["jobs"]["peek"]["path"], self.norm(self.repo))
 
     def test_one_open_direct_job_per_folder_tree(self):
         top = self.folder("top")
@@ -689,25 +663,6 @@ class TestPendingStart(PmBase):
         self.assertNotIn("fix-a", self.kinds())  # no plan.md: nothing to approve
         self.write("home/jobs/fix-a/plan.md", "path: x\n---\n## Goal\nx\n")
         self.assertEqual(self.kinds()["fix-a"]["kind"], "report_done")
-
-    def research_sent(self, seq, kind):
-        self.write("home/jobs/look/pm/assignment.md",
-                   "agent: a\nrole: pm\njob: look\nseq: %d\n---\n## Instruction\n\nkind: %s\n" % (seq, kind))
-        st = oke.load_state()
-        st["jobs"]["look"]["sent_seq"] = seq
-        oke.save_state(st)
-
-    def test_a_phase_set_after_its_assignment_or_again_marks_nothing(self):
-        self.old_research("look", "a")
-        self.research_sent(1, "research")  # "Give the job to the PM": write (step 2), then the phase (step 3)
-        self.started("look")
-        self.assertNotIn("look", self.kinds())
-        self.write("home/jobs/look/pm/report.md", "type: done\nseq: 1\n---\nfindings\n")
-        self.assertEqual(self.kinds()["look"]["kind"], "answer")  # an older research job ends as an answer
-        self.research_sent(2, "dialog")  # a dialog while working: step 3 sets working again
-        self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)
-        self.write("home/jobs/look/pm/report.md", "type: done\nseq: 2\n---\nfindings\n")
-        self.assertEqual(self.kinds()["look"]["kind"], "answer")  # not unassigned
 
 class TestCost(PmBase):
     def test_old_pms_usage_is_its_own_place(self):

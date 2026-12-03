@@ -26,7 +26,7 @@ export type BoardJob = {
   size?: string
   /** The `## User's words` of the job's intake.md, on one line. */
   words?: string
-  /** Where the job is, in plain words: planning, awaiting approval, working, ... */
+  /** Where the job is, in plain words: planning, working, ... */
   step?: string
   /** The first line of its intake.md `## Desired result`. */
   summary?: string
@@ -34,11 +34,11 @@ export type BoardJob = {
   now?: string
   /** A done job's result: the `## Summary` of its PM's done report. */
   result?: string
-  /** All its steps (plan, approve, work, review; an answer: plan, answer). */
+  /** All its steps (plan, work, review; an answer: plan, answer). */
   steps?: string[]
   /** The index in `steps` of the one it is on. */
   at?: number
-  /** What the job waits on the user for (`oke pending` kind), null when nothing or deferred. */
+  /** What the job waits on the user for (`oke pending` kind), null when nothing. */
   pending: string | null
   /** A done job OKe archived: its card stays until the user clears it (`oke job dismiss`). */
   archived?: boolean
@@ -47,10 +47,6 @@ export type BoardJob = {
   path?: string
   /** When its current step began (epoch seconds): the board shows how long it runs. */
   since?: number | null
-  /** The user said not to ask again for this job (`oke job auto`). */
-  auto?: boolean
-  /** Its pending item is taken without asking (`oke job auto`): not the person's to do. */
-  auto_pending?: boolean
   /** Its PM is blocked by an OKe rule (`rule:` in its report), not by a dialog. */
   oke_rule?: boolean
   /** When the user last spoke to its PM or a subagent directly (`oke job note`), epoch seconds. */

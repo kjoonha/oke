@@ -479,14 +479,6 @@ class TestState(Base):
         self.assertIn("report done saying so", self.err)
         self.assertEqual(self.cli("job", "phase", "fix", "done"), 1)  # a plan that is no answer: no shortcut
 
-    def test_an_older_research_job_still_closes_without_a_plan(self):
-        repo = self.git_repo("r")
-        self.assertEqual(self.cli("job", "new", "look", "--repo", repo), 0, self.err)
-        st = oke.load_state()
-        st["jobs"]["look"].update(size="research", phase="working")  # started by an older OKe
-        oke.save_state(st)
-        self.assertEqual(self.cli("job", "phase", "look", "done"), 0, self.err)
-
 
 def J(result):
     return {"stdout": json.dumps({"id": "x", "result": result}), "exit": 0}

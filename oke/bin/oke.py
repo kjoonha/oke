@@ -3442,7 +3442,7 @@ def cmd_reviewer(args):
         mine = set(same_file_path(f) for f in files)
         new = [f for f in untracked_files(native_path(cwd), below=True)
                if same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m)]
-        # a file the job changed and the PM did not name would go unreviewed
+        # a file the job changed and the PM did not name would not be in the review
         others = [f for f in changed_files(native_path(cwd))
                   if not (same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m))]
     if new:
@@ -3779,10 +3779,8 @@ def no_change_plan(path):
 
 
 def is_answer(info):
-    """A job that ends with the PM's answer and changes nothing: `job answer`, or a job an older OKe
-    saved with size research. Such a job stops being one when its PM plans a change for it: `job planned`
-    then replaces `research` with the planned size (and `job answer --undo` drops it)."""
-    return bool(info.get("answer")) or info.get("size") == "research"
+    """A job that ends with the PM's answer and changes nothing (`job answer`)."""
+    return bool(info.get("answer"))
 
 
 def checkout_dir(info):
@@ -4343,8 +4341,6 @@ def answer_job(state, job, undo=False):
             return fail("job %s is %s: an answer goes back to a plan only while its PM investigates it"
                         % (job, info.get("phase")))
         info.pop("answer", None)
-        if info.get("size") == "research":
-            info.pop("size")  # an older research job: from now on a job with a plan
         save_state(state)
         print(json.dumps({"job": job, "answer": False}))
         return 0

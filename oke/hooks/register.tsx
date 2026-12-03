@@ -69,8 +69,6 @@ export type JobInfo = { cwd: string | null, phase: string }
 let jobInfo: Record<string, JobInfo> = {}
 // a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns
 const usageJobs = new Map<string, string>()
-// prompts for an idle PM: submitted as mail is, else at its turn's end or the next tick
-const pmWakes: string[] = []
 
 /** Submit `text` as the PM's prompt. Whether the prompt went in. */
 async function submitPm($: any, text: string): Promise<boolean> {
@@ -86,18 +84,6 @@ async function submitPm($: any, text: string): Promise<boolean> {
     inTurn = false
   }
   return !dropped
-}
-
-async function deliverWakes($: any): Promise<void> {
-  if (!pmWakes.length || role !== 'pm' || inTurn !== false || taking || naming || pending) return
-  if ((await $.prompt.read()).text.trim()) return  // the person is typing here: it waits for the next tick
-  taking = true
-  try {
-    const text = pmWakes.splice(0).join('\n\n')
-    if (!(await submitPm($, text))) pmWakes.unshift(text)
-  } finally {
-    taking = false
-  }
 }
 
 let taking = false
@@ -414,7 +400,6 @@ async function takeMail($: any) {
   if (taking || naming || inTurn !== false || pending || !pane) return
   if (role !== 'pm') return
   if ((await $.prompt.read()).text.trim()) return  // the person is typing here: mail waits for the next tick
-  await deliverWakes($)  // what OKe must tell the PM goes before its mail
   if (inTurn !== false) return
   if (!agentName) {
     // a PM's first turn can run before spawn records it: its ticks then knew no name

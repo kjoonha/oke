@@ -124,7 +124,7 @@ GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴�
 
 ## 팀 모드 (실험적)
 
-`/oke:team` 은 세션을 orchestrator 로 바꿔, 여러 PM 을 한꺼번에 돌린다. PM 마다 별도 세션이고 작업과 리뷰 subagent 를 둔다. PM, wiki, 학습은 기본 모드와 같은 것을 쓴다. PM 은 herdr pane (herdr 0.9.5 이상) 에서 돌고, herdr 이 없으면 `claude --bg` 백그라운드 세션으로 돈다. 백그라운드 세션은 신뢰 창에 답하지 못하므로 `~/.oke` 와 job 이 일하는 git 체크아웃이나 폴더마다 한 번 `claude` 를 열어 신뢰를 수락해 둔다. 팀 모드는 agent 를 bypass 나 dontAsk 권한으로 띄우고, 안전 차단 둘 (파괴적 git, 사용자의 결정) 을 둔다. 자세한 내용, 보드, 팀 설정은 [docs/team-mode.md](docs/team-mode.md) 에 있다.
+`/oke:team` 은 세션을 orchestrator 로 바꿔, 여러 PM 을 한꺼번에 돌린다. PM 마다 별도 세션이고 작업과 리뷰 subagent 를 둔다. PM, wiki, 학습은 기본 모드와 같은 것을 쓴다. PM 은 herdr pane (herdr 0.9.5 이상) 에서 돌고, herdr 이 없으면 `claude --bg` 백그라운드 세션으로 돈다. 백그라운드 세션은 신뢰 창에 답하지 못하므로 `~/.oke` 와 job 이 일하는 git 체크아웃이나 폴더마다 한 번 `claude` 를 열어 신뢰를 수락해 둔다. 팀 모드는 agent 를 bypass 나 dontAsk 권한으로 띄우고, 안전 차단 (파괴적 git, PM 의 브랜치 전환, OKe 의 상태 파일) 을 둔다. 계획에는 승인이 없다: PM 은 바로 작업으로 넘어가고, 물어볼 것이 있을 때만 묻는다. PM 의 pane 이나 실행 중인 작업, 리뷰 subagent 에 직접 말을 걸 수 있다. 자세한 내용, 보드, 팀 설정은 [docs/team-mode.md](docs/team-mode.md) 에 있다.
 
 ## 개발
 

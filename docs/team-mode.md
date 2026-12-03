@@ -21,7 +21,9 @@ Nothing else is refused. By convention, and as the skills and agent files say, t
 
 Start Claude Code in a herdr pane or a plain terminal, and run `/oke:team`. That session becomes the orchestrator. Tell it what you want done.
 
-`oke status` prints JSON whose top-level keys are always there (`herdr`, `state_recovered`, `orchestrator_conflict`, `pms`, `jobs`, `kept_worktrees`; empty or null when there is nothing). `oke status` (and `oke board`) work from any terminal: they read the runtime the orchestrator chose. Outside that runtime's terminals (for example a plain shell while OKe runs in herdr) they only report; nothing can be started from there.
+`oke status` prints JSON whose top-level keys are always there (`herdr`, `state_recovered`, `orchestrator_conflict`, `pms`, `jobs`, `kept_worktrees`; empty or null when there is nothing).
+
+`oke status` (and `oke board`) work from any terminal: they read the runtime the orchestrator chose. Outside that runtime's terminals (for example a plain shell while OKe runs in herdr) they only report; nothing can be started from there.
 
 Things you can say along the way:
 

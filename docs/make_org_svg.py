@@ -101,7 +101,7 @@ parts.append('<rect x="395" y="26" width="130" height="44" rx="22" fill="#f1eefb
              '<rect x="487" y="40" width="9" height="17" fill="#7a4fd1" class="blink"/>')
 parts.append('<text x="548" y="44" class="note">one conversation</text><text x="548" y="59" class="note">questions come back as popups</text>')
 
-parts.append(card("orchestrator", ocx, otop, ow, oh, "orchestrator", "interviews · queues · asks you", 1.2))
+parts.append(card("orchestrator", ocx, otop, ow, oh, "orchestrator", "asks · queues · asks you", 1.2))
 parts.append('<text x="%d" y="%d" class="note">your Claude Code session</text>' % (ocx + ow // 2 + 18, otop + 64))
 parts.append('<text x="%d" y="%d" class="note">plans need your OK; you merge</text>' % (ocx + ow // 2 + 18, otop + 80))
 for i, (pcx, ptop) in enumerate(PMS):

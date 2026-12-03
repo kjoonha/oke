@@ -255,28 +255,6 @@ class TestReviewRound1(S3Base):
         oke.save_state(st)
         self.assertEqual(self.cli("job", "answer", "look", "--undo"), 1)
 
-    def old_research(self, job, phase):
-        self.job(job, phase)
-        st = oke.load_state()
-        st["jobs"][job]["size"] = "research"
-        oke.save_state(st)
-
-    def test_an_older_research_job_in_intake_that_reports_done_is_an_answer(self):
-        self.old_research("look", "intake")
-        self.pm_job("look", 1, REPORT("done", 1))
-        self.assertEqual(oke.pending_item("look", oke.load_state()["jobs"]["look"])["kind"], "answer")
-
-    def test_an_older_research_job_cannot_work_while_it_plans(self):
-        self.old_research("look", "planning")
-        for phase in ("awaiting_approval", "working"):
-            self.assertEqual(self.cli("job", "phase", "look", phase), 1, phase)
-
-    def test_an_older_research_job_already_working_goes_on(self):
-        self.old_research("look", "planning")
-        st = oke.load_state()
-        st["jobs"]["look"]["phase"] = "working"  # it started under an older OKe
-        oke.save_state(st)
-        self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)  # a dialog sets it again
 
 class TestOlderInstructions(S3Base):
     def test_research_on_job_new_is_ignored_and_working_says_what_to_do(self):
