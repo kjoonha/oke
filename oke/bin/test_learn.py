@@ -1363,5 +1363,175 @@ class TestSharedLearning(LearnBase):
         self.assertIn("learned: fact 2", self.out)
 
 
+class TestProvenance(LearnBase):
+    """The records `oke learn apply` keeps in .meta.json, and what undo, forget, export, import, seed and why do with them."""
+
+    def setUp(self):
+        LearnBase.setUp(self)
+        self.add_pm("shop", "the shop module")
+        self.bind("s1", pm="shop")
+        self.repo = self.path("shopsrc")
+        for rel, text in (("tests/conftest.py", "import os\nSHOP_ENV = os.environ.get('SHOP_ENV')\n"), ("Makefile", "check:\n\truff check\n")):
+            os.makedirs(os.path.dirname(os.path.join(self.repo, rel)), exist_ok=True)
+            with io.open(os.path.join(self.repo, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        os.makedirs(os.path.join(self.repo, ".git"))
+        with io.open(os.path.join(self.repo, ".git", "HEAD"), "w") as f:
+            f.write("ref: refs/heads/main\n")
+        self.folder = oke.pm_wiki_path("shop")
+
+    def queue_up(self, *items, **meta):
+        os.makedirs(os.path.join(self.home, "learn", "queue"), exist_ok=True)
+        name = "%s-s1.json" % time.strftime("%Y%m%dT%H%M%S")
+        entry = {"session": "s1", "pm": None, "items": list(items)}
+        if meta:
+            entry["meta"] = meta
+        with io.open(os.path.join(self.home, "learn", "queue", name), "w", encoding="utf-8") as f:
+            json.dump(entry, f)
+        self.assertEqual(self.cli("learn", "apply"), 0, self.err)
+
+    def lines(self, folder=None):
+        return json.loads(oke.wiki._read(os.path.join(folder or self.folder, ".meta.json")))["lines"]
+
+    def test_the_queue_file_carries_the_sessions_folder_and_the_prompt_says_it(self):
+        self.append(line("user", "run the tests", cwd=self.repo, gitBranch="main"),
+                    line("assistant", [{"type": "tool_use", "id": "t1", "name": "Read",
+                                        "input": {"file_path": self.repo + "/tests/conftest.py"}}], cwd=self.repo))
+        self.bind("s1", pm="shop")
+        self.answer(None, {"target": "memory", "text": "tests/conftest.py reads SHOP_ENV", "evidence": "observed",
+                           "files": ["Makefile"], "commands": ["make check"]})
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertIn("session folder: %s (git branch main)" % self.repo, self.calls()[0]["stdin"])
+        (k, rec), = self.lines().items()
+        self.assertEqual((rec["evidence"], rec["session"], rec["repo"]["branch"]), ("observed", "s1", "main"))
+        self.assertEqual(sorted(f["path"] for f in rec["files"]), ["Makefile", "tests/conftest.py"])
+        self.assertEqual(rec["commands"], ["make check"])
+        self.assertEqual(self.learned()[0]["key"], k)
+
+    def test_transcript_meta_takes_the_last_folder_and_the_tool_paths(self):
+        raw = [line("user", "x", cwd="/a", gitBranch="one"),
+               line("assistant", [{"type": "tool_use", "id": "1", "name": "Edit", "input": {"file_path": "/a/x.py"}},
+                                  {"type": "tool_use", "id": "2", "name": "Read", "input": {"file_path": "/a/x.py"}}], cwd="/b", gitBranch="two"),
+               "not json"]
+        self.assertEqual(learn.transcript_meta(raw), {"cwd": "/b", "branch": "two", "paths": ["/a/x.py"]})
+
+    def test_bad_item_fields_are_dropped_and_the_item_is_kept(self):
+        self.queue_up({"target": "memory", "text": "Prices are cents in tests/conftest.py", "evidence": "inferred",
+                       "files": "tests/conftest.py", "commands": [5, {"a": 1}]}, cwd=self.repo)
+        self.assertIn("Prices are cents", self.memory("shop"))
+        (rec,) = self.lines().values()
+        self.assertEqual(rec["evidence"], "unknown")
+        self.assertNotIn("commands", rec)
+        self.assertEqual([f["path"] for f in rec["files"]], ["tests/conftest.py"])  # from the text itself
+
+    def test_a_user_item_gets_no_files_and_goes_to_the_shared_sidecar(self):
+        self.queue_up({"target": "user", "text": "Answer in Korean, see tests/conftest.py", "evidence": "user"}, cwd=self.repo)
+        (rec,) = self.lines(oke.shared_wiki()).values()
+        self.assertEqual(rec["evidence"], "user")
+        self.assertNotIn("files", rec)
+        self.assertFalse(os.path.exists(os.path.join(self.folder, ".meta.json")))
+
+    def test_undo_removes_the_records_by_key_after_an_unrelated_forget_and_a_usage_write(self):
+        self.queue_up({"target": "memory", "text": "Keep this older fact here"}, cwd=self.repo)
+        self.queue_up({"target": "memory", "text": "Second fact about tests/conftest.py"},
+                      {"target": "page", "page": "t.md", "text": "when: tests\n- run make check"}, cwd=self.repo)
+        self.assertEqual(len(self.lines()), 3)
+        oke.wiki.write(self.folder, "other.md", "when: other\n- a page line to forget soon", "new", "me", "n")
+        os.makedirs(os.path.join(oke.shared_wiki()), exist_ok=True)
+        self.assertEqual(self.cli("forget", "a page line to forget", "--pm", "shop"), 0, self.err)
+        oke.wiki.pin(self.folder, "t.md", True)  # a usage write
+        self.assertEqual(self.cli("undo", "--pm", "shop"), 0, self.err)
+        left = self.lines()
+        self.assertEqual([r["text"] for r in left.values()], ["Keep this older fact here"])
+
+    def test_undo_puts_a_removed_records_back(self):
+        self.queue_up({"target": "memory", "text": "Use make test for the tests"}, cwd=self.repo)
+        (old,) = self.lines()
+        self.queue_up({"target": "memory", "text": "Use make check for the tests", "replaces": "make test"}, cwd=self.repo)
+        (new, rec), = self.lines().items()
+        self.assertEqual(rec["supersedes"], old)
+        self.assertEqual(self.cli("undo", "--pm", "shop"), 0, self.err)
+        self.assertEqual(list(self.lines()), [old])
+
+    def test_forget_drops_the_record_and_why_reads_it(self):
+        self.queue_up({"target": "memory", "text": "Lint with make check", "evidence": "user"},
+                      {"target": "memory", "text": "Tests need SHOP_ENV=test in tests/conftest.py", "evidence": "observed"}, cwd=self.repo)
+        self.assertEqual(self.cli("why", "Lint with", "--pm", "shop", "--json"), 0, self.err)
+        got = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual((got["where"], got["record"]["evidence"], got["freshness"]["status"]), ("memory.md", "user", "fresh"))
+        self.assertEqual(self.cli("why", "Tests need", "--pm", "shop"), 0, self.err)
+        self.assertIn("evidence: observed", self.out)
+        self.assertIn("now: fresh", self.out)
+        with io.open(os.path.join(self.repo, "tests", "conftest.py"), "w") as f:
+            f.write("print(1)\n")
+        self.assertEqual(self.cli("why", "Tests need", "--pm", "shop", "--json"), 0, self.err)
+        got = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual((got["freshness"]["status"], got["freshness"]["symbol"]), ("symbol_missing", "SHOP_ENV"))
+        self.assertEqual(self.cli("forget", "Lint with", "--pm", "shop"), 0, self.err)
+        self.assertEqual([r["text"] for r in self.lines().values()], ["Tests need SHOP_ENV=test in tests/conftest.py"])
+
+    def test_why_on_a_hand_written_line_and_on_nothing(self):
+        oke.wiki.memory_add(self.folder, "memory", "Written by hand, no record", "me")
+        self.assertEqual(self.cli("why", "by hand", "--pm", "shop"), 0, self.err)
+        self.assertIn("no record", self.out)
+        self.assertEqual(self.cli("why", "nothing like it", "--pm", "shop"), 1)
+        self.assertIn("nothing in PM shop", self.err)
+
+    def test_a_hand_edit_between_extractions_is_pruned_at_the_next_entry(self):
+        self.queue_up({"target": "memory", "text": "Run the unit tests with pytest -q tests/unit"}, cwd=self.repo)
+        path = os.path.join(self.folder, "memory.md")
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write("- Run the unit tests with pytest -q tests/unit/\n")
+        self.queue_up({"target": "memory", "text": "A second unrelated fact about prices"}, cwd=self.repo)
+        recs = sorted(self.lines().values(), key=lambda r: r["text"])
+        self.assertEqual([bool(r.get("edited")) for r in recs], [False, True])
+
+    def test_export_v2_import_v2_and_v1(self):
+        self.queue_up({"target": "memory", "text": "Tests need SHOP_ENV=test in tests/conftest.py", "evidence": "observed"},
+                      {"target": "page", "page": "release.md", "text": "when: before a release\n- bump the version in setup.cfg"}, cwd=self.repo)
+        oke.wiki.memory_add(self.folder, "memory", "Written by hand, no record kept", "me")
+        out = self.path("b.json")
+        self.assertEqual(self.cli("pm", "export", "shop", "-o", out), 0, self.err)
+        b = json.loads(oke.wiki._read(out))
+        self.assertEqual(b["version"], 2)
+        self.assertEqual(sorted((r["target"], r["text"]) for r in b["provenance"]),
+                         [("memory", "Tests need SHOP_ENV=test in tests/conftest.py"), ("page", "bump the version in setup.cfg")])
+        self.assertNotIn(self.repo.replace("\\", "/"), json.dumps(b))
+        self.assertNotIn("root", json.dumps(b["provenance"]))
+        self.assertEqual(self.cli("pm", "export", "shop", "-o", self.path("c.json"), "--no-provenance"), 0, self.err)
+        self.assertNotIn("provenance", json.loads(oke.wiki._read(self.path("c.json"))))
+        self.assertEqual(self.cli("pm", "import", out, "--as", "shop2"), 0, self.err)
+        recs = self.lines(oke.pm_wiki_path("shop2"))
+        self.assertEqual(sorted(r["text"] for r in recs.values()),
+                         ["Tests need SHOP_ENV=test in tests/conftest.py", "Written by hand, no record kept",
+                          "bump the version in setup.cfg"])
+        for r in recs.values():
+            self.assertEqual((r["source"], r["checked"]), ("import", False))
+            self.assertNotIn("files", r)
+        self.assertEqual(sorted(r["imported"]["evidence"] for r in recs.values() if r.get("imported", {}).get("evidence") == "observed"),
+                         ["observed"])
+        # a v1 bundle (no provenance) still imports; its lines get an import record with nothing imported
+        v1 = self.path("v1.json")
+        with io.open(v1, "w", encoding="utf-8") as f:
+            json.dump({"format": "oke-pm-bundle", "version": 1, "name": "old", "soul": "the old one",
+                       "memory": ["An old fact from a v1 bundle"], "pages": {}}, f)
+        self.assertEqual(self.cli("pm", "import", v1), 0, self.err)
+        (r,) = self.lines(oke.pm_wiki_path("old")).values()
+        self.assertEqual((r["source"], r["checked"], "imported" in r), ("import", False, False))
+
+    def test_a_seed_records_its_source_and_whether_the_user_wrote_it(self):
+        notes = self.path("notes")
+        os.makedirs(notes)
+        with io.open(os.path.join(notes, "MEMORY.md"), "w", encoding="utf-8") as f:
+            f.write("- run make check\n")
+        self.answer("shop", {"target": "memory", "text": "Run make check before a commit"})
+        self.assertEqual(self.cli("pm", "import", "--from", notes, "--as", "shop"), 0, self.err)
+        (r,) = self.lines().values()
+        self.assertEqual(r["source"], "seed")
+        self.assertEqual(r["evidence"], "unknown")  # not under ~/.claude
+        self.assertNotIn("files", r)
+        self.assertNotIn("repo", r)
+
+
 if __name__ == "__main__":
     unittest.main()
