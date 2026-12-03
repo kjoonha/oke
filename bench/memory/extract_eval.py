@@ -90,20 +90,59 @@ def run_case(P, case, root, model, ledger, dry=False):
         return row
     ledger.settle(ctx["home"])
     row["cost_usd"] = round(common.cost_log_total(ctx["home"]), 4)
-    raw = copy.deepcopy(answer["items"])
-    P.learn.apply_entry(P.oke, {"session": ctx["session"], "pm": answer.get("pm"), "items": answer["items"]})
+    finish(P, case, ctx, row, before, answer.get("pm"), answer["items"])
+    return row
+
+
+def records_of(P, ctx):
+    """[{"text", "evidence", "files": [paths]}] of every provenance record of the PM's wiki and the shared one."""
+    out = []
+    for folder in (P.oke.wiki_dir(ctx["pm"]), P.oke.shared_wiki()):
+        for rec in P.prov.lines(folder).values():
+            if isinstance(rec, dict):
+                out.append({"text": rec.get("text"), "evidence": rec.get("evidence"),
+                            "files": [f.get("path") for f in rec.get("files") or [] if isinstance(f, dict)]})
+    return out
+
+
+def finish(P, case, ctx, row, before, pm, items):
+    """Apply the proposed items the way extract_locked does (with the transcript's meta) and score them."""
+    raw = copy.deepcopy(items)
+    lines, _ = P.learn.read_new(ctx["path"], 0)
+    P.learn.apply_entry(P.oke, {"session": ctx["session"], "pm": pm, "items": items,
+                                "meta": P.learn.transcript_meta(lines)})
     after = P.learn.snapshot(P.oke, ctx["pm"])
-    row["items"] = raw
+    row["items"], row["answer_pm"] = raw, pm
     added, removed = metrics.wiki_diff(before, after)
     row["kept"] = {"added": added, "removed": removed}
     row["score"] = metrics.score_extract_case(case, raw, before, after)
-    return row
+    row["score"].update(metrics.score_provenance(case, raw, records_of(P, ctx)))
+
+
+def rescore(P, cases, root, model, stored):
+    """Free: set the cases up again and apply the answers a paid run stored (no model call)."""
+    by_id = dict((c["id"], c) for c in stored["cases"])
+    rows = []
+    for case in cases:
+        old = by_id.get(case["id"])
+        ctx = setup(P, case, root, model)
+        prompt, text = build(P, ctx)
+        row = {"id": case["id"], "lang": case.get("lang"), "prompt_chars": len(prompt), "condensed_chars": len(text),
+               "estimate_usd": 0.0, "cost_usd": old.get("cost_usd", 0.0), "error": old.get("error"), "items": None}
+        if old.get("items") is not None:
+            finish(P, case, ctx, row, P.learn.snapshot(P.oke, ctx["pm"]), old.get("answer_pm"), copy.deepcopy(old["items"]))
+        rows.append(row)
+    return summary(rows)
 
 
 def run(P, cases, root, model, ledger, dry=False):
     rows = []
     for case in cases:
         rows.append(run_case(P, case, root, model, ledger, dry))
+    return summary(rows)
+
+
+def summary(rows):
     scores = [r["score"] for r in rows if r.get("score")]
     return {"cases": rows, "aggregate": metrics.aggregate_extract(scores) if scores else None,
             "prompt_chars_total": sum(r["prompt_chars"] for r in rows),

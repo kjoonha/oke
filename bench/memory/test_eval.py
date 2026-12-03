@@ -58,6 +58,18 @@ class TestMetrics(unittest.TestCase):
         agg = metrics.aggregate_extract([s])
         self.assertEqual((agg["recall"], agg["precision_strict"], agg["distractor_leak"]), (1.0, 0.5, 1.0))
 
+    def test_provenance_scores_evidence_and_anchors(self):
+        case = {"id": "p", "expect": {"facts": [{"id": "f", "must": [["SHOP_ENV"]], "evidence": "observed",
+                                                 "files": ["tests/conftest.py"]}]}}
+        items = [{"target": "memory", "text": "SHOP_ENV=test", "evidence": "observed"}]
+        s = metrics.score_provenance(case, items, [{"text": "SHOP_ENV=test", "files": ["tests/conftest.py", "x.py"]}])
+        self.assertEqual((s["evidence_ok"], s["anchor_ok"], s["anchor_got"], s["anchor_right"]), (1, 1, 2, 1))
+        s = dict(metrics.score_extract_case(case, items, {}, {}), **s)
+        agg = metrics.aggregate_extract([s])
+        self.assertEqual((agg["evidence_acc"], agg["anchor_recall"], agg["anchor_precision"]), (1.0, 1.0, 0.5))
+        bad = metrics.score_provenance(case, [dict(items[0], evidence="user")], [])
+        self.assertEqual((bad["evidence_n"], bad["evidence_ok"], bad["anchor_n"]), (1, 0, 0))
+
     def test_replace_fails_when_the_old_line_stays(self):
         after = {"m": "- run make test\n- run make check\n"}
         s = metrics.score_extract_case(self.case(), [], {"m": "- run make test\n"}, after)

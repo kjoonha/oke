@@ -40,7 +40,8 @@ def score_extract_case(case, items, before, after):
            "recalled": 0, "kept": 0, "target_ok": 0, "matching_items": 0, "distractors": len(distractors),
            "leaked": 0, "empty_ok": bool(exp.get("empty_ok")), "empty_correct": None, "dup": None,
            "replace_ok": None, "user_leak": None, "evidence_acc": None, "anchor_recall": None,
-           "anchor_precision": None, "keys_ok": None}
+           "anchor_precision": None, "keys_ok": None, "evidence_n": 0, "evidence_ok": 0, "anchor_n": 0, "anchor_ok": 0,
+           "anchor_got": 0, "anchor_right": 0}
     for fact in facts:
         hits = [(i, t) for i, t in texts if match(t, fact["must"])]
         if hits:
@@ -67,6 +68,28 @@ def score_extract_case(case, items, before, after):
     return out
 
 
+def score_provenance(case, items, records):
+    """What the item fields and the curator's records got right. `items` is the model's answer, `records` the
+    [{"text", "evidence", "files": [paths]}] of the lines the curator kept. For every expected fact that names
+    an evidence or files: evidence_ok (the matching item said the expected evidence), anchor hits (expected
+    files among the record's files) and extras (record files the case does not expect)."""
+    out = {"evidence_n": 0, "evidence_ok": 0, "anchor_n": 0, "anchor_ok": 0, "anchor_got": 0, "anchor_right": 0}
+    for fact in (case.get("expect") or {}).get("facts") or []:
+        hits = [i for i in items if isinstance(i, dict) and match(_text_of(i), fact["must"])]
+        if fact.get("evidence") and hits:
+            out["evidence_n"] += 1
+            out["evidence_ok"] += 1 if any(i.get("evidence") == fact["evidence"] for i in hits) else 0
+        want = set(fact.get("files") or [])
+        recs = [r for r in records if match(r.get("text"), fact["must"])]
+        if want and recs:
+            got = set(f for r in recs for f in r.get("files") or [])
+            out["anchor_n"] += len(want)
+            out["anchor_ok"] += len(want & got)
+            out["anchor_got"] += len(got)
+            out["anchor_right"] += len(want & got)
+    return out
+
+
 def _ratio(num, den):
     return None if not den else round(float(num) / den, 4)
 
@@ -82,7 +105,8 @@ def aggregate_extract(scores):
         "dup_after_curator": sum(1 for v in flag("dup") if v),
         "replace_ok": _ratio(sum(1 for v in flag("replace_ok") if v), len(flag("replace_ok"))),
         "user_leak": sum(1 for v in flag("user_leak") if v),
-        "evidence_acc": None, "anchor_recall": None, "anchor_precision": None, "keys_ok": None,
+        "evidence_acc": _ratio(s("evidence_ok"), s("evidence_n")), "anchor_recall": _ratio(s("anchor_ok"), s("anchor_n")),
+        "anchor_precision": _ratio(s("anchor_right"), s("anchor_got")), "keys_ok": None,
         "facts": s("facts"), "recalled": s("recalled"), "items": s("items"),
     }
 

@@ -43,6 +43,15 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - A PM is a role that outlives this task: name and describe the area of work (`shop`: "the shop module: prices, taxes and their tests"), never the task done in this session ("adding a tax function").
 - Nothing to keep: `"pm": null` and `"items": []`.
 
+## Optional fields of an item
+
+OKe uses these to tell later when a line may have gone stale; leave one out when you are not sure.
+
+- `evidence`: `"user"` when the user said it, `"observed"` when the session saw it (a command that ran, a file that showed it).
+- `files`: the repo-relative paths the line is about that the session read or changed, as they appear in the session (at most 3). None for a `user` item.
+- `commands`: the exact commands the line is about that the session ran (at most 3).
+Example: {"target": "memory", "text": "...", "evidence": "observed", "files": ["tests/conftest.py"], "commands": ["SHOP_ENV=test pytest -q"]}
+
 ## Answer
 
 JSON only, no prose, no code fence. Pick the `pm` form by the rules above.
