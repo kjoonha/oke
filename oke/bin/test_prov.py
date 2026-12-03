@@ -482,6 +482,33 @@ class TestSidecarReads(Base):
         self.assertEqual(wiki._read(self.meta() + ".bad"), "<<<<<<< HEAD\n{}\n=======\n")
         json.loads(wiki._read(self.meta()))
 
+    def test_a_failed_backup_aborts_the_write_and_old_backups_are_not_clobbered(self):
+        bad = "<<<<<<< HEAD\n{}\n=======\n"
+        put(self.meta(), bad)
+        with mock.patch.object(wiki.shutil, "copyfile", side_effect=IOError(errno.EACCES, "no")):
+            wiki.meta_update(self.wiki, lambda m: m["pages"].__setitem__("a.md", {"created": 1}))
+        self.assertEqual(wiki._read(self.meta()), bad)
+        for i in range(1, 6):
+            put(self.meta(), bad + str(i))
+            wiki.meta_update(self.wiki, lambda m: m["pages"].__setitem__("a.md", {"created": 1}))
+        names = sorted(n for n in os.listdir(self.wiki) if ".meta.json.bad" in n)
+        self.assertEqual(names, [".meta.json.bad", ".meta.json.bad.1", ".meta.json.bad.2"])
+        self.assertEqual(wiki._read(self.meta() + ".bad.2"), bad + "5")
+
+    def test_usage_file_survives_a_write_that_did_not_read_it(self):
+        wiki.meta_update(self.wiki, lambda m: m["pages"].update({"a.md": {"created": 1}}))
+        usage = os.path.join(self.wiki, ".usage.json")
+        put(usage, json.dumps({"a.md": {"created": 1, "uses": 9}}))
+        with self.failing(errno.EIO, ".usage.json"):
+            wiki.meta_update(self.wiki, lambda m: m["pages"].__setitem__("b.md", {"created": 2}))
+        self.assertTrue(os.path.exists(usage))
+
+    def test_secret_filter_on_read_and_shape(self):
+        old = {"commands": ["pytest -k skip_existing", "make check", "mysql -u root -phunter2 shop",
+                            "tool --password=abc", "curl https://bob:pw@host/x", "x sk-abcdefghijklmnop1234"]}
+        self.assertEqual(prov.shown_commands(old), ["pytest -k skip_existing", "make check"])
+        self.assertEqual(prov.shown_commands({}), [])
+
     def test_a_newer_usage_file_from_an_older_oke_is_merged_then_removed(self):
         wiki.meta_update(self.wiki, lambda m: m["pages"].update({"a.md": {"created": 1, "uses": 1}}))
         usage = os.path.join(self.wiki, ".usage.json")

@@ -251,15 +251,28 @@ def _strs(value, count, size):
 SECRETISH = re.compile(
     r"\b(?:bearer|authorization|token|password|passwd|api[_-]?key|secret)\b"
     r"|\b[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|AUTH|CREDENTIAL)[A-Za-z0-9_]*\s*=\s*\S"
-    r"|\b(?:ghp|gho|ghs|github_pat|sk|xox[bap]|AKIA)[-_A-Za-z0-9]{8,}"
-    r"|\b(?:--?(?:password|passwd|token|secret|api-?key)\b)", re.I)
+    r"|\b(?:ghp|gho|ghs|github_pat|xox[bap]|AKIA)[-_A-Za-z0-9]{8,}"
+    r"|\bsk-[A-Za-z0-9]{16,}"
+    r"|--?(?:password|passwd|token|secret|api-?key)\b"
+    r"|\bmysql\w*\b.*\s-p\S"
+    r"|\w+://[^\s/:@]+:[^\s/@]+@", re.I)
+
+
+def is_secret(c):
+    return bool(SECRETISH.search(c) or re.search(W.SECRET, c, re.I))
+
+
+def shown_commands(rec):
+    """A record's commands as they may be shown or exported: records from before the filter may hold secrets."""
+    cmds = rec.get("commands") if isinstance(rec, dict) else None
+    return [c for c in cmds if isinstance(c, str) and not is_secret(c)] if isinstance(cmds, list) else []
 
 
 def _safe_commands(commands):
     """The commands that name no secret and read like no injection: a model supplied them, and a bundle may carry them."""
     out = []
     for c in commands:
-        if SECRETISH.search(c) or re.search(W.SECRET, c, re.I):
+        if is_secret(c):
             continue
         try:
             W.scan(c)

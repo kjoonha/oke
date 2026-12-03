@@ -1491,7 +1491,7 @@ def cmd_why(oke, args):
                                                     (repo.get("commit") or "-")[:10]))
     for f in rec.get("files") or []:
         print(u"file %s %s" % (f.get("path"), ", ".join(f.get("symbols") or [])))
-    for c in rec.get("commands") or []:
+    for c in prov.shown_commands(rec):
         print(u"command %s" % c)
     detail = " (%s%s)" % (fresh["path"], ", " + fresh["symbol"] if fresh.get("symbol") else "") if fresh.get("path") \
         and fresh["status"] != "fresh" else ""

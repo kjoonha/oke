@@ -491,7 +491,7 @@ def _load(wiki):
             if state == "missing":  # the only record of the counts: do not replace it
                 state = lstate
         elif legacy is not None and state == "missing":
-            data, state = {"pages": legacy}, "ok"
+            data, state = {"pages": legacy}, "merged"
         elif legacy is not None:
             try:
                 newer = os.path.getmtime(usage_path(wiki)) > os.path.getmtime(meta_path(wiki))
@@ -519,12 +519,31 @@ def load_meta(wiki):
     return _load(wiki)[0]
 
 
-def save_meta(wiki, meta):
+def save_meta(wiki, meta, merged=False):
+    """Write the sidecar. `merged`: .usage.json was read and its entries are in `meta`: it is removed."""
     _write(meta_path(wiki), json.dumps(meta, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+    if merged:
+        try:
+            os.remove(usage_path(wiki))
+        except OSError:
+            pass
+
+
+def _keep_bad(wiki):
+    """Copy an unparseable sidecar to .meta.json.bad (.bad.1, .bad.2 when taken; at most 3 kept). False: no copy."""
+    src = meta_path(wiki)
+    names = [src + ".bad"] + ["%s.bad.%d" % (src, i) for i in (1, 2)]
+    free = [n for n in names if not os.path.exists(n)]
     try:
-        os.remove(usage_path(wiki))
-    except OSError:
-        pass
+        if free:
+            shutil.copyfile(src, free[0])
+        else:  # all three taken: the oldest goes
+            for a, b in zip(names, names[1:]):
+                os.replace(b, a)
+            shutil.copyfile(src, names[-1])
+    except (IOError, OSError):
+        return False
+    return True
 
 
 def meta_update(wiki, fn):
@@ -542,11 +561,10 @@ def meta_update(wiki, fn):
             return meta
         if state == "merged" or json.dumps(meta, sort_keys=True) != before:
             if state == "bad" and os.path.exists(meta_path(wiki)):
-                try:
-                    shutil.copyfile(meta_path(wiki), meta_path(wiki) + ".bad")
-                except (IOError, OSError):
-                    pass
-            save_meta(wiki, meta)
+                if not _keep_bad(wiki):
+                    _problem("cannot keep a copy of %s: it is left as it is" % meta_path(wiki))
+                    return meta
+            save_meta(wiki, meta, state == "merged")
         return meta
     finally:
         if cm is not None:
