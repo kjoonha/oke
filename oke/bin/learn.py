@@ -237,7 +237,12 @@ def run_model(oke, prompt):
         raise RuntimeError("claude -p printed no JSON: %s" % first_line(out))
     if not isinstance(env_json, dict) or env_json.get("is_error"):
         raise RuntimeError("claude -p failed: %s" % first_line(out))
-    return parse_answer(env_json.get("result"))
+    answer = parse_answer(env_json.get("result"))
+    try:
+        answer["_cost"] = max(0.0, float(env_json.get("total_cost_usd") or 0))
+    except (TypeError, ValueError):
+        answer["_cost"] = 0.0
+    return answer
 
 
 def parse_answer(text):
@@ -290,6 +295,7 @@ def extract_locked(oke, session):
                 except (IOError, OSError):
                     pass
             return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
+        add_cost(oke, session, answer.pop("_cost", 0))
         if answer["items"]:
             os.makedirs(queue_dir(oke), exist_ok=True)
             name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
@@ -407,6 +413,7 @@ def put_page(oke, folder, page, text, replaces=None, out=None):
         if whole:  # `replaces` was a fragment and `text` the whole new line: the line is replaced, not nested
             line, new = whole
             out["_summary"] = "page %s: %s (changed)" % (page, _short(new))
+            out["_line"] = BULLET.sub("", new).strip()
             return w.patch(folder, page, line, new, "learn", note="learned")
         at = cur["text"].find(replaces)
         mark = BULLET.match(text)
@@ -414,6 +421,7 @@ def put_page(oke, folder, page, text, replaces=None, out=None):
         if mark and before.strip() and not BULLET.sub("", before + "x").strip("x"):
             text = text[mark.end():]  # the matched piece sits after the line's own bullet
         out["_summary"] = "page %s: %s (changed)" % (page, _short(text))
+        out["_line"] = BULLET.sub("", text).strip()
         return w.patch(folder, page, replaces, text, "learn", note="learned")
     if cur["text"]:  # the page has its `when:` line; only the new facts go in
         lines = text.splitlines()
@@ -421,11 +429,13 @@ def put_page(oke, folder, page, text, replaces=None, out=None):
         add = NL.join(added)
         first = next((l for l in added if l.strip()), "")
         out["_summary"] = "page %s: %s (+%d lines)" % (page, _short(first), len([l for l in added if l.strip()]))
+        out["_line"] = BULLET.sub("", first).strip()
         return w.write(folder, page, cur["text"].rstrip(NL) + NL + add.strip(NL) + NL, cur["base"],
                        "learn", "learned")
     if not text.startswith("when:"):
         text = "when: notes on %s" % page[:-3].replace("-", " ") + NL + text
     rows = text.splitlines()
+    out["_line"] = next((BULLET.sub("", l).strip() for l in rows[1:] if l.strip()), "")
     out["_summary"] = "page %s: %s (%d lines)" % (page, _short(rows[0][5:] if rows[0].startswith("when:") else rows[0]), len([l for l in rows[1:] if l.strip()]))
     return w.write(folder, page, text.rstrip(NL) + NL, "new", "learn", "learned")
 
@@ -519,10 +529,65 @@ def apply_item(oke, pm, item, out=None):
         raise
 
 
+def snapshot(oke, pm):
+    """{path: text} of the PM's .md files (log.md aside) and the shared user.md."""
+    out = {}
+    folders = ([(oke.wiki_dir(pm), None)] if pm else []) + [(oke.shared_wiki(), "user.md")]
+    for folder, only in folders:
+        for root, _, names in os.walk(folder):
+            for n in names:
+                if n.endswith(".md") and n != "log.md" and (only is None or n == only):
+                    path = os.path.join(root, n)
+                    out[path] = oke.wiki._read(path)
+    return out
+
+
+def undo_dir(oke):
+    return os.path.join(learn_dir(oke), "undo")
+
+
+def save_undo(oke, pm, session, before, after, facts):
+    """One record per extraction that changed a wiki: each file's text before and after, so `oke undo`
+    puts it back exactly (or refuses when a file is not as the extraction left it)."""
+    files = dict((p, {"before": before.get(p), "after": after.get(p)})
+                 for p in set(before) | set(after) if before.get(p) != after.get(p))
+    if files:
+        os.makedirs(undo_dir(oke), exist_ok=True)
+        oke.write_json_atomic(os.path.join(undo_dir(oke), "%013d.json" % int(time.time() * 1000)),
+                              {"time": oke.wiki.stamp(), "pm": pm, "session": session, "files": files, "facts": facts})
+
+
+def add_cost(oke, session, cost):
+    """One line in learn/cost.log: what an extraction's model call cost."""
+    if not cost:
+        return
+    os.makedirs(learn_dir(oke), exist_ok=True)
+    with io.open(os.path.join(learn_dir(oke), "cost.log"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps({"time": oke.wiki.stamp(), "session": session, "cost": cost}) + u"\n")
+
+
+def cost_today(oke):
+    today, total = time.strftime("%Y-%m-%d"), 0.0
+    try:
+        with io.open(os.path.join(learn_dir(oke), "cost.log"), encoding="utf-8") as f:
+            for l in f:
+                try:
+                    r = json.loads(l)
+                    if same_local_day(r.get("time"), today):
+                        total += float(r.get("cost") or 0)
+                except (ValueError, TypeError, AttributeError):
+                    continue
+    except (IOError, OSError):
+        pass
+    return round(total, 4)
+
+
 def apply_entry(oke, entry):
     with oke.locked():
         state = oke.load_state()
+        known = set(state["pms"])
         pm = choose_pm(oke, state, entry)
+        before, facts = snapshot(oke, pm), []
         agent = (basic.read_session(oke, entry.get("session")) or {}).get("agent")
         removals = 0
         for item in entry.get("items") or []:
@@ -571,9 +636,22 @@ def apply_entry(oke, entry):
                            "text": " ".join(str(item.get("text") or "").split())}
                     if extra.get("_summary"):  # a page: one line, not its flattened body
                         row["text"] = extra["_summary"]
+                    if extra.get("_line"):  # what `oke forget` matches
+                        row["forget"] = extra["_line"]
                     if removing:  # the text says it, for the band and the sessions that show only text
                         row.update(action="remove", text="removed: " + " ".join(gone.split()))
+                    else:
+                        facts.append(row["text"])
                     f.write(json.dumps(row, ensure_ascii=False) + u"\n")
+        session = entry.get("session")
+        save_undo(oke, pm, session, before, snapshot(oke, pm), facts)
+        rec = basic.read_session(oke, session) if session else None
+        if rec and pm:  # the band says it once: a new PM, else the session's first fact
+            created = pm not in known
+            if created or (facts and not rec.get("learned")):
+                notice = ("new PM %s: %s" % (pm, oke.wiki.soul_about(oke.pm_wiki_path(pm)) or "") if created
+                          else facts[0])
+                basic.touch_session(oke, session, notice=notice, learned=True)
 
 
 def apply_queue(oke):
@@ -735,14 +813,103 @@ def cmd_learned(oke, args):
     if args.limit:
         lines = lines[-args.limit:]
     if args.json:
-        print(json.dumps({"pm": pm or None, "today": count, "lines": lines}, ensure_ascii=False))
+        out = {"pm": pm or None, "today": count, "cost": cost_today(oke), "lines": lines}
+        rec = basic.read_session(oke, args.session) if args.session else None
+        if rec and rec.get("notice"):  # shown once: the next call finds it gone
+            out["notice"] = rec["notice"]
+            basic.touch_session(oke, args.session, notice=None)
+        print(json.dumps(out, ensure_ascii=False))
     else:
         for r in lines:
             print(u"%s %s: %s" % (r.get("time"), r.get("pm"), r.get("text")))
     return 0
 
 
+def pick_pm(oke, name):
+    """The PM `--pm` names, else the only PM there is; None (after the message) when it is neither."""
+    pms = sorted(oke.load_state()["pms"])
+    if name in pms or (not name and len(pms) == 1):
+        return name or pms[0]
+    oke.fail("no PM %s" % name if name else "give --pm: the PMs are %s" % (", ".join(pms) or "(none yet)"))
+    return None
+
+
+def log_removed(oke, pm, session, text):
+    os.makedirs(learn_dir(oke), exist_ok=True)
+    with io.open(learned_path(oke), "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps({"time": oke.wiki.stamp(), "pm": pm, "session": session, "target": "memory",
+                            "action": "remove", "text": "removed: " + " ".join(text.split())},
+                           ensure_ascii=False) + u"\n")
+
+
+def cmd_undo(oke, args):
+    """Put back what the PM's newest extraction wrote, when every file is still as it left it."""
+    pm = pick_pm(oke, args.pm)
+    if not pm:
+        return 1
+    with oke.locked():
+        names = sorted(n for n in os.listdir(undo_dir(oke)) if n.endswith(".json")) if os.path.isdir(undo_dir(oke)) else []
+        found = None
+        for n in reversed(names):
+            with io.open(os.path.join(undo_dir(oke), n), encoding="utf-8") as f:
+                rec = json.load(f)
+            if rec.get("pm") == pm:
+                found = (n, rec)
+                break
+        if not found:
+            return oke.fail("nothing to undo for PM %s" % pm)
+        n, rec = found
+        moved = [p for p, c in sorted(rec["files"].items()) if oke.wiki._read(p) != c["after"]]
+        if moved:
+            return oke.fail("cannot undo: changed since: %s" % ", ".join(os.path.basename(p) for p in moved))
+        for p, c in rec["files"].items():
+            if c["before"] is None:
+                os.remove(p)
+            else:
+                oke.wiki._write(p, c["before"])
+        os.remove(os.path.join(undo_dir(oke), n))
+        oke.wiki.log(oke.wiki_dir(pm), "undo", "undid what was learned at %s (%d files)" % (rec["time"], len(rec["files"])))
+        log_removed(oke, pm, rec.get("session"), "; ".join(rec.get("facts") or []) or "what was learned at " + rec["time"])
+    print(json.dumps({"pm": pm, "undone": rec["time"], "files": len(rec["files"])}))
+    return 0
+
+
+def cmd_forget(oke, args):
+    """Take out the one memory entry or page line that holds the text."""
+    pm, piece = pick_pm(oke, args.pm), " ".join(args.text.split())
+    if not pm:
+        return 1
+    if not piece:
+        return oke.fail("forget what?")
+    w = oke.wiki
+    with oke.locked():
+        mine, shared, hits = oke.wiki_dir(pm), oke.shared_wiki(), []
+        for target, folder in (("memory", mine), ("user", shared)):
+            hits += [{"target": target} for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
+        for name in w.pages(mine):
+            lines = (w._read(w.page_path(mine, name)) or "").splitlines()[1:]
+            hits += [{"target": "page", "page": name} for l in lines if piece in " ".join(l.split())]
+        if len(hits) != 1:
+            return oke.fail("%s holds that text on %d lines: give more of it" % (pm, len(hits)) if hits
+                            else "nothing in PM %s holds that text" % pm)
+        item = dict(hits[0], remove=piece)
+        try:
+            gone = remove_item(oke, shared if item["target"] == "user" else mine, item)
+        except w.WikiError as e:
+            return oke.fail(first_line(e))
+        log_removed(oke, pm, None, gone)
+    print(json.dumps({"pm": pm, "removed": gone}, ensure_ascii=False))
+    return 0
+
+
 def add_parser(sub, oke):
+    un = sub.add_parser("undo", help="put back what the PM's newest extraction wrote (basic mode)")
+    un.add_argument("--pm", help="the PM; the only one when there is just one")
+    un.set_defaults(func=lambda args: cmd_undo(oke, args))
+    fg = sub.add_parser("forget", help="remove the one memory entry or page line holding this text (basic mode)")
+    fg.add_argument("text")
+    fg.add_argument("--pm", help="the PM; the only one when there is just one")
+    fg.set_defaults(func=lambda args: cmd_forget(oke, args))
     lr = sub.add_parser("learned", help="what sessions learned into the wikis, newest last (basic mode)")
     lr.add_argument("--pm", help="only this PM's")
     lr.add_argument("--session", help="only the PM this session is bound to")

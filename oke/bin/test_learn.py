@@ -719,6 +719,143 @@ FACTS = ["Deploys go through the staging branch first", "Lint with ruff before e
          "Migrations need a downgrade path", "Secrets live in vault, never in .env", "The API answers in UTC"]
 
 
+class TestTrust(TestCurator):
+    """undo, forget, the extractor's cost, and the notice of a session's first learning."""
+
+    def soul_page(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+
+    def wiki_text(self, *rel):
+        return oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), *rel))
+
+    def test_undo_reverts_the_newest_extraction_exactly(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Old fact kept"})
+        self.apply()
+        kept = self.memory("backend")
+        user_before = oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md"))
+        self.queue_up("s1", None, {"target": "memory", "text": "Second fact"}, {"target": "user", "text": "Answers short"},
+                      {"target": "page", "page": "tests.md", "text": "when: running tests\n- pytest -q"})
+        self.apply()
+        self.assertIn("Second fact", self.memory("backend"))
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
+        self.assertEqual(self.memory("backend"), kept)
+        self.assertEqual(oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")), user_before)
+        self.assertIsNone(self.wiki_text("pages", "tests.md"))
+        self.assertNotIn("tests.md", self.wiki_text("index.md") or "")
+        self.assertIn(" undo: ", self.wiki_text("log.md"))
+        last = self.learned()[-1]
+        self.assertEqual(last["action"], "remove")
+        self.assertTrue(last["text"].startswith("removed: Second fact"))
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)  # the one before it
+        self.assertNotIn("Old fact", self.memory("backend"))
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 1)
+        self.assertIn("nothing to undo", self.err)
+
+    def test_undo_refuses_when_the_wiki_changed_since(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Fact one"})
+        self.apply()
+        oke.wiki.memory_add(oke.pm_wiki_path("backend"), "memory", "Added by hand", "me")
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 1)
+        self.assertIn("changed since: memory.md", self.err)
+        self.assertIn("Fact one", self.memory("backend"))
+        self.assertIn("Added by hand", self.memory("backend"))
+
+    def test_undo_defaults_to_the_only_pm_and_asks_among_several(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Fact one"})
+        self.apply()
+        self.add_pm("design", "the UI")
+        self.assertEqual(self.cli("undo"), 1)
+        self.assertIn("give --pm", self.err)
+        self.assertEqual(self.cli("undo", "--pm", "design"), 1)
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
+
+    def test_forget_removes_the_one_entry_or_page_line_and_logs_it(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Run tests with make check"},
+                      {"target": "memory", "text": "Deploy with make ship"},
+                      {"target": "page", "page": "tests.md", "text": "when: running tests\n- coverage needs make cov\n- slow tests use -x"})
+        self.apply()
+        self.assertEqual(self.cli("forget", "make"), 1)  # three lines hold it
+        self.assertIn("3 lines", self.err)
+        self.assertEqual(self.cli("forget", "make check"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["removed"], "Run tests with make check")
+        self.assertNotIn("make check", self.memory("backend"))
+        self.assertIn("make ship", self.memory("backend"))
+        self.assertEqual(self.cli("forget", "needs make cov", "--pm", "backend"), 0, self.err)
+        self.assertNotIn("make cov", self.wiki_text("pages", "tests.md"))
+        self.assertIn("slow tests", self.wiki_text("pages", "tests.md"))
+        self.assertEqual(self.cli("forget", "nothing like it"), 1)
+        self.assertEqual([r["text"] for r in self.learned() if r.get("action") == "remove"],
+                         ["removed: Run tests with make check", "removed: coverage needs make cov"])
+        self.assertIn("removed: Run tests with make check", self.wiki_text("log.md"))
+
+    def test_a_page_row_carries_the_line_forget_matches(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "text": "when: running tests\n- coverage needs make cov"})
+        self.apply()
+        self.assertEqual(self.learned()[0]["forget"], "coverage needs make cov")
+        self.assertEqual(self.cli("forget", self.learned()[0]["forget"]), 0, self.err)
+
+    def cost_of(self, sid="s1"):
+        self.assertEqual(self.cli("learned", "--session", sid, "--json"), 0, self.err)
+        return json.loads(self.out)["cost"]
+
+    def test_the_extractors_cost_is_recorded_and_summed_for_today(self):
+        self.add_pm("backend", "the API")
+        self.append(line("user", "run the tests"), line("assistant", "ok"))
+        self.bind(pm="backend")
+        self.assertEqual(self.cost_of(), 0)
+        self.say(result=json.dumps({"pm": None, "items": []}), envelope={"total_cost_usd": 0.0123})
+        self.assertEqual(self.extract(), 0, self.err)
+        self.append(line("user", "more"), line("assistant", "ok"))
+        self.say(result=json.dumps({"pm": None, "items": [{"target": "memory", "text": "A fact"}]}),
+                 envelope={"total_cost_usd": 0.0277})
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertAlmostEqual(self.cost_of(), 0.04)
+        self.append(line("user", "again"), line("assistant", "ok"))
+        for bad in ("cheap", None, -3):  # a cost that is no number costs nothing and breaks nothing
+            self.say(result=json.dumps({"pm": None, "items": []}), envelope={"total_cost_usd": bad})
+            self.assertEqual(self.extract(), 0, self.err)
+            self.append(line("user", "again"))
+        self.assertAlmostEqual(self.cost_of(), 0.04)
+
+    def test_the_first_fact_of_a_session_is_noticed_once(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Run tests with make check"})
+        self.apply()
+        self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["notice"], "Run tests with make check")
+        self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0, self.err)
+        self.assertNotIn("notice", json.loads(self.out))
+        self.queue_up("s1", None, {"target": "memory", "text": "Second fact"})
+        self.apply()
+        self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0, self.err)
+        self.assertNotIn("notice", json.loads(self.out))
+
+    def test_a_new_pm_is_noticed_with_its_soul(self):
+        self.bind()
+        self.queue_up("s1", {"new": {"name": "backend", "about": "the API and its database"}},
+                      {"target": "memory", "text": "Run tests with make test"})
+        self.apply()
+        self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["notice"], "new PM backend: the API and its database")
+
+    def test_a_removal_is_no_first_fact(self):
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Only fact"})
+        self.apply()
+        self.cli("learned", "--session", "s1", "--json")
+        basic.touch_session(oke, "s1", learned=False)
+        self.queue_up("s1", None, {"remove": "Only fact", "target": "memory"})
+        self.apply()
+        self.cli("learned", "--session", "s1", "--json")
+        self.assertNotIn("notice", json.loads(self.out))
+
+
 class TestHooks(LearnBase):
     def hook(self, event, sid="s1", **extra):
         old = sys.stdin
@@ -1069,7 +1206,7 @@ class TestSharedLearning(LearnBase):
         self.bind(pm="backend")
         self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0, self.err)
         out = json.loads(self.out)
-        self.assertEqual(sorted(out), ["lines", "pm", "today"])
+        self.assertEqual(sorted(out), ["cost", "lines", "pm", "today"])
         self.assertEqual(out["pm"], "backend")
         self.assertEqual(out["today"], 2)
         self.assertEqual([r["text"] for r in out["lines"]], ["old", "one", "two"])
@@ -1079,7 +1216,7 @@ class TestSharedLearning(LearnBase):
         self.assertEqual(len(self.out.strip().splitlines()), 4)
         self.bind("s2", pm=None)
         self.assertEqual(self.cli("learned", "--session", "s2", "--json"), 0)
-        self.assertEqual(json.loads(self.out), {"pm": None, "today": 0, "lines": []})
+        self.assertEqual(json.loads(self.out), {"pm": None, "today": 0, "cost": 0, "lines": []})
 
     def test_the_board_shows_each_pms_newest_three_facts_and_is_unchanged_without(self):
         self.add_pm("backend", "the API")

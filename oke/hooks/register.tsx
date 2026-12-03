@@ -19,7 +19,7 @@ const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { sha
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
 // what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
-type Learned = { pm: string, today: number, lines: { text: string }[] }
+type Learned = { pm: string, today: number, cost: number, notice: string, lines: { text: string, forget: string, removed: boolean }[] }
 const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
 const learnedOpen = atom({ plugin: 'oke', key: 'learnedOpen' } as const, false as boolean, { shape: 'learned-open-1' })
 // the PM's learned lines the open band lists
@@ -621,6 +621,12 @@ async function refreshLearned($: any): Promise<void> {
   })().finally(() => { learnedRun = null })
   return learnedRun
 }
+/** The X of a learned fact: OKe forgets that one entry, and the line shows what was removed. */
+async function forget($: any, text: string): Promise<void> {
+  const pm = (await read($, learned))?.pm
+  if (!pm || !(await oke($, ['forget', text, '--pm', pm]))) return $.ui.status('OKe: could not forget that')
+  await refreshLearned($)
+}
 let learnedRun: Promise<void> | null = null
 let learnedAgain = false
 
@@ -631,10 +637,13 @@ async function refreshLearnedOnce($: any): Promise<void> {
     if (await sessionBound($)) {
       const out = await oke($, ['learned', '--session', sessionId, '--json', '--limit', String(LEARNED_SHOWN)])
       if (out && typeof out.pm === 'string' && out.pm) {
-        next = { pm: out.pm, today: Number(out.today) || 0, lines: Array.isArray(out.lines) ? out.lines.map((l: any) => ({ text: String(l?.text ?? '') })) : [] }
+        next = {
+          pm: out.pm, today: Number(out.today) || 0, cost: Number(out.cost) || 0, notice: String(out.notice ?? ''),
+          lines: Array.isArray(out.lines) ? out.lines.map((l: any) => ({ text: String(l?.text ?? ''), forget: String(l?.forget ?? l?.text ?? ''), removed: l?.action === 'remove' })) : [],
+        }
       }
     }
-    // the same answer redraws nothing
+    // the same answer redraws nothing; a notice is said once, so the refresh that finds none brings the normal line back
     await update($, learned, old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
   } catch {
     // a failing call or write leaves the line as it was
@@ -2559,9 +2568,16 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Button key="learned" plain onPress={() => void update($, learnedOpen, v => !v)}>
-            <Text dimColor wrap="truncate-end"><Text color="magenta">✦</Text>{` ${got.pm} · learned ${got.today} today`}</Text>
+            <Text dimColor wrap="truncate-end"><Text color="magenta">✦</Text>{got.notice
+              ? ` ${got.notice.replace(/\s+/g, ' ')}`
+              : ` ${got.pm} · learned ${got.today} today${got.cost > 0 ? ` · $${got.cost.toFixed(2)}` : ''}`}</Text>
           </Button>
-          {open ? got.lines.slice(-LEARNED_SHOWN).map(l => <Text dimColor wrap="truncate-end">{`• ${l.text.replace(/\s+/g, ' ')}`}</Text>) : null}
+          {open ? got.lines.slice(-LEARNED_SHOWN).map((l, i) => (
+            <Box key={`fact-${i}`}>
+              <Text dimColor wrap="truncate-end">{`• ${l.text.replace(/\s+/g, ' ')}`}</Text>
+              {l.removed ? '' : <Button key={`forget-${i}`} label=" ✕" onPress={() => void forget($, l.forget)} />}
+            </Box>
+          )) : null}
         </Box>
       )
     }

@@ -703,6 +703,38 @@ test('a learned fact with a newline stays one row', async ($, on) => {
   }
 })
 
+test('the band shows today\'s cost, a notice once, and a fact\'s X runs oke forget', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  learnedOut = { pm: 'toy', today: 2, cost: 0.0412, notice: 'new PM toy: the toy shop', lines: [
+    { text: 'fact a', forget: 'fact a' }, { text: 'page t: line b (+1 lines)', forget: 'line b' }, { text: 'removed: fact c', action: 'remove' }] }
+  sessionRecord = '{"pm": "toy"}'
+  const runs: Run[] = []
+  sessionFile(on)
+  engine(on, runs, [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: /new PM toy: the toy shop/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /learned 2 today/ })).toBeFalsy()
+    // the next refresh finds no notice: the normal line, with the cost
+    learnedOut = { ...learnedOut, notice: undefined }
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    expect(await ui.find({ type: 'Text', text: /toy · learned 2 today · \$0\.04/ })).toBeTruthy()
+    await ui.press({ key: 'learned' })
+    expect(await ui.find({ type: 'Text', text: '• removed: fact c' })).toBeTruthy()
+    expect(await ui.find({ key: 'forget-2' })).toBeFalsy()
+    await ui.press({ key: 'forget-1' })
+    expect(runs.some(r => r.argv.slice(2).join(' ') === 'forget line b --pm toy')).toBe(true)
+    await ui.unmount()
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
 test('a plain session with no PM, or a failing learned call, shows no line', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
