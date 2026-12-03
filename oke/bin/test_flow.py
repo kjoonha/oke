@@ -378,13 +378,46 @@ class TestNote(S3Base):
         self.job("fix-a", "working")
         self.pm_job("fix-a", 1)
         self.assertEqual(self.cli("job", "note", "fix-a", "--text", "hello"), 0, self.err)
-        item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
+        item = oke.pending_items("fix-a", oke.load_state()["jobs"]["fix-a"])[0]
         self.assertEqual((item["kind"], item["rank"]), ("note", 1))
         self.assertIn("intake.md", item["text"])
         self.assertEqual(self.cli("pending", "--full"), 0)
-        self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
+        self.assertEqual(oke.pending_items("fix-a", oke.load_state()["jobs"]["fix-a"]), [])
         self.assertEqual(self.cli("job", "note", "fix-a", "--text", "again"), 0, self.err)
-        self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "note")
+        self.assertEqual(oke.pending_items("fix-a", oke.load_state()["jobs"]["fix-a"])[0]["kind"], "note")
+
+    def noted_after_done_report(self, review=True):
+        self.job("fix-a", "reviewing")
+        folder = self.pm_job("fix-a", 1, "type: done\nseq: 1\n---\nSummary: ok\n")
+        if review:
+            self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
+                     "type: done\nseq: 1\n---\nverdict: pass\n")
+        past = time.time() - 100
+        for path in (os.path.join(folder, "report.md"),
+                     os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md")):
+            if os.path.exists(path):
+                os.utime(path, (past, past))
+        self.assertEqual(self.cli("job", "note", "fix-a", "--text", "also the docs"), 0, self.err)
+        return folder
+
+    def test_a_note_after_the_done_report_keeps_the_job_from_finishing(self):
+        folder = self.noted_after_done_report()
+        self.assertNotEqual(self.cli("job", "finish", "fix-a"), 0)
+        self.assertIn("added words", self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "reviewing")
+        # the old report is not a pending done: the PM writes a new one
+        kinds = [i["kind"] for i in oke.pending_items("fix-a", oke.load_state()["jobs"]["fix-a"])]
+        self.assertEqual(kinds, ["note"])
+        self.put(os.path.join(folder, "report.md"), "type: done\nseq: 1\n---\nSummary: ok and docs\n")
+        kinds = [i["kind"] for i in oke.pending_items("fix-a", oke.load_state()["jobs"]["fix-a"])]
+        self.assertEqual(kinds, ["note", "report_done"])  # together, the note hides nothing
+
+    def test_a_review_that_passed_before_the_note_does_not_count(self):
+        self.noted_after_done_report()
+        self.assertIn("after its last review passed", oke.review_block("fix-a"))
+        rv = os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md")
+        self.put(rv, "type: done\nseq: 2\n---\nverdict: pass\n")
+        self.assertIsNone(oke.review_block("fix-a"))
 
 
 if __name__ == "__main__":

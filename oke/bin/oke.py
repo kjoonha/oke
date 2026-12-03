@@ -1522,7 +1522,9 @@ def look_at(agent, folder):
     if retry_pending(os.path.join(folder, "api-retry.json")):
         return None  # its mod resubmits the turn after an API error
     if inbox_messages(agent):
-        return "?deliver"  # idle with mail: deliver it, never call that "no report"
+        if isinstance(runtime(), runtime_bg.BgRuntime):
+            return "?deliver"  # the caller types it: idle with mail is never "no report"
+        return None  # a herdr PM's own mod types it once its prompt box is empty (not over the user's draft)
     return "idle"
 
 
@@ -1679,6 +1681,15 @@ def is_silent(name, job, seq):
     return header.get("type") not in REPORT_TYPES
 
 
+def stale_waiting(job, header):
+    """A `waiting` report on a subagent that no longer exists: every subagent OKe knows of for the job went
+    with a PM session that ended, so nothing will answer it."""
+    if header.get("type") != "waiting" or "subagent" not in str(header.get("on") or ""):
+        return False
+    recs = [r for r in (job.get("subagents") or {}).values() if isinstance(r, dict)]
+    return bool(recs) and all(r.get("gone") for r in recs)
+
+
 def seen_mark(header):
     """A blocked report may follow a question at the same seq: both must come through."""
     return "%s:%s" % (header.get("type"), header.get("seq"))
@@ -1744,7 +1755,8 @@ def check_pm_once(agent, key):
             if problem:
                 word, why = problem.split(" ", 1)
                 return "?%s %s %s" % (word, name, why)
-        if not (header.get("seq") == seq and header.get("type") in REPORT_TYPES):
+        if not (header.get("seq") == seq and header.get("type") in REPORT_TYPES) \
+                or header.get("seq") == seq and stale_waiting(state["jobs"][name], header):
             report = os.path.join(pm_job_dir(name), "report.md")
             problem = report_problem(report, read_header(report))
             if problem:
@@ -2287,7 +2299,7 @@ def board_tree(state, agents, only_key=None):
         for job in sorted(n for n, j in state["jobs"].items() if pm_owns(j, key)):
             info = state["jobs"][job]
             nodes = subagent_nodes(job, info)
-            waiting = pending_item(job, info)
+            waiting = (pending_items(job, info) or [None])[0]
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
             subagent = any(n["status"] == "working" for n in nodes) or (
                 pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or ""))
@@ -3056,6 +3068,21 @@ def intake_in_message(job):
     return u" Its intake is long: read %s." % intake.replace("\\", "/") + known
 
 
+def wake_other_jobs(pm, job):
+    """A PM started again for `job`: its other open jobs lost their subagents with the old session, and
+    their `waiting` reports wait on nothing. Each gets `continue`."""
+    state = load_state()
+    for name in sorted(open_jobs(state, pm)):
+        if name == job:
+            continue
+        seq, header, _ = pm_job_report(name)
+        if seq is None or state["jobs"][name].get("sent_seq") != seq:
+            continue  # nothing handed over yet: its own hand-off tells the PM
+        if header.get("seq") == seq and header.get("type") in FINAL_TYPES:
+            continue
+        queue_mail(pm, "oke", "Job %s: continue" % name)
+
+
 def give_job_locked(job, kind, text):
     """give_job, its caller holding give_lock(job)."""
     state = load_state()
@@ -3101,6 +3128,8 @@ def give_job_locked(job, kind, text):
         code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None))
         if code:
             return code
+    if started == "spawned":
+        wake_other_jobs(info["pm"], job)
     print(json.dumps({"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
                       "pm": info["pm"], "pm_started": started, "assignment": shown}, ensure_ascii=False))
     return 0
@@ -3537,6 +3566,19 @@ def latest_report(job_dir, pattern):
     return max(found) if found else None
 
 
+def note_block(job, info=None):
+    """Why job `job` cannot be done yet, or None: the user added words (`job note`) after the PM's last report,
+    so that report does not cover them."""
+    info = info if info is not None else load_state()["jobs"].get(job) or {}
+    at = info.get("note_at")
+    mtime = pm_job_report(job)[2]
+    if not at or mtime is None or mtime >= at:
+        return None
+    return ("the user added words to job %s after its PM's report (they are in its intake.md): the PM must "
+            "write a new report that covers them: `$OKE send %s --job %s \"Read the user's words in intake.md, then "
+            "report again.\"`, then wait" % (job, info.get("pm"), job))
+
+
 def review_block(job):
     """Why job `job` cannot be done, or None: a small job has no review; any other needs its newest review
     report to say `verdict: pass`."""
@@ -3550,6 +3592,9 @@ def review_block(job):
                 "(the PM calls oke:reviewer with `Review job %s.`)" % (job, job_dir.replace("\\", "/"), job, job))
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
+    if info.get("note_at") and review[0] < info["note_at"]:
+        return ("the user added words to job %s after its last review passed: the PM must have it reviewed "
+                "again" % job)
     return None
 
 
@@ -4121,6 +4166,8 @@ def job_locked(args):
                 "branch, or cancel this job and start it under another name"))
             if problem:
                 return fail(problem)
+        if args.phase == "done" and note_block(args.slug, info):
+            return fail(note_block(args.slug, info))
         if args.phase == "done" and not is_answer(info) and review_block(args.slug):
             # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
             return fail(review_block(args.slug))
@@ -4816,17 +4863,36 @@ def pm_job_report(job):
     return seq, read_header(report) or {}, mtime
 
 
+def pending_items(name, job):
+    """What job `name` waits on: the user's note (shown once) and its other item, side by side."""
+    items = []
+    if job.get("phase") not in DONE_PHASES and job.get("note_at") and job.get("note_seen") != job["note_at"]:
+        items.append(note_item(name, job))
+    other = pending_item(name, job)
+    if other:
+        items.append(other)
+    return items
+
+
+def note_item(name, job):
+    return {"job": name, "kind": "note", "rank": PENDING_RANKS["note"], "since": job["note_at"],
+            "key": "note:%r" % job["note_at"],
+            "text": ("the user talked to job %s's PM or a subagent directly: their words are in its intake.md "
+                     "(`## User's words (direct, ...)`). Nothing to do unless it asks you." % name)}
+
+
 def pending_item(name, job):
-    """What job `name` waits on the user (or the orchestrator) for, or None. The key
-    names this very item."""
+    """What job `name` waits on the user (or the orchestrator) for, or None (the user's note aside:
+    pending_items). The key names this very item."""
     phase = job.get("phase")
     if phase in DONE_PHASES:
         return None
     seq, report, mtime = pm_job_report(name)
     rtype = report.get("type") if seq is not None and report.get("seq") == seq else None
-    if job.get("note_at") and job.get("note_seen") != job["note_at"]:
-        kind, since, mark = "note", job["note_at"], job["note_at"]  # the user spoke to the PM or a subagent
-    elif seq is not None and job.get("sent_seq") != seq:
+    if rtype == "done" and note_block(name, job):
+        rtype = None  # the user spoke after it: that report is not the PM's answer to their words
+        mtime = None
+    if seq is not None and job.get("sent_seq") != seq:
         kind, since, mark = "unsent", job.get("phase_at"), seq  # written, never sent
     elif rtype == "question" and pm_question_problem(name) and not is_silent(name, job, seq):
         return None  # the PM's wait sends it back to the PM to ask in the required form
@@ -4851,9 +4917,6 @@ def pending_item(name, job):
         item["text"] = ("PM %s reported job %s done, but %s. Never commit it yourself. Give the PM "
                         "`kind: answer`: \"Have it reviewed, then report done again.\""
                         % (job.get("pm"), name, review_block(name)))
-    if kind == "note":
-        item["text"] = ("the user talked to job %s's PM or a subagent directly: their words are in its intake.md "
-                        "(`## User's words (direct, ...)`). Nothing to do unless it asks you." % name)
     if kind == "answer":
         item["text"] = ("job %s is answered: nothing changes. Tell the user the report's Summary, then "
                         "`job finish %s`" % (name, name))
@@ -4866,7 +4929,7 @@ REPORT_CHARS = 4000  # of a PM report the orchestrator's prompt carries
 def cmd_pending(args):
     """The user queue, computed from state and files, so compaction loses nothing."""
     state = load_state()
-    items = [i for i in (pending_item(n, j) for n, j in state["jobs"].items()) if i]
+    items = [i for n, j in state["jobs"].items() for i in pending_items(n, j)]
     items.sort(key=lambda i: (i["rank"], i["since"], i["job"]))
     for i in items:
         i["pm_job_dir"] = pm_job_dir(i["job"]).replace("\\", "/")

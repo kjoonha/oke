@@ -1470,7 +1470,7 @@ test('a PM that spawn recorded only after its first turn began still takes its m
   mailFlag = false
 })
 
-test('a PM is refused OKe\'s state file and destructive git itself; its subagents are refused neither git nor files', async ($, on) => {
+test('a PM is refused OKe\'s state file and destructive git itself; its work subagent is refused neither git nor files, its other subagents any git that writes', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null } }
@@ -1496,7 +1496,22 @@ test('a PM is refused OKe\'s state file and destructive git itself; its subagent
     }
     for (const bad of ['git reset --hard', 'git push --force origin x', 'git checkout -b x', 'git switch main']) {
       expect([bad, (await call({ tool: 'Bash', command: bad })).deny]).toEqual([bad, expect.stringMatching(/^OKe blocks/)])
-      for (const agentId of ['a1', 'f1']) expect([bad, (await call({ tool: 'Bash', command: bad, agentId })).deny]).toEqual([bad, undefined])
+      expect([bad, (await call({ tool: 'Bash', command: bad, agentId: 'a1' })).deny]).toEqual([bad, undefined])  // the work subagent
+    }
+    // a PM's other subagents (planner fork, researcher, explore) read only: no destructive git, commit or switch
+    for (const bad of ['git reset --hard', 'git push --force origin x', 'git checkout -b x', 'git switch main', 'git commit -m x',
+      'git merge x', 'git checkout -- .']) {
+      for (const agentId of ['f1', 'x9']) {
+        expect([bad, agentId, (await call({ tool: 'Bash', command: bad, agentId })).deny])
+          .toEqual([bad, agentId, expect.stringMatching(/^OKe blocks/)])
+      }
+    }
+    for (const ok of ['git status', 'git log --oneline', 'git diff main...HEAD']) {
+      expect([ok, (await call({ tool: 'Bash', command: ok, agentId: 'x9' })).deny]).toEqual([ok, undefined])
+    }
+    // only the PM itself starts a job's work or review subagent
+    for (const subagent_type of ['oke:worker', 'oke:reviewer']) {
+      expect((await call({ tool: 'Agent', subagent_type, prompt: 'x', agentId: 'x9' })).deny).toMatch(/only the PM itself starts/)
     }
   } finally {
     tickJobs = {}

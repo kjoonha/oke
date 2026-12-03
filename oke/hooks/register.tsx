@@ -871,10 +871,24 @@ async function assignmentSeq($: any, path: string): Promise<number | null> {
 // seen live: a planning PM ran `git checkout -b` in the user's checkout: OKe makes a job's branch and worktree
 const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?:-[bB]|--orphan))(?![\w-])`)
 
+// git that makes or moves commits, and git that changes the checkout's files or refs: a PM's read-only
+// subagent (planner fork, researcher, explore) runs none of it (the user's own uncommitted lines are there)
+const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
+// git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
+// uncommitted lines are there)
+// and git that pushes, moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
+// `prune`, `tag -d`) or stages files (`add`)
+const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(push|checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
+  + String.raw`|worktree\s+(?:add|remove|move|prune)|submodule\s+(?:update|add|deinit)|sparse-checkout(?!\s+list(?![\w-]))`
+  + String.raw`|config(?![^;&|\n]*\s(?:--get|--get-all|--get-regexp|--list|-l)(?![\w-]))|notes(?!\s*(?:$|[;&|\n]|(?:list|show)(?![\w-])))`
+  + String.raw`|add|bisect|stash(?![\w-])(?!\s+(?:list|show)(?![\w-]))|update-ref|gc|prune|reflog(?=\s+(?:expire|delete)\b)`
+  + String.raw`|branch(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[fdDmMcC](?![\w-])|--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description)\b))`
+  + String.raw`|tag(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[df](?![\w-])|--(?:delete|force)\b)))(?![\w-])`)
+
 /** The refusal for a git command the orchestrator or a PM's main loop must not run, else null: destructive
  * git (GIT_DENIED, PUSH_DENIED), and for a PM a branch switch. A subagent is refused none of it; a session
  * with no team-mode role is never refused (the user owns its safety net). */
-export function gitDenied(command: string, role?: string | null): string | null {
+export function gitDenied(command: string, role?: string | null, readOnly?: boolean): string | null {
   if (!role || !['orchestrator', 'pm', 'team'].includes(role)) return null
   const text = unquoted(withInner(command))
   const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(withInner(command)))
@@ -883,10 +897,18 @@ export function gitDenied(command: string, role?: string | null): string | null 
       + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
         : 'If you really need it, report a question instead.')
   }
+  const c = readOnly ? COMMIT_DENIED.exec(text) ?? READ_ONLY_GIT_DENIED.exec(text) : null
+  if (c) {
+    return `OKe blocks \`git ${c[1]}\` here: only the job's work subagent commits, switches a branch or changes `
+      + 'files and refs through git; this subagent reads. Report what you found; the PM tells the work subagent.'
+  }
   const b = role === 'pm' ? PM_BRANCH_DENIED.exec(text) : null
   return b ? `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. `
     + "OKe makes a job's branch and worktree when its plan is recorded." : null
 }
+
+export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
+  + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
 
 /** The refusal for an Edit or Write of OKe's state file (or its lock) in a team session, else null. */
 export function stateDenied(tool: string, input: any, dir: string | null): string | null {
@@ -1644,11 +1666,17 @@ export const register: Register = on => {
       // still no role: a session OKe started carries OKE_TEAM in its env, and its guards stay on
       const team = role === null && (e.tool === 'Bash' || e.tool === 'PowerShell')
         && (await $.env.get('OKE_TEAM')) === '1'
-      // destructive git is refused to the main loops only: a subagent runs any git
-      if ((e.tool === 'Bash' || e.tool === 'PowerShell') && sub === undefined
-        && (role === 'orchestrator' || role === 'pm' || team)) {
-        const denied = gitDenied(String(e.command ?? ''), role ?? 'team')
+      // destructive git is refused to the main loops; a PM's work and review subagents run any git, its other
+      // subagents (planner fork, researcher, explore) read only
+      const readOnly = role === 'pm' && sub !== undefined && !['oke:worker', 'oke:reviewer'].includes(jobSubagents.get(sub)?.type ?? '')
+      if ((e.tool === 'Bash' || e.tool === 'PowerShell')
+        && (sub === undefined && (role === 'orchestrator' || role === 'pm' || team) || readOnly)) {
+        const denied = gitDenied(String(e.command ?? ''), role ?? 'team', readOnly)
         if (denied) return { deny: denied }
+      }
+      if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
+        && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
+        return { deny: SUB_STARTS_JOB_AGENT }
       }
       if (role) {
         const denied = stateDenied(e.tool, e, home)

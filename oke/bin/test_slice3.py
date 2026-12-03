@@ -277,8 +277,9 @@ class TestWaitDelivers(InboxBase):
         self.cli("send", "pm-toy", "one")
         self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
         self.assertIsNone(self.wait(5))
-        self.assertEqual(len(self.argv_of("agent", "prompt")), 1)
-        self.assertEqual(self.texts("pm-toy"), [])
+        # a herdr PM's own mod types it once the prompt box is empty: the wait never types over a draft
+        self.assertEqual(self.argv_of("agent", "prompt"), [])
+        self.assertEqual(len(self.texts("pm-toy")), 1)
 
     def test_mail_holds_an_idle_verdict(self):
         # a message still on its way means the PM has work: not "idle, no report"
@@ -574,14 +575,15 @@ class TestPmWait(InboxBase):
         self.assertEqual(oke.check_pm_once("pm-toy", "pm-toy"), "gone")
         self.assertEqual(self.texts("pm-toy"), ["user: hello"])
 
-    def test_a_cancel_for_the_last_job_is_delivered_before_no_jobs(self):
+    def test_a_cancel_for_the_last_job_waits_for_the_pms_mod_before_no_jobs(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({})
         self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 3)")
         self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 0)
         self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
-        self.assertEqual(self.wait(), "no_jobs")
-        self.assertEqual(self.texts("pm-toy"), [])
+        self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy"))
+        self.assertEqual(self.argv_of("agent", "prompt"), [])  # the PM's mod takes the cancel; then no_jobs
+        self.assertEqual(len(self.texts("pm-toy")), 1)
 
     def test_send_for_a_job_without_an_assignment_is_refused(self):
         # seen live: the orchestrator sent "assignment updated (seq 1)" with no assignment written;

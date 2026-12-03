@@ -157,6 +157,53 @@ class TestFirstJobBeforeTheStart(FewerTurnsBase):
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["pm_started"], "spawned")
 
 
+class TestFreshPmWakesItsOtherJobs(FewerTurnsBase):
+    def test_a_respawned_pm_is_told_to_continue_each_other_open_job(self):
+        self.job("fix-b", "working")
+        self.job("fix-c", "working")
+        for name in ("fix-b", "fix-c"):
+            self.put(os.path.join(self.home, "jobs", name, "pm", "assignment.md"),
+                     "agent: pm-toy\nrole: pm\njob: %s\nseq: 1\n---\n" % name)
+            self.put(os.path.join(self.home, "jobs", name, "pm", "report.md"),
+                     "type: waiting\nseq: 1\non: subagent fix-b-w1\n---\n" if name == "fix-b"
+                     else "type: done\nseq: 1\n---\nx\n")
+            s = oke.load_state()
+            s["jobs"][name]["sent_seq"] = 1
+            oke.save_state(s)
+        oke.pm_running = lambda pm: "spawned"
+        self.job("fix-d", "intake")
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-d", "plan"]), 0, self.err)
+        texts = self.texts("pm-toy")
+        self.assertIn("oke: Job fix-b: continue", texts)
+        self.assertNotIn("oke: Job fix-c: continue", texts)  # it reported done already
+
+    def test_a_waiting_report_on_subagents_that_are_gone_is_not_a_valid_report(self):
+        header = {"type": "waiting", "on": "subagent"}
+        job = {"subagents": {"w1": {"gone": True}}}
+        self.assertTrue(oke.stale_waiting(job, header))
+        job["subagents"]["w2"] = {"type": "oke:worker"}
+        self.assertFalse(oke.stale_waiting(job, header))
+        self.assertFalse(oke.stale_waiting({}, header))  # unrecorded subagents: cannot tell
+
+
+class TestIdlePmWithMail(FewerTurnsBase):
+    def test_a_herdr_pm_with_mail_is_left_to_its_mod_and_a_bg_pm_is_delivered_by_the_caller(self):
+        import runtime_bg
+        oke.queue_mail("pm-toy", "orchestrator", "hello")
+
+        class Idle(object):
+            def agent(self, name):
+                return {"agent_status": "idle"}
+        was = oke.runtime
+        self.addCleanup(setattr, oke, "runtime", was)
+        oke.runtime = lambda: Idle()
+        self.assertIsNone(oke.look_at("pm-toy", oke.pm_dir("pm-toy")))
+        bg = object.__new__(runtime_bg.BgRuntime)
+        bg.agent = lambda name: {"agent_status": "idle"}
+        oke.runtime = lambda: bg
+        self.assertEqual(oke.look_at("pm-toy", oke.pm_dir("pm-toy")), "?deliver")
+
+
 class TestIntakeInThePlanMessage(FewerTurnsBase):
     """A plan's message holds the job's intake, path and size guess: the PM reads no file for them."""
 
