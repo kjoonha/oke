@@ -27,6 +27,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - `page`: a topic of its own, with `"page": "<name>.md"` (lower case letters, digits, `-`). For a new page, `text` starts with `when: <when to read it, the trigger first>` (at most 120 characters) and goes on with one fact per line. For a page that exists, `text` is only the new lines.
 - Work this session handed to another PM's subagent (its Agent prompt opens with `You work as OKe's PM <name>`): that subagent learns it into its own PM. Keep none of it here, not even the rules the user gave for that work; at most one line saying which PM owns that area.
 - `replaces`: a piece of an existing memory entry (or page text) that your `text` replaces.
+- `remove`: an item with `remove` and no `text` takes out the one memory entry (or page line) that holds that piece. Remove only what this session showed to be wrong or no longer true: the user said it changed or asked to forget it, or the session proved it false (the command it names fails, the file it names is gone). Never remove to save room, and never because the session did not use it. When a better line takes its place, use `replaces` instead. At most 3 removals per answer.
 
 ## Which PM
 
@@ -52,3 +53,6 @@ A session bound to none, with no PM that fits, and only a fact about the user:
 
 A session bound to none, with a PM that fits:
 {"pm": "shop", "items": [{"target": "memory", "text": "..."}]}
+
+A session bound to a PM, where a memory entry turned out wrong:
+{"pm": null, "items": [{"target": "memory", "remove": "run the tests with make test"}]}

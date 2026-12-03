@@ -564,6 +564,10 @@ class TestCurator(LearnBase):
         self.assertEqual(len(self.calls()), n)
 
 
+FACTS = ["Deploys go through the staging branch first", "Lint with ruff before every commit",
+         "Migrations need a downgrade path", "Secrets live in vault, never in .env", "The API answers in UTC"]
+
+
 class TestHooks(LearnBase):
     def hook(self, event, sid="s1", **extra):
         old = sys.stdin
@@ -656,6 +660,36 @@ class TestHooks(LearnBase):
         learn.apply_entry(oke, {"session": "a1", "pm": None, "items": [
             {"target": "user", "text": "Answer in one line"}, {"target": "memory", "text": "Lint with ruff"}]})
         self.assertEqual([r["target"] for r in self.learned()], ["memory"])
+
+    def test_a_removal_takes_out_one_entry_and_logs_it(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+            {"target": "memory", "text": "Run the tests with make test"},
+            {"target": "memory", "text": "Lint with ruff before a commit"}]})
+        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+            {"target": "memory", "remove": "make test"}, {"target": "memory", "remove": "no such line"}]})
+        mem = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "memory.md"))
+        self.assertNotIn("make test", mem)
+        self.assertIn("ruff", mem)
+        last = self.learned()[-1]
+        self.assertEqual((last["action"], last["text"]), ("remove", "removed: Run the tests with make test"))
+        self.assertEqual(learn.newest_learned(oke, 3)["backend"],
+                         ["Run the tests with make test", "Lint with ruff before a commit"])
+
+    def test_removals_are_capped_and_a_page_without_lines_is_archived(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+            {"target": "memory", "text": t} for t in FACTS] + [
+            {"target": "page", "page": "db.md", "text": "when: before a migration\n- migrate with alembic upgrade head"}]})
+        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+            {"target": "page", "page": "db.md", "remove": "alembic"}] + [
+            {"target": "memory", "remove": t.split()[0]} for t in FACTS[:4]]})
+        wiki = oke.pm_wiki_path("backend")
+        self.assertFalse(os.path.exists(os.path.join(wiki, "pages", "db.md")))
+        mem = oke.wiki._read(os.path.join(wiki, "memory.md"))
+        self.assertEqual([t for t in FACTS if t in mem], FACTS[2:])
 
     def test_a_session_whose_pm_is_gone_drops_its_items(self):
         self.add_pm("backend", "the API")

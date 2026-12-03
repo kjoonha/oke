@@ -344,6 +344,39 @@ def put_page(oke, folder, page, text, replaces=None):
     return w.write(folder, page, text.rstrip(NL) + NL, "new", "learn", "learned")
 
 
+# removals one extraction may make: a model that turns on the wiki takes out a few lines, never the lot
+MAX_REMOVALS = 3
+
+
+def remove_item(oke, folder, item):
+    """Take out the one memory entry, or page line, that `remove` names. Returns the text taken out."""
+    w = oke.wiki
+    target, piece = item.get("target"), " ".join(str(item.get("remove") or "").split())
+    if not piece:
+        raise w.WikiError("a removal with an empty `remove`")
+    if target != "page":
+        rows = w._rows(w._lines(folder, target))
+        gone = rows[w._unique(rows, piece, target)][1]
+        w.memory_remove(folder, target, piece, "learn")
+        return gone
+    page = str(item.get("page") or "")
+    page = page if page.endswith(".md") else page + ".md"
+    cur = w.read(folder, page)
+    if not cur["text"]:
+        raise w.WikiError("no page %s" % page)
+    lines = cur["text"].splitlines()
+    hits = [i for i, l in enumerate(lines) if i > 0 and piece in " ".join(l.split())]
+    if len(hits) != 1:
+        raise w.WikiError("`remove` stands on %d lines of %s: it names one line" % (len(hits), page))
+    gone = lines[hits[0]].strip()
+    rest = lines[:hits[0]] + lines[hits[0] + 1:]
+    if not any(l.strip() for l in rest[1:]):  # only the `when:` line is left: the page goes
+        w.archive(folder, page, "its last line was removed", "learn")
+    else:
+        w.write(folder, page, NL.join(rest).rstrip(NL) + NL, cur["base"], "learn", "removed: " + gone)
+    return gone.lstrip("-* ").strip()
+
+
 def apply_item(oke, pm, item):
     """One item into the wiki. Returns the target written, or None when it was said already."""
     w = oke.wiki
@@ -385,9 +418,17 @@ def apply_entry(oke, entry):
         state = oke.load_state()
         pm = choose_pm(oke, state, entry)
         agent = (basic.read_session(oke, entry.get("session")) or {}).get("agent")
+        removals = 0
         for item in entry.get("items") or []:
             if not isinstance(item, dict):
                 continue
+            removing = bool(item.get("remove")) and not item.get("text")
+            if removing:
+                removals += 1
+                if removals > MAX_REMOVALS:
+                    note(oke, "dropped, over %d removals in one extraction: %s"
+                         % (MAX_REMOVALS, json.dumps(item, ensure_ascii=False)[:200]))
+                    continue
             if agent and item.get("target") == "user":
                 note(oke, "dropped, a user fact from an agent's transcript: %s"
                      % json.dumps(item, ensure_ascii=False)[:200])
@@ -397,7 +438,14 @@ def apply_entry(oke, entry):
                 note(oke, "dropped, no PM for session %s: %s" % (entry.get("session"), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
             try:
-                done = apply_item(oke, pm, item)
+                if removing:
+                    if item.get("target") not in ("memory", "user", "page"):
+                        raise oke.wiki.WikiError("a removal with target %r" % item.get("target"))
+                    folder = oke.shared_wiki() if item.get("target") == "user" else oke.wiki_dir(pm)
+                    gone = remove_item(oke, folder, item)
+                    done = item["target"]
+                else:
+                    done = apply_item(oke, pm, item)
             except oke.wiki.WikiError as e:
                 note(oke, "dropped for %s: %s: %s" % (who, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
@@ -409,10 +457,11 @@ def apply_entry(oke, entry):
             if done:
                 os.makedirs(learn_dir(oke), exist_ok=True)
                 with io.open(os.path.join(learn_dir(oke), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
-                    f.write(json.dumps({"time": oke.wiki.stamp(), "pm": who, "session": entry.get("session"),
-                                        "target": done,
-                                        "text": " ".join(str(item.get("text") or "").split())},
-                                       ensure_ascii=False) + u"\n")
+                    row = {"time": oke.wiki.stamp(), "pm": who, "session": entry.get("session"), "target": done,
+                           "text": " ".join(str(item.get("text") or "").split())}
+                    if removing:  # the text says it, for the band and the sessions that show only text
+                        row.update(action="remove", text="removed: " + " ".join(gone.split()))
+                    f.write(json.dumps(row, ensure_ascii=False) + u"\n")
 
 
 def apply_queue(oke):
@@ -543,6 +592,8 @@ def newest_learned(oke, count):
     """{pm: its newest `count` learned texts, newest last}."""
     out = {}
     for rec in read_learned(oke)[0]:
+        if rec.get("action") == "remove":
+            continue
         out.setdefault(rec.get("pm"), []).append(str(rec["text"]))
     return dict((pm, texts[-count:]) for pm, texts in out.items())
 
