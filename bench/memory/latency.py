@@ -34,8 +34,27 @@ def hook(event, home, session, payload):
     return run
 
 
-def run(P, root, warm=3, timed=30, sizes=SIZES):
-    out = {"warmups": warm, "timed": timed, "sizes": {}}
+def anchor(P, root, folder, count):
+    """`count` provenance records, each anchored to its own file of a toy repo; every fifth file is edited
+    afterwards (so the check reads and hashes it) and flagged in the snapshot."""
+    repo = os.path.join(root, "anchor-repo")
+    common.write_text(os.path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+    common.write_text(os.path.join(repo, ".git", "refs", "heads", "main"), "a" * 40 + "\n")
+    info = {"source": "extract", "session": "s", "evidence": "observed", "cwd": repo.replace("\\", "/"),
+            "repo": P.prov.git_info(repo)}
+    records = {}
+    for i in range(count):
+        rel = "src/f%d.py" % i
+        common.write_text(os.path.join(repo, *rel.split("/")), "F%d_ENV = 1\n" % i)
+        text = "%s reads F%d_ENV" % (rel, i)
+        records[P.prov.key("memory.md", "- " + text)] = P.prov.record(text, info)
+    P.wiki.meta_update(folder, lambda meta: meta["lines"].update(records))
+    for i in range(0, count, 5):
+        common.write_text(os.path.join(repo, "src", "f%d.py" % i), "nothing = 1\n")
+
+
+def run(P, root, warm=3, timed=30, sizes=SIZES, anchors=0):
+    out = {"warmups": warm, "timed": timed, "anchors": anchors, "sizes": {}}
     for size in sizes:
         home = os.path.join(root, "lat-%d" % size)
         P.use(home, {})
@@ -45,6 +64,8 @@ def run(P, root, warm=3, timed=30, sizes=SIZES):
             P.learn.create_pm(oke, state, {"name": "shop", "about": "the shop service"})
         folder, shared = oke.wiki_dir("shop"), oke.shared_wiki()
         info = corpus.build(folder, shared, lines=size, rebuild_index=P.wiki.rebuild_index)
+        if anchors:
+            anchor(P, root, folder, anchors)
         session = "s-lat"
         P.basic.touch_session(oke, session, pm="shop", transcript=os.path.join(home, "t.jsonl"))
         common.write_text(os.path.join(home, "t.jsonl"), "")

@@ -376,14 +376,19 @@ def lines(folder):
 
 # ---------------------------------------------------------------- freshness
 
-def resolve(rec, folder=None):
+def resolve(rec, folder=None, memo=None):
     """The repository root the record's files are relative to on this machine: the recorded root when it
     exists, else the git repository holding the wiki when its folder name is the recorded repo name (a
     repo-shared .oke/), else None."""
     repo = rec.get("repo") or {}
     root = repo.get("root")
-    if root and os.path.isdir(root):
-        return root
+    if root:
+        if memo is None:
+            memo = {}
+        if ("dir", root) not in memo:
+            memo[("dir", root)] = os.path.isdir(root)
+        if memo[("dir", root)]:
+            return root
     if folder and repo.get("name"):
         g = git_info(folder)
         if g and g["name"] == repo["name"]:
@@ -391,14 +396,16 @@ def resolve(rec, folder=None):
     return None
 
 
-def check(rec, folder=None):
+def check(rec, folder=None, memo=None):
     """{"status": fresh|changed|symbol_missing|gone|unknown, "path", "symbol"}: the worst file of the record.
     Imported records and records without files are unknown; so is a record whose repository is not here."""
     unknown = {"status": "unknown", "path": None, "symbol": None}
     files = rec.get("files")
     if rec.get("imported") or not files:
         return unknown
-    root = resolve(rec, folder)
+    if memo is None:
+        memo = {}
+    root = resolve(rec, folder, memo)
     if not root:
         return unknown
     worst = {"status": "fresh", "path": None, "symbol": None}
@@ -408,17 +415,23 @@ def check(rec, folder=None):
             continue
         path = os.path.join(root, *f["path"].split("/"))
         got = {"status": "fresh", "path": f["path"], "symbol": None}
-        try:
-            st = os.stat(path)
-        except OSError:
+        if ("stat", path) not in memo:  # records of one wiki share files: each is read once
+            try:
+                memo[("stat", path)] = os.stat(path)
+            except OSError:
+                memo[("stat", path)] = None
+        st = memo[("stat", path)]
+        if st is None:
             got["status"] = "gone"
         else:
             if not (st.st_size == f.get("size") and st.st_mtime == f.get("mtime")):
-                raw = _content(path)
-                if raw is None:
+                if ("raw", path) not in memo:
+                    raw = _content(path)
+                    memo[("raw", path)] = None if raw is None else (_sha(raw), raw.decode("utf-8", "replace"))
+                if memo[("raw", path)] is None:
                     got["status"] = "changed"
-                elif _sha(raw) != f.get("sha1"):
-                    body = raw.decode("utf-8", "replace")
+                elif memo[("raw", path)][0] != f.get("sha1"):
+                    body = memo[("raw", path)][1]
                     miss = next((s for s in f.get("symbols") or [] if not _has(s, body)), None)
                     if miss is not None:
                         got.update(status="symbol_missing", symbol=miss)
@@ -436,15 +449,28 @@ def status(rec, folder=None):
 def verify_first(folder):
     """[{"key", "rel", "text", "learned", "status", "path", "symbol"}] of the lines whose files changed
     since OKe learned them. Read only."""
-    out = []
+    out, memo = [], {}
     for k, rec in sorted(lines(folder).items()):
         if not isinstance(rec, dict):
             continue
-        c = check(rec, folder)
+        c = check(rec, folder, memo)
         if c["status"] not in ("fresh", "unknown"):
             out.append(dict(c, key=k, rel=k.split("#", 1)[0], text=rec.get("text", ""),
                             learned=rec.get("learned", "")))
     return out
+
+
+def mark(item):
+    """The words a snapshot puts after a line whose files changed: `[verify first: <what>]`."""
+    day = (item.get("learned") or "")[:10]
+    path = item.get("path") or "its file"
+    if item["status"] == "gone":
+        why = "%s is gone" % path
+    elif item["status"] == "symbol_missing":
+        why = "%s no longer holds %s" % (path, item.get("symbol"))
+    else:
+        why = "%s changed%s" % (path, " since " + day if day else "")
+    return "[verify first: %s]" % why
 
 
 # ---------------------------------------------------------------- export and import

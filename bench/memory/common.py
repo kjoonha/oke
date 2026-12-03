@@ -29,8 +29,8 @@ OUTPUT_TOKENS = 400
 class Product(object):
     """The product modules, with OKE_HOME pointed at a temp folder (`use(home)` switches it)."""
     def __init__(self):
-        import oke, wiki, learn, basic  # noqa: E401
-        self.oke, self.wiki, self.learn, self.basic = oke, wiki, learn, basic
+        import oke, wiki, learn, basic, prov  # noqa: E401
+        self.oke, self.wiki, self.learn, self.basic, self.prov = oke, wiki, learn, basic, prov
 
     def use(self, home, config=None):
         if not os.path.isdir(home):

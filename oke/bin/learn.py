@@ -1480,11 +1480,6 @@ def add_parser(sub, oke):
     wy.add_argument("--json", action="store_true", help="print the record and its freshness as JSON")
     wy.set_defaults(func=lambda args: cmd_why(oke, args))
     use_lock(oke)
-    try:  # `pm export --no-provenance`: the pm parser is oke.py's, so the option is added here
-        exp = sub.choices["pm"]._subparsers._group_actions[0].choices["export"]
-        exp.add_argument("--no-provenance", action="store_true", help="leave out where each line came from")
-    except (KeyError, AttributeError, IndexError, argparse.ArgumentError):
-        pass
     lr = sub.add_parser("learned", help="what sessions learned into the wikis, newest last (basic mode)")
     lr.add_argument("--pm", help="only this PM's")
     lr.add_argument("--session", help="only the PM this session is bound to")

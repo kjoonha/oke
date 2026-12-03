@@ -52,7 +52,10 @@ def cmd_extract(args, P=None):
     cases = extract_eval.load_cases([c for c in (args.cases or "").split(",") if c])
     model = args.model or "sonnet"
     try:
-        res = extract_eval.run(P, cases, root, model, ledger, args.dry_run)
+        if args.rescore:
+            res = extract_eval.rescore(P, cases, root, model, common.read_json(args.rescore))
+        else:
+            res = extract_eval.run(P, cases, root, model, ledger, args.dry_run)
     finally:
         shutil.rmtree(root, ignore_errors=True)
     for r in res["cases"]:
@@ -61,6 +64,11 @@ def cmd_extract(args, P=None):
     print("total: prompt %d chars, estimate $%.3f%s" % (res["prompt_chars_total"], res["estimate_usd"],
                                                         "" if args.dry_run else ", spent $%.4f" % ledger.spent))
     if args.dry_run:
+        return 0
+    if args.rescore:
+        res["meta"] = dict(common.read_json(args.rescore).get("meta") or {}, rescored_from=os.path.basename(args.rescore))
+        save(args, "extract", res)
+        print(json.dumps(res["aggregate"], indent=1))
         return 0
     res["meta"] = common.meta(model, case_files("extract/*.json"), {"budget_usd": args.budget_usd, "spent_usd": round(ledger.spent, 4)})
     save(args, "extract", res)
@@ -136,7 +144,7 @@ def cmd_latency(args, P=None):
     P = P or common.Product()
     root = common.temp_root()
     try:
-        res = latency.run(P, root, 3, args.timed)
+        res = latency.run(P, root, 3, args.timed, anchors=args.anchors)
     finally:
         shutil.rmtree(root, ignore_errors=True)
     res["meta"] = common.meta(None, ())
@@ -193,6 +201,8 @@ def parser():
     p.add_argument("--negatives", type=int, default=20)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--timed", type=int, default=30)
+    p.add_argument("--rescore", metavar="RESULT", help="extract: apply the answers a paid run stored, no model call")
+    p.add_argument("--anchors", type=int, default=0, help="latency: provenance records anchored to files (every fifth file edited)")
     p.add_argument("--large", action="store_true", help="pick: the ~90 page corpus (its index is over the budget)")
     p.add_argument("--make-keys", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="print prompt sizes and the estimated cost; call no model")

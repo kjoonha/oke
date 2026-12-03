@@ -284,6 +284,74 @@ class TestStatus(Base):
         self.assertIsNone(prov.resolve(dict(rec, repo=dict(rec["repo"], name="other")), shared))
 
 
+class TestSnapshot(Base):
+    def snap(self):
+        shared = os.path.join(self.tmp, "shared")
+        if not os.path.isdir(shared):
+            os.makedirs(shared)
+        return wiki.snapshot(shared, self.wiki, "shop")
+
+    def test_with_no_provenance_the_snapshot_is_what_it_always_was(self):
+        shared = os.path.join(self.tmp, "shared")
+        put(os.path.join(self.wiki, "memory.md"), "- run make check\n")
+        put(os.path.join(self.wiki, "index.md"), "- release.md: when: before a release\n")
+        put(os.path.join(shared, "user.md"), "- short answers\n")
+        w, s = self.wiki.replace("\\", "/"), shared.replace("\\", "/")
+        want = "\n".join([
+            "## Memory snapshot",
+            "OKe wrote this from the wikis when it gave this assignment; it stays as it is for this session. "
+            "Open a page when its `when:` line fits: `<wiki>/pages/<page>` (read it with any file tool). "
+            "Wikis: PM shop: %s, shared: %s." % (w, s), "",
+            "### user.md (the user: preferences and corrections)\n- short answers\n",
+            "### memory.md of PM shop\n- run make check\n",
+            "### index.md of PM shop (pages in %s/pages/)\n- release.md: when: before a release\n" % w,
+            "### memory.md of the shared wiki\nnone\n",
+            "### index.md of the shared wiki (pages in %s/pages/)\nnone\n" % s])
+        self.assertEqual(wiki.snapshot(shared, self.wiki, "shop"), want)
+        # a record of an untouched file changes nothing either
+        self.add("- tests/conftest.py stops the run unless SHOP_ENV=test")
+        self.assertNotIn("verify first", self.snap())
+        self.assertNotIn("A line marked", self.snap())
+
+    def test_a_changed_entry_carries_the_mark_and_the_header_says_so_once(self):
+        self.add("- tests/conftest.py stops the run unless SHOP_ENV=test")
+        self.add("- Prices are integer cents")
+        put(self.path("tests", "conftest.py"), "print(1)\n")
+        text = self.snap()
+        self.assertIn("- tests/conftest.py stops the run unless SHOP_ENV=test  [verify first: "
+                      "tests/conftest.py no longer holds SHOP_ENV]", text)
+        self.assertIn("- Prices are integer cents\n", text)
+        self.assertEqual(text.count("[verify first: tests/"), 1)
+        self.assertEqual(text.count("A line marked"), 1)
+        self.assertIn("A line marked `[verify first", text)
+
+    def test_changed_and_gone_marks_say_which(self):
+        self.add("- tests/conftest.py is where the fixtures are")
+        put(self.path("tests", "conftest.py"), "print('other')\n")
+        self.assertRegex(self.snap(), r"\[verify first: tests/conftest.py changed since \d{4}-\d\d-\d\d\]")
+        os.remove(self.path("tests", "conftest.py"))
+        self.assertIn("[verify first: tests/conftest.py is gone]", self.snap())
+
+    def test_flagged_page_lines_go_in_a_capped_block(self):
+        for i in range(9):
+            self.add("tests/conftest.py holds fixture number %d" % i, rel="pages/fx.md")
+        put(self.path("tests", "conftest.py"), "print(1)\n")
+        text = self.snap()
+        block = text.split("### Verify first (their files changed since OKe learned them)\n", 1)[1]
+        self.assertLessEqual(len(block.strip().splitlines()), 6)
+        self.assertLessEqual(len(block), 800)
+        self.assertIn("pages/fx.md: ", block)
+
+    def test_an_unknown_line_is_not_marked(self):
+        self.add("- tests/conftest.py stops the run unless SHOP_ENV=test")
+        shutil.move(self.repo, self.repo + "-moved")
+        self.assertNotIn("verify first", self.snap())
+
+    def test_a_broken_sidecar_does_not_break_the_snapshot(self):
+        put(os.path.join(self.wiki, ".meta.json"), "{ not json")
+        self.assertIn("## Memory snapshot", self.snap())
+
+
 class TestImported(Base):
     def test_a_bundle_row_is_cut_down_to_strings_and_short_lists(self):
         raw = {"source": "extract", "learned": "2026-01-01T00:00:00Z", "evidence": "bogus", "repo": {"name": "shop", "root": "/x", "commit": 5},

@@ -664,26 +664,83 @@ def _block(title, text):
     return "### %s\n%s\n" % (title, body or "none")
 
 
+VERIFY_LINES = 6  # flagged page lines a snapshot lists
+VERIFY_CHARS = 700
+
+
+def _flags(folders):
+    """({folder: {rel: {line text: mark}}}, [page-line text]) of the lines whose files changed since they were
+    learned. Read only; any failure means no flags, never a broken snapshot."""
+    marks, pages = {}, []
+    try:
+        import prov
+        for folder in folders:
+            if not folder or not os.path.isfile(meta_path(folder)):
+                continue
+            for item in prov.verify_first(folder):
+                m = prov.mark(item)
+                if item["rel"].startswith("pages/"):
+                    pages.append("- %s: %s  %s" % (slash_path(os.path.join(folder, *item["rel"].split("/"))),
+                                                   item["text"], m))
+                else:
+                    marks.setdefault(folder, {}).setdefault(item["rel"], {})[item["text"]] = m
+    except Exception:  # noqa: BLE001
+        return {}, []
+    return marks, pages
+
+
+def slash_path(p):
+    return p.replace("\\", "/")
+
+
+def _marked(folder, rel, text, marks):
+    """`text` of memory.md or user.md with the mark after each flagged entry."""
+    flagged = marks.get(folder, {}).get(rel)
+    if not flagged or not text:
+        return text
+    import prov
+    out = []
+    for line in text.split("\n"):
+        m = flagged.get(prov.norm(line)) if line.startswith("- ") else None
+        out.append("%s  %s" % (line.rstrip(), m) if m else line)
+    return "\n".join(out)
+
+
 def snapshot(shared, pm_wiki=None, pm=None, soul=False):
     """What a session gets in its assignment, frozen for that session: the PM's soul.md (for
     the PM), the user's profile, and the memory and page index of its PM's wiki and the
-    shared wiki. Pages are opened on demand."""
+    shared wiki. Pages are opened on demand. A line whose files changed since OKe learned it
+    carries `[verify first: ...]`; with no provenance the text is what it always was."""
     slash = lambda p: p.replace("\\", "/")  # noqa: E731
-    parts = [SNAPSHOT_HEAD,
-             "OKe wrote this from the wikis when it gave this assignment; it stays as it is for this session. "
-             "Open a page when its `when:` line fits: `<wiki>/pages/<page>` (read it with any file tool). "
-             "Wikis: %s%s." % ("PM %s: %s, " % (pm, slash(pm_wiki)) if pm_wiki else "", "shared: " + slash(shared)), ""]
+    marks, flagged_pages = _flags([pm_wiki, shared])
+    head = ("OKe wrote this from the wikis when it gave this assignment; it stays as it is for this session. "
+            "Open a page when its `when:` line fits: `<wiki>/pages/<page>` (read it with any file tool). "
+            "Wikis: %s%s." % ("PM %s: %s, " % (pm, slash(pm_wiki)) if pm_wiki else "", "shared: " + slash(shared)))
+    if marks or flagged_pages:
+        head += " A line marked `[verify first: ...]` names a file that changed since OKe learned it: check it before relying on it."
+    parts = [SNAPSHOT_HEAD, head, ""]
     if soul and pm_wiki:
         parts.append(_block("soul.md (who you are)", _read(os.path.join(pm_wiki, "soul.md"))
                             or "none: OKe has no soul.md for this PM"))
-    parts.append(_block("user.md (the user: preferences and corrections)", _read(os.path.join(shared, "user.md"))))
+    parts.append(_block("user.md (the user: preferences and corrections)",
+                        _marked(shared, "user.md", _read(os.path.join(shared, "user.md")), marks)))
     if pm_wiki:
-        parts.append(_block("memory.md of PM %s" % pm, _read(os.path.join(pm_wiki, "memory.md"))))
+        parts.append(_block("memory.md of PM %s" % pm,
+                            _marked(pm_wiki, "memory.md", _read(os.path.join(pm_wiki, "memory.md")), marks)))
         parts.append(_block("index.md of PM %s (pages in %s/pages/)" % (pm, slash(pm_wiki)),
                             _read(os.path.join(pm_wiki, "index.md"))))
-    parts.append(_block("memory.md of the shared wiki", _read(os.path.join(shared, "memory.md"))))
+    parts.append(_block("memory.md of the shared wiki",
+                        _marked(shared, "memory.md", _read(os.path.join(shared, "memory.md")), marks)))
     parts.append(_block("index.md of the shared wiki (pages in %s/pages/)" % slash(shared),
                         _read(os.path.join(shared, "index.md"))))
+    if flagged_pages:
+        lines, size = [], 0
+        for l in flagged_pages[:VERIFY_LINES]:
+            if size + len(l) > VERIFY_CHARS:
+                break
+            lines.append(l)
+            size += len(l) + 1
+        parts.append(_block("Verify first (their files changed since OKe learned them)", "\n".join(lines)))
     return "\n".join(parts)
 
 
