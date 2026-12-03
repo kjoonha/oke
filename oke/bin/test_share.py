@@ -209,10 +209,10 @@ class TestReview(ShareBase):
         held = []
         real = learn.apply_item
 
-        def probe(o, pm, item, out=None):
+        def probe(o, pm, item, out=None, info=None):
             held.append(o.try_lock("probe"))  # the records lock is held, not this second one
             o.unlock("probe")
-            return real(o, pm, item, out)
+            return real(o, pm, item, out, info)
         mem = ["Fact number %d about the shop module build" % i for i in range(3)]
         with mock.patch.object(learn, "apply_item", probe), mock.patch.object(oke, "locked", wraps=oke.locked) as lk:
             self.assertEqual(self.cli("pm", "import", self.bundle_file(memory=mem)), 0, self.err)
@@ -292,10 +292,10 @@ class TestReview(ShareBase):
         self.assertIn("injection", self.err)
         real = learn.apply_item
 
-        def boom(o, pm, item, out=None):
+        def boom(o, pm, item, out=None, info=None):
             if "second" in item["text"]:
                 raise KeyError("boom")
-            return real(o, pm, item, out)
+            return real(o, pm, item, out, info)
         mem = ["Run the unit tests with pytest -q tests/unit", "The second rule: deploy only from main",
                "Prices are stored as integer cents everywhere"]
         with mock.patch.object(learn, "apply_item", boom):

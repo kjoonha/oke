@@ -535,6 +535,27 @@ class TestWiki(SpawnBase):
         self.assertEqual(wiki.load_usage(other)["deploy.md"]["uses"], 1)
 
 
+class TestKeys(SpawnBase):
+    def test_a_keys_line_is_an_ordinary_line(self):
+        text = "when: before the tests\nkeys: pytest, SHOP_ENV, tests/conftest.py, make check, run the tests\n- tests need SHOP_ENV=test or they stop"
+        self.assertIn("keys: pytest, SHOP_ENV, tests/conftest.py, make check, run the tests", wiki.facts(text))
+        d = self.tmp_dir("kw")
+        wiki._write(wiki.page_path(d, "a.md"), "when: before a\nkeys: x1, y2\n- fact one that is long enough to be a fact\n")
+        wiki.rebuild_index(d)
+        self.assertEqual(self.text(d, "index.md"), "- a.md: before a\n")
+        self.assertFalse(hasattr(wiki, "keys_of") or hasattr(wiki, "clean_keys"))
+        wiki.write(d, "b.md", "when: w\nkeys: " + ", ".join(["abcdefghij"] * 25) + "\n- a fact\n", "new", "t", "n")
+
+    def tmp_dir(self, name):
+        d = os.path.join(self.home, name)
+        os.makedirs(d)
+        return d
+
+    def text(self, *parts):
+        with io.open(os.path.join(*parts), encoding="utf-8") as f:
+            return f.read()
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

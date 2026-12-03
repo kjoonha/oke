@@ -5201,6 +5201,7 @@ def build_parser():
     p = pm_sub.add_parser("export", help="write a PM's soul, memory and pages as one JSON bundle")
     p.add_argument("name")
     p.add_argument("-o", "--output", metavar="FILE", help="write the bundle here, not to stdout")
+    p.add_argument("--no-provenance", action="store_true", help="leave out where each line came from")
     p = pm_sub.add_parser("import", help="make or extend a PM from a bundle, or seed one from notes with --from")
     p.add_argument("file", nargs="?", help="a bundle from `pm export` (- is stdin)")
     p.add_argument("--from", dest="from_path", metavar="PATH",
