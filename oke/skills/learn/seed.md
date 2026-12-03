@@ -17,6 +17,7 @@ You read notes that already exist (a `CLAUDE.md` or `AGENTS.md`, or the files of
 - `memory`: a short fact every session of this PM should know (one line, at most about 200 characters; the whole memory is capped at 2,200).
 - `user`: a fact about the user that holds for every PM (one line).
 - `page`: a topic of its own or a procedure that would crowd memory: `"page": "<name>.md"` (lower case letters, digits, `-`) and `text` starting with `when: <when to read it, the trigger first>` (at most 120 characters), then one fact per line (numbered steps for a procedure).
+- `keys` (optional, a `page` item only): 4 to 12 short terms that a later session would type or meet when this page matters: the identifiers, commands and paths the lines name, the English words and synonyms a user would use, and the Korean equivalents too. Terms, not sentences; each at most 40 characters.
 
 ## Which PM
 

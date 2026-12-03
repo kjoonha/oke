@@ -29,6 +29,10 @@ PAGE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.md$")
 TOP = ("index.md", "log.md", "memory.md", "user.md", "soul.md")  # files beside pages/, never a page name
 CAPS = {"memory": MEMORY_CHARS, "user": USER_CHARS}
 WHEN = re.compile(r"^when:\s*(\S.*)$")
+KEYS = re.compile(r"^keys:\s*(\S.*)$")
+KEYS_CHARS = 200  # the `keys:` line of a page, under its `when:` line
+KEY_TERM_CHARS = 40
+MAX_KEYS = 12
 SNAPSHOT_HEAD = "## Memory snapshot"
 
 
@@ -144,7 +148,7 @@ def _fact(line):
     """A line worth comparing: not short, not the `when:` line, not a table's separator row
     (`| --- | :-: |`) and not a code fence."""
     bare = line.strip()
-    return (len(line.strip(" -*\t")) >= DUP_MIN and not WHEN.match(bare) and not set(bare) <= set("|-: \t")
+    return (len(line.strip(" -*\t")) >= DUP_MIN and not WHEN.match(bare) and not KEYS.match(bare) and not set(bare) <= set("|-: \t")
             and not bare.startswith(("```", "~~~")))
 
 
@@ -216,15 +220,56 @@ def when_of(text):
     return " ".join(m.group(1).split())
 
 
+def keys_of(text):
+    """The terms of a page's `keys:` line (the line right under `when:`), [] when it has none."""
+    rows = (text or "").lstrip("\ufeff").split("\n", 2)
+    m = KEYS.match(rows[1].strip()) if len(rows) > 1 else None
+    return [k.strip() for k in m.group(1).split(",") if k.strip()] if m else []
+
+
+def clean_keys(terms):
+    """The usable terms of a model's `keys` field: short single-line strings without commas, at most MAX_KEYS."""
+    out = []
+    for t in terms if isinstance(terms, list) else []:
+        t = " ".join(t.replace(",", " ").split()) if isinstance(t, str) else ""
+        if not t or len(t) > KEY_TERM_CHARS or t.lower() in [o.lower() for o in out]:
+            continue
+        try:
+            scan(t)
+        except WikiError:
+            continue
+        out.append(t)
+    return out[:MAX_KEYS]
+
+
+def with_keys(text, terms):
+    """`text` (a page) with `terms` merged into its `keys:` line, made under `when:` when missing. Case-insensitive
+    dedupe; when the line would pass KEYS_CHARS the oldest terms go, the newest stay."""
+    have = keys_of(text)
+    merged = list(have)
+    for t in clean_keys(terms):
+        merged = [m for m in merged if m.lower() != t.lower()] + [t]
+    while len(merged) > 1 and len(", ".join(merged)) + len("keys: ") > KEYS_CHARS:
+        merged.pop(0)
+    rows = (text or "").split("\n")
+    line = "keys: " + ", ".join(merged)
+    if have:
+        rows[1] = line
+    elif merged:
+        rows.insert(1, line)
+    return "\n".join(rows)
+
+
 def rebuild_index(wiki):
-    """index.md: one line per page, its name and its `when:` text. Only OKe writes it."""
+    """index.md: one line per page, its name and its `when:` text (and its keys). Only OKe writes it."""
     lines = []
     for page in pages(wiki):
         try:
             when = when_of(_read(page_path(wiki, page)))
         except WikiError:
             when = "(no when: line)"
-        lines.append("- %s: %s\n" % (page, when))
+        keys = keys_of(_read(page_path(wiki, page)))
+        lines.append("- %s: %s%s\n" % (page, when, "  (keys: %s)" % ", ".join(keys) if keys else ""))
     _write(os.path.join(wiki, "index.md"), "".join(lines))
 
 
@@ -257,6 +302,10 @@ def _when_or(text):
 
 def check_page(wiki, page, text, old, dup_ok, merging=()):
     when_of(text)
+    rows = text.lstrip("\ufeff").split("\n", 2)
+    if len(rows) > 1 and KEYS.match(rows[1].strip()) and len(rows[1].strip()) > KEYS_CHARS:
+        raise WikiError("the `keys:` line is %d characters, over %d: keep 4 to 12 short terms"
+                        % (len(rows[1].strip()), KEYS_CHARS))
     if len(text) > PAGE_CHARS:
         raise over_page(wiki, page, text)
     scan(text)

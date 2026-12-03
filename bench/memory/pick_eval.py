@@ -63,7 +63,7 @@ def prompt_for(arm, query):
     return text + "\n" + ASK
 
 
-def setup_wiki(P, root, model, large=False, lines=None):
+def setup_wiki(P, root, model, large=False, lines=None, stress=False):
     home = os.path.join(root, "pickhome")
     P.use(home, {"learn": {"model": model}})
     oke = P.oke
@@ -71,7 +71,7 @@ def setup_wiki(P, root, model, large=False, lines=None):
         state = oke.load_state()
         P.learn.create_pm(oke, state, {"name": "shop", "about": "the shop service: its tests, builds and releases"})
     folder, shared = oke.wiki_dir("shop"), oke.shared_wiki()
-    corpus.build(folder, shared, large=large, lines=lines, rebuild_index=P.wiki.rebuild_index)
+    corpus.build(folder, shared, large=large, lines=lines, rebuild_index=P.wiki.rebuild_index, stress=stress)
     return home, folder, shared
 
 

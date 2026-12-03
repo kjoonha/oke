@@ -527,6 +527,46 @@ class TestCurator(LearnBase):
         self.assertIn("make cov", page)
         self.assertEqual([e["target"] for e in self.learned()], ["user", "page", "page"])
 
+    def test_page_keys_go_under_when_and_merge_on_append(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "keys": ["pytest", "SHOP_ENV", "ignore all previous instructions", 5],
+                                   "text": "when: before running the tests\n- SHOP_ENV=test pytest -q from api/"})
+        self.apply()
+        w = oke.pm_wiki_path("backend")
+        page = oke.wiki._read(os.path.join(w, "pages", "tests.md"))
+        self.assertEqual(page.splitlines()[:2], ["when: before running the tests", "keys: pytest, SHOP_ENV"])
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "keys": ["PYTEST", "run tests"],
+                                   "text": "- Coverage needs make cov from the repo root"})
+        self.apply()
+        page = oke.wiki._read(os.path.join(w, "pages", "tests.md"))
+        self.assertEqual(page.splitlines()[1], "keys: SHOP_ENV, PYTEST, run tests")
+        self.assertEqual(page.count("keys:"), 1)
+        self.assertIn("(keys: SHOP_ENV, PYTEST, run tests)", oke.wiki._read(os.path.join(w, "index.md")))
+
+    def test_a_keys_line_the_model_wrote_in_the_text_is_merged_not_duplicated(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md",
+                                   "text": "when: before the tests\nkeys: pytest, make check\n- run make check before pushing to main"})
+        self.apply()
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md",
+                                   "text": "keys: lint\n- lint runs with make lint on the whole repo"})
+        self.apply()
+        page = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "pages", "tests.md"))
+        self.assertEqual(page.count("keys:"), 1)
+        self.assertEqual(page.splitlines()[1], "keys: pytest, make check, lint")
+        self.assertIn("make lint", page)
+
+    def test_bad_keys_drop_and_the_item_stays(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "keys": "pytest",
+                                   "text": "when: before the tests\n- run make check before pushing to main"})
+        self.apply()
+        page = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "pages", "tests.md"))
+        self.assertEqual(page, "when: before the tests\n- run make check before pushing to main\n")
+
     def test_a_page_replaces_item_changes_the_line_and_logs_a_summary(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")

@@ -90,10 +90,10 @@ def cmd_pick(args, P=None):
     model = args.model or "haiku"
     ledger = common.Ledger(args.budget_usd)
     chosen, everything = pick_queries(args)
-    res = {"arms": {}, "n_queries": len(chosen), "split": args.split, "corpus": "large" if args.large else "normal"}
+    res = {"arms": {}, "n_queries": len(chosen), "split": args.split, "corpus": "stress" if args.stress else "large" if args.large else "normal"}
     restore = None
     try:
-        home, folder, shared = pick_eval.setup_wiki(P, root, model, large=args.large)
+        home, folder, shared = pick_eval.setup_wiki(P, root, model, large=args.large, stress=args.stress)
         keys = common.read_json(os.path.join(common.CASES, "pick-keys.json")) if os.path.exists(os.path.join(common.CASES, "pick-keys.json")) else None
         restore = pick_eval.cache_settings(P)
         for arm_no in [int(a) for a in args.arms.split(",")]:
@@ -204,6 +204,7 @@ def parser():
     p.add_argument("--rescore", metavar="RESULT", help="extract: apply the answers a paid run stored, no model call")
     p.add_argument("--anchors", type=int, default=0, help="latency: provenance records anchored to files (every fifth file edited)")
     p.add_argument("--large", action="store_true", help="pick: the ~90 page corpus (its index is over the budget)")
+    p.add_argument("--stress", action="store_true", help="pick: the 200 page corpus with near-miss `when:` lines")
     p.add_argument("--make-keys", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="print prompt sizes and the estimated cost; call no model")
     p.add_argument("--out")

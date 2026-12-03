@@ -15,7 +15,7 @@ import time
 
 def main():
     d = os.environ["FAKE_CLAUDE_DIR"]
-    prompt = sys.stdin.read()
+    prompt = sys.stdin.buffer.read().decode("utf-8", "replace")
     with io.open(os.path.join(d, "scenario.json"), encoding="utf-8") as f:
         sc = json.load(f)
     with io.open(os.path.join(d, "calls.log"), "a", encoding="utf-8") as f:

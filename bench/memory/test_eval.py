@@ -159,6 +159,11 @@ class TestCorpus(TmpCase):
         self.assertEqual((ia["pages"], 280 < ia["lines"] < 360), (32, True))
         for name in os.listdir(os.path.join(a, "pages")):
             self.assertEqual(slurp(a, "pages", name), slurp(b, "pages", name))
+        stress = os.path.join(self.tmp, "stress")
+        self.assertEqual(corpus.build(stress, stress=True)["pages"], 200)
+        for name in os.listdir(os.path.join(stress, "pages")):
+            self.assertRegex(name, r"^[a-z0-9][a-z0-9-]*\.md$")
+            self.assertLessEqual(len(slurp(stress, "pages", name).splitlines()[0]), 120)
         for root in (a, os.path.join(self.tmp, "large")):
             if root != a:
                 self.assertEqual(corpus.build(root, large=True)["pages"], 90)

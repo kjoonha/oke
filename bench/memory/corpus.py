@@ -73,17 +73,33 @@ def filler_page(rng, index):
     return name, text
 
 
+QUALIFIERS = ["the legacy admin tool", "the mobile app", "the nightly batch jobs", "the internal dashboard",
+              "the partner API", "the data warehouse export", "the staging cluster", "the v1 endpoints",
+              "the vendor SDK", "the demo environment", "the support scripts", "the marketing site"]
+
+
+def stress_page(rng, index):
+    """A near-miss page for the stress corpus: the `when:` line of a target page with another subject, so the
+    index holds many lines that read alike. (name, text)"""
+    base = targets.PAGES[index % len(targets.PAGES)]
+    q = QUALIFIERS[(index // len(targets.PAGES)) % len(QUALIFIERS)]
+    head, _, tail = base[1].partition(":")
+    when = ("%s for %s:%s" % (head, q, tail))[:120]
+    name = ("%s-%s.md" % (base[0][:-3], "-".join(q.split()[1:]).lower()))[:43]
+    return name, "\n".join(["when: " + when] + _filler_lines(rng, rng.randint(4, 7))) + "\n"
+
+
 def memory_text(rng):
     entries = [m[1] for m in targets.MEMORY] + MEMORY_FILLER
     return "".join("- %s\n" % e for e in entries)
 
 
-def build(folder, shared=None, lines=None, large=False, rebuild_index=None):
-    """Write the wiki into `folder` (and user.md into `shared`). `large`: ~90 pages; `lines`: add filler pages
+def build(folder, shared=None, lines=None, large=False, rebuild_index=None, stress=False):
+    """Write the wiki into `folder` (and user.md into `shared`). `large`: ~90 pages; `stress`: 200 pages, 168 of them near-miss pages whose `when:` reads like a target's; `lines`: add filler pages
     until the wiki holds about that many lines. Returns {"pages": n, "lines": n}."""
     rng = random.Random(SEED)
     pages = page_texts(rng)
-    want_pages = 90 if large else 0
+    want_pages = 200 if stress else 90 if large else 0
     i = 0
     while True:
         total = sum(t.count("\n") for t in pages.values()) + len(memory_text(rng).splitlines()) + len(pages)
@@ -93,7 +109,7 @@ def build(folder, shared=None, lines=None, large=False, rebuild_index=None):
             break
         if lines is not None and lines < 300 and len(pages) <= 32 and total >= lines:
             break
-        name, text = filler_page(rng, i)
+        name, text = stress_page(rng, i) if stress else filler_page(rng, i)
         i += 1
         if name not in pages:
             pages[name] = text
