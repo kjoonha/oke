@@ -1,6 +1,6 @@
 {
   "name": "oke",
   "version": "0.7.0",
-  "description": "Talk to one orchestrator; it runs PM agents in herdr panes, each with its own work and review subagents.",
+  "description": "Claude that knows the job better the more you use it: it remembers by role (a PM), not by folder.",
   "types": "./types/index.d.ts"
 }
