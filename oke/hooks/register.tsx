@@ -28,15 +28,6 @@ const LEARNED_SHOWN = 5
 const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], { shape: 'folded-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
-// the secret the mod passes to the oke calls that record the user's own decisions (env, never an argument
-// or a file): only its hash is in OKe's state, and the session keeps it across a reload. `held`: oke.py
-// holds it; until then (a token made at this session's start, finding none: Claude Code started again,
-// `--resume` keeps the session id) the tick asks oke.py to take it in place of the session's old one, also
-// after a reload before that tick
-const secret = atom({ plugin: 'oke', key: 'token' } as const, null as { token: string, held: boolean } | null,
-  { shape: 'token-2' })
-let token: string | null = null
-let tokenNew = false
 // a PM's work and review subagents (jobSubagents), kept across a hot reload so its guards hold before the first tick
 const subagentsKept = atom({ plugin: 'oke', key: 'subagents' } as const, {} as Record<string, JobSubagent>,
   { shape: 'subagents-1' })
@@ -221,7 +212,7 @@ const GATE_FILE = /^(interview\.json|peers\.(json|md)|intake\.md|children\.json|
 const NEXT_STEP: Record<string, string> = {
   // seen live: a PM refused an Edit rewrote the file with a script and committed it itself
   pm: 'A PM never changes a repository itself, by any tool (no Bash, script or git commit either): while the job '
-    + 'plans, write its plan.md and report done; once it is approved, its work subagent (`oke:worker`) makes the change.',
+    + 'plans, write its plan.md and run `job planned`; its work subagent (`oke:worker`) then makes the change.',
   worker: 'A work subagent writes anywhere except OKe\'s own files and the wikis: if the job needs those, stop and '
     + 'answer with what you found.',
 }
@@ -466,8 +457,8 @@ export function workCallDenied(prompt: string, jobs: Record<string, JobInfo>): s
   const info = jobs[job]
   if (!info) return `OKe: ${job} is no open job of yours. ${WORK_PROMPT}`
   if (info.phase !== 'working' && info.phase !== 'reviewing') {
-    return `OKe: job ${job} is in phase ${info.phase}: its work starts once the user approved its plan and the `
-      + 'orchestrator sent `kind: execute`. While it plans, write its plan.md and report done.'
+    return `OKe: job ${job} is in phase ${info.phase}: its work starts once `
+      + 'job planned recorded its plan. While it plans, write its plan.md and run job planned.'
   }
   return null
 }
@@ -535,38 +526,22 @@ async function findPython($: any): Promise<string | null> {
   return null
 }
 
-/** This session's token, made once (a reload finds it in the session's state). */
-async function userToken($: any): Promise<string> {
-  if (token) return token
-  const kept = await read($, secret)
-  if (kept?.token) {
-    tokenNew = !kept.held
-    return (token = kept.token)
-  }
-  const t = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, '')
-  await update($, secret, () => ({ token: t, held: false }))
-  tokenNew = true
-  return (token = t)
-}
-
-/** What `$.process.run` gets beside the argv: with `mine`, the token in the child's environment (oke.py
- * takes it out of its own at once, so nothing it starts has it) and `stdin`. */
-async function runInit($: any, mine?: { token?: boolean, stdin?: string }): Promise<any> {
+/** What `$.process.run` gets beside the argv: `stdin`, when given. */
+function runInit(mine?: { stdin?: string }): any {
   const init: any = { timeoutMs: 300_000 }
-  if (mine?.token) init.env = { OKE_USER_TOKEN: await userToken($) }
   if (mine?.stdin !== undefined) init.stdin = mine.stdin
   return init
 }
 
 /** Run `oke.py <args>` and parse its JSON line; null when it failed. */
-async function oke($: any, args: string[], mine?: { token?: boolean, stdin?: string }): Promise<any> {
+async function oke($: any, args: string[], mine?: { stdin?: string }): Promise<any> {
   const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
   // the name that runs `-c 1`: seen live, the Windows Store's python3 stub exited 1, so a name
   // taken from oke.py's own exit made every call fail and no session knew its role
   const py = await findPython($)
   if (!py) return null
   try {
-    const r = await $.process.run([py, script, ...args], await runInit($, mine))
+    const r = await $.process.run([py, script, ...args], runInit(mine))
     if (r.exitCode !== 0) return null
     return lastJson(r.stdout)
   } catch {
@@ -587,12 +562,12 @@ export function lastJson(stdout: string): any {
 }
 
 /** Run `oke.py <args>`: its exit code, last stdout line parsed (null when no JSON) and stderr. */
-async function okeCall($: any, args: string[], mine?: { token?: boolean, stdin?: string }): Promise<{ ok: boolean, out: any, err: string }> {
+async function okeCall($: any, args: string[], mine?: { stdin?: string }): Promise<{ ok: boolean, out: any, err: string }> {
   const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
   const py = await findPython($)
   if (!py) return { ok: false, out: null, err: 'no python' }
   try {
-    const r = await $.process.run([py, script, ...args], await runInit($, mine))
+    const r = await $.process.run([py, script, ...args], runInit(mine))
     let out: any = null
     try {
       out = lastJson(r.stdout)
@@ -688,18 +663,10 @@ async function tick($: any, fresh = false) {
     if (role === null && !(await okeRunning($))) return
     const args = ['tick', ...here(), '--board']
     if (eventsOffset !== null) args.push('--events-from', String(eventsOffset))
-    await userToken($)
-    if (tokenNew) args.push('--new-token')
-    // the token: the orchestrator's tick records its hash (a PM's is not looked at)
-    const call = await okeCall($, args, { token: true })
+    const call = await okeCall($, args)
     const out = call.ok ? call.out : null
     tickFailed = out ? null : (call.err.split('\n').filter(Boolean).pop() ?? 'no output').slice(0, 200)
     if (!out) return
-    if (out.token === true && tokenNew) {
-      tokenNew = false
-      const t = token
-      if (t) await update($, secret, () => ({ token: t, held: true }))
-    }
     // a role the first prompt named stays until spawn has recorded the agent
     if (out.role || !named) {
       role = out.role
@@ -880,7 +847,7 @@ async function watchMail($: any) {
 const ownWaits = new Set<string>()
 const waitResults: string[] = []
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
-// no popup asked the user (seen live: a plan shown in chat with "approve?" and no popup). Once each.
+// no popup asked the user (seen live: a question shown in chat and no popup). Once each.
 const nudged = new Set<string>()
 const nudges: string[] = []
 // the user dismissed the orchestrator's last popup (Esc, or no answer): a popup did ask, and they chose
@@ -894,11 +861,10 @@ async function checkPending($: any) {
   popupDismissed = false
   for (const it of (out?.items ?? []) as any[]) {
     const key = `${it.job}|${it.kind}|${it.key ?? it.since}`
-    // an item `job auto` takes is no question for the user: the orchestrator takes it as `auto` says
-    if (it.deferred || it.auto || nudged.has(key)) continue
+    if (nudged.has(key)) continue
     if (dismissed) {
-      // a popup did ask about the jobs it named; the others wait for the next turn's end, not right after the Esc
-      if (popupJobs.includes(it.job)) nudged.add(key)
+      // a popup did ask, and the user chose later: no nudge for what is pending now
+      nudged.add(key)
       continue
     }
     nudged.add(key)
@@ -912,8 +878,8 @@ async function checkPending($: any) {
 const paused = new Map<string, 'waiting' | 'sent'>()
 const afterBlocked = new Set<string>()  // its next wait leaves the dialog just answered alone
 const PAUSE = /^(blocked|gone|deliver_failed)\b/
-// plans OKe approved without asking, and jobs OKe finished: the orchestrator's next prompt says so
-const approvalNotes: string[] = []
+// jobs OKe finished: the orchestrator's next prompt says so
+const finishedNotes: string[] = []
 const FINISHED_NOTE = 'OKe finished job'
 const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no wait result goes in sooner
 let quietUntil = 0
@@ -921,7 +887,7 @@ let quietUntil = 0
 // must not take them back
 const delivering = new Set<string>()
 
-/** The orchestrator's own file of wait results and approval notes not yet in a prompt: a `{"deliver"}` result
+/** The orchestrator's own file of wait results and notes not yet in a prompt: a `{"deliver"}` result
  * carries mail OKe marked read, so a mod reload or a restart must not lose it. */
 function waitsFile(): string | null {
   // the orchestrator has no folder of its own (tick says null): its file is in OKe's home
@@ -935,7 +901,7 @@ async function keepWaits($: any) {
   if (!file) return
   await restoreWaits($)
   try {
-    await $.fs.write(file, JSON.stringify({ waits: waitResults, notes: approvalNotes }))
+    await $.fs.write(file, JSON.stringify({ waits: waitResults, notes: finishedNotes }))
   } catch {
     // kept in memory until the next write
   }
@@ -952,7 +918,7 @@ async function restoreWaits($: any) {
       if (typeof w === 'string' && !waitResults.includes(w) && !delivering.has(w)) waitResults.push(w)
     }
     for (const n of (Array.isArray(kept?.notes) ? kept.notes : []) as unknown[]) {
-      if (typeof n === 'string' && !approvalNotes.includes(n) && !delivering.has(n)) approvalNotes.push(n)
+      if (typeof n === 'string' && !finishedNotes.includes(n) && !delivering.has(n)) finishedNotes.push(n)
     }
   } catch {
     // no readable file: nothing was left
@@ -1013,21 +979,11 @@ async function watchPms($: any) {
           // unsure: this copy keeps it
         }
         if (stale) return void await handOver($, `$OKE wait ${pm} --jobs returned: ${text}`)
-        const auto = /^auto_approved (\S+)/.exec(text)
-        if (auto) {
-          // a plan the user said not to ask about: OKe gave its PM the work, and the orchestrator has nothing
-          // to do; a note goes with its next prompt
-          approvalNotes.push(`OKe approved the plan of job ${auto[1]} without asking (the user said not to ask `
-            + 'for this job) and gave its PM the work (`kind: execute`): ask nothing about this plan and do not '
-            + 'hand it the work again.')
-          await keepWaits($)
-          return
-        }
         const finished = /^finished (\S+)/.exec(text)
         if (finished && (inTurn !== false || (await $.prompt.read()).text.trim())) {
           // OKe finished a done job for the orchestrator: mid-conversation, a note with the report waits for the
           // turn's end, and goes with the person's prompt when they are typing (flushWaits)
-          approvalNotes.push(`${FINISHED_NOTE} ${finished[1]} (its PM reported it done; run no \`job finish\`). `
+          finishedNotes.push(`${FINISHED_NOTE} ${finished[1]} (its PM reported it done; run no \`job finish\`). `
             + `Act as the oke:orchestrator skill's Flow says for it (the shared wiki, then tell the user it is done), `
             + `from its report:\n${text.split('\n').slice(1).join('\n')}`)
           await keepWaits($)
@@ -1048,20 +1004,20 @@ async function watchPms($: any) {
 /** Whether a prompt of its own is due: wait results, nudges, or a job OKe finished (the user is told). Another
  * note alone starts no turn: it goes with the next prompt, the user's own included. */
 function promptDue(): boolean {
-  return !!(waitResults.length || nudges.length || approvalNotes.some(n => n.startsWith(FINISHED_NOTE)))
+  return !!(waitResults.length || nudges.length || finishedNotes.some(n => n.startsWith(FINISHED_NOTE)))
 }
 
-/** Wait results, nudges and finished jobs as one orchestrator prompt once its turn ended, with the approval
- * notes; not while the person types. */
+/** Wait results, nudges and finished jobs as one orchestrator prompt once its turn ended; not while the
+ * person types. */
 async function flushWaits($: any) {
   if (!promptDue() || inTurn !== false || pending || taking) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   if ((await $.prompt.read()).text.trim()) return  // the person is typing here
-  // what the orchestrator would look up next: the queue, with each item's report or plan brief
-  const queue = waitResults.length || approvalNotes.length ? await oke($, ['pending', '--full']) : null
+  // what the orchestrator would look up next: the queue, with each item's report
+  const queue = waitResults.length || finishedNotes.length ? await oke($, ['pending', '--full']) : null
   if (inTurn !== false || !promptDue()) return
   const parts: string[] = []
-  if (approvalNotes.length) parts.push(approvalNotes.join('\n'))
+  if (finishedNotes.length) parts.push(finishedNotes.join('\n'))
   if (waitResults.length) {
     parts.push('OKe waits on your PMs for you (start no `oke wait` yourself). These waits returned:\n'
       + waitResults.join('\n'))
@@ -1071,7 +1027,7 @@ async function flushWaits($: any) {
       + nudges.join('\n') + '\nAsk the user a decision only with AskUserQuestion (a popup), never in chat.')
   }
   if (queue) {
-    const items = ((queue.items ?? []) as any[]).filter(i => !i.deferred)
+    const items = (queue.items ?? []) as any[]
     parts.push(items.length
       ? 'The queue now (what `$OKE pending --full` prints, in the order to handle it; no need to run it):\n'
         + JSON.stringify(items, null, 1)
@@ -1080,7 +1036,7 @@ async function flushWaits($: any) {
   const text = parts.join('\n\n') + '\nAct on each as the oke:orchestrator skill says.'
   const sent = waitResults.splice(0)
   const sentNudges = nudges.splice(0)
-  const sentNotes = approvalNotes.splice(0)
+  const sentNotes = finishedNotes.splice(0)
   for (const l of [...sent, ...sentNotes]) delivering.add(l)
   inTurn = true
   try {
@@ -1097,7 +1053,7 @@ async function flushWaits($: any) {
   inTurn = false
   waitResults.unshift(...sent)
   nudges.unshift(...sentNudges)
-  approvalNotes.unshift(...sentNotes)
+  finishedNotes.unshift(...sentNotes)
 }
 
 /** jobSubagents into the session's state, when it changed: a reload knows them before its first tick. */
@@ -1116,9 +1072,6 @@ async function waitingOn($: any, id: string) {
   if (w) await oke($, ['job', 'waiting', w.job, '--on', `${w.kind} subagent ${id}`, ...here()])
 }
 
-let shownPlans: string[] = []  // the plans the orchestrator's last popup showed
-let popupJobs: string[] = []  // the jobs the orchestrator's last popup named
-
 let asked: Set<string> | null = null
 
 /** A new item waiting on the person raises a native notification at once (they may be
@@ -1128,7 +1081,7 @@ async function notifyAsks($: any, tree: BoardPm[]) {
   const jobs = tree.flatMap(r => r.jobs)
   const words = new Map<string, string>()
   const now = new Set(jobs
-    .filter(j => j.pending && !j.auto_pending && ASKS_USER.includes(j.pending))
+    .filter(j => j.pending && ASKS_USER.includes(j.pending))
     .map(j => {
       words.set(`${j.job}:${j.pending}`, pendingWords(j))
       return `${j.job}:${j.pending}`
@@ -1259,7 +1212,6 @@ const STATUS: Record<string, [string, string, string | undefined]> = {
 
 /** `oke pending` kinds, as the person reads them. */
 const PENDING: Record<string, string> = {
-  plan: 'approve the plan',
   question: 'PM asks',
   peer: 'a PM did not answer',
   blocked: 'PM is blocked',
@@ -1269,7 +1221,6 @@ const PENDING: Record<string, string> = {
   report_done: 'read the PM report',
   answer: 'read the answer',
   unsent: 'assignment not sent',
-  unassigned: 'assignment not written',
   split: 'a PM split a job',
 }
 
@@ -1281,9 +1232,8 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 }
 
 /** Pending kinds that wait on the person (the rest the orchestrator handles itself). */
-const ASKS_USER = ['plan', 'question', 'blocked', 'failed']
-/** The board's "To do for you" counts: approvals, and every other decision the person makes. */
-const APPROVALS = ['plan']
+const ASKS_USER = ['question', 'blocked', 'failed']
+/** The board's "To do for you" count: every decision the person makes. */
 const QUESTIONS = ['question', 'blocked', 'failed', 'peer', 'silent']
 /** Characters of the user's words a folded job shows. */
 const WORDS_SHORT = 100
@@ -1297,13 +1247,11 @@ export function jobWords(job: { job: string, words?: string }, full = false): st
 /** The frame's label for the user's own words (none before intake: the job's name is not theirs). */
 export const SAID = 'You said: '
 
-/** "To do for you: N approvals · N questions" from the board's jobs. What the orchestrator takes
- * without asking (`oke job auto`) is not the person's to do. */
-export function todoLine(jobs: { pending: string | null, phase: string, auto_pending?: boolean }[]): string {
-  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed' && !j.auto_pending)
-  const n = (kinds: string[]) => open.filter(j => j.pending && kinds.includes(j.pending)).length
-  const plural = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`
-  return `To do for you: ${plural(n(APPROVALS), 'approval')} · ${plural(n(QUESTIONS), 'question')}`
+/** "To do for you: N questions" from the board's jobs. */
+export function todoLine(jobs: { pending: string | null, phase: string }[]): string {
+  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed')
+  const k = open.filter(j => j.pending && QUESTIONS.includes(j.pending)).length
+  return `To do for you: ${k} question${k === 1 ? '' : 's'}`
 }
 
 /** Git commands no OKe agent runs, the orchestrator included: they lose work, here or on the
@@ -1469,7 +1417,7 @@ export function gitDenied(command: string, role?: string | null, subagent?: bool
   const b = !m && !c && role === 'pm' && (!subagent || readOnly) ? PM_BRANCH_DENIED.exec(text) : null
   if (b) {
     return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. `
-      + 'OKe makes a job\'s branch and worktree when its plan is approved; while it plans, only write plan.md and report done.'
+      + 'OKe makes a job\'s branch and worktree when its plan is recorded; while it plans, only write plan.md and run `job planned`.'
   }
   if (c) {
     return `OKe blocks \`git ${c[1]}\` here: `
@@ -1485,9 +1433,9 @@ export function gitDenied(command: string, role?: string | null, subagent?: bool
       : 'If you really need it, report a question instead.') : null
 }
 
-// `oke job` actions only the orchestrator runs (oke.py's ORCHESTRATOR_ACTIONS), by oke.py or $OKE
+// `oke job` actions only the orchestrator runs, by oke.py or $OKE
 // (`job rounds <job>` alone reads the round and the limit: anyone may)
-const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(phase|auto|rounds(?=\s+[^\s;&|]+\s+\d))\b`)
+const ORCH_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+(rounds(?=\s+[^\s;&|]+\s+\d))\b`)
 
 /** The PM a command's `oke wait <pm> --jobs` waits on, else null. */
 export function waitTarget(command: string): string | null {
@@ -1536,19 +1484,6 @@ export function withReviewerModel(e: any, configured: string | null): any {
   return configured && AGENT_MODELS.includes(configured) ? { ...rest, model: configured } : rest
 }
 
-// `oke` commands that record the user's own decision: only the mod runs them, on the user's answer. OKe
-// itself refuses them without the mod's token; this catches the plain spellings early with a reason.
-const USER_ONLY = new RegExp(String.raw`(?:\boke(?:\.py)?|\$\{?(?:env:)?OKE\}?)["']?\s+(answered|job\s+approve)\b|(OKE_USER_TOKEN)`, 'i')
-
-/** The refusal for a model's command that would record a decision as the user's, else null. Any
- * role, subagents too: only the user's answer in a popup (the mod then runs it) counts. */
-export function userOnlyDenied(command: string, role: string | null): string | null {
-  if (!role) return null  // only team-mode agents are guarded
-  const m = USER_ONLY.exec(command)
-  return m ? `\`${m[2] ?? `oke ${m[1]!.replace(/\s+/g, ' ')}`}\` records the user's own decision: OKe runs it when the user `
-    + 'answers. Ask the user with AskUserQuestion (the orchestrator), or report a question.' : null
-}
-
 /** The role and folder an OKe first or revive prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. */
 export function promptRole(text: string): { role: string, folder: string } | null {
@@ -1558,65 +1493,8 @@ export function promptRole(text: string): { role: string, folder: string } | nul
 }
 
 /** The refusal for an orchestrator tool call that does a job's work itself, else null.
- * Every request becomes a job, so plan approval and review are never skipped. It writes only OKe's home outside the wikis (those change through `oke wiki`)
+ * Every request becomes a job. It writes only OKe's home outside the wikis (those change through `oke wiki`)
  * and its own memory (<claude config>/projects/<project>/memory/). */
-export type Brief = { job: string, path: string, brief: string }
-
-/** The jobs of `jobs` a popup's questions name. */
-export function jobsNamed(questions: any[], jobs: string[]): string[] {
-  const words = questions.map(q => withoutPaths(`${q?.question ?? ''} ${q?.header ?? ''}`.toLowerCase().replace(/\\/g, '/')))
-    .join(' ')
-  return jobs.filter(j => holdsWord(words, j.toLowerCase()))
-}
-
-/** Whether `text` holds `word` whole: not inside a longer name or path. */
-function holdsWord(text: string, word: string): boolean {
-  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(^|[^a-z0-9_.-])${esc}(?![a-z0-9_-]|\\.[a-z0-9_])`).test(text)
-}
-
-/** `text` without its absolute paths: a job named like its repo folder is not named by the path. */
-function withoutPaths(text: string): string {
-  return text.replace(/(^|[^a-z0-9_.-])([a-z]:)?\/[\x21-\x7e]*/g, '$1 ')
-}
-
-/** The briefs of the jobs awaiting approval that question `q` names (see withBriefs). */
-function briefsOf(q: any, briefs: Brief[], jobs: string[]): Brief[] {
-  if (!q || q.multiSelect || !Array.isArray(q.options) || !q.options.length) return []
-  const norm = (s: string) => s.toLowerCase().replace(/\\/g, '/')
-  const text = norm(`${q.question ?? ''} ${q.header ?? ''}`)
-  const words = withoutPaths(text)
-  const hit = briefs.filter(b => holdsWord(words, b.job.toLowerCase()))
-  if (!hit.length && !jobs.some(j => holdsWord(words, j.toLowerCase()))) {
-    const byPath = briefs.filter(b => b.path && holdsWord(text, norm(b.path)))
-    if (byPath.length === 1) return byPath
-  }
-  return hit
-}
-
-/** The jobs awaiting approval whose plans a popup shows (its questions name them): the user's answer to it
- * may approve those plans (`oke answered --plans`). */
-export function plansShown(questions: any[], briefs: Brief[], jobs: string[] = []): string[] {
-  return [...new Set(questions.flatMap(q => briefsOf(q, briefs, jobs).map(b => b.job)))].sort()
-}
-
-/** The plan approval popup shows the plan itself: a question that names a job awaiting
- * approval gets that job's `oke job brief` as its first option's preview. Seen live:
- * orchestrators wrote only a line of summary there and in the chat. A question names a job
- * by its name; by its path only when no other job's name is in it and no other awaiting
- * job shares that path (jobs in one repo share it). null when no question names one. */
-export function withBriefs(questions: any[], briefs: Brief[], jobs: string[] = []): any[] | null {
-  let changed = false
-  const out = questions.map(q => {
-    const hit = briefsOf(q, briefs, jobs)
-    if (!hit.length) return q
-    changed = true
-    const preview = hit.map(b => b.brief).join('\n\n')
-    return { ...q, options: q.options.map((o: any, i: number) => (i === 0 ? { ...o, preview } : o)) }
-  })
-  return changed ? out : null
-}
-
 export function orchestratorDenied(tool: string, input: any,
   dirs: { home: string | null, wiki?: string | null, claude?: string | null, root?: string | null }): string | null {
   const why = 'OKe orchestrators never do the work: make it a job (`oke job new`) and give it to the PM.'
@@ -1639,10 +1517,9 @@ export function orchestratorDenied(tool: string, input: any,
     return 'OKe orchestrators never write a report: each agent writes its own. Wait for the PM\'s report, '
       + 'or give the PM an instruction (`kind: answer`).'
   }
-  // a job's plan is the PM's and the user approved it as it is: seen live, an orchestrator rewrote
-  // the acceptance criteria after the approval
+  // a job's plan is the PM's: seen live, an orchestrator rewrote the acceptance criteria
   if (plain && under(dirs.home && `${dirs.home}/jobs`) && /\/plan\.md$/.test(target)) {
-    return 'OKe orchestrators never change a plan: plan.md is the PM\'s, and the user approves it as the PM wrote it. '
+    return 'OKe orchestrators never change a plan: plan.md is the PM\'s. '
       + 'To change it, send it back to the PM (`kind: plan`, saying what to change).'
   }
   if (plain && ((under(dirs.home) && !under(dirs.wiki)) || memory)) return null
@@ -1650,9 +1527,9 @@ export function orchestratorDenied(tool: string, input: any,
     + 'never a wiki: use `oke wiki`) and in your own memory folder.'
 }
 
-const STEPS = ['plan', 'approve', 'work', 'review', 'done']
+const STEPS = ['plan', 'work', 'review', 'done']
 const PHASE_STEP: Record<string, number> = {
-  intake: 0, planning: 0, awaiting_approval: 1, working: 2, reviewing: 3, done: 4,
+  intake: 0, planning: 0, working: 1, reviewing: 2, done: 3,
 }
 
 /** The step a job is on. */
@@ -1774,7 +1651,7 @@ const isOpen = (j: BoardJob) => j.phase !== 'done' && j.phase !== 'failed'
 /** A job someone works on now: its work or review subagent runs, or its PM runs while the job is in its
  * PM's hands (intake, planning). Not while it waits on the user, nor on hold. */
 export function jobActive(j: BoardJob, pm: BoardNode | null): boolean {
-  if (!isOpen(j) || j.held || (j.pending && !j.auto_pending && [...APPROVALS, ...QUESTIONS].includes(j.pending))) return false
+  if (!isOpen(j) || j.held || (j.pending && QUESTIONS.includes(j.pending))) return false
   if (j.subagent || j.agents.some(n => n.status === 'working')) return true
   return pm?.status === 'working' && ['intake', 'planning'].includes(j.phase)
 }
@@ -2386,10 +2263,6 @@ export const register: Register = on => {
       // still no role: a session OKe started carries OKE_TEAM in its env, and its guards stay on
       const team = role === null && (e.tool === 'Bash' || e.tool === 'PowerShell')
         && (await $.env.get('OKE_TEAM')) === '1'
-      if (e.tool === 'Bash' || e.tool === 'PowerShell') {
-        const denied = userOnlyDenied(String(e.command ?? ''), team ? 'team' : role)
-        if (denied) return { deny: denied }
-      }
       if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm' || team)) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator'
@@ -2437,16 +2310,6 @@ export const register: Register = on => {
           ?? (e.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
             .map(f => orchestratorDenied('Write', { file_path: f }, dirs)).find(Boolean) ?? null : null)
         if (denied) return { deny: denied }
-        if (e.tool === 'AskUserQuestion' && Array.isArray((e as any).questions)) {
-          const out = await oke($, ['job', 'brief', '--json'])
-          const briefs: Brief[] = Array.isArray(out?.briefs) ? out.briefs : []
-          const jobs: string[] = Array.isArray(out?.jobs) ? out.jobs : []
-          shownPlans = plansShown((e as any).questions, briefs, jobs)
-          popupJobs = [...new Set([...shownPlans, ...jobsNamed((e as any).questions, jobs)])]
-          const questions = briefs.length ? withBriefs((e as any).questions, briefs, jobs) : null
-          // not returned here: the answer below is still counted
-          if (questions) e = { ...e, questions }
-        }
       }
       if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
         && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
@@ -2509,7 +2372,7 @@ export const register: Register = on => {
           e = { ...e, prompt: withPlaces(String(e.prompt ?? ''), (me?.places ?? []) as string[], jobInfo, named.job) }
         }
         if (String(e.subagent_type ?? '') === 'oke:worker') {
-          // a work subagent starts right after an approval: know the job is working (and where: its
+          // a work subagent starts right after `job planned`: know the job is working (and where: its
           // worktree) before its first write
           await tick($, true)
           const denied = workCallDenied(String(e.prompt ?? ''), jobInfo)
@@ -2525,18 +2388,8 @@ export const register: Register = on => {
         }
       }
       const ran: any = await next(e)
-      // a popup the user answered: OKe takes a user-only decision (approval, their files, a failing
-      // check) only after one (seen live: an orchestrator approved and included files unasked)
+      // a popup the user dismissed: it did ask, so the end of the turn nudges nothing it was about
       if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub) popupDismissed = !answered(ran)
-      if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub && answered(ran)) {
-        // the plans the popup showed: the answer may approve those, and no other
-        const plansArg = shownPlans.length ? ['--plans', shownPlans.join(',')] : []
-        const r = await okeCall($, ['answered', ...here(), ...plansArg], { token: true })
-        if (!r.ok || r.out?.counted !== true) {
-          // the user's answer is not counted: the decision it was for will be refused
-          $.ui.status(`OKe: could not record the user's popup answer${r.err ? `: ${r.err.split('\n').pop()}` : ''}`)
-        }
-      }
       // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
       // so look right after its oke call instead of leaving the band dark for up to a minute
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
@@ -2728,9 +2581,9 @@ export const register: Register = on => {
     }
     if (role === 'orchestrator' && pane && ['composer', 'bridge'].includes((e as any).origin?.kind)) {
       // the user's own prompt (typed, or from their phone)
-      if (approvalNotes.length) {
+      if (finishedNotes.length) {
         // what OKe noted since the orchestrator's last prompt goes with this one
-        const notes = approvalNotes.splice(0)
+        const notes = finishedNotes.splice(0)
         for (const n of notes) delivering.add(n)
         try {
           await keepWaits($)
@@ -2970,7 +2823,7 @@ export const register: Register = on => {
     const cards = []
     const openJobs = tree.flatMap(repo => repo.jobs.filter(isOpen))
     // only what the person decides: the orchestrator handles the other queue items itself
-    const waiting = openJobs.filter(j => j.pending && !j.auto_pending && [...APPROVALS, ...QUESTIONS].includes(j.pending))
+    const waiting = openJobs.filter(j => j.pending && QUESTIONS.includes(j.pending))
     if (openJobs.length || waiting.length) {
       cards.push(
         <Box flexDirection="column" borderStyle="round" borderColor={waiting.length ? INK.yellow : INK.dim} paddingX={1}>
@@ -2997,7 +2850,7 @@ export const register: Register = on => {
       const [pmMark, , pmColor] = pm ? STATUS[pm.status] ?? ['·', pm.status, undefined] : ['', '', undefined]
       const isShut = shut.includes(repo.name)
       const busy = running.filter(j => jobActive(j, pm)).length
-      const waits = running.filter(j => j.pending && !j.auto_pending && [...APPROVALS, ...QUESTIONS].includes(j.pending)).length
+      const waits = running.filter(j => j.pending && QUESTIONS.includes(j.pending)).length
       cards.push(
         <Box flexDirection="column" marginTop={1}>
           <Box flexDirection="row">
@@ -3044,7 +2897,6 @@ export const register: Register = on => {
                   <Text bold color={INK.pink}>{job.job}</Text>
                   {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
                   {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
-                  {job.auto ? <Text color={INK.green}>{'  ⏵ auto'}</Text> : ''}
                   {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
                   {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
                   {job.held ? <Text color={INK.dim}>{'  ⏸ on hold'}</Text> : ''}

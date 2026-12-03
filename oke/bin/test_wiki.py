@@ -466,7 +466,7 @@ class TestWiki(SpawnBase):
         self.assertFalse(oke.should_be_alive(oke.load_state(), "pm", self.pm, "pm-x", {}))
 
     def test_a_job_without_a_branch_cannot_go_on_hold_once_it_worked(self):
-        self.advance("fix-a", "awaiting_approval")
+        self.advance("fix-a", "planning")
         self.fake({})
         # never worked: holdable, even with the user's own edits in main
         self.write(os.path.join(self.repo, "a.txt"), "a")
@@ -503,14 +503,6 @@ class TestWiki(SpawnBase):
         self.fake({})
         self.assertEqual(self.cli("job", "hold", "fix-a"), 1)
         self.assertIn("no branch oke/fix-a", self.err)
-
-    def test_unhold_asks_a_deferred_question_again(self):
-        self.advance("fix-a", "awaiting_approval")
-        self.assertEqual(self.cli("job", "defer", "fix-a"), 0, self.err)
-        self.fake({})
-        self.assertEqual(self.cli("job", "hold", "fix-a"), 0, self.err)
-        self.assertEqual(self.cli("job", "unhold", "fix-a"), 0, self.err)
-        self.assertFalse(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["deferred"])
 
     def test_nothing_of_a_held_job_starts(self):
         self.advance("fix-a", "working")

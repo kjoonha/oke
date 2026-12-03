@@ -120,7 +120,7 @@ Optional. Only the values you set override the defaults. OKe keeps its files in 
 - `wiki_path`: where the wikis live.
 - `theme`: the characters in the band above the prompt: `disco` (default), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, many animals and colour schemes (`tokyo-night`, `dracula`, `nord`, ...). An unknown name falls back to `disco`.
 
-Team keys (`autonomy`, `models`, `lean_launch`, ...) are in [docs/team-mode.md](docs/team-mode.md).
+Team keys (`models`, `lean_launch`, ...) are in [docs/team-mode.md](docs/team-mode.md).
 
 ## Team mode (experimental)
 

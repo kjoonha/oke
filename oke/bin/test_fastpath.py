@@ -8,7 +8,7 @@ import os
 import time
 import unittest
 
-from test_slice3 import REPORT, S3Base, NL
+from test_slice3 import S3Base, NL
 from test_oke import J
 import oke
 
@@ -125,40 +125,9 @@ class TestPmPick(TriageBase):
         self.assertFalse(any(p["only_fit"] for p in json.loads(self.out)))
 
 
-class TestAuto(TriageBase):
-    def test_job_auto_marks_approvals_and_recommended_answers(self):
-        self.job("fix-a", "awaiting_approval")
-        self.pm_job("fix-a", 1, REPORT("done", 1))
-        self.assertNotIn("auto", oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
-        self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"job": "fix-a", "auto": True})
-        item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
-        self.assertEqual((item["kind"], item["auto"]), ("plan", "approve"))
-        self.assertEqual(self.cli("status"), 0, self.err)
-        self.assertTrue(json.loads(self.out)["jobs"]["fix-a"]["auto"])
-        self.assertEqual(self.cli("job", "auto", "fix-a", "--off"), 0, self.err)
-        self.assertNotIn("auto", oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
-
-    def test_a_question_is_taken_only_with_a_recommended_option(self):
-        self.job("fix-a", "planning")
-        self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
-        marked = NL.join(["job: add a button", "decide: which sign it shows", "options:",
-                          "- minus (Recommended): the button shows -", "- word: the button shows sub"])
-        self.pm_job("fix-a", 2, QUESTION(2, marked))
-        item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
-        self.assertEqual((item["kind"], item["auto"], item["picks"]), ("question", "recommended",
-                                                                       ["minus (Recommended)"]))
-        plain = marked.replace(" (Recommended)", "")
-        self.pm_job("fix-a", 3, QUESTION(3, plain))
-        self.assertNotIn("auto", oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
-
-    def test_a_finished_job_takes_no_auto(self):
-        self.job("fix-a", "done")
-        self.assertNotEqual(self.cli("job", "auto", "fix-a"), 0)
-
-    def test_questions_only_the_user_answers_are_never_taken(self):
+class TestQuestionAsks(TriageBase):
+    def test_a_question_with_an_asks_line_is_asked_of_the_user(self):
         self.job("fix-a", "working")
-        self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
         for asks in oke.QUESTION_ASKS:
             body = NL.join(["job: add a button", "asks: " + asks, "decide: three reviews asked for changes",
                             "options:", "- go on (Recommended): one more round",
@@ -166,7 +135,6 @@ class TestAuto(TriageBase):
             self.pm_job("fix-a", 2, QUESTION(2, body))
             item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
             self.assertEqual(item["kind"], "question")
-            self.assertNotIn("auto", item)
             self.assertIsNone(oke.question_problem(os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")))
         bad = NL.join(["job: x", "asks: something", "decide: y", "options:", "- a: b", "- c: d"])
         self.pm_job("fix-a", 3, QUESTION(3, bad))
@@ -180,23 +148,6 @@ class TestAuto(TriageBase):
         self.assertEqual((item["kind"], item["oke_rule"]), ("blocked", "a job may not write outside its path"))
 
 
-class TestQueueOrder(TriageBase):
-    def test_an_approval_acted_on_comes_before_older_reports(self):
-        self.job("old", "planning")
-        self.pm_job("old", 1, REPORT("done", 1))
-        s = oke.load_state()
-        s["jobs"]['old']["seen"] = "done:1"  # the wait looked at it and could not move it on
-        oke.save_state(s)
-        report = os.path.join(self.home, "jobs", "old", "pm", "report.md")
-        os.utime(report, (time.time() - 600, time.time() - 600))
-        self.job("new", "awaiting_approval")
-        self.pm_job("new", 1, REPORT("done", 1))
-        self.assertEqual(self.cli("job", "phase", "new", "working"), 0, self.err)  # the user approved
-        self.assertEqual(self.cli("pending"), 0, self.err)
-        items = json.loads(self.out)["items"]
-        self.assertEqual([(i["job"], i["kind"]) for i in items][:2], [("new", "unassigned"), ("old", "report_done")])
-
-
 class TestBoardElapsed(TriageBase):
     def test_now_says_how_long_the_step_runs(self):
         self.job("fix-a", "planning")
@@ -204,13 +155,10 @@ class TestBoardElapsed(TriageBase):
         self.pm_job("fix-a", 1, "type: waiting%sseq: 1%son: planner subagent a1%s---%s" % (NL, NL, NL, NL))
         report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
         os.utime(report, (time.time() - 12 * 60 - 5, time.time() - 12 * 60 - 5))
-        self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
         state = oke.load_state()
         tree = oke.board_tree(state, [])
-        job = [j for repo in tree for j in repo["jobs"] if j["job"] == "fix-a"][0]
         lines = [t for _, t in oke.board_lines(tree)]
-        self.assertIn(u"job fix-a: planning · 12 min, approves without asking", lines)
-        self.assertTrue(job["auto"])
+        self.assertIn(u"job fix-a: planning · 12 min", lines)
         self.assertEqual(oke.step_elapsed(125 * 60), "2 h 5 min")
 
 

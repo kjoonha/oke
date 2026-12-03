@@ -8,7 +8,6 @@ import contextlib
 import glob
 import errno
 import hashlib
-import hmac
 import io
 import json
 import os
@@ -29,8 +28,9 @@ import runtime_herdr
 import wiki
 from runtime_herdr import DialogError, HerdrError, herdr, herdr_text, replace_file, session_of, write_private  # noqa: F401 (tests)
 
-PHASES = ("intake", "planning", "awaiting_approval", "working", "reviewing", "done", "failed")
-OLD_PHASES = {"awaiting_merge": "reviewing", "merging": "reviewing"}  # state.json of an OKe that merged
+PHASES = ("intake", "planning", "working", "reviewing", "done", "failed")
+# state.json of an older OKe: a merge phase, and a plan that waited for approval
+OLD_PHASES = {"awaiting_merge": "reviewing", "merging": "reviewing", "awaiting_approval": "planning"}
 EMPTY_STATE = {"orchestrator": {}, "pms": {}, "jobs": {}}
 
 
@@ -107,7 +107,6 @@ def path_aliases(paths):
 def load_config():
     home = oke_home()
     config = {
-        "autonomy": "balanced",
         "wiki_path": os.path.join(home, "wiki"),
         "models": {"pm": "opus", "reviewer": "opus"},
         "lean_launch": True,  # PMs skip the user's plugins, hooks and MCP servers
@@ -504,24 +503,6 @@ def plugin_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def edit_rules(path, windows=None, tail="/**"):
-    """Permission rules that let a session write under `path` only (see docs/probe-results.md).
-    A symlinked path also gets rules for its resolved form: which one Claude Code matches is unverified."""
-    if windows is None:
-        windows = os.name == "nt"
-    rules = []
-    resolved = [os.path.realpath(path)] if os.path.exists(path) else []
-    for one in [path] + resolved:
-        p = native_path(one.replace("\\", "/"), windows).rstrip("/")
-        if windows and re.match(r"^[a-zA-Z]:/", p):
-            drive, rest = p[0], p[2:]
-            new = ["Edit(//%s%s%s)" % (drive.lower(), rest, tail), "Edit(//%s:%s%s)" % (drive.upper(), rest, tail)]
-        else:
-            new = ["Edit(/%s%s)" % (p, tail)]
-        rules += [r for r in new if r not in rules]
-    return rules
-
-
 def claude_config_dir():
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 
@@ -773,8 +754,8 @@ def cmd_rt(args):
             if is_answer(info):
                 return fail("job %s is an answer: it changes nothing, so it gets no worktree" % args.job)
             if info.get("phase") in SPLIT_PHASES and not (info.get("approved") or info.get("worked")):
-                return fail("job %s is %s and its plan was never approved: its worktree comes with the work, "
-                            "after the approval" % (args.job, info.get("phase")))
+                return fail("job %s is %s and has no plan yet: its worktree comes with the work, after "
+                            "`job planned`" % (args.job, info.get("phase")))
             if not (info.get("worktree") or {}).get("path") \
                     and latest_report(os.path.join(oke_home(), "jobs", args.job), r"-w\d*$"):
                 # seen live: a PM made one for a job that worked in place, and the change it reviewed
@@ -858,16 +839,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
                 pass  # the child starts without them
     if resume:
         args += ["--resume", resume]
-    if config.get("autonomy") == "conservative":
-        # Ask for everything except the agent's own OKe files; without this every
-        # report and board write would be a dialog.
-        args += ["--permission-mode", "manual", "--allowedTools", "Skill"]
-        args += edit_rules(home) + edit_rules(config["wiki_path"])
-        if role == "pm":
-            # shortcut: the PM's coordination commands are allowed wholesale (python
-            # included, for oke.py); narrow to exact commands if a PM ever misuses them.
-            args += ["Bash(herdr:*)", "Bash(git:*)", "Bash(python3:*)", "Bash(python:*)"]
-    elif settings:
+    if settings:
         # A lean child does not read the user's bypass acceptance, so bypassPermissions
         # stops at its warning dialog on every start (seen live). dontAsk with the
         # agent's own tools allowed runs the same without it; --allowedTools goes last.
@@ -998,7 +970,7 @@ def long_path(p):
     return os.path.join(head, *tail) if tail else head
 
 
-SPLIT_PHASES = ("intake", "planning", "awaiting_approval")  # a job splits only before it works
+SPLIT_PHASES = ("intake", "planning")  # a job splits only before it works
 
 
 def pm_job_dir(job):
@@ -1052,18 +1024,17 @@ def set_job_path(state, name, path, branch_taken=None):
 
 
 def changes_now(job):
-    """A job that may change its path: not an answer, and approved (or past planning) once. A job
-    still investigating only reads, so it never clashes with another job's folder or branch; the
-    clash is checked when its plan goes to the user (`job phase awaiting_approval`)."""
+    """A job that may change its path: not an answer, and past planning once. A job still investigating
+    only reads, so it never clashes with another job's folder or branch; the clash is checked when
+    its plan is recorded (`job planned`, which starts the work)."""
     if is_answer(job):
         return False
-    return not (job.get("phase") in GATE_PHASES and not (job.get("approved") or job.get("worked")))
+    return not (job.get("phase") in ("intake", "planning") and not (job.get("approved") or job.get("worked")))
 
 
 def holds_path(job):
-    """A job whose folder another job may not change too: it may change it now, or its plan is with
-    the user (an approval would let it)."""
-    return changes_now(job) or job.get("phase") == "awaiting_approval" and not is_answer(job)
+    """A job whose folder another job may not change too: it may change it now."""
+    return changes_now(job)
 
 
 def path_clash(state, name, folder, direct, branch_taken=None):
@@ -1645,8 +1616,8 @@ def question_key(line):
 
 def parse_questions(text):
     """The questions of a `## Questions` section as [{"job", "decide", "options": [(option, effect)],
-    "asks"}]; each starts at a `job:` line. `asks:` (one of QUESTION_ASKS: review_cap) names a
-    question only the user answers, even for a job on `job auto`. Options are the list lines after its `options:` line only: a
+    "asks"}]; each starts at a `job:` line. `asks:` (one of QUESTION_ASKS: review_cap) names the kind of
+    question. Options are the list lines after its `options:` line only: a
     bullet of context elsewhere is not one."""
     out = []
     listing = False
@@ -1670,21 +1641,8 @@ def parse_questions(text):
     return out
 
 
-QUESTION_ASKS = ("review_cap",)  # `asks:` values: questions `job auto` never answers
+QUESTION_ASKS = ("review_cap",)  # `asks:` values
 RECOMMENDED = re.compile(r"\(recommended\)", re.I)
-def recommended_picks(job):
-    """The option marked `(Recommended)` of each question of a job's PM report, when every question has
-    exactly one; else None. A job the user set to `job auto` takes them without asking."""
-    text = text_section(report_body(os.path.join(pm_job_dir(job), "report.md")), "Questions")
-    picks = []
-    for q in parse_questions(text):
-        if q["asks"]:  # a review past its cap: never answered for the user
-            return None
-        marked = [o for o, _ in q["options"] if RECOMMENDED.search(o)]
-        if len(marked) != 1:
-            return None
-        picks.append(marked[0])
-    return picks or None
 
 
 def question_problem(report):
@@ -1822,21 +1780,6 @@ def check_pm_once(agent, key):
         return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
                       and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
                       and not (j[2].get("type") == "question" and pm_question_problem(j[0]))]
-    for name in sorted(open_jobs(state, key)):
-        if state["jobs"][name].get("auto_note"):
-            with locked():
-                current = load_state()
-                noted = (current["jobs"].get(name) or {}).pop("auto_note", None)
-                failed = isinstance(noted, str) and noted.startswith("auto_failed: ")
-                if failed:  # this says the plan's done report: no second word of it
-                    current["jobs"][name]["seen"] = seen_mark(pm_job_report(name)[1])
-                save_state(current)
-            if failed:
-                return ("report done %s (the user said not to ask for this job, but OKe could not give its PM the "
-                        "work: %s)" % (name, noted[len("auto_failed: "):]))
-            if noted:
-                return ("auto_approved %s (the user said not to ask for this job: OKe approved its plan and gave "
-                        "its PM the work)" % name)
     jobs, fresh = reports()
     look = None
     if not fresh:
@@ -1868,28 +1811,6 @@ def check_pm_once(agent, key):
                     "its report)\n%s" % (name, text)
             return "report done %s (an answer: OKe recorded it as one; run `$OKE job finish %s` now, " \
                 "then tell the user the answer)" % (name, name)
-        if header["type"] == "done" and state["jobs"][name].get("phase") in ("intake", "planning") \
-                and not is_answer(state["jobs"][name]) \
-                and os.path.isfile(os.path.join(oke_home(), "jobs", name, "plan.md")):
-            try:
-                moved = plan_to_approval(name)
-            except (StateError, HerdrError, DialogError, IOError, OSError) as e:
-                # the report is marked seen: this answer is the only word of it the orchestrator gets
-                moved = str(e) or e.__class__.__name__
-            if moved in ("back", "moved", "given"):
-                # the PM has its plan back with the reasons, or its own `job planned` moved it a moment ago
-                # (an approval it took says so on the next wait), or the orchestrator gave it something new
-                # meanwhile: nothing for the orchestrator
-                return None
-            if moved == "approval":
-                return "report done %s (its plan waits for the user's approval)" % name
-            if moved == "auto":
-                return ("auto_approved %s (the user said not to ask for this job: OKe approved its plan and gave "
-                        "its PM the work)" % name)
-            if moved.startswith("auto_failed: "):
-                return ("report done %s (the user said not to ask for this job, but OKe could not give its PM the "
-                        "work: %s)" % (name, moved[len("auto_failed: "):]))
-            return "report done %s (OKe could not move its plan to awaiting_approval: %s)" % (name, moved)
         if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing") \
                 and review_block(name) is None:
             # seen live: an orchestrator told the user a job was done and never ran `job phase done`
@@ -2523,7 +2444,7 @@ def start_again(state, role, key, name, record, folder, with_mail):
 def revive(name, auto=False):
     """Bring a dead OKe agent back in its own session. Returns revived, alive, busy
     (another process is reviving it), not_needed, failed, unknown, or ask: `auto` (an
-    orchestrator or PM resuming it unasked, autonomy full) after an automatic resume of
+    orchestrator or PM resuming it unasked) after an automatic resume of
     it that it never reported since. Only a request revives: nothing in OKe restarts
     a dead agent by itself."""
     state = load_state()
@@ -2730,9 +2651,9 @@ def job_now(job, pm, pm_report, alone):
 
 
 # the steps of a job, as the board shows them, and the one each plain step is on
-STEPS = ["plan", "approve", "work", "review", "done"]
+STEPS = ["plan", "work", "review", "done"]
 ANSWER_STEPS = ["plan", "answer", "done"]
-STEP_AT = {"taking the request": 0, "planning": 0, "awaiting approval": 1, "working": 2, "reviewing": 3}
+STEP_AT = {"taking the request": 0, "planning": 0, "working": 1, "reviewing": 2}
 
 
 def job_steps(step, answer=False):
@@ -2757,8 +2678,6 @@ def job_step(job, info, pm_report):
         step = "taking the request"
     elif phase == "planning":
         step = "planning"  # the planner subagent, or the PM itself for a small job
-    elif phase == "awaiting_approval":
-        step = "awaiting approval"
     else:
         on = wait_target(pm_report) if pm_report.get("type") == "waiting" else ""
         reviewing = phase == "reviewing" or on.startswith("review subagent") or bool(
@@ -2891,7 +2810,7 @@ def board_tree(state, agents, only_key=None):
             # when this step began: the PM's `waiting` report for it (planner, worker, review), else the phase
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
                 and report_at else info.get("phase_at")
-            jobs.append({"since": since, "auto": bool(info.get("auto")),
+            jobs.append({"since": since,
                          "job": job, "phase": info.get("phase"), "agents": nodes,
                          "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step,
                          "summary": job_summary(os.path.join(oke_home(), "jobs", job)), "steps": steps, "at": at,
@@ -2900,9 +2819,7 @@ def board_tree(state, agents, only_key=None):
                          if info.get("phase") == "done" else "",
                          "size": info.get("size"), "direct": bool(info.get("direct")),
                          "held": bool(info.get("held")), "subagent": subagent,
-                         "pending": waiting["kind"] if waiting and not waiting["deferred"] else None,
-                         # `job auto` answers it without the user: not counted as waiting for them
-                         "auto_pending": bool(waiting and waiting.get("auto")),
+                         "pending": waiting["kind"] if waiting else None,
                          "oke_rule": bool(waiting and waiting.get("oke_rule")),
                          # where it works: its worktree, or the path itself
                          "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
@@ -2936,12 +2853,12 @@ def board_done_jobs(key, live, done):
         info = read_json(os.path.join(folder, "job.json"), {})
         info = info if isinstance(info, dict) else {}
         steps, at = job_steps("done", is_answer(info))
-        out.append({"since": None, "auto": False, "job": job, "phase": "done",
+        out.append({"since": None, "job": job, "phase": "done",
                     "agents": subagent_nodes(job, info, folder),
                     "words": users_words(folder), "step": "done", "summary": job_summary(folder),
                     "now": "", "result": job_result(folder),
                     "steps": steps, "at": at, "size": info.get("size"), "direct": bool(info.get("direct")),
-                    "held": False, "subagent": False, "pending": None, "auto_pending": False,
+                    "held": False, "subagent": False, "pending": None,
                     "oke_rule": False, "archived": True, "peer_wait": [],
                     "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
                     if info.get("path") else "path?", "_at": os.path.basename(folder)[-15:]})
@@ -2966,11 +2883,8 @@ def dismiss_job(job):
 TODO_MARKS = {"completed": "v", "in_progress": ">", "pending": "o"}
 
 
-# `oke pending` kinds that wait on the user, as the board names them; the rest the orchestrator
-# handles itself
-APPROVAL_KINDS = ("plan",)
 QUESTION_KINDS = ("question", "blocked", "failed", "peer", "silent")
-WAITING_WORDS = {"plan": "your approval of the plan", "question": "your answer to a question",
+WAITING_WORDS = {"question": "your answer to a question",
                  "blocked": "your answer to a permission prompt", "failed": "your decision on a failure",
                  "peer": "your decision: another PM did not answer", "silent": "your decision: the PM is silent"}
 WORDS_SHORT = 100  # characters of the user's words a folded job shows
@@ -3022,11 +2936,8 @@ def board_lines(tree, full=False, learned=None):
             out.append((depth + 1, "%s %s" % (TODO_MARKS.get(t["status"], "o"), t["content"])))
 
     jobs = [j for repo in tree for j in repo["jobs"] if j["phase"] not in DONE_PHASES]
-    asks = [j for j in jobs if not j.get("auto_pending")]  # `job auto` answers the rest without the user
-    approvals = len([j for j in asks if j.get("pending") in APPROVAL_KINDS])
-    questions = len([j for j in asks if j.get("pending") in QUESTION_KINDS])
-    out.append((0, u"To do for you: %d approval%s · %d question%s" % (
-        approvals, "" if approvals == 1 else "s", questions, "" if questions == 1 else "s")))
+    questions = len([j for j in jobs if j.get("pending") in QUESTION_KINDS])
+    out.append((0, u"To do for you: %d question%s" % (questions, "" if questions == 1 else "s")))
     for repo in tree:
         shown = [j for j in repo["jobs"] if j["phase"] != "failed"]  # a done job until the user clears it
         facts = learned.get(repo["name"])
@@ -3042,13 +2953,11 @@ def board_lines(tree, full=False, learned=None):
             now = job.get("step") or job["phase"]
             if job.get("since") and job["phase"] != "done":
                 now += u" · %s" % step_elapsed(time.time() - job["since"])
-            if job.get("auto"):
-                now += ", approves without asking"
             if job.get("held"):
                 now += ", on hold"
             if job.get("pending") == "blocked" and job.get("oke_rule"):
                 now += ", blocked by an OKe rule"  # not a dialog: the orchestrator reports it
-            elif job.get("pending") in WAITING_WORDS and not job.get("auto_pending"):
+            elif job.get("pending") in WAITING_WORDS:
                 now += ", waiting for %s" % WAITING_WORDS[job["pending"]]
             if job.get("peer_wait"):
                 now += ", waiting for PM %s" % ", ".join(job["peer_wait"])
@@ -3127,16 +3036,8 @@ def cmd_tick(args):
             # jobs whose PM waits on a subagent that ended: the mod wakes the PM once for each
             out["stalled"] = stalled_jobs(state, key, STALL_WAKE)
         if role == "orchestrator":
-            # the mod learns whether oke.py holds its token: a fresh one it made goes on asking until then
-            out["token"] = register_user_token(args.session, new=args.new_token)
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
-            if not (state.get("orchestrator") or {}).get("ask_gate"):
-                # a mod runs here: it counts popup answers, so user-only decisions need one
-                with locked():
-                    s = load_state()
-                    s.setdefault("orchestrator", {})["ask_gate"] = True
-                    save_state(s)
         elif role == "pm":
             targets = [r for r in records(state) if r[0] == "orchestrator" and runtime().owns_orchestrator]
         else:
@@ -3257,7 +3158,7 @@ def cmd_api_retry(args):
         out["action"] = "give_up"
         log_event("api_gave_up %s: %s after %d attempts" % (name, kind or "error", args.attempt))
         # A PM reports per job. A final report of the current seq still waits on the user
-        # (a plan to approve): leave it, fail only the jobs owing one. The orchestrator has none.
+        # (a question for the user): leave it, fail only the jobs owing one. The orchestrator has none.
         folders = []
         for job in sorted(open_jobs(state, key)) if role == "pm" else []:
             seq, header, _ = pm_job_report(job)
@@ -3414,8 +3315,6 @@ def status_locked(args, herdr_info):
             cls = "closed"  # nothing to resume: its PM is gone (or it is an old OKe's job)
         elif job.get("held") and job.get("phase") not in DONE_PHASES:
             cls = "held"
-        elif job.get("phase") == "awaiting_approval":
-            cls = "awaiting_user"
         elif result["pms"].get(key, {}).get("pm") == "alive":
             cls = "alive"
         else:
@@ -3433,8 +3332,8 @@ def status_locked(args, herdr_info):
                                 "subagents": dict((i, {"type": r.get("type"), "live": not r.get("ended")})
                                                   for i, r in (job.get("subagents") or {}).items()
                                                   if isinstance(r, dict))}
-        # `job triage`'s size from the user's words (the PM decides `size`), and the user's "do not ask again"
-        result["jobs"][name].update(size_hint=job.get("size_hint"), auto=bool(job.get("auto")))
+        # `job triage`'s size from the user's words (the PM decides `size`)
+        result["jobs"][name].update(size_hint=job.get("size_hint"))
 
     here = runtime().whoami()
     recorded = state["orchestrator"].get("pane")
@@ -3514,73 +3413,6 @@ def cmd_compact_hook(args):
 
 # ---------------------------------------------------------------- job
 
-# what the user decides on first, the steps last: a long brief is cut short in the popup
-# what the plan changes for other code first: the popup's preview must not cut it off
-BRIEF_SECTIONS = ("Impact elsewhere", "Workspace", "Approach", "Acceptance criteria", "Check command",
-                  "Questions for the user", "Steps")
-
-
-def job_brief(job):
-    """The plan as the user reads it before approving: the job's absolute path and plan file
-    first, then the plan's main sections."""
-    state = load_state()
-    info = state["jobs"].get(job)
-    if info is None:
-        raise StateError("no job " + job)
-    kind, value = check_spec(job)
-    small = info.get("size") == "small" or plan_size(job) == "small"
-    checked = ("checked by: `%s` (%s)" % (value, "the work subagent runs it: a small job has no review unless its "
-                                          "change adds a file or more than %d lines" % SMALL_CHANGE_LINES if small
-                                          else "the work subagent runs it")
-               if kind == "command" else
-               "checked by review only (no command): %s. The reviewer grades each acceptance criterion; "
-               "no test runs" % value if kind == "none" else
-               "checked by: ? (the plan names no Check command)")
-    lines = ["job: %s" % job, "path: %s" % (shown_path(info["path"]) if info.get("path") else "path?"),
-             "plan: %s" % native_path(os.path.join(oke_home(), "jobs", job, "plan.md")), checked]
-    if info.get("direct"):
-        lines.append("direct: the folder is not in git: its files change in place, with no branch and no undo")
-    others = in_place_others(state, job)
-    if others:
-        lines.append("also open in place in this folder: job %s. If this job works here in place too, their "
-                     "edits count in its review; a worktree keeps them apart" % ", ".join(
-                         "%s (%s)" % (n, state["jobs"][n].get("phase")) for n in others))
-    lines.append("")
-    for name in BRIEF_SECTIONS:
-        text = plan_section(job, name)
-        if not text or (name in ("Impact elsewhere", "Questions for the user")
-                        and text.lower().startswith("none")):
-            continue
-        lines += ["## " + name] + brief_lines(text) + [""]
-    return "\n".join(lines).rstrip("\n")
-
-
-BRIEF_LINES = 40  # lines of one plan section the brief shows
-BRIEF_CHARS = 300  # characters of one line, and of one line's list of names
-
-
-def brief_lines(text):
-    """A plan section cut to what a person reads in a popup: at most BRIEF_LINES lines, each at
-    most BRIEF_CHARS characters (a long comma list says how many more it names)."""
-    out = []
-    lines = text.splitlines()
-    for line in lines[:BRIEF_LINES]:
-        if len(line) > BRIEF_CHARS:
-            names = line.split(",")
-            kept = ""
-            for n, part in enumerate(names):
-                if len(kept) + len(part) > BRIEF_CHARS:
-                    if not kept:  # one long name or sentence
-                        line = part[:BRIEF_CHARS] + " ..." + (" and %d more" % (len(names) - 1) if n + 1 < len(names) else "")
-                    else:
-                        line = kept + " ... and %d more" % (len(names) - n)
-                    break
-                kept += ("," if n else "") + part
-        out.append(line)
-    if len(lines) > BRIEF_LINES:
-        out.append("... %d more lines in plan.md" % (len(lines) - BRIEF_LINES))
-    return out
-
 
 def calling_agent(state):
     """(role, name, key, record) of the OKe agent running this command (its Claude Code session, else its
@@ -3637,151 +3469,9 @@ def caller_is_orchestrator(state, save=True):
     return True
 
 
-ORCHESTRATOR_ACTIONS = {
-    "phase": "only the orchestrator sets a job's phase: write your report (`type: done`) and the orchestrator "
-             "moves the job",
-    "auto": "only the orchestrator turns `job auto` on or off, from the user's words",
-}
-
-
 def review_limit(info):
     """A job's review round limit: its own, else the config's."""
     return info.get("review_rounds", load_config().get("max_review_rounds"))
-
-
-def user_decision(state, args):
-    """The user-only decision this `oke job` call records, or None: plan approval (`phase working`
-    from awaiting_approval, unless the job is auto or autonomy is full), `phase failed` (giving the
-    job up, as `job cancel`) and a review round limit raised (`rounds`)."""
-    info = state["jobs"].get(getattr(args, "slug", None) or "") or {}
-    if args.action == "rounds":
-        # more review rounds than the job has: the user allowed them (`asks: review_cap`)
-        limit = review_limit(info)
-        return "rounds" if args.n is not None and limit is not None and args.n > limit else None
-    if args.action == "phase":
-        if args.phase == "failed":
-            # giving a job up, as `job cancel` (seen live: refused a cancel, an orchestrator set failed)
-            return "cancel"
-        if args.phase != "working" or info.get("phase") != "awaiting_approval" or info.get("auto") \
-                or load_config().get("autonomy") == "full":
-            return None
-        return "approve"
-    return None
-
-
-def user_answer_missing(state, slug, decision):
-    """The refusal when the orchestrator records a user's decision with no popup answer for it, or
-    None. Seen live: an orchestrator approved plans without asking. The mod counts AskUserQuestion answers (`oke answered`); without a mod
-    (`ask_gate` never set) nothing is checked. One answer covers the calls of one kind for one job. A plan
-    approval needs a popup that showed that plan (`answered --plans`), unchanged since."""
-    orch = state.get("orchestrator") or {}
-    if not orch.get("ask_gate"):
-        return None
-    if decision == "approve":
-        shown = (orch.get("plan_answers") or {}).get(slug)
-        try:
-            same = bool(shown) and shown == plan_sum(slug)
-        except StateError:
-            same = False
-        if same:
-            return None
-        return ("the user has answered no popup that showed job %s's plan as it is now: ask them the plan "
-                "approval question with AskUserQuestion, naming job %s in the question (OKe shows its plan "
-                "there), then run this again with their answer. Never decide it for them" % (slug, slug))
-    seq, spent = orch.get("answers", 0), orch.get("spent") or {}
-    if seq > spent.get("seq", 0):
-        return None
-    if seq and spent.get("seq") == seq and spent.get("job") == slug and spent.get("what") == decision:
-        return None
-    return ("this records a decision only the user makes, and the user has answered no popup since OKe "
-            "last took one: ask them with AskUserQuestion (a popup, not a chat question), then run this again "
-            "with their answer. Never decide it for them")
-
-
-def spend_user_answer(slug, decision):
-    """Mark the latest popup answer used for `decision` on `slug`."""
-    with locked():
-        state = load_state()
-        orch = state.setdefault("orchestrator", {})
-        if orch.get("ask_gate"):
-            if decision == "approve":
-                (orch.get("plan_answers") or {}).pop(slug, None)
-            else:
-                orch["spent"] = {"seq": orch.get("answers", 0), "job": slug, "what": decision}
-        save_state(state)
-
-
-USER_TOKEN_ENV = "OKE_USER_TOKEN"
-_user_token = [None]  # the orchestrator's mod's token, taken out of the environment by main()
-MOD_ONLY = ("only OKe's mod runs this, when the user answers in a popup: "
-            "ask the user with AskUserQuestion (the orchestrator), or report a question")
-
-
-def take_user_token():
-    """The token the orchestrator's mod passes to its own oke calls (env OKE_USER_TOKEN) leaves the
-    environment at once: no process OKe starts (an agent's shell) inherits it."""
-    _user_token[0] = os.environ.pop(USER_TOKEN_ENV, None) or None
-
-
-def token_hash(token):
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def from_the_mod(state):
-    """Did the orchestrator's mod run this (its token, whose hash its tick recorded)? Records the user's
-    own decisions: a model's shell has no token."""
-    token = _user_token[0]
-    known = ((state.get("orchestrator") or {}).get("user_token") or {}).get("hash")
-    return bool(token and known) and hmac.compare_digest(token_hash(token), known)
-
-
-def register_user_token(session, new=False):
-    """The orchestrator's tick: record the hash of its mod's token; True when the token recorded is this
-    one. A session keeps the first token it recorded (the mod keeps it across a reload), unless `new`: the
-    mod made this token itself at its start, finding none (Claude Code started again, `--resume` keeps the
-    session id). A new session of the orchestrator records its own."""
-    token = _user_token[0]
-    if not token or len(token) < 32:
-        return False
-    digest = token_hash(token)
-    with locked():
-        state = load_state()
-        orch = state.setdefault("orchestrator", {})
-        now = orch.get("user_token") or {}
-        if now.get("hash") == digest:
-            return True
-        if now.get("hash") and (not session or now.get("session") == session and not new):
-            return False
-        orch["user_token"] = {"hash": digest, "session": session}
-        save_state(state)
-    return True
-
-
-def cmd_answered(args):
-    """The mod: the orchestrator's user answered an AskUserQuestion popup; `--plans`: the jobs whose
-    plans it showed (an approval of each, as the plan is now)."""
-    shown = {}
-    for job in sorted(set(j.strip() for j in (args.plans or "").split(",") if j.strip())):
-        try:
-            shown[job] = plan_sum(job)
-        except StateError:
-            pass  # no such job: nothing to approve
-    with locked():
-        state = load_state()
-        me, _ = whoami(state, args.pane, args.session)
-        if me is None or me[0] != "orchestrator":
-            print(json.dumps({"counted": False}))
-            return 0
-        if not from_the_mod(state):
-            return fail(MOD_ONLY)
-        orch = state.setdefault("orchestrator", {})
-        orch["ask_gate"] = True
-        orch["answers"] = orch.get("answers", 0) + 1
-        if shown:
-            orch.setdefault("plan_answers", {}).update(shown)
-        save_state(state)
-    print(json.dumps({"counted": True}))
-    return 0
 
 
 JOB_COMMANDS = {}  # actions with a function of their own (filled after their definitions)
@@ -3794,48 +3484,9 @@ def cmd_job(args):
         return dismiss_job(args.slug)
     if args.action == "subagent":
         return record_subagent(args)
-    if args.action == "brief":
-        if args.json:  # the mod: every job awaiting approval, for the approval popup's preview
-            jobs = load_state()["jobs"]
-            print(json.dumps({"briefs": [{"job": j, "path": native_path(info["path"]) if info.get("path") else "",
-                                     "brief": job_brief(j)}
-                                    for j, info in sorted(jobs.items())
-                                    if info.get("phase") == "awaiting_approval"],
-                              "jobs": sorted(jobs)}))
-            return 0
-        if not args.slug:
-            return fail("name the job")
-        try:
-            text = job_brief(args.slug)
-        except StateError as e:
-            return fail(str(e))
-        out = getattr(sys.stdout, "buffer", None)
-        if out is not None:
-            out.write((text + "\n").encode("utf-8"))
-        else:
-            print(text)
-        return 0
-    if args.action in ORCHESTRATOR_ACTIONS:
-        # only the orchestrator moves a job: a PM's report does (seen live: a PM set its own job
-        # done and never reported it, so nobody archived it). The others record the user's answer.
-        state = load_state()
-        if not caller_is_orchestrator(state):
-            return fail(ORCHESTRATOR_ACTIONS[args.action])
-        decision = user_decision(state, args)
-        missing = decision and user_answer_missing(state, args.slug, decision)
-        if missing:
-            return fail(missing)
-        args.decision = decision
-    if args.action == "rounds" and args.n is not None:
-        state = load_state()
-        if not caller_is_orchestrator(state):
-            # a PM never raises its own review cap: the user allows more rounds, the orchestrator sets them
-            return fail("only the orchestrator sets a job's review round limit, once the user allowed more rounds")
-        decision = user_decision(state, args)
-        missing = decision and user_answer_missing(state, args.slug, decision)
-        if missing:
-            return fail(missing)
-        args.decision = decision
+    if args.action == "rounds" and args.n is not None and not caller_is_orchestrator(load_state()):
+        # a PM never raises its own review cap: the user allows more rounds, the orchestrator sets them
+        return fail("only the orchestrator sets a job's review round limit, once the user allowed more rounds")
     if args.action == "triage":
         return cmd_triage(args.slug)
     if args.action == "new" and getattr(args, "intake", None):
@@ -3848,16 +3499,10 @@ def cmd_job(args):
         if me and me[0] != "orchestrator":
             return fail("only the user gives a job up, through the orchestrator: report `question` (or "
                         "`blocked`) for the job and the user decides")
-        gated = bool((state.get("orchestrator") or {}).get("ask_gate")) and caller_is_orchestrator(state)
-        missing = gated and user_answer_missing(state, args.slug, "cancel")
-        if missing:
-            return fail(missing)
         with locked():
             code = job_locked(args)
         if code:
             return code
-        if gated:
-            spend_user_answer(args.slug, "cancel")
         return drop_mail_out(args.slug, load_state()["jobs"][args.slug].get("pm"))
     if args.action == "hold":
         with locked():
@@ -3871,7 +3516,7 @@ def cmd_job(args):
 
 
 def move_job(args):
-    """The rest of `oke job`: past the orchestrator's gate (code that finishes a job calls it itself)."""
+    """The rest of `oke job` (code that finishes a job calls it itself)."""
     key = None
     if args.action in ("archive", "unhold"):
         key = (load_state()["jobs"].get(args.slug) or {}).get("pm")
@@ -3885,9 +3530,6 @@ def move_job(args):
         return clean_job(args.slug, args.force)
     with locked():
         code = job_locked(args)
-    if code == 0 and getattr(args, "decision", None):
-        spend_user_answer(args.slug, args.decision)
-
     if code == 0 and key and args.action == "unhold":
         drop_job_mail(args.slug, key, HOLD_NOTICE.split(":")[0] % args.slug)  # if the PM has not read it
     return code
@@ -3910,14 +3552,8 @@ def stdin_text():
 
 
 # the phase a kind of assignment moves its job to (other kinds leave the phase alone)
-GIVE_PHASE = {"plan": "planning", "execute": "working"}
-GIVE_KINDS = ("plan", "execute", "answer", "curate")
-APPROVED_ALREADY = "job %s was approved already and its PM has its work: nothing to do for it"
-
-
-def work_sent(job, info):
-    """Did the PM get the job's current work assignment (an execute that went out)?"""
-    return assignment_kind(job) in WORK_KINDS and info.get("sent_seq") == pm_job_report(job)[0]
+GIVE_PHASE = {"plan": "planning"}
+GIVE_KINDS = ("plan", "answer", "curate")
 
 
 def give_assignment(job, kind, text):
@@ -3936,8 +3572,6 @@ def give_assignment(job, kind, text):
     details = []
     if kind == "plan":
         details.append(u"intake: %s" % intake.replace("\\", "/"))
-    if kind == "execute":
-        details.append(u"size: %s" % (info.get("size") or "normal"))
     if text and text.strip():
         details.append(text.strip())
     lines = [u"agent: %s" % pm, u"role: pm", u"job: %s" % job,
@@ -3987,17 +3621,16 @@ def pm_running(pm):
 
 
 def give_lock(job):
-    """The lock one hand-off of `job` holds from its checks to its message: a second Approve press, or the
-    orchestrator's `job give` at the same moment, sees what the first one did."""
+    """The lock one hand-off of `job` holds from its checks to its message: a second `job give` at the same
+    moment sees what the first one did."""
     return locked("give-%s" % job, timeout=120)
 
 
-def give_job(job, kind, text, gated=True):
+def give_job(job, kind, text):
     """Hand `kind` of `job` to its PM: the phase the kind belongs to, its assignment with the next seq,
-    the PM running, and the message. `gated` False: OKe's own hand-offs (auto-approve, re-plan), which
-    skip the ask gate."""
+    the PM running, and the message."""
     with give_lock(job):
-        return give_job_locked(job, kind, text, gated)
+        return give_job_locked(job, kind, text)
 
 
 INSTRUCTION_IN_MESSAGE = 300  # characters of an assignment's Instruction its message carries itself
@@ -4043,7 +3676,7 @@ def intake_in_message(job):
     return u" Its intake is long: read %s." % intake.replace("\\", "/") + known
 
 
-def give_job_locked(job, kind, text, gated=True):
+def give_job_locked(job, kind, text):
     """give_job, its caller holding give_lock(job)."""
     state = load_state()
     info = state["jobs"].get(job)
@@ -4055,8 +3688,6 @@ def give_job_locked(job, kind, text, gated=True):
         return fail("kind %s needs its text (--text, or --text - with it on stdin)" % kind)
     if not info.get("pm") or info["pm"] not in state["pms"]:
         return fail("job %s has no PM" % job)
-    if kind == "execute" and info.get("phase") in ("working", "reviewing") and work_sent(job, info):
-        return fail(APPROVED_ALREADY % job)
     phase = GIVE_PHASE.get(kind)
     old = (read_header(os.path.join(pm_job_dir(job), "assignment.md")) or {}).get("seq")
     kinds = send_kinds(phase or info.get("phase"), old + 1 if isinstance(old, int) else 1, info.get("sent_seq"))
@@ -4065,16 +3696,10 @@ def give_job_locked(job, kind, text, gated=True):
         return fail("job %s (phase %s) takes %s now, not `kind: %s`: nothing written" % (
             job, info.get("phase"), " or ".join("`kind: %s`" % k for k in kinds if k) or "no assignment", kind))
     if phase and info.get("phase") != phase:
-        if gated:
-            code = cmd_job(argparse.Namespace(action="phase", slug=job, phase=phase))
-        else:
-            with locked():
-                code = job_locked(argparse.Namespace(action="phase", slug=job, phase=phase))
+        with locked():
+            code = job_locked(argparse.Namespace(action="phase", slug=job, phase=phase))
         if code:
             return code  # refused (the reason is on stderr): nothing written
-    if kind == "execute" and "approved the plan" not in (text or ""):
-        # every execute follows an approval: the PM reads who gave it
-        text = approval_line(info) + ("\n" + text.strip() if text and text.strip() else "")
     seq, path = give_assignment(job, kind, text)
     shown = path.replace("\\", "/")
     message = hand_off_message(job, seq, shown, kind, text)
@@ -4104,26 +3729,8 @@ def give_job_locked(job, kind, text, gated=True):
 
 def cmd_give(args):
     """`job give`: the orchestrator's whole hand-off of one step to the job's PM."""
-    if not caller_is_orchestrator(load_state()):
-        return fail("only the orchestrator gives a job to its PM")
     text = stdin_text() if args.text == "-" else args.text
     return give_job(args.slug, args.kind, text)
-
-
-def plan_sum(job):
-    """A short fingerprint of what the user approves: the job's plan.md as a whole, its path and how it is
-    checked. A popup's answer approves the plan as the popup showed it; other jobs' phases are no part of it."""
-    info = load_state()["jobs"].get(job)
-    if info is None:
-        raise StateError("no job " + job)
-    try:
-        with io.open(os.path.join(oke_home(), "jobs", job, "plan.md"), "rb") as f:
-            plan = f.read()
-    except (IOError, OSError):
-        plan = b""  # none (yet): written later, it is another plan
-    h = hashlib.sha1(plan)
-    h.update(json.dumps([info.get("path"), list(check_spec(job))], ensure_ascii=False).encode("utf-8"))
-    return h.hexdigest()[:16]
 
 
 def cmd_finish(args):
@@ -4215,40 +3822,32 @@ def plan_size(job):
 
 
 def plan_problems(job, state):
-    """What keeps plan.md from going to the user for approval (fixed reasons), or []."""
+    """What keeps plan.md from starting the job's work (fixed reasons), or []."""
     info = state["jobs"][job]
     if not os.path.isfile(os.path.join(oke_home(), "jobs", job, "plan.md")):
         return ["there is no plan.md"]
     out = []
-    if check_spec(job)[0] is None:
-        out.append("its `## Check command` section names neither a command in backticks nor `none (<why>)` "
-                   "on its first line")
-    if not plan_criteria(job) and not plan_section(job, u"Acceptance criteria").strip():
-        out.append("its `## Acceptance criteria` section is empty")
     if not info.get("path"):
         out.append("the job has no path (`path:` in plan.md's header, or `$OKE job path %s <path>`)" % job)
-    impact = plan_section(job, u"Impact elsewhere").strip()
-    others = [n for n, j in state["jobs"].items() if n != job and j.get("pm") != info.get("pm")
-              and j.get("phase") not in DONE_PHASES and not j.get("held")]
-    if impact and not impact.lower().lstrip("`*- ").startswith("none") and others \
-            and not read_peers(job).get("round"):
-        out.append("code outside the job's path may use what changes (`## Impact elsewhere`) and no other PM "
-                   "was asked: ask them first (`$OKE peer ask`)")
     return out
 
 
 def cmd_planned(args):
     """`job planned`: the PM wrote plan.md. OKe records its path (the header's `path:`) and size (Approach's
-    first line), checks it as it checks every plan before the user sees it, and writes the PM's `done`
-    report for it."""
+    first line), checks that the plan names a path, and moves the job to working: the PM goes on with the
+    work in the same turn."""
     info = load_state()["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
     if info.get("phase") not in ("intake", "planning"):
         return fail("job %s is past planning (phase %s): `job planned` is for a plan the PM was asked for"
                     % (args.slug, info.get("phase")))
-    if not os.path.isfile(os.path.join(oke_home(), "jobs", args.slug, "plan.md")):
+    plan_md = os.path.join(oke_home(), "jobs", args.slug, "plan.md")
+    if not os.path.isfile(plan_md):
         return fail("write $OKE_HOME/jobs/%s/plan.md first" % args.slug)
+    if no_change_plan(plan_md):
+        return fail("job %s: its plan.md changes nothing, so it is an answer, not a plan. Run `$OKE job answer %s` "
+                    "and report done with the answer" % (args.slug, args.slug))
     seq = pm_job_report(args.slug)[0]
     if not isinstance(seq, int):
         return fail("job %s has no assignment" % args.slug)
@@ -4269,125 +3868,27 @@ def cmd_planned(args):
     state = load_state()
     problems = plan_problems(args.slug, state)
     if problems:
-        return fail("job %s: plan.md cannot go to the user yet: %s. Fix it, then run this again"
+        return fail("job %s: plan.md cannot start the work yet: %s. Fix it, then run this again"
                     % (args.slug, "; ".join(problems)))
-    out = {"job": args.slug, "seq": seq, "size": size, "path": state["jobs"][args.slug].get("path")}
     questions = plan_section(args.slug, u"Questions for the user").strip()
     if questions and not questions.lower().lstrip("`*- ").startswith("none"):
-        out.update(reported=False, note="its Questions for the user are not none: report `question` with them")
-    else:
-        now = load_state()["jobs"].get(args.slug) or {}
-        auto = now.get("auto") and not now.get("held") and not peers_hold(load_state(), args.slug)
-        unread = queued_job_mail(now.get("pm"), args.slug) if auto else []
-        if unread:
-            # an approval now would write the job's execute over an assignment the PM has not read yet
-            out.update(reported=False, note=(
-                "a message about job %s waits in your inbox (it comes as this turn ends): act on it first, then "
-                "run `$OKE job planned %s` again" % (args.slug, args.slug)))
-        else:
-            summary = (plan_section(args.slug, u"Approach").splitlines() or [u"ready"])[0]
-            write_pm_report(args.slug, "done", seq, u"Plan: %s" % summary, wiki_lines=args.wiki)
-            out["reported"] = True
-            if auto:
-                out.update(auto_now(args.slug, now.get("pm")))
-    print(json.dumps(out, ensure_ascii=False))
-    return 0
-
-
-def queued_job_mail(key, job):
-    """The messages about `job` still in its PM's inbox (`Job <job>: ...`): the PM has not read them."""
-    if not key:
-        return []
-    return [t for _, t in inbox_messages(key) if t.split(": ", 1)[-1].startswith("Job %s:" % job)]
-
-
-def auto_now(job, key):
-    """A plan the user said not to ask about, approved as its PM reports it: the PM goes on in this turn.
-    Its execute message is taken out of the PM's inbox (it would only wake the PM again), and the
-    orchestrator's wait says OKe approved it."""
-    moved = plan_to_approval(job)
-    if moved.startswith("auto_failed: "):
-        # the plan waits as approved with no work given: the orchestrator's wait says why, and it hands it over
-        with locked():
-            state = load_state()
-            if job in state["jobs"]:
-                state["jobs"][job]["auto_note"] = moved
-                save_state(state)
-        return {"auto_failed": moved[len("auto_failed: "):]}
-    if moved != "auto":
-        return {}
-    if key:
-        drop_job_mail(job, key, only="Job %s: assignment updated (seq %s)." % (job, pm_job_report(job)[0]))
-    with locked():
-        state = load_state()
-        if job in state["jobs"]:
-            state["jobs"][job]["auto_note"] = True
-            save_state(state)
-    seq, header, _ = pm_job_report(job)
-    path = os.path.join(pm_job_dir(job), "assignment.md").replace("\\", "/")
-    return {"auto": True, "next": (
-        "OKe approved the plan without asking (the user said not to ask for this job) and wrote its `kind: execute` "
-        "assignment (seq %s, %s): no message comes for it. Start the work subagent now, in this turn "
-        "(kind: execute)." % (seq, path))}
-
-
-def plan_to_approval(job):
-    """A planning job's PM reported its plan done: OKe moves the job to awaiting_approval, or, when the plan
-    cannot go to the user, gives the PM its plan back with the reasons. A job the user said not to ask about
-    (`job auto`, not held) then goes to work at once, its PM given the work as an approval does. Returns
-    "approval", "auto", "auto_failed: <why>", "back", "moved" (another caller moved it a moment ago: the
-    job is past planning), "given" (the PM's done is no longer its report on its newest assignment: the
-    orchestrator gave it something new meanwhile), or why it did neither."""
-    with give_lock(job):  # `job planned` and an orchestrator's wait may both see the plan's done report
-        return plan_to_approval_locked(job)
-
-
-def plan_to_approval_locked(job):
-    info = load_state()["jobs"].get(job) or {}
-    if info.get("phase") not in ("intake", "planning"):
-        return "moved"
-    seq, header, _ = pm_job_report(job)
-    if header.get("seq") != seq or header.get("type") != "done":
-        return "given"
-    problems = plan_problems(job, load_state())
+        print(json.dumps({"job": args.slug, "seq": seq, "size": size, "reported": False,
+                          "note": "its Questions for the user are not none: report `question` with them"},
+                         ensure_ascii=False))
+        return 0
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        if problems:
-            code, _ = quietly(lambda a: give_job_locked(job, "plan", a, gated=False), (
-                "Your plan cannot go to the user yet: %s. Fix plan.md (`$OKE job planned %s` checks it), then "
-                "report done again." % ("; ".join(problems), job)))
-            return "back" if code == 0 else "%s (%s)" % ("; ".join(problems), err.getvalue().strip())
         with locked():
             code = 0
-            if info.get("phase") == "intake":
-                code = job_locked(argparse.Namespace(action="phase", slug=job, phase="planning"))
+            if (load_state()["jobs"].get(args.slug) or {}).get("phase") == "intake":
+                code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="planning"))
             if code == 0:
-                code = job_locked(argparse.Namespace(action="phase", slug=job, phase="awaiting_approval"))
-        if code:
-            return err.getvalue().strip() or "refused"
-        now = load_state()["jobs"].get(job) or {}
-        if not now.get("auto") or now.get("held"):
-            return "approval"
-        err.truncate(0)
-        err.seek(0)
-        code, _ = quietly(lambda a: give_job_locked(job, "execute", AUTO_APPROVED, gated=False), None)
+                code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="working"))
     if code:
-        return "auto_failed: %s" % (err.getvalue().strip().splitlines() or ["refused"])[-1]
-    log_event("approved %s without asking (the user said not to ask for this job)" % job)
-    return "auto"
-
-
-# the execute assignment of a job the user said not to ask about: its plan was approved in advance
-AUTO_APPROVED = "The user approved the plan: they said not to ask for this job."
-
-
-def approval_line(info):
-    """The line an execute assignment starts its Instruction with: who approved the plan."""
-    if info.get("auto"):
-        return AUTO_APPROVED
-    if load_config().get("autonomy") == "full":
-        return "OKe approved the plan without asking (autonomy full)."
-    return "The user approved the plan."
+        sys.stderr.write(err.getvalue())
+        return code
+    print(json.dumps({"job": args.slug, "phase": "working", "size": size}, ensure_ascii=False))
+    return 0
 
 
 def new_with_intake(args):
@@ -5370,9 +4871,6 @@ def git_out(cwd, *args, **kw):
     return p.returncode, (out.rstrip() if kw.get("keep_lead") else out.strip())
 
 
-GATE_PHASES = ("intake", "planning", "awaiting_approval")  # before the job's work starts
-
-
 def job_branch(job, info):
     """The branch of a code job's own worktree: oke/<job>."""
     return "oke/" + job
@@ -5543,9 +5041,6 @@ def forget_worktree(where, admins):
             safe_rmtree(admin)
 
 
-# Phases that pass a user gate may only be entered from the phase before that gate
-# (or stay). Not proof of a user's approval, but a PM or an orchestrator slip cannot
-# skip the approval step. Phases not listed here are free.
 # Job sizes, which the PM decides while planning: how deep it plans and how much the review reads
 SIZES = ("small", "normal", "large")
 # state.json from before the rename kept a "lane" with the old names
@@ -5554,7 +5049,7 @@ OLD_LANES = {"trivial": "small", "small": "normal", "normal": "large", "research
 
 def no_change_plan(path):
     """True when plan.md at `path` changes nothing: a `change: none` line, a Changes or Steps section
-    that says none, or "answer only". Such a plan is an answer (`job answer`), not one to approve."""
+    that says none, or "answer only". Such a plan is an answer (`job answer`), not a plan."""
     with io.open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     return bool(re.search(r"(?im)^change:\s*none", text)
@@ -5578,8 +5073,8 @@ def checkout_dir(info):
 
 
 PHASE_FROM = {
-    "planning": ("intake", "planning", "awaiting_approval", "working", "reviewing"),
-    "working": ("awaiting_approval", "working", "reviewing"),
+    "planning": ("intake", "planning", "working", "reviewing"),
+    "working": ("planning", "working", "reviewing"),
     # seen live: an orchestrator set a planning job reviewing to get past done's refusal; no work, no review
     "reviewing": ("working", "reviewing"),
     "done": ("working", "reviewing", "done"),
@@ -6082,7 +5577,7 @@ def job_locked(args):
         research = is_answer(info) and not info.get("path") \
             and info.get("phase") not in DONE_PHASES  # an answer: it may find its path at any step
         started = info.get("worked") or info.get("worktree") or info.get("approved")
-        if (info.get("phase") not in ("intake", "planning", "awaiting_approval") or started) and not research:
+        if (info.get("phase") not in ("intake", "planning") or started) and not research:
             if is_answer(info):
                 return fail("job %s is an answer and has its path %s: it keeps its path; report a "
                             "question" % (args.slug, info.get("path")))
@@ -6161,32 +5656,16 @@ def job_locked(args):
         allowed = PHASE_FROM.get(args.phase)
         info = state["jobs"][args.slug]
         if is_answer(info) and args.phase == "done":
-            allowed = allowed + GATE_PHASES  # the PM answered before any plan or work
-        if is_answer(info) and args.phase in ("awaiting_approval", "working", "reviewing"):
+            allowed = allowed + ("intake", "planning")  # the PM answered before any plan or work
+        if is_answer(info) and args.phase in ("working", "reviewing"):
             # an answer has no plan or work (an older research job that already works goes on as it was)
-            allowed = tuple(p for p in allowed or PHASES if p not in GATE_PHASES)
-        if args.phase == "awaiting_approval" and now != "awaiting_approval" \
-                and not os.path.isfile(os.path.join(oke_home(), "jobs", args.slug, "plan.md")):
-            # seen live: a PM did the change while planning and reported done with no plan, and the
-            # orchestrator took it for one and let the job work
-            return fail("job %s has no plan.md: the user approves a plan, so there is none to show yet. A PM "
-                        "plans, it never makes the change itself: give it its planning assignment again (or, if "
-                        "it already changed files, tell the user what it did and ask whether to keep it)"
-                        % args.slug)
-        plan_md = os.path.join(oke_home(), "jobs", args.slug, "plan.md")
-        if args.phase == "awaiting_approval" and now != "awaiting_approval" and os.path.isfile(plan_md) \
-                and no_change_plan(plan_md):
-            # seen live: a PM answered a question as a plan, and the user was asked to approve it
-            return fail("job %s: its plan.md changes nothing, so it is an answer, not a plan to approve. Tell "
-                        "the PM (`$OKE send %s --job %s`): run `$OKE job answer %s` and report done with the "
-                        "answer; then `job phase %s done`" % (args.slug, info.get("pm") or "<pm>", args.slug,
-                                                              args.slug, args.slug))
+            allowed = tuple(p for p in allowed or PHASES if p not in ("intake", "planning"))
         if allowed is not None and now not in allowed:
             return fail("job %s cannot go from %s to %s: allowed only from %s"
                         % (args.slug, now, args.phase, ", ".join(allowed)))
         if args.phase == "working" and not is_answer(info) and no_path(args.slug, info):
             return fail(no_path(args.slug, info))
-        if args.phase in ("awaiting_approval", "working") and not changes_now(info) and not is_answer(info) \
+        if args.phase == "working" and not changes_now(info) and not is_answer(info) \
                 and info.get("path"):
             # it read only so far: from now on it changes its path, so no other job may change the
             # same files, and its branch must be its own
@@ -6200,15 +5679,7 @@ def job_locked(args):
             return fail(review_block(args.slug))
         state["jobs"][args.slug].update(phase=args.phase, phase_at=time.time())
         if args.phase == "working" and now not in ("working", "reviewing"):
-            # set before its execute (curate) assignment is written: until a newer seq is,
-            # whatever the PM reports is about the plan (or an answer to it), not the work.
-            # Set after it (a research start, a misordered approval): no mark.
-            seq = pm_job_report(args.slug)[0]
-            if assignment_kind(args.slug) not in WORK_KINDS:
-                state["jobs"][args.slug]["start_seq"] = seq
-            else:
-                state["jobs"][args.slug].pop("start_seq", None)
-            # a small job with a Check command has no review: decided by the plan as approved (its size and
+            # a small job with a Check command has no review: decided by the plan as recorded (its size and
             # its Check command, which must stay the same), never by a size or a Check command written later.
             # Its work subagent's answer from before does not count
             if not is_answer(info) and not info.get("direct") and info.get("size") == "small" \
@@ -6218,8 +5689,8 @@ def job_locked(args):
                 info.pop("no_review", None)
         if args.phase == "working":
             info["worked"] = True  # a later re-plan does not undo the edits already made
-        if args.phase not in ("intake", "planning", "awaiting_approval", "failed"):
-            info["approved"] = True  # past its approval once: its path stays
+        if args.phase not in ("intake", "planning", "failed"):
+            info["approved"] = True  # past planning once: its path stays
         save_state(state)
         return 0
     if args.action == "rounds":
@@ -6232,24 +5703,6 @@ def job_locked(args):
         print(json.dumps({"job": args.slug, "round": review_round(args.slug),
                           "limit": review_limit(info)}))
         return 0
-    if args.action == "auto":
-        info = state["jobs"][args.slug]
-        if info.get("phase") in DONE_PHASES:
-            return fail("job %s is finished: nothing left to approve" % args.slug)
-        if args.off:
-            info.pop("auto", None)
-        else:
-            info["auto"] = True
-        data = read_json(interview_path(args.slug), None)
-        if not (isinstance(data, dict) and data.get("rounds")):
-            if not args.off:
-                # the user said not to ask: no interview either, the PM plans from the words
-                skip_interview(args.slug, "auto_asked")
-            elif isinstance(data, dict) and data.get("reason") == "auto_asked"                     and info.get("phase") in ("intake", "planning"):
-                os.remove(interview_path(args.slug))  # asked again: the interview runs
-        save_state(state)
-        print(json.dumps({"job": args.slug, "auto": bool(info.get("auto"))}))
-        return 0
     if args.action == "answer":
         return answer_job(state, args.slug, undo=args.undo)
     if args.action == "size":
@@ -6260,12 +5713,12 @@ def job_locked(args):
         if info.get("size") == "research":
             # an older research job its PM planned as a change (`kind: research` read as `kind: plan`): the
             # size it records makes it a job with a plan, no longer an answer. It changed nothing (an answer
-            # changes nothing), so the flags an older OKe set when it started working go: its plan
-            # needs the user's approval before anything is written, and it plans again if it was working
-            if info.get("phase") not in GATE_PHASES + ("working",):
+            # changes nothing), so the flags an older OKe set when it started working go: it
+            # plans again if it was working
+            if info.get("phase") not in ("intake", "planning", "working"):
                 return fail("job %s is an answer: it has no size" % args.slug)
             replan = info.get("phase") == "working"
-            for flag in ("approved", "worked", "start_seq"):
+            for flag in ("approved", "worked"):
                 info.pop(flag, None)
             info["size"] = args.size
             if replan:
@@ -6281,13 +5734,6 @@ def job_locked(args):
             info.pop("no_review", None)  # bigger than planned: it is reviewed
         save_state(state)
         return 0
-    if args.action == "defer":
-        item = pending_item(args.slug, state["jobs"][args.slug])
-        if item is None:
-            return fail("job %s has nothing waiting for the user" % args.slug)
-        state["jobs"][args.slug]["deferred"] = item["key"]
-        save_state(state)
-        return 0
     if args.action == "hold":
         info = state["jobs"][args.slug]
         if info.get("held"):
@@ -6295,7 +5741,7 @@ def job_locked(args):
         if info.get("phase") in DONE_PHASES:
             return fail("job %s is %s: only an open job can go on hold" % (args.slug, info.get("phase")))
         early = is_answer(info) or (
-            info.get("phase") in ("intake", "planning", "awaiting_approval") and not info.get("worked"))
+            info.get("phase") in ("intake", "planning") and not info.get("worked"))
         if info.get("direct") and not early:
             return fail("job %s changes its folder in place (no git): cancel it, or let it finish, not hold it"
                         % args.slug)
@@ -6329,7 +5775,6 @@ def job_locked(args):
             replace_file(report, os.path.join(pm_job_dir(args.slug), "report-while-held.md"))
         info.pop("held", None)
         info.pop("held_at", None)
-        info.pop("deferred", None)  # what it waits on the user for is asked again
         save_state(state)
         pm = (state["pms"].get(info.get("pm")) or {}).get("pm") or {}
         print(json.dumps({"job": args.slug, "pm": pm.get("agent"),
@@ -6535,7 +5980,7 @@ def record_wiki_use(job_dir, key):
 
 def answer_job(state, job, undo=False):
     """`job answer <job>`: the PM investigated and nothing needs to change, so the job ends with
-    its answer (the done report): no plan, approval, worktree or review. `--undo`, while
+    its answer (the done report): no plan, worktree or review. `--undo`, while
     the job still plans: the investigation found a change after all, and the job goes on to a plan
     (state is under the lock)."""
     info = state["jobs"][job]
@@ -6561,7 +6006,7 @@ def answer_job(state, job, undo=False):
         return fail("job %s is %s: a job is answered only while its PM investigates it (phase planning)"
                     % (job, info.get("phase")))
     if info.get("worked") or info.get("worktree") or info.get("approved"):
-        return fail("job %s was approved and has worked: it does not end as an answer. If it needs no change, "
+        return fail("job %s has worked: it does not end as an answer. If it needs no change, "
                     "have the review confirm that and report done saying so" % job)
     info["answer"] = True
     save_state(state)
@@ -6570,8 +6015,8 @@ def answer_job(state, job, undo=False):
 
 
 def answered_by_report(info, job):
-    """True when a PM's done report for `job` can only be an answer: the job plans, was never approved
-    or worked, is no answer yet, and its plan.md changes nothing (no plan.md: a plan report still to come)."""
+    """True when a PM's done report for `job` can only be an answer: the job plans and never
+    worked, is no answer yet, and its plan.md changes nothing (no plan.md: a plan report still to come)."""
     if is_answer(info) or info.get("phase") != "planning" or info.get("held") \
             or info.get("worked") or info.get("worktree") or info.get("approved"):
         return False
@@ -6764,9 +6209,8 @@ SEND_KINDS = {
     "new": (None, "plan", "curate"),
     "intake": (),
     "planning": (None, "plan", "research", "curate", "answer", "cancel"),
-    "awaiting_approval": (None, "plan", "research", "curate", "answer", "cancel"),
-    "working": (None, "execute", "research", "curate", "answer", "cancel"),
-    "reviewing": (None, "execute", "research", "curate", "answer", "cancel"),
+    "working": (None, "research", "curate", "answer", "cancel"),
+    "reviewing": (None, "research", "curate", "answer", "cancel"),
 }
 
 
@@ -7137,15 +6581,14 @@ def cmd_take_mail(args):
 
 # ---------------------------------------------------------------- pending
 
-# an assignment written (an approval or an answer acted on) but not sent yet comes before anything else:
+# an assignment written (an answer acted on) but not sent yet comes before anything else:
 # the user's answer is never pushed back by other jobs' reports
-PENDING_RANKS = {"unsent": -1, "unassigned": -1, "split": 0, "report_done": 0, "answer": 0, "stalled": 0,
+PENDING_RANKS = {"unsent": -1, "split": 0, "report_done": 0, "answer": 0, "stalled": 0,
                  "silent": 1,
-                 "question": 1, "blocked": 1, "failed": 1, "peer": 1, "plan": 2}
+                 "question": 1, "blocked": 1, "failed": 1, "peer": 1}
 ASKING_PHASES = ("planning", "working", "reviewing")
 
 
-WORK_KINDS = ("execute", "research", "curate")  # assignments that start a job's work
 
 
 def assignment_kind(job):
@@ -7174,18 +6617,14 @@ def pm_job_report(job):
 
 def pending_item(name, job):
     """What job `name` waits on the user (or the orchestrator) for, or None. The key
-    names this very item, so a deferral ends by itself when seq or phase moves on."""
+    names this very item."""
     phase = job.get("phase")
     if phase in DONE_PHASES or job.get("held"):
         return None  # a held job asks nothing until `job unhold`
     seq, report, mtime = pm_job_report(name)
     rtype = report.get("type") if seq is not None and report.get("seq") == seq else None
     ruling = peer_ruling(load_state(), name) if os.path.exists(peers_path(name)) else []
-    if phase == "working" and "start_seq" in job and job["start_seq"] == seq:
-        # phase set first (approval, a curate start), its assignment never
-        # written: the report is not the work's, and this job must not look done
-        kind, since, mark = "unassigned", job.get("phase_at"), seq
-    elif seq is None and phase == "intake" and job.get("split_from"):
+    if seq is None and phase == "intake" and job.get("split_from"):
         kind, since, mark = "split", job.get("phase_at"), job.get("split_from")  # a PM split it off
     elif seq is not None and job.get("sent_seq") != seq:
         kind, since, mark = "unsent", job.get("phase_at"), seq  # written, never sent
@@ -7200,7 +6639,7 @@ def pending_item(name, job):
         # no report, a bad one, or a wait the PM was told twice will not end
         kind, since, mark = "silent", mtime, seq
     elif ruling:
-        # the PMs are in the mark: a later missing answer is a new item, even after a deferral
+        # the PMs are in the mark: a later missing answer is a new item
         kind, since, mark = "peer", os.path.getmtime(peers_path(name)), "%s:%s" % (job.get("sent_seq"), ",".join(ruling))
     elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake" and (
             is_answer(job) or os.path.isfile(os.path.join(oke_home(), "jobs", name, "plan.md")))):
@@ -7208,40 +6647,20 @@ def pending_item(name, job):
         # seen live: an orchestrator never set planning, so a PM's plan report asked nobody
         # an answer (`job answer`) ends with its report: no plan to show, nothing to review
         kind, since, mark = "answer" if is_answer(job) else "report_done", mtime, seq
-    elif phase == "awaiting_approval":
-        kind, since, mark = "plan", job.get("phase_at"), job.get("phase_at")
     else:
         return None
-    if kind == "report_done" and phase in ("intake", "planning") and job.get("seen") != seen_mark(report):
-        return None  # a plan report the wait has not looked at yet: it moves it on (or back to the PM)
     key = "%s:%r" % (kind, mark)
-    item = {"job": name, "kind": kind, "rank": PENDING_RANKS[kind], "since": since or 0,
-            "key": key, "deferred": job.get("deferred") == key}
+    item = {"job": name, "kind": kind, "rank": PENDING_RANKS[kind], "since": since or 0, "key": key}
     if ruling and kind in ("peer", "question", "blocked", "failed"):
         item["peers"] = ruling  # the answer that settles this item must settle these too
-    if job.get("auto") and not ruling:  # the user said not to ask again for this job (`job auto`)
-        if kind == "plan":
-            item["auto"] = "approve"
-        elif kind == "question":
-            picks = recommended_picks(name)
-            if picks:
-                item.update(auto="recommended", picks=picks)
     if kind == "blocked" and report.get("rule"):
         item["oke_rule"] = report["rule"]  # an OKe rule stops the work, not a dialog: a bug for OKe's maintainer
-    if kind == "unassigned":
-        item["text"] = ("job %s is in phase working but its assignment for that (execute or curate) "
-                        "was never given: `$OKE job give %s execute`" % (name, name))
     if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job) and review_block(name):
         # seen live: a PM reported a small job done with no review; the orchestrator, with nothing
         # to do, tried to commit it itself
         item["text"] = ("PM %s reported job %s done, but %s. Never commit it yourself. Give the PM "
                         "`kind: answer`: \"Have it reviewed (the reviewer, or the review subagent for a small "
                         "job), then report done again.\"" % (job.get("pm"), name, review_block(name)))
-    if kind == "report_done" and phase in ("intake", "planning") and not is_answer(job):
-        # the wait moves a plan report to awaiting_approval (or back to the PM): this one it could not
-        item["text"] = ("PM %s reported the plan of job %s, and OKe could not move it to awaiting_approval: run "
-                        "`$OKE job phase %s awaiting_approval` (set `planning` first if it is in intake) and tell "
-                        "the user what it refuses" % (job.get("pm"), name, name))
     if kind == "stalled":
         item["text"] = ("PM %s waits on a subagent of job %s that has ended, and was told so: give the PM "
                         "`kind: answer`: \"%s\" (no question to the user)"
@@ -7267,12 +6686,7 @@ def cmd_pending(args):
     for i in items:
         i["pm_job_dir"] = pm_job_dir(i["job"]).replace("\\", "/")
         if getattr(args, "full", False):  # the mod's prompt: what the orchestrator would read next
-            if i["kind"] == "plan":
-                try:
-                    i["brief"] = job_brief(i["job"])
-                except StateError:
-                    pass
-            elif i["kind"] in ("report_done", "answer", "question", "blocked", "failed"):
+            if i["kind"] in ("report_done", "answer", "question", "blocked", "failed"):
                 body = report_body(os.path.join(pm_job_dir(i["job"]), "report.md")).strip()
                 i["report"] = body if len(body) <= REPORT_CHARS else body[:REPORT_CHARS] + "\n... (cut: read %s)" % (
                     os.path.join(i["pm_job_dir"], "report.md"))
@@ -7298,12 +6712,9 @@ def build_parser():
                      "runs on it")
     new.add_argument("--research", action="store_true", help=argparse.SUPPRESS)  # older instructions: ignored
     ja = job_sub.add_parser("answer", help="the PM investigated and nothing needs to change: the job ends with "
-                            "its done report (no plan, approval or review)")
+                            "its done report (no plan or review)")
     ja.add_argument("slug")
     ja.add_argument("--undo", action="store_true", help="while it still plans: the job needs a change after all")
-    jb = job_sub.add_parser("brief", help="the plan as the user reads it before approving")
-    jb.add_argument("slug", nargs="?")
-    jb.add_argument("--json", action="store_true", help="every job awaiting approval, as JSON")
     jp = job_sub.add_parser("path", help="the PM sets the job's one path while planning")
     jp.add_argument("slug")
     jp.add_argument("path")
@@ -7328,8 +6739,6 @@ def build_parser():
     job_sub.add_parser("unhold", help="bring a held job back").add_argument("slug")
     archive = job_sub.add_parser("archive")
     archive.add_argument("slug")
-    defer = job_sub.add_parser("defer")
-    defer.add_argument("slug")
     rounds = job_sub.add_parser("rounds", help="show a job's review round and limit, or set the limit")
     rounds.add_argument("slug")
     rounds.add_argument("n", nargs="?", type=int)
@@ -7342,10 +6751,6 @@ def build_parser():
     size.add_argument("size", choices=SIZES)
     job_sub.add_parser("triage", help="size hint and anchors from intake.md's User's words; says whether to "
                        "interview").add_argument("slug")
-    jauto = job_sub.add_parser("auto", help="the user said: do not ask again for this job (approvals, questions "
-                               "with a recommended option)")
-    jauto.add_argument("slug")
-    jauto.add_argument("--off", action="store_true", help="ask again")
     job.set_defaults(func=cmd_job)
 
     wk = sub.add_parser("wiki", help="read and write a wiki (shared, or a PM's): memory entries, pages with a "
@@ -7440,7 +6845,7 @@ def build_parser():
     revive_p = sub.add_parser("revive")
     revive_p.add_argument("agent")
     revive_p.add_argument("--reset", action="store_true")
-    revive_p.add_argument("--auto", action="store_true")  # autonomy full: refuses a second one in a row
+    revive_p.add_argument("--auto", action="store_true")  # refuses a second one in a row
     revive_p.set_defaults(func=cmd_revive)
 
     resume_all = sub.add_parser("resume-all")
@@ -7451,15 +6856,7 @@ def build_parser():
     tick.add_argument("--session", help="the session the mod runs in")
     tick.add_argument("--board", action="store_true")
     tick.add_argument("--events-from", type=int)
-    tick.add_argument("--new-token", action="store_true",
-                      help="the mod made its token at its start, finding none: it replaces its session's")
     tick.set_defaults(func=cmd_tick)
-
-    answered = sub.add_parser("answered", help="the orchestrator's user answered a popup (mod)")
-    answered.add_argument("--pane", required=True)
-    answered.add_argument("--session")
-    answered.add_argument("--plans", help="the jobs whose plans the popup showed, comma-separated")
-    answered.set_defaults(func=cmd_answered)
 
     take = sub.add_parser("take-mail", help="the agent's mod takes its inbox after a turn (mod)")
     take.add_argument("--agent", required=True)
@@ -7491,7 +6888,7 @@ def build_parser():
     interview.set_defaults(func=cmd_interview)
 
     pending = sub.add_parser("pending")
-    pending.add_argument("--full", action="store_true", help="with each item's report or plan brief (the mod)")
+    pending.add_argument("--full", action="store_true", help="with each item's report (the mod)")
     pending.set_defaults(func=cmd_pending)
 
     sub.add_parser("extras", help="the extra tools, MCP servers and plugins there are").set_defaults(func=cmd_extras)
@@ -7580,7 +6977,6 @@ def build_parser():
 
 
 def main(argv=None):
-    take_user_token()
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as e:

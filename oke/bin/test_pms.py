@@ -391,7 +391,7 @@ class TestJobPath(PmBase):
 
     def test_job_path_is_refused_once_the_plan_is_approved(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.advance("fix-a", "awaiting_approval")
+        self.advance("fix-a", "working")
         self.assertEqual(self.cli("job", "path", "fix-a", self.repo), 0, self.err)
         self.advance("fix-a", "working")
         self.assertEqual(self.cli("job", "path", "fix-a", self.folder("elsewhere")), 1)
@@ -400,15 +400,15 @@ class TestJobPath(PmBase):
     def test_one_open_direct_job_per_folder(self):
         notes = self.folder("notes")
         self.assertEqual(self.new("calc", "a", "--path", notes), 0, self.err)
-        self.advance("calc", "awaiting_approval")  # calc's plan is with the user: it holds notes
+        self.advance("calc", "working")  # calc's plan is with the user: it holds notes
         self.assertEqual(self.new("calc2", "a"), 0, self.err)
         self.assertEqual(self.cli("job", "path", "calc2", notes), 0, self.err)  # calc2 only reads so far
         self.advance("calc2", "planning")
-        self.assertEqual(self.cli("job", "phase", "calc2", "awaiting_approval"), 1)
+        self.assertEqual(self.cli("job", "phase", "calc2", "working"), 1)
         self.assertIn("calc", self.err)
         self.assertEqual(self.cli("job", "path", "calc2", self.folder("other")), 0, self.err)
         self.planned("calc2")
-        self.assertEqual(self.cli("job", "phase", "calc2", "awaiting_approval"), 0, self.err)
+        self.assertEqual(self.cli("job", "phase", "calc2", "working"), 0, self.err)
 
     def test_an_older_research_job_sets_its_path_while_it_works(self):
         self.old_research("look", "a")
@@ -498,7 +498,7 @@ class TestJobPath(PmBase):
 
     def test_an_approved_job_keeps_its_path_after_a_re_plan(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.advance("fix-a", "awaiting_approval")
+        self.advance("fix-a", "working")
         st = oke.load_state()
         st["jobs"]["fix-a"].update(phase="reviewing", size="small")
         oke.save_state(st)
@@ -540,12 +540,12 @@ class TestJobPath(PmBase):
         self.assertEqual(self.cli("job", "path", "fix-c", self.repo), 0, self.err)
         self.advance("fix-b", "planning")
         self.planned("fix-b")
-        self.assertEqual(self.cli("job", "phase", "fix-b", "awaiting_approval"), 1)  # now it would change it
+        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)  # now it would change it
         self.assertIn("branch oke/fix-b already exists in %s (an earlier job): ask the user: delete that branch, or "
                       "cancel this job and start it under another name" % self.norm(self.repo), self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "planning")
         self.git(self.repo, "branch", "-D", "oke/fix-b")
-        self.assertEqual(self.cli("job", "phase", "fix-b", "awaiting_approval"), 0, self.err)
+        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 0, self.err)
         # approved once: a later path change is checked at once
         st = oke.load_state()
         st["jobs"]["fix-c"]["approved"] = True
@@ -565,20 +565,20 @@ class TestJobPath(PmBase):
         self.pmc("add", "b")
         self.assertEqual(self.new("calc", "a", "--path", inner), 0, self.err)
         self.assertEqual(self.new("calc2", "b", "--path", top), 0, self.err)  # both only read so far
-        self.advance("calc", "awaiting_approval")  # calc2 reads only: no clash yet
+        self.advance("calc", "working")  # calc2 reads only: no clash yet
         self.assertEqual(self.new("calc3", "b", "--path", self.folder("top/inner/deep")), 0, self.err)
         self.advance("calc2", "planning")
-        self.assertEqual(self.cli("job", "phase", "calc2", "awaiting_approval"), 1)  # holds calc's folder
+        self.assertEqual(self.cli("job", "phase", "calc2", "working"), 1)  # holds calc's folder
         self.assertIn("calc", self.err)
         self.advance("calc3", "planning")
-        self.assertEqual(self.cli("job", "phase", "calc3", "awaiting_approval"), 1)  # inside it
+        self.assertEqual(self.cli("job", "phase", "calc3", "working"), 1)  # inside it
         self.assertIn("calc", self.err)
         self.assertEqual(self.new("calc4", "b", "--path", self.folder("top/side")), 0, self.err)  # a sibling
-        self.advance("calc4", "awaiting_approval")
+        self.advance("calc4", "working")
 
     def test_a_job_without_a_path_cannot_execute(self):
         self.assertEqual(self.new("fix-a", "a"), 0, self.err)
-        self.advance("fix-a", "awaiting_approval")
+        self.advance("fix-a", "planning")
         self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
         self.assertIn("no path", self.err)
         self.assertEqual(self.cli("worktree", "fix-a"), 1)
@@ -804,37 +804,8 @@ class TestPendingStart(PmBase):
         self.assertEqual(self.cli("pending"), 0, self.err)
         return dict((i["job"], i) for i in json.loads(self.out)["items"])
 
-    def test_an_approval_cut_before_its_assignment_is_unassigned_not_a_done_report(self):
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.write("home/jobs/fix-a/pm/assignment.md", "agent: a\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\n\nkind: answer\n")  # planning's last
-        self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 1\n---\nthe plan\n")
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["sent_seq"] = 1
-        oke.save_state(st)
-        self.advance("fix-a", "awaiting_approval")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)  # approved: phase first
-        item = self.kinds()["fix-a"]  # compacted here: the plan report must not read as work done
-        self.assertEqual(item["kind"], "unassigned")
-        self.assertIn("was never given", item["text"])
-        self.write("home/jobs/fix-a/pm/assignment.md", "agent: a\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\n\nkind: execute\n")
-        self.assertEqual(self.kinds()["fix-a"]["kind"], "unsent")  # written, not yet sent: the next step
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["sent_seq"] = 2
-        oke.save_state(st)
-        self.assertNotIn("fix-a", self.kinds())  # sent: working, nothing to ask
-        self.write("home/jobs/fix-a/pm/assignment.md", "agent: a\nrole: pm\njob: fix-a\nseq: 3\n---\n## Instruction\n\nkind: answer\n")
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["sent_seq"] = 3
-        oke.save_state(st)
-        self.assertNotIn("fix-a", self.kinds())  # an answer while working is no unassigned
-        self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 3\n---\nwork reviewed\n")
-        self.assertEqual(self.kinds()["fix-a"]["kind"], "report_done")  # the work's own report
-        # never reviewed: the item says to send it back to the PM (seen live: an orchestrator tried to commit)
-        self.assertIn("has no review report", self.kinds()["fix-a"]["text"])
-        self.assertIn("/fix-a-rv/report.md", self.kinds()["fix-a"]["text"])  # where the report goes
-
-    def test_a_plan_reported_in_intake_asks_the_user(self):
-        # seen live: the orchestrator never set planning; the PM's plan report showed in no queue
+    def test_a_done_report_in_intake_with_a_plan_shows_in_the_queue(self):
+        # seen live: the orchestrator never set planning; the PM's report showed in no queue
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
         self.write("home/jobs/fix-a/pm/assignment.md", "agent: a\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\n\nkind: plan\n")
         self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 1\n---\nthe plan\n")
@@ -843,34 +814,7 @@ class TestPendingStart(PmBase):
         oke.save_state(st)
         self.assertNotIn("fix-a", self.kinds())  # no plan.md: nothing to approve
         self.write("home/jobs/fix-a/plan.md", "path: x\n---\n## Goal\nx\n")
-        self.assertNotIn("fix-a", self.kinds())  # the wait moves it on first
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["seen"] = "done:1"  # the wait looked at it and could not
-        oke.save_state(st)
-        item = self.kinds()["fix-a"]
-        self.assertEqual(item["kind"], "report_done")
-        self.assertIn("set `planning` first if it is in intake", item["text"])
-
-    def test_an_approval_after_an_unanswered_peer_answer_is_still_unassigned(self):
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 1\n---\nthe plan\n")
-        # "proceed as if no impact" went out while the plan waited; its report is not in yet
-        self.write("home/jobs/fix-a/pm/assignment.md", "agent: a\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\n\nkind: answer\n")
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["sent_seq"] = 2
-        oke.save_state(st)
-        self.advance("fix-a", "awaiting_approval")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
-        self.write("home/jobs/fix-a/pm/report.md", "type: done\nseq: 2\n---\nthe plan, as answered\n")
-        self.assertEqual(self.kinds()["fix-a"]["kind"], "unassigned")  # never work reviewed
-
-    def test_an_older_curate_start_cut_before_its_assignment_is_unassigned(self):
-        self.old_research("look", "a")
-        self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
-        self.started("look", start_seq=oke.pm_job_report("look")[0])  # curate.md: phase first, then cut
-        item = self.kinds()["look"]
-        self.assertEqual(item["kind"], "unassigned")
-        self.assertIn("was never given", item["text"])
+        self.assertEqual(self.kinds()["fix-a"]["kind"], "report_done")
 
     def research_sent(self, seq, kind):
         self.write("home/jobs/look/pm/assignment.md",
@@ -988,36 +932,11 @@ class TestWorkplace(PmBase):
         oke.save_state(st)
         return wt
 
-    def test_the_brief_shows_the_path_first_and_the_main_sections(self):
-        self.assertEqual(self.new("small", "a", "--path", self.repo), 0, self.err)
-        self.write("home/jobs/small/plan.md", u"job: small\n---\n## Approach\nsize: small\n## Workspace\nmain checkout\n"
-                   u"## Steps\n1. 고친다\n## Acceptance criteria\n1. 통과\n## Check command\n`true`\n"
-                   u"## Impact elsewhere\nnone (nothing)\n## Questions for the user\nnone\n")
-        self.assertEqual(self.cli("job", "brief", "small"), 0, self.err)
-        lines = self.out.splitlines()
-        self.assertEqual(lines[1], "path: " + oke.shown_path(oke.load_state()["jobs"]["small"]["path"]))
-        self.assertIn(u"1. 고친다", self.out)
-        self.assertIn("## Workspace" + chr(10) + "main checkout", self.out)  # the plan's own words
-        self.assertIn("## Check command", self.out)
-        self.assertNotIn("Impact elsewhere", self.out)
-        self.assertTrue(lines[2].startswith("plan: "))
-        self.assertLess(self.out.index("## Check command"), self.out.index("## Steps"))
-        # the mod's form: only jobs awaiting approval
-        self.assertEqual(self.cli("job", "brief", "--json"), 0, self.err)
-        self.assertEqual(json.loads(self.out.splitlines()[-1]), {"briefs": [], "jobs": ["small"]})
-        st = oke.load_state()
-        st["jobs"]["small"]["phase"] = "awaiting_approval"
-        oke.save_state(st)
-        self.assertEqual(self.cli("job", "brief", "--json"), 0, self.err)
-        briefs = json.loads(self.out.splitlines()[-1])["briefs"]
-        self.assertEqual([b["job"] for b in briefs], ["small"])
-        self.assertIn(u"1. 고친다", briefs[0]["brief"])
-
     def test_clean_closes_through_herdr_only_the_tab_oke_opened(self):
         self.assertEqual(self.new("sim", "a", "--path", self.repo), 0, self.err)
         self.advance("sim", "planning")
         self.plan("sim")
-        self.advance("sim", "awaiting_approval")
+        self.advance("sim", "working")
         self.assertEqual(self.cli("job", "phase", "sim", "working"), 0, self.err)
         wt = self.worktree("sim")  # stored id w-sim: herdr may give that id to another tab later
         self.finished("sim")  # done (its review is not what these tests check)
@@ -1039,7 +958,7 @@ class TestWorkplace(PmBase):
         self.assertEqual(self.new("sim", "a", "--path", self.repo), 0, self.err)
         self.advance("sim", "planning")
         self.plan("sim")
-        self.advance("sim", "awaiting_approval")
+        self.advance("sim", "working")
         self.assertEqual(self.cli("job", "phase", "sim", "working"), 0, self.err)
         wt = self.worktree("sim")
         self.finished("sim")  # done (its review is not what these tests check)

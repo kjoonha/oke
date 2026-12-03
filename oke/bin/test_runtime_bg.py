@@ -282,8 +282,8 @@ class TestBoardAndScreen(BgBase):
         oke.save_state(st)
         self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
         self.assertEqual(self.cli("board"), 0, self.err)
-        self.assertIn("To do for you: 0 approvals", self.out)
-        self.assertRegex(self.out, r"  job fix-a: working \S \d+ min\n    plan \S approve \S \[work\] \S review \S done\n")
+        self.assertIn("To do for you: 0 questions", self.out)
+        self.assertRegex(self.out, r"  job fix-a: working \S \d+ min\n    plan \S \[work\] \S review \S done\n")
         self.assertNotIn("fix-a-worker-a1b2c3", self.out)  # subagents only on the full board
         self.assertEqual(self.cli("board", "--full"), 0, self.err)
         self.assertIn("    worker fix-a-worker-a1b2c3: working", self.out)

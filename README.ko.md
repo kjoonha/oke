@@ -120,7 +120,7 @@ GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴�
 - `wiki_path`: wiki 를 두는 곳.
 - `theme`: 프롬프트 위 띠의 캐릭터: `disco` (기본), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, 여러 동물과 색 구성 (`tokyo-night`, `dracula`, `nord`, ...). 모르는 이름은 `disco` 가 된다.
 
-팀 모드 키 (`autonomy`, `models`, `lean_launch` 등) 는 [docs/team-mode.md](docs/team-mode.md) 에 있다.
+팀 모드 키 (`models`, `lean_launch` 등) 는 [docs/team-mode.md](docs/team-mode.md) 에 있다.
 
 ## 팀 모드 (실험적)
 

@@ -308,16 +308,14 @@ class TestReviewFixes5(PeerBase):
     def item(self):
         return oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
 
-    def test_a_second_ruling_is_a_new_item_after_a_deferral(self):
+    def test_a_second_ruling_is_a_new_item(self):
         oke.peer_nudge("pm-b", "fix-a")
         first = self.item()
         self.assertEqual(first["peers"], ["pm-b"])
-        self.as_agent("pm-a")
-        self.assertEqual(self.cli("job", "defer", "fix-a"), 0, self.err)
         oke.peer_nudge("pm-c", "fix-a")
         second = self.item()
         self.assertEqual(second["peers"], ["pm-b", "pm-c"])
-        self.assertFalse(second["deferred"])
+        self.assertNotEqual(first["key"], second["key"])
 
     def test_a_question_item_also_names_the_pms_to_rule_on(self):
         from test_slice3 import REPORT
@@ -355,26 +353,6 @@ class TestBoard(PeerBase):
         self.assertNotIn("after_wait", job)
         lines = "\n".join(t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), [])))
         self.assertIn("waiting for PM pm-b", lines)
-
-
-class TestPhaseByAgent(PeerBase):
-    def test_only_the_orchestrator_sets_a_phase(self):
-        self.as_agent("pm-a")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "awaiting_approval"), 1)
-        self.assertIn("only the orchestrator sets a job's phase", self.err)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "planning")
-        self.as_agent("w7:p1")  # the orchestrator's pane
-        self.cli("job", "phase", "fix-a", "awaiting_approval")
-        self.assertNotIn("only the orchestrator", self.err)
-
-    def test_only_the_orchestrator_records_the_users_answers(self):
-        self.as_agent("pm-a")
-        self.assertEqual(self.cli("job", "auto", "fix-a"), 1)
-        self.assertIn("only the orchestrator turns `job auto` on", self.err)
-        self.assertNotIn("auto", oke.load_state()["jobs"]["fix-a"])
-        self.as_agent("w7:p1")
-        self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
-        self.assertTrue(oke.load_state()["jobs"]["fix-a"]["auto"])
 
 
 if __name__ == "__main__":

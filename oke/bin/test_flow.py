@@ -206,14 +206,6 @@ class TestNoCheck(DoneBase):
         self.order(self.report("fix-a-w1", 1), self.review(1))
         self.assertEqual(self.done(), 0, self.err)
 
-    def test_the_brief_says_how_the_job_is_checked(self):
-        self.assertEqual(self.cli("job", "brief", "fix-a"), 0, self.err)
-        self.assertIn("checked by: `test -f a.txt`", self.out)
-        self.no_check_plan()
-        self.assertEqual(self.cli("job", "brief", "fix-a"), 0, self.err)
-        self.assertIn("checked by review only (no command): a document: nothing runs it. The reviewer grades "
-                      "each acceptance criterion; no test runs", self.out)
-
 
 class TestGrades(DoneBase):
     def verdict(self, body):
@@ -244,12 +236,12 @@ class TestBoardWords(S3Base):
         self.job("fix-a", "planning")
         info = oke.load_state()["jobs"]["fix-a"]
         self.assertEqual(oke.job_step("fix-a", info, {}), "planning")
-        self.assertEqual(oke.job_steps("planning"), (["plan", "approve", "work", "review", "done"], 0))
-        self.assertEqual(oke.job_steps("done"), (["plan", "approve", "work", "review", "done"], 4))
+        self.assertEqual(oke.job_steps("planning"), (["plan", "work", "review", "done"], 0))
+        self.assertEqual(oke.job_steps("done"), (["plan", "work", "review", "done"], 3))
         self.assertEqual(oke.job_steps("done", answer=True), (["plan", "answer", "done"], 2))
         info = dict(info, phase="working")
         self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-rv"}), "reviewing")
-        self.assertEqual(oke.job_steps("reviewing")[1], 3)
+        self.assertEqual(oke.job_steps("reviewing")[1], 2)
         self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-w1"}), "working")
         self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}), "answering")
         self.assertEqual(oke.job_steps("answering"), (["plan", "answer", "done"], 1))
@@ -257,22 +249,22 @@ class TestBoardWords(S3Base):
         self.assertEqual(oke.job_summary(os.path.join(self.home, "jobs", "fix-a")), "x")
 
     def test_the_board_leads_with_what_waits_then_a_card_per_job(self):
-        self.job("fix-a", "awaiting_approval")
+        self.job("fix-a", "working")
         self.intake("fix-a", u"add a subtract button to the calculator " + u"and more " * 20)
         tree = [{"name": "toy", "key": "toy", "pm": None, "jobs": [
-            {"job": "fix-a", "phase": "awaiting_approval", "agents": [], "pending": "plan",
-             "words": oke.users_words(os.path.join(self.home, "jobs", "fix-a")), "step": "awaiting approval",
-             "summary": "a subtract button", "steps": ["plan", "approve", "work", "review"], "at": 1,
+            {"job": "fix-a", "phase": "working", "agents": [], "pending": "question",
+             "words": oke.users_words(os.path.join(self.home, "jobs", "fix-a")), "step": "working",
+             "summary": "a subtract button", "steps": ["plan", "work", "review"], "at": 1,
              "path": "c:/x"}]}]
         lines = [t for _, t in oke.board_lines(tree)]
-        self.assertEqual(lines[0], u"To do for you: 1 approval · 0 questions")
+        self.assertEqual(lines[0], u"To do for you: 1 question")
         self.assertEqual(lines[1], "PM toy")
-        self.assertEqual(lines[2], "job fix-a: awaiting approval, waiting for your approval of the plan")
+        self.assertEqual(lines[2], "job fix-a: working, waiting for your answer to a question")
         self.assertEqual(lines[3], "a subtract button")
         self.assertTrue(lines[4].startswith(oke.SAID + "add a subtract button"), lines[4])
         self.assertTrue(lines[4].endswith(u"…"), lines[4])
         self.assertLessEqual(len(lines[4][len(oke.SAID):].split(u"…")[0]), oke.WORDS_SHORT)
-        self.assertEqual(lines[5], u"plan › [approve] › work › review")
+        self.assertEqual(lines[5], u"plan › [work] › review")
         self.assertEqual(lines[6:], [oke.FULL_HINT])  # something was cut: one hint names --full
         full = [t for _, t in oke.board_lines(tree, full=True)]
         self.assertIn("at c:/x", full)
@@ -280,6 +272,26 @@ class TestBoardWords(S3Base):
         self.assertNotIn(oke.FULL_HINT, full)
         nothing_cut = [t for _, t in oke.board_lines([])]
         self.assertNotIn(oke.FULL_HINT, nothing_cut)
+
+
+class TestPlanned(S3Base):
+    def test_planned_moves_planning_to_working_and_writes_no_report(self):
+        self.job("fix-a", "planning")
+        self.pm_job("fix-a", 1)
+        lines = [u"path: " + self.repo.replace("\\", "/"), "---", "## Approach", "size: normal - one change",
+                 "## Check command", "`true`", "## Acceptance criteria", "1. it works",
+                 "## Questions for the user", "none", ""]
+        self.put(os.path.join(self.home, "jobs", "fix-a", "plan.md"), "\n".join(lines))
+        self.assertEqual(self.cli("job", "planned", "fix-a"), 0, self.err)
+        info = oke.load_state()["jobs"]["fix-a"]
+        self.assertEqual((info["phase"], info["size"]), ("working", "normal"))
+        self.assertEqual(json.loads(self.out.strip().splitlines()[-1]),
+                         {"job": "fix-a", "phase": "working", "size": "normal"})
+        self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-a"), "report.md")))
+
+    def test_the_approval_phase_is_gone(self):
+        self.assertNotIn("awaiting_approval", oke.PHASES)
+        self.assertEqual(oke.OLD_PHASES["awaiting_approval"], "planning")
 
 
 class TestReviewRound1(S3Base):
@@ -295,10 +307,10 @@ class TestReviewRound1(S3Base):
         self.plan("fix-a", "`none (docs only)` since nothing runs")  # its first line is more than that
         self.assertEqual(oke.check_spec("fix-a"), ("none", "docs only"))  # still never a command
 
-    def test_no_worktree_before_the_approval_or_for_an_answer(self):
+    def test_no_worktree_before_the_plan_or_for_an_answer(self):
         self.job("fix-a", "planning")
         self.assertEqual(self.cli("worktree", "fix-a"), 1)
-        self.assertIn("never approved", self.err)
+        self.assertIn("no plan yet", self.err)
         self.job("look", "planning")
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)
         self.assertEqual(self.cli("worktree", "look"), 1)
@@ -326,7 +338,7 @@ class TestReviewRound1(S3Base):
         self.assertTrue(json.loads(self.out)["unchanged"])
         self.assertEqual(self.cli("job", "size", "look", "small"), 0, self.err)
         self.planned("look")
-        self.assertEqual(self.cli("job", "phase", "look", "awaiting_approval"), 0, self.err)
+        self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)
         st = oke.load_state()
         st["jobs"]["look"]["answer"] = True  # past planning an answer stays one
         oke.save_state(st)
@@ -352,7 +364,7 @@ class TestReviewRound1(S3Base):
         self.assertEqual(self.cli("job", "size", "look", "normal"), 0, self.err)
         self.assertFalse(oke.is_answer(oke.load_state()["jobs"]["look"]))
         self.planned("look")
-        self.assertEqual(self.cli("job", "phase", "look", "awaiting_approval"), 0, self.err)
+        self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)
 
     def test_an_older_research_job_already_working_goes_on(self):
         self.old_research("look", "planning")
@@ -370,7 +382,7 @@ class TestOlderInstructions(S3Base):
         self.assertFalse(oke.is_answer(oke.load_state()["jobs"]["look"]))
         self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", "look", "working"), 1)  # the older flow's next step
-        self.assertIn("allowed only from awaiting_approval", self.err)
+        self.assertIn("allowed only from planning", self.err)
         with redirect_stdout(io.StringIO()) as shown:
             self.assertEqual(oke.main(["job", "new", "--help"]), 0)
         self.assertNotIn("--research", shown.getvalue())  # hidden from help

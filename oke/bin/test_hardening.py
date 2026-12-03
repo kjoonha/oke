@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Review findings 4-11 (timeouts, outages during a revive, phase gates, sender,
 reviewer verdict and permissions, orchestrator conflict) and the intake interview."""
-import io
 import json
 import os
 import unittest
@@ -53,13 +52,8 @@ class TestPhaseGates(SpawnBase):
         self.assertIn("bad phase", self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
 
-    def test_working_needs_the_plan_approval_step(self):
-        self.job("fix-a", "planning")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
-        self.advance("fix-a", "working")
-
     def test_done_needs_the_work_started(self):
-        self.job("fix-a", "awaiting_approval")
+        self.job("fix-a", "planning")
         self.verified("fix-a")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 1)
 
@@ -71,11 +65,11 @@ class TestPhaseGates(SpawnBase):
         self.verified("fix-a")
         self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 0, self.err)
 
-    def test_full_autonomy_still_passes_through_the_awaiting_phases(self):
+    def test_a_job_passes_through_the_phases_in_order(self):
         self.job("fix-a", "planning")
         self.verified("fix-a")
         self.planned("fix-a")
-        for step in ("awaiting_approval", "working", "reviewing", "done"):
+        for step in ("working", "reviewing", "done"):
             self.assertEqual(self.cli("job", "phase", "fix-a", step), 0, self.err)
 
     def test_failed_is_always_allowed(self):
@@ -187,7 +181,7 @@ class TestVerdict(SpawnBase):
 
 
 class TestClaudeDevFixes(unittest.TestCase):
-    config = {"models": {}, "wiki_path": "/w", "autonomy": "balanced", "lean_launch": False}
+    config = {"models": {}, "wiki_path": "/w", "lean_launch": False}
 
     def denied(self, role, folder=None):
         args = oke.launch_args(role, self.config, "/h", "/p", folder=folder)
@@ -195,9 +189,7 @@ class TestClaudeDevFixes(unittest.TestCase):
 
     def test_a_pm_gets_no_launch_deny_rules_for_its_subagents_would_get_them(self):
         # a deny rule given at launch reaches the PM's work subagent too: the mod refuses the PM itself
-        for mode in ("conservative", "balanced"):
-            args = oke.launch_args("pm", dict(self.config, autonomy=mode), "/h", "/p")
-            self.assertNotIn("--disallowedTools", args)
+        self.assertNotIn("--disallowedTools", oke.launch_args("pm", self.config, "/h", "/p"))
         self.assertEqual(self.denied("pm"), [])
         self.assertNotIn("--disallowedTools", oke.launch_args("pm", dict(self.config, lean_launch=True), "/h", "/p"))
 
@@ -212,9 +204,8 @@ class TestClaudeDevFixes(unittest.TestCase):
             self.assertNotIn("Bash(git push:*)", self.denied(role))  # a plain push is allowed
             self.assertIn("Bash(git reset --hard:*)", self.denied(role))
             self.assertIn("Bash(git branch --delete --force:*)", self.denied(role))
-        for mode in ("conservative", "balanced"):
-            args = oke.launch_args("orchestrator", dict(self.config, autonomy=mode), "/h", "/p")
-            self.assertIn("Bash(git push --force:*)", args[args.index("--disallowedTools") + 1:])
+        args = oke.launch_args("orchestrator", self.config, "/h", "/p")
+        self.assertIn("Bash(git push --force:*)", args[args.index("--disallowedTools") + 1:])
 
     def test_the_orchestrator_keeps_whole_tree_calls(self):
         self.assertNotIn("Bash(git stash:*)", self.denied("orchestrator"))
@@ -233,105 +224,15 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestUserAnswers(SpawnBase):
-    def test_a_user_only_decision_needs_a_popup_answer_once_a_mod_counts_them(self):
-        # seen live: an orchestrator approved a plan the user had not seen
-        self.job("fix-a", "awaiting_approval")
-        self.job("fix-b", "awaiting_approval")
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"]["ask_gate"] = True  # the mod's tick turns it on
-            oke.save_state(st)
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
-        self.assertIn("AskUserQuestion", self.err)
-        was = oke.whoami
-        self.addCleanup(setattr, oke, "whoami", was)
-        oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--session", "s1", "--plans", "fix-a"), 0, self.err)
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
-        # one answer: the next job's approval needs its own
-        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)
-        self.assertEqual(self.cli("job", "auto", "fix-b"), 0, self.err)
-        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 0, self.err)  # auto: no popup
-        oke.whoami = lambda state, pane, session=None: (("pm", "p", "k", {}), [])
-        self.assertEqual(self.mod_cli("answered", "--pane", "w2:p1"), 0)
-        self.assertEqual(oke.load_state()["orchestrator"]["answers"], 2)  # a PM's popup is not the user's
+class TestRoundsAndCancel(SpawnBase):
+    """Only the orchestrator raises a review cap; a PM never gives a job up."""
 
-    def test_the_orchestrator_cancels_a_job_only_on_a_popup_answer(self):
-        # seen live: an orchestrator that could not finish a job cancelled it by itself
+    def test_only_the_orchestrator_raises_the_review_round_limit(self):
         self.job("fix-a", "working")
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"]["ask_gate"] = True
-            oke.save_state(st)
-        was = oke.whoami
-        self.addCleanup(setattr, oke, "whoami", was)
-        oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
-        self.assertEqual(self.as_orchestrator(["job", "cancel", "fix-a"]), 1)
-        self.assertIn("AskUserQuestion", self.err)
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)
-        self.assertEqual(self.as_orchestrator(["job", "cancel", "fix-a"]), 0, self.err)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
-
-    def test_setting_failed_is_giving_up_and_needs_a_popup_answer_too(self):
-        # seen live: refused a cancel, an orchestrator ran `job phase failed` and archived the job
-        self.job("fix-a", "working")
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"]["ask_gate"] = True
-            oke.save_state(st)
-        self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 1)
-        self.assertIn("AskUserQuestion", self.err)
-
-
-class TestUserAnswersNameTheirDecision(SpawnBase):
-    """Review round 3: an answer counts only for what the popup asked, and only the orchestrator's user
-    raises a review cap or gives a job up."""
-
-    def setUp(self):
-        SpawnBase.setUp(self)
-        was = oke.whoami
-        self.addCleanup(setattr, oke, "whoami", was)
-
-    def gate(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"]["ask_gate"] = True
-            oke.save_state(st)
-
-    def as_mod_of_orchestrator(self):
-        oke.whoami = lambda state, pane, session=None: (("orchestrator", "o", None, {}), [])
-
-    def test_an_answer_to_another_question_approves_no_plan(self):
-        self.job("fix-a", "awaiting_approval")
-        self.job("fix-b", "awaiting_approval")
-        self.gate()
-        self.as_mod_of_orchestrator()
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)  # "which PM?"
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
-        self.assertIn("job fix-a", self.err)
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--plans", "fix-a"), 0, self.err)
-        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)  # its plan was not in the popup
-        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 0, self.err)
-        # the plan the popup showed changed before the approval: it is another plan
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1", "--plans", "fix-b"), 0, self.err)
-        with io.open(os.path.join(self.home, "jobs", "fix-b", "plan.md"), "a", encoding="utf-8") as f:
-            f.write(u"one more step" + chr(10))
-        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 1)
-
-    def test_raising_the_review_round_limit_needs_the_users_answer(self):
-        self.job("fix-a", "working")
-        self.job("fix-b", "working")
-        self.gate()
-        self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-a", "8"]), 1)  # the limit is 5
-        self.assertIn("AskUserQuestion", self.err)
-        self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-a", "3"]), 0, self.err)  # fewer: no popup
-        self.as_mod_of_orchestrator()
-        self.assertEqual(self.mod_cli("answered", "--pane", "w1:p1"), 0, self.err)
+        self.assertEqual(self.cli("job", "rounds", "fix-a", "8"), 1)  # not the orchestrator: refused
+        self.assertIn("only the orchestrator", self.err)
         self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-a", "8"]), 0, self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["review_rounds"], 8)
-        self.assertEqual(self.as_orchestrator(["job", "rounds", "fix-b", "8"]), 1)  # that answer was fix-a's
 
     def test_a_pm_never_cancels_a_job(self):
         self.job("fix-a", "working")

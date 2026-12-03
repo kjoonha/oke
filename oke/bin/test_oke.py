@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
         self.git(repo, "worktree", "add", "-q", p, "-b", "wt")
         return p
 
-    PATH = ("intake", "planning", "awaiting_approval", "working", "done")
+    PATH = ("intake", "planning", "working", "done")
 
     def advance(self, name, phase):
         """Walk job `name` through the phases up to `phase`, as the orchestrator does
@@ -116,12 +116,10 @@ class Base(unittest.TestCase):
         for step in self.PATH[start:self.PATH.index(phase) + 1]:
             if step == "done":
                 self.verified(name)
-            if step == "awaiting_approval":
-                self.planned(name)
             self.assertEqual(self.cli("job", "phase", name, step), 0, self.err)
 
     def planned(self, name):
-        """The PM's plan.md, which `job phase awaiting_approval` asks for."""
+        """The PM's plan.md, a plan the `job planned` step reads."""
         plan = os.path.join(oke.oke_home(), "jobs", name, "plan.md")
         if not os.path.exists(plan):
             os.makedirs(os.path.dirname(plan), exist_ok=True)
@@ -167,30 +165,11 @@ class Base(unittest.TestCase):
         elif args[:1] == ["wiki"] and "--repo" in args:
             i = args.index("--repo")
             args[i:i + 2] = ["--wiki", self.pm_for(args[i + 1])]
-        gated = args[:1] == ["job"] and len(args) > 1 and (
-            args[1] in oke.ORCHESTRATOR_ACTIONS)
-        if gated and not self.speaks_as_another():
-            return self.as_orchestrator(args)  # the test speaks as the orchestrator, as the skills do
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = oke.main(args)
         self.out, self.err = out.getvalue(), err.getvalue()
         return code
-
-    MOD_TOKEN = "mod-token-" + "0123456789abcdef" * 3
-
-    def mod_cli(self, *args):
-        """Run `args` as the orchestrator's mod does: with its token, whose hash its tick recorded."""
-        with oke.locked():
-            s = oke.load_state()
-            if not (s["orchestrator"].get("user_token") or {}).get("hash"):
-                s["orchestrator"]["user_token"] = {"hash": oke.token_hash(self.MOD_TOKEN), "session": None}
-                oke.save_state(s)
-        os.environ[oke.USER_TOKEN_ENV] = self.MOD_TOKEN
-        try:
-            return self.cli(*args)
-        finally:
-            os.environ.pop(oke.USER_TOKEN_ENV, None)
 
     TEST_ORCHESTRATOR = "oke-test-orchestrator"
 
@@ -275,15 +254,24 @@ class TestState(Base):
         home = os.path.join(self.tmp, "nope")
         os.environ["OKE_HOME"] = home
         self.assertEqual(oke.load_state(), {"orchestrator": {}, "pms": {}, "jobs": {}})
-        self.assertEqual(oke.load_config()["autonomy"], "balanced")
+        self.assertEqual(oke.load_config()["models"]["pm"], "opus")
         self.assertTrue(os.path.isdir(home))
 
     def test_config_file_overrides_defaults(self):
-        self.write("home/config.json", '{"autonomy": "full", "models": {"worker": "haiku"}}')
+        self.write("home/config.json", '{"theme": "slime", "models": {"worker": "haiku"}}')
         c = oke.load_config()
-        self.assertEqual(c["autonomy"], "full")
+        self.assertEqual(c["theme"], "slime")
         self.assertEqual(c["models"], {"pm": "opus", "worker": "haiku", "reviewer": "opus"})
         self.assertFalse(c["wiki_path"].startswith("~"))
+
+    def test_an_old_state_with_a_plan_awaiting_approval_reads_as_planning(self):
+        self.write("home/state.json", json.dumps({"orchestrator": {}, "pms": {}, "jobs": {
+            "old": {"pm": "pm-x", "path": None, "phase": "awaiting_approval"}}}))
+        self.assertEqual(oke.load_state()["jobs"]["old"]["phase"], "planning")
+
+    def test_give_execute_is_an_unknown_kind(self):
+        self.assertEqual(self.cli("job", "give", "fix-a", "execute"), 1)
+        self.assertIn("invalid choice: 'execute'", self.err)
 
     def test_broken_state_is_set_aside(self):
         self.write("home/state.json", "{broken")
@@ -466,7 +454,7 @@ class TestState(Base):
         self.assertEqual(self.cli("job", "new", "fix-a", "--repo", repo), 0, self.err)
         self.advance("fix-a", "planning")
         self.planned("fix-a")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "awaiting_approval"), 1)
+        self.assertEqual(self.cli("job", "phase", "fix-a", "working"), 1)
         self.assertIn("oke/fix-a", self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "planning")
 
@@ -482,17 +470,6 @@ class TestState(Base):
         if os.path.realpath(self.path("link")) == self.path("link"):
             self.skipTest("realpath does not resolve symlinks here")
         self.assertEqual(oke.repo_key(os.path.join(self.path("link"), "r")), oke.repo_key(repo))
-
-    def test_edit_rules_cover_the_resolved_path(self):
-        os.makedirs(self.path("real"))
-        self.symlink_or_skip(self.path("real"), self.path("link"))
-        real = os.path.realpath(self.path("link"))
-        if real == self.path("link"):
-            self.skipTest("realpath does not resolve symlinks here")
-        rules = oke.edit_rules(self.path("link"))
-        for r in oke.edit_rules(real):
-            self.assertIn(r, rules)
-        self.assertIn(oke.edit_rules(self.path("link"))[0], rules)
 
     def test_job_new_rejects_bad_slug(self):
         repo = self.git_repo("r")
@@ -899,15 +876,6 @@ class TestSpawn(SpawnBase):
         self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 1)
         self.assertIn("pane_not_found", self.err)
 
-    def test_launch_args_by_autonomy(self):
-        c = dict(oke.load_config(), autonomy="conservative", lean_launch=False)
-        self.assertIn("manual", oke.launch_args("pm", c, "/h", "/p"))
-        c["autonomy"] = "balanced"
-        args = oke.launch_args("pm", c, "/h", "/p")
-        self.assertIn("bypassPermissions", args)
-        self.assertEqual(args[args.index("--model") + 1], "opus")
-        self.assertNotIn("--bare", args)
-
     def test_lean_launch_keeps_the_users_deny_rules_and_guard_hooks(self):
         conf = os.path.join(self.home, "claude-conf")
         os.makedirs(conf)
@@ -1011,20 +979,6 @@ class TestSpawn(SpawnBase):
             self.assertEqual(json.load(f), {"mcpServers": {"codegraph": {"command": "codegraph"}}})
         with open(args[args.index("--settings") + 1]) as f:
             self.assertEqual(json.load(f)["enabledPlugins"], {"sp@m": True})
-
-    def test_conservative_agents_can_still_write_their_own_files(self):
-        c = dict(oke.load_config(), autonomy="conservative", wiki_path="/w")
-        pm = oke.launch_args("pm", c, "/h", "/p")
-        allowed = pm[pm.index("--allowedTools") + 1:]
-        self.assertIn(oke.edit_rules("/h")[0], allowed)
-        self.assertIn(oke.edit_rules("/w")[0], allowed)
-        self.assertIn("Bash(herdr:*)", allowed)
-        self.assertIn("Bash(git:*)", allowed)
-
-    def test_edit_rules(self):
-        self.assertEqual(oke.edit_rules("/home/u/.oke", windows=False), ["Edit(//home/u/.oke/**)"])
-        self.assertEqual(oke.edit_rules("C:\\Users\\u\\.oke", windows=True),
-                         ["Edit(//c/Users/u/.oke/**)", "Edit(//C:/Users/u/.oke/**)"])
 
     def test_spawn_resume_passes_session(self):
         a = self.assignment("pm-toy", "pm")
@@ -1152,7 +1106,7 @@ class TestStatus(SpawnBase):
     def test_job_classes(self):
         self.set_pm()
         self.job("j-work", "working")
-        self.job("j-plan", "awaiting_approval")
+        self.job("j-plan", "planning")
         self.assertEqual(self.cli("job", "subagent", "j-work", "a1", "--type", "oke:worker"), 0, self.err)
         self.assertEqual(self.cli("job", "subagent", "j-work", "r1", "--type", "oke:reviewer",
                                   "--target", "C:/oke/jobs/j-work/j-work-rv/assignment.md"), 0, self.err)
@@ -1164,10 +1118,10 @@ class TestStatus(SpawnBase):
                                                "r1": {"type": "oke:reviewer", "live": True}}))
         self.assertNotIn("agents", work)
         self.assertEqual(alive["jobs"]["j-plan"]["subagents"], {})
-        self.assertEqual(alive["jobs"]["j-plan"]["class"], "awaiting_user")
+        self.assertEqual(alive["jobs"]["j-plan"]["class"], "alive")
         dead = self.status([])
         self.assertEqual(dead["jobs"]["j-work"]["class"], "disconnected")
-        self.assertEqual(dead["jobs"]["j-plan"]["class"], "awaiting_user")
+        self.assertEqual(dead["jobs"]["j-plan"]["class"], "disconnected")
 
     def test_orphan_job_dir(self):
         os.makedirs(os.path.join(self.home, "jobs", "old-job"))

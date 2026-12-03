@@ -220,7 +220,7 @@ class TestRevive(ReviveBase):
         self.assertEqual(oke.revive("pm-toy"), "revived")
 
     def test_an_automatic_resume_is_never_repeated_without_a_report(self):
-        # autonomy full: a revive that failed or died at once goes to the user
+        # `--auto`: a revive that failed or died at once goes to the user
         self.revive_scenario()
         self.assertEqual(oke.revive("pm-toy", auto=True), "revived")
         self.assertTrue(self.rec()["auto_revived"])

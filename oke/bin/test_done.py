@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """A job is done after its latest review passed; its worktree and branch stay for
 the user until `job clean`; a new job may continue a done job's branch."""
-import contextlib
 import io
 import json
 import os
@@ -182,20 +181,6 @@ class TestReviewedInPlace(DoneBase):
         self.reviewed(job="fix-u")
         self.assertEqual(self.done("fix-u"), 0, self.err)
 
-    def test_the_brief_names_the_other_open_jobs_in_place(self):
-        self.assertNotIn("also open in place", oke.job_brief("fix-a"))
-        self.job("fix-b", "working")
-        self.job("fix-c", "planning")
-        self.assertIn("also open in place in this folder: job fix-b (working), fix-c (planning)",
-                      oke.job_brief("fix-a"))
-        self.assertEqual(self.cli("job", "brief", "fix-a"), 0, self.err)
-        self.assertIn("also open in place in this folder", self.out)
-        st = oke.load_state()
-        st["jobs"]["fix-b"]["phase"] = "done"
-        st["jobs"]["fix-c"]["worktree"] = {"path": self.path("wt-c")}  # its own worktree: apart
-        oke.save_state(st)
-        self.assertNotIn("also open in place", oke.job_brief("fix-a"))
-
     def test_a_commit_of_the_reviewed_files_does_not_block_done(self):
         self.put("b.txt", "b\n")
         self.reviewed()
@@ -233,11 +218,11 @@ class TestClean(DoneBase):
         card = [j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"] if j["job"] == "fix-a"]
         self.assertEqual(len(card), 1)
         self.assertEqual((card[0]["phase"], card[0]["archived"]), ("done", True))
-        self.assertEqual((card[0]["steps"], card[0]["at"]), (["plan", "approve", "work", "review", "done"], 4))
+        self.assertEqual((card[0]["steps"], card[0]["at"]), (["plan", "work", "review", "done"], 3))
         lines = [t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), []))]
         self.assertIn("PM %s" % key, lines)
         self.assertIn("job fix-a: done", lines)
-        self.assertIn(u"plan › approve › work › review › [done]", lines)
+        self.assertIn(u"plan › work › review › [done]", lines)
         self.assertEqual(self.cli("job", "dismiss", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"dismissed": "fix-a"})
         self.assertFalse([j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"]])
@@ -350,22 +335,6 @@ class TestContinue(DoneBase):
         self.assertEqual(self.tip("oke/fix-b"), self.a_tip)
         self.git(self.repo, "update-ref", "-d", "refs/heads/oke/fix-a")  # merged and deleted by the user
         self.assertEqual(oke.kept_worktrees()[0]["branch"], None)
-
-
-class TestOrchestratorActions(SpawnBase):
-    def test_only_the_recorded_orchestrator_runs_its_job_actions(self):
-        self.job("q", "working")
-        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-        for argv in (["job", "auto", "q"], ["job", "phase", "q", "reviewing"]):
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = oke.main(argv)  # no runtime place and no recorded session: refused
-            self.assertEqual(code, 1, argv)
-            self.assertIn("only the orchestrator", err.getvalue())
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "someone-else"
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(oke.main(["job", "auto", "q"]), 1)
-        self.assertFalse(oke.load_state()["jobs"]["q"].get("auto"))
 
 
 class TestRunTimed(unittest.TestCase):

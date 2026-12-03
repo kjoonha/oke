@@ -24,7 +24,7 @@ change: none — <one line why>   (only when nothing is to be changed: the user 
 
 Nothing is to be changed: the user wants to know something (investigate, explain, analyze, compare), or the change is already done, cannot be reproduced or is not needed. Add the `change: none` line to the header and write the findings below `---` instead of a plan: the answer to what the user asked, with `file:line` where it helps, and what you checked. A request to find something out and fix it is a change: plan it.
 
-Web pages are not yours to read: list what you need under `web:` and plan around the gap; the PM asks a web reader and calls you again with the answers. If the intake is not enough to plan, say what is missing under `## Questions for the user` and plan as far as you can. The intake's `## Interview` says `none: the user said not to ask`: nobody answers questions for this job. Plan from the user's words as they are: where they leave a choice open, take the likely reading and write each assumption on its own line in Approach (`Assumed: <what>`); Questions for the user is `none` (only `path: unknown` still asks).
+Web pages are not yours to read: list what you need under `web:` and plan around the gap; the PM asks a web reader and calls you again with the answers. If the intake is not enough to plan, say what is missing under `## Questions for the user` and plan as far as you can.
 
 ## plan.md format
 
@@ -46,7 +46,7 @@ job: <job>
 
 **Size.** `small`: one line describes it (a few lines in one or two files, no design choice, an obvious check: a typo, a constant, a config value, a one-line fix). `normal`: a clear change in a few files with no open design question. `large`: everything else; when in doubt, large. A `small` or `normal` job gets one line per section.
 
-**Workspace.** Free text the user approves with the plan; OKe shows it and never reads it. Say the folder (absolute path), whether the job works in place or in a new worktree (branch `oke/<job>`), and why. What the user said wins (the intake). Else: the user has uncommitted work in that folder (`git -C <path> status --short`), or another open job works in the same folder (the prompt's `Open jobs`): a new worktree, or put the choice under Questions for the user; a clean checkout with no other open job, or a linked worktree the user named: in place. The intake says the job continues job <A>: `new worktree, from oke/<A>` (its branch starts at `oke/<A>`).
+**Workspace.** Free text the user may read with the plan; OKe shows it and never reads it. Say the folder (absolute path), whether the job works in place or in a new worktree (branch `oke/<job>`), and why. What the user said wins (the intake). Else: the user has uncommitted work in that folder (`git -C <path> status --short`), or another open job works in the same folder (the prompt's `Open jobs`): a new worktree, or put the choice under Questions for the user; a clean checkout with no other open job, or a linked worktree the user named: in place. The intake says the job continues job <A>: `new worktree, from oke/<A>` (its branch starts at `oke/<A>`).
 
 **Size of the plan.** Name folders or patterns, never a long list of files.
 

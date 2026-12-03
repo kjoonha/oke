@@ -65,29 +65,19 @@ class TestJobState(S3Base):
     def test_a_plan_that_changes_nothing_is_an_answer(self):
         # seen live: a PM answered a question as a plan, and the user was asked to approve it
         self.job("fix-a", "planning")
+        self.pm_job("fix-a", 1)
         plan = os.path.join(oke.oke_home(), "jobs", "fix-a", "plan.md")
         with io.open(plan, "w", encoding="utf-8") as f:
             f.write(u"## Approach\nsize: small\n\n## Changes\nnone (answer only)\n")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "awaiting_approval"), 1)
+        self.assertEqual(self.cli("job", "planned", "fix-a"), 1)
         self.assertIn("job answer fix-a", self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "planning")
 
     def test_a_planning_job_is_never_set_reviewing(self):
         # seen live: an orchestrator set a planning job reviewing to get past done's refusal
         self.job("fix-a", "planning")
         self.assertEqual(self.cli("job", "phase", "fix-a", "reviewing"), 1)
         self.assertIn("cannot go from planning to reviewing", self.err)
-
-    def test_defer_records_the_current_item_key(self):
-        self.job("fix-a", "awaiting_approval")
-        self.assertEqual(self.cli("job", "defer", "fix-a"), 0)
-        job = oke.load_state()["jobs"]["fix-a"]
-        self.assertEqual(job["deferred"], "plan:%r" % job["phase_at"])
-
-    def test_defer_with_nothing_pending_fails(self):
-        self.job("fix-a", "working")
-        self.pm_job("fix-a", 1, REPORT("waiting", 1))  # handed over, nothing asked
-        self.assertEqual(self.cli("job", "defer", "fix-a"), 1)
-
 
 class InboxBase(S3Base):
     def setUp(self):
@@ -679,10 +669,10 @@ class TestPmWait(InboxBase):
         oke.save_state(s)
         self.fake({})
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
-        self.assertIn("kind: execute", self.err)
+        self.assertIn("not `kind: plan`", self.err)
         self.assertEqual(self.texts("pm-toy"), [])
         self.put(os.path.join(folder, "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\nsize: small\n")
+                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: answer\n")
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
 
     def test_a_job_in_intake_is_not_sent(self):
@@ -707,18 +697,6 @@ class TestPmWait(InboxBase):
         self.put(os.path.join(folder, "assignment.md"),
                  "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: plan\n")
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 0, self.err)
-
-    def test_execute_is_sent_only_after_the_approval(self):
-        # seen live: an orchestrator rewrote a planning job's assignment to `kind: execute`
-        folder = self.pm_job("fix-a", 2, sent=False)
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "planning"
-        oke.save_state(s)
-        self.put(os.path.join(folder, "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: execute\n")
-        self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 1)
-        self.assertIn("not `kind: execute`", self.err)
 
     def test_a_wait_that_ended_says_so_in_its_mark(self):
         # the mod refuses a second wait only while one runs: an ended one must say it ended
@@ -804,7 +782,7 @@ class TestPmFolderUsers(ReviveBase):
                                   "--error", "billing_error"), 0)
 
     def test_a_pm_give_up_fails_only_the_jobs_owing_a_report(self):
-        self.job("fix-b", "awaiting_approval")
+        self.job("fix-b", "working")
         owing = self.pm_job("fix-a", 3, REPORT("waiting", 2))
         answered = self.pm_job("fix-b", 1, REPORT("done", 1))
         self.give_up()
@@ -865,17 +843,10 @@ class TestPending(S3Base):
         oke.save_state(s)
 
     def test_order_is_rank_then_time(self):
-        self.job("p-old", "awaiting_approval")
-        self.at("p-old", 1.0)
-        self.job("p-new", "awaiting_approval")
-        self.at("p-new", 9.0)
         self.job("q", "working")
         self.pm_job("q", 2, REPORT("question", 2))
         self.job("d", "planning")
         self.pm_job("d", 1, REPORT("done", 1))
-        s = oke.load_state()
-        s["jobs"]['d']["seen"] = "done:1"  # the wait looked at it and could not move it on
-        oke.save_state(s)
         self.assertEqual(self.cli("job", "new", "w", "--repo", self.repo), 0)
         with open(os.path.join(oke.oke_home(), "jobs", "w", "plan.md"), "w") as f:
             f.write("job: w\n---\n## Workspace\nnew worktree (branch oke/w)\n")  # q works in the checkout itself
@@ -883,20 +854,12 @@ class TestPending(S3Base):
         self.pm_job("w", 1, REPORT("waiting", 1))
         items = self.pending()
         self.assertEqual([(i["job"], i["kind"]) for i in items],
-                         [("d", "report_done"), ("q", "question"), ("p-old", "plan"), ("p-new", "plan")])
+                         [("d", "report_done"), ("q", "question")])
 
     def test_a_report_of_an_old_seq_is_not_pending(self):
         self.job("q", "working")
         self.pm_job("q", 3, REPORT("question", 2))
         self.assertEqual(self.pending(), [])
-
-    def test_a_deferred_item_is_flagged_until_its_job_moves_on(self):
-        self.job("q", "working")
-        self.pm_job("q", 2, REPORT("question", 2))
-        self.assertEqual(self.cli("job", "defer", "q"), 0)
-        self.assertTrue(self.pending()[0]["deferred"])
-        self.pm_job("q", 3, REPORT("question", 3))
-        self.assertFalse(self.pending()[0]["deferred"])
 
     def test_done_and_failed_jobs_are_left_out(self):
         self.job("x", "done")
