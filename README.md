@@ -124,7 +124,7 @@ Team keys (`models`, `lean_launch`, ...) are in [docs/team-mode.md](docs/team-mo
 
 ## Team mode (experimental)
 
-`/oke:team` turns the session into an orchestrator that runs several PMs at once, each as its own session with work and review subagents. It uses the same PMs, wikis and learning as basic mode. PMs run in herdr panes (herdr 0.9.5 or later) or, without herdr, as background `claude --bg` sessions. A background session cannot answer the trust dialog, so open `claude` once in `~/.oke` and in each git checkout or folder a job works in, and accept it. Team mode starts its agents with bypass or dontAsk permissions and keeps two safety blocks (destructive git, your decisions). Details, the board and the team settings: [docs/team-mode.md](docs/team-mode.md).
+`/oke:team` turns the session into an orchestrator that runs several PMs at once, each as its own session with work and review subagents. It uses the same PMs, wikis and learning as basic mode. PMs run in herdr panes (herdr 0.9.5 or later) or, without herdr, as background `claude --bg` sessions. A background session cannot answer the trust dialog, so open `claude` once in `~/.oke` and in each git checkout or folder a job works in, and accept it. Team mode starts its agents with bypass or dontAsk permissions and keeps two safety blocks (destructive git, OKe's state file). Details, the board and the team settings: [docs/team-mode.md](docs/team-mode.md).
 
 ## Development
 

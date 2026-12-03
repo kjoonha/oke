@@ -1077,41 +1077,9 @@ def fs_roots():
     return [d + ":/" for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(d + ":/")]
 
 
-def memory_dir(cwd):
-    """The Claude Code memory folder of a session started in `cwd`."""
-    folder = re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(native_path(cwd)))
-    return os.path.join(os.path.abspath(native_path(claude_config_dir())), "projects", folder, "memory")
-
-
-def memory_dirs(cwd):
-    """Every memory folder a session in `cwd` may use: the one named after `cwd`, and, in
-    git, the one Claude Code shares across a repository's worktrees and subfolders, named
-    after the main checkout's root (the folder that holds the git common dir)."""
-    out = [memory_dir(cwd)]
-    code, common = git_out(native_path(cwd), "rev-parse", "--git-common-dir")
-    if code == 0 and common:
-        common = os.path.normpath(os.path.join(native_path(cwd), native_path(common)))
-        if os.path.basename(common) == ".git":  # a bare repository has no main checkout
-            main = memory_dir(os.path.dirname(common))
-            if main not in out:
-                out.append(main)
-    return out
-
-
 def agent_cwd(me):
     folder = agent_folder(*me)
     return (read_header(os.path.join(folder, "assignment.md")) or {}).get("cwd") if folder else None
-
-
-def home_areas(state, me):
-    """The folders under $OKE_HOME agent `me` may Edit or Write: its own folder, a PM's
-    open jobs' folders and tmp/. Never state.json, config.json, another PM's folder,
-    automations/ or the wikis."""
-    role, name, pm, record = me
-    out = [agent_folder(role, name, pm, record), os.path.join(oke_home(), "tmp")]
-    if role == "pm":
-        out += [os.path.join(oke_home(), "jobs", n) for n in open_jobs(state, pm)]
-    return [real_dir(d) for d in out if d]
 
 
 def memory_snapshot(pm, soul=False):
@@ -2739,20 +2707,12 @@ def cmd_tick(args):
         role, name, key, record = me
         out["role"], out["agent"] = role, name
         out["folder"] = agent_folder(role, name, key, record)
-        # the orchestrator writes only in OKe's home outside the wikis, and its own memory
         out["home"] = oke_home()
         config = load_config()
         out["wiki"], out["theme"] = config["wiki_path"], config["theme"]
-        out["claude_dir"] = os.path.abspath(native_path(claude_config_dir()))
         # a folder reached through a symbolic link has a second name (seen live: ~/.oke a link to
         # another disk): the mod reads a path under either as the one above
-        out["aliases"] = path_aliases([out["home"], out["wiki"], out["claude_dir"]])
-        if role == "pm":
-            # where the mod lets it write under OKe's home (its own folder, tmp/, its open jobs')
-            out["home_areas"] = [d.replace("\\", "/") for d in home_areas(state, me)]
-            cwd = agent_cwd(me)
-            # its cwd's memory folder and, in git, the repository's shared one (all its worktrees use it)
-            out["memories"] = [m.replace("\\", "/") for m in memory_dirs(cwd)] if cwd else []
+        out["aliases"] = path_aliases([out["home"], out["wiki"]])
         if role == "pm":
             # its work and review subagents, and what their rules need: where each job works and its phase
             out["subagents"] = job_subagents(state, key)

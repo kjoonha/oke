@@ -606,17 +606,10 @@ class TestTickAreas(PmBase):
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
                 self.skipTest("no symlinks here")
 
-    def test_tick_gives_the_mod_the_home_areas_and_the_memory_folder(self):
+    def test_tick_gives_the_mod_the_pms_subagents_and_reviewer_model(self):
         os.environ["HERDR_PANE_ID"] = "w1:p3"
         self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
-        jobs = oke.real_dir(os.path.join(oke.oke_home(), "jobs")).replace("\\", "/")
-        self.assertEqual(sorted(a for a in out["home_areas"] if a.startswith(jobs)),
-                         [jobs + "/code", jobs + "/notes"])  # its open jobs' folders
-        self.assertIn(oke.real_dir(os.path.join(oke.oke_home(), "tmp")).replace("\\", "/"), out["home_areas"])
-        self.assertNotIn("write_areas", out)
-        self.assertTrue(all(m.endswith("/memory") for m in out["memories"]))
-        self.assertNotIn("memory", out)
         self.assertEqual(out["subagents"], {})  # none started: no subagent of the PM writes
         self.assertEqual(out["reviewer_model"], "opus")  # the mod gives every review subagent this model
 
@@ -644,39 +637,6 @@ class TestTickAreas(PmBase):
         # as the disk spells it: a subagent started in it runs there
         self.assertEqual(info["notes"]["cwd"], oke.shown_path(oke.job_cwd(oke.load_state()["jobs"]["notes"])))
         self.assertTrue(info["notes"]["cwd"] and "\\" not in info["notes"]["cwd"])
-
-
-class TestMemory(PmBase):
-    def test_a_pm_in_a_worktree_may_write_its_own_and_the_repositorys_memory(self):
-        wt = self.path("wt")
-        self.git(self.repo, "worktree", "add", "-q", wt, "-b", "wt")
-        os.makedirs(os.path.join(wt, "sub"))
-        claude = self.path("claude")
-        os.environ["CLAUDE_CONFIG_DIR"] = claude
-        self.addCleanup(os.environ.pop, "CLAUDE_CONFIG_DIR", None)
-        slug = lambda p: re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(p))
-        main = os.path.join(claude, "projects", slug(self.repo), "memory")
-        for cwd in (wt, os.path.join(wt, "sub"), os.path.join(self.repo, "sub2")):
-            if not os.path.isdir(cwd):
-                os.makedirs(cwd)
-            dirs = oke.memory_dirs(cwd)
-            self.assertEqual(dirs[0], os.path.join(claude, "projects", slug(cwd), "memory"))
-            self.assertEqual(dirs[-1], main, cwd)
-        self.assertEqual(oke.memory_dirs(self.repo), [main])
-        plain = self.folder("plain")
-        self.assertEqual(len(oke.memory_dirs(plain)), 1)
-        self.pmc("add", "a")
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.write("home/pms/a/assignment.md",
-                   "agent: a\nrole: pm\ncwd: %s\nseq: 1\n---\n" % wt.replace("\\", "/"))
-        me = ("pm", "a", "a", {"agent": "a"})
-        real = oke.whoami
-        oke.whoami = lambda state, pane, session=None: (me, [])
-        self.addCleanup(setattr, oke, "whoami", real)
-        self.assertEqual(self.cli("tick", "--pane", "w1:p9"), 0, self.err)
-        out = json.loads(self.out.strip().splitlines()[-1])
-        own = os.path.join(claude, "projects", slug(wt), "memory").replace("\\", "/")
-        self.assertEqual(out["memories"], [own, main.replace("\\", "/")])  # its cwd's and the repository's
 
 
 class TestRealPaths(PmBase):
