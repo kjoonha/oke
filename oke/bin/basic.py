@@ -10,6 +10,7 @@ import sys
 import time
 
 TEAM_ENV = "OKE_TEAM"  # set in the settings of every agent OKe spawns (team mode)
+LOCK_WAIT = 60  # seconds `oke be` waits for a running extraction of the session before it rebinds
 
 
 def sessions_dir(oke):
@@ -116,15 +117,27 @@ def preamble(oke, pm):
 
 def file_before_switch(oke, session, rec):
     """What the session did as its old PM is extracted (as `oke learn extract --session`) before it
-    is bound to another PM, so the old PM's wiki gets it. A failure leaves the offset: not fatal."""
+    is bound to another PM, so the old PM's wiki gets it. An extraction of the session that runs
+    already is waited for (up to LOCK_WAIT seconds), then this one runs under its lock: what the old
+    PM learned is never filed under the new one. A failure leaves the offset: not fatal."""
+    held = False
     try:
         if os.path.getsize(rec.get("transcript") or "") <= int(rec.get("offset") or 0):
             return
-        import argparse
         import learn  # imports this module: not at the top
-        learn.cmd_extract(oke, argparse.Namespace(session=session))
+        name = "learn-" + session
+        deadline = time.time() + LOCK_WAIT
+        held = oke.try_lock(name)
+        while not held and time.time() < deadline:
+            time.sleep(0.2)
+            held = oke.try_lock(name)
+        if held:
+            learn.extract_locked(oke, session)
     except Exception:
         pass
+    finally:
+        if held:
+            oke.unlock("learn-" + session)
 
 
 def cmd_be(oke, args):

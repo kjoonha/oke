@@ -223,35 +223,40 @@ def cmd_extract(oke, args):
     if not oke.try_lock("learn-" + session):
         return 0  # another extraction of this session is running
     try:
-        rec = basic.read_session(oke, session)  # under the lock: the offset the last extraction left
-        if not rec or not rec.get("transcript"):
-            return oke.fail("no transcript known for session %s" % session)
-        try:
-            lines, new_offset = read_new(rec["transcript"], int(rec.get("offset") or 0))
-        except (IOError, OSError) as e:
-            note(oke, "extract %s: cannot read the transcript: %s" % (session, e))
-            return oke.fail("cannot read the transcript: %s" % e)
-        text = cap_newest("\n".join(condense(lines)))
-        if text.strip():
-            try:
-                answer = run_model(oke, build_prompt(oke, rec, text))
-            except RuntimeError as e:
-                note(oke, "extract %s failed: %s" % (session, e))
-                if not isinstance(e, NotStarted):  # a call that ran and gave nothing useful was billed:
-                    try:  # the Stop hook waits for `every_kb` more before it pays again
-                        basic.touch_session(oke, session, failed_at=os.path.getsize(rec["transcript"]))
-                    except (IOError, OSError):
-                        pass
-                return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
-            if answer["items"]:
-                os.makedirs(queue_dir(oke), exist_ok=True)
-                name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
-                oke.write_json_atomic(os.path.join(queue_dir(oke), name),
-                                      {"session": session, "pm": answer.get("pm"), "items": answer["items"]})
-        basic.touch_session(oke, session, offset=new_offset, failed_at=None)
-        return apply_queue(oke)
+        return extract_locked(oke, session)
     finally:
         oke.unlock("learn-" + session)
+
+
+def extract_locked(oke, session):
+    """The extraction of `cmd_extract`, for a caller that holds the `learn-<session>` lock."""
+    rec = basic.read_session(oke, session)  # under the lock: the offset the last extraction left
+    if not rec or not rec.get("transcript"):
+        return oke.fail("no transcript known for session %s" % session)
+    try:
+        lines, new_offset = read_new(rec["transcript"], int(rec.get("offset") or 0))
+    except (IOError, OSError) as e:
+        note(oke, "extract %s: cannot read the transcript: %s" % (session, e))
+        return oke.fail("cannot read the transcript: %s" % e)
+    text = cap_newest("\n".join(condense(lines)))
+    if text.strip():
+        try:
+            answer = run_model(oke, build_prompt(oke, rec, text))
+        except RuntimeError as e:
+            note(oke, "extract %s failed: %s" % (session, e))
+            if not isinstance(e, NotStarted):  # a call that ran and gave nothing useful was billed:
+                try:  # the Stop hook waits for `every_kb` more before it pays again
+                    basic.touch_session(oke, session, failed_at=os.path.getsize(rec["transcript"]))
+                except (IOError, OSError):
+                    pass
+            return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
+        if answer["items"]:
+            os.makedirs(queue_dir(oke), exist_ok=True)
+            name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
+            oke.write_json_atomic(os.path.join(queue_dir(oke), name),
+                                  {"session": session, "pm": answer.get("pm"), "items": answer["items"]})
+    basic.touch_session(oke, session, offset=new_offset, failed_at=None)
+    return apply_queue(oke)
 
 
 # ---------------------------------------------------------------- the curator
@@ -472,6 +477,46 @@ def learned_size(oke):
         return os.path.getsize(learned_path(oke))
     except OSError:
         return 0
+
+
+def rename_pm_in_log(oke, old, new, wait=10):
+    """learned.log lines of PM `old` now name `new` (a PM renamed). Under the curator's lock, which
+    appends to the log, and atomic. Best effort: it returns False when it could not. The byte offsets
+    in sessions/*.seen are left alone: the names differ in length, so a session may show a line it
+    showed before once (an offset inside a line skips that fragment; one past the end restarts at the end)."""
+    deadline = time.time() + wait
+    held = False
+    try:
+        held = oke.try_lock("learn-apply")
+        while not held and time.time() < deadline:
+            time.sleep(0.2)
+            held = oke.try_lock("learn-apply")
+        if not held:
+            return False
+        with io.open(learned_path(oke), "rb") as f:
+            raw = f.read()
+        out, changed = [], False
+        for chunk in raw.split(b"\n"):
+            try:
+                rec = json.loads(chunk.decode("utf-8"))
+            except ValueError:
+                rec = None
+            if isinstance(rec, dict) and rec.get("pm") == old:
+                rec["pm"] = new
+                chunk, changed = json.dumps(rec, ensure_ascii=False).encode("utf-8"), True
+            out.append(chunk)
+        if changed:
+            path = learned_path(oke)
+            tmp = "%s.%d.tmp" % (path, os.getpid())
+            with io.open(tmp, "wb") as f:
+                f.write(b"\n".join(out))
+            oke.replace_file(tmp, path)
+        return True
+    except Exception:
+        return False
+    finally:
+        if held:
+            oke.unlock("learn-apply")
 
 
 def read_learned(oke, start=0):

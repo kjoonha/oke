@@ -11,6 +11,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 ## What is worth keeping
 
 - Facts the next session cannot see quickly in the code: build and test commands, conventions, traps, how the user wants things done, corrections the user made.
+- Not the work's progress or the code's current state (which function exists, what is done or not yet applied, "X has no check yet"): the code says that, and the line goes stale at the next commit. Keep the rule, trap, convention or decision, and why. Bad: "add_tax is done and tested; price has no check yet". Good: "every price function validates its input with check_positive (a negative price once reached the invoice)".
 - Keep exact names, commands, flags, paths and numbers: a rule made vague teaches nothing. Name the folder or checkout a fact is about.
 - One rule plus one clause of why, in one line. No story.
 - Nothing about a one-off task, a job name, a date, a ticket number, or a quote of the user.

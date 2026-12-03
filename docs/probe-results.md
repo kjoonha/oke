@@ -85,6 +85,25 @@
 - `-p` 세션이라 hire 의 물음에 답하지 못해 바인딩 이후는 보지 못했고, 상태줄도 화면으로 보지 못했다.
 - 세션 비용은 $0.05~0.16.
 
+## 기본 모드와 팀 모드: 대화형 포함 sonnet 실측
+
+2026-12-03, 같은 장난감 저장소. `-p` 세션과 herdr pane 의 대화형 세션.
+
+| # | 확인 | 관찰 | 결과 |
+|---|---|---|---|
+| H1 | `/oke:hire` 새 역할 → "예" | PM `docs` 를 만들고, 답을 받은 뒤 `oke be docs` 로 세션을 묶었다 | 통과 |
+| H2 | shop 으로 규칙을 배운 세션이 hire 로 web-design 으로 바꿈 | 바꾸기 전에 그 규칙이 shop 으로 기록되고, 세션은 web-design 에 묶였다 | 통과 |
+| L | 한 세션 6턴 (기본 `every_kb` 200) | 추출 3번, 한 번에 $0.015~0.027, 2~6초. 이번 실측 전체 추출 비용은 약 $0.2 | 통과 |
+| V | 진행 상태를 기록하지 않음 | 규칙·함정·관례만 남았다. "price 는 둘째 자리 반올림" 같은 코드 사실은 가끔 남는다 | 통과 |
+| A | 상태줄 | 묶인 뒤 `✦ shop · learned 3 today`, `oke learned --session` 과 같은 수 | 통과 |
+| A-delta | 대화 중 다른 세션이 배운 규칙 | 다음 프롬프트에 UserPromptSubmit 문맥으로 들어갔고, 새 함수의 docstring 이 그 규칙을 따랐다 | 통과 |
+| B | 팀 모드 학습 | PM 세션과 `oke:worker` 서브에이전트의 것만 기록됐다. reviewer 와 계획 포크는 남기지 않았다 | 통과 |
+| C | worker 가 자기 리뷰어를 띄우는가 | worker 에는 Agent 도구가 없다. 리뷰어는 모드가 PM 쪽에서 띄운다 (`pluginSteered`) | 해당 없음 |
+| D | herdr worktree 위치 | `herdr worktree open` 이 새 workspace 를 만들고, herdr 는 그것을 원래 저장소 workspace 의 linked worktree 로 묶는다. PM workspace 는 따로 선다 | 아래 참고 |
+
+- `claude -p --input-format stream-json` 세션에서는 UserPromptSubmit 훅이 돌지 않는다. 대화 중 갱신은 대화형 세션에서만 볼 수 있다.
+- 팀 모드 PM pane 의 상태줄에는 `✦` 학습 줄이 없다.
+
 ## SubagentStart / SubagentStop 훅이 받는 것
 
 2026-12-03, Claude Code 2.1.334, claude_free. 플러그인 훅이 stdin 을 그대로 파일로 남겼다.

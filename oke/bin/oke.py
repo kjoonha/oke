@@ -1360,8 +1360,13 @@ def cmd_pm(args):
                 if j.get("pm") == args.name:
                     j["pm"] = args.new
             save_state(state)
-            # sessions bound to it follow; learned.log keeps the old name (it is a log)
+            # sessions bound to it follow, and so do its learned.log lines
             basic.rebind_sessions(sys.modules[__name__], args.name, args.new)
+            try:
+                import learn  # imports basic: not at the top
+                learn.rename_pm_in_log(sys.modules[__name__], args.name, args.new)
+            except Exception:
+                pass
             done = board_done()  # its finished cards carry over too
             if any(e.get("pm") == args.name for e in done.values()):
                 for e in done.values():

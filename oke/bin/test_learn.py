@@ -505,6 +505,46 @@ class TestCurator(LearnBase):
         self.assertEqual(self.queue(), ["bad"])
         self.assertEqual(os.listdir(os.path.join(self.home, "learn", "queue", "bad")), [name])
 
+    def test_rebinding_waits_for_a_running_extraction_of_the_session(self):
+        import threading
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the web UI")
+        self.append(line("user", "run the shop tests"))
+        self.bind("s1", pm="backend")
+        self.answer(None, {"target": "memory", "text": "Run tests with SHOP_ENV=test"})
+        self.assertTrue(oke.try_lock("learn-s1"))  # another extraction of s1 runs
+        timer = threading.Timer(0.5, oke.unlock, ["learn-s1"])
+        timer.start()
+        t0 = time.time()
+        try:
+            self.assertEqual(self.cli("be", "design", "--session", "s1"), 0, self.err)
+        finally:
+            timer.join()
+        self.assertGreaterEqual(time.time() - t0, 0.4)
+        self.assertIn("SHOP_ENV=test", self.memory("backend"))
+        self.assertNotIn("SHOP_ENV=test", self.memory("design"))
+        self.assertEqual(basic.read_session(oke, "s1")["pm"], "design")
+        self.assertEqual(self.offset(), os.path.getsize(self.transcript))
+
+    def test_rename_rewrites_the_pm_of_learned_lines(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the web UI")
+        os.makedirs(os.path.join(self.home, "learn"))
+        rows = [{"pm": "backend", "text": u"aé"}, {"pm": "design", "text": "b"}, {"pm": "backend", "text": "c"}]
+        with io.open(os.path.join(self.home, "learn", "learned.log"), "w", encoding="utf-8", newline="\n") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + u"\n")
+        self.assertEqual(self.cli("pm", "rename", "backend", "api"), 0, self.err)
+        self.assertEqual([(r["pm"], r["text"]) for r in self.learned()],
+                         [("api", u"aé"), ("design", "b"), ("api", "c")])
+        # a curator lock held past the wait leaves the log alone
+        self.assertTrue(oke.try_lock("learn-apply"))
+        try:
+            self.assertFalse(learn.rename_pm_in_log(oke, "api", "x", wait=0))
+        finally:
+            oke.unlock("learn-apply")
+        self.assertEqual([r["pm"] for r in self.learned()], ["api", "design", "api"])
+
     def test_rebinding_files_the_old_pms_learning_first(self):
         self.add_pm("backend", "the API")
         self.add_pm("design", "the web UI")

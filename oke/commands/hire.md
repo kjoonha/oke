@@ -1,5 +1,6 @@
 ---
 description: Hire a PM for a role (a name, a soul and a memory of its own) and offer to work as it in this session. Basic mode.
+disable-model-invocation: true
 argument-hint: <the role, in the user's words>
 ---
 
