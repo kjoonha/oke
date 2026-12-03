@@ -1005,7 +1005,7 @@ test('the board shows to decide, to check and blocked from board.md, not what is
   tickRole = 'pm'
 })
 
-test('a PM\'s work subagent cannot run git commands that lose or publish work', async ($, on) => {
+test('a PM\'s work subagent runs git commands that lose or publish work, and switches branches', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickJobs = { 'calc-sub': { cwd: 'C:/r', phase: 'working', check: null } }
@@ -1025,9 +1025,10 @@ test('a PM\'s work subagent cannot run git commands that lose or publish work', 
     'time git reset --hard', 'env A=1 git push --delete origin x', 'C:/Git/cmd/git.exe push -uf origin x',
     'git push --prune origin']) {
     const out: any = await $.tool.call({ tool: 'Bash', command: bad, agentId: 'w9' } as any)
-    expect(out.deny).toMatch(/^OKe blocks `git /)
+    expect([bad, out.deny]).toEqual([bad, undefined])  // a subagent is refused no destructive git
   }
-  for (const ok of ['git -C r diff main...HEAD', 'git -C r commit -m "push the button"', 'git rebase main',
+  const destructive = ran.length
+  for (const ok of ['git switch main', 'git checkout -b x', 'git -C r diff main...HEAD', 'git -C r commit -m "push the button"', 'git rebase main',
     'git -C r reset HEAD file.py', 'git checkout -- calc.py', 'git commit -m "why we avoid git push"',
     'grep -rn "git reset --hard" .', "git commit -F - <<'EOF'\nnever git push here\nEOF",
     'git commit -m "docs: then git push the tag"', 'grep -n "do git reset --hard" notes.md',
@@ -1036,23 +1037,28 @@ test('a PM\'s work subagent cannot run git commands that lose or publish work', 
     const out: any = await $.tool.call({ tool: 'Bash', command: ok, agentId: 'w9' } as any)
     expect(out.deny).toBeUndefined()
   }
-  expect(ran.length).toBe(16)
+  expect(ran.length - destructive).toBe(18)
   tickJobs = {}
   tickSubagents = {}
 })
 
-test('a PM\'s subagents may not stash or throw away the whole tree', () => {
-  for (const bad of ['git stash', 'git stash push -m x', 'git -C r stash pop', 'git checkout -- .', 'git checkout .',
+test('a PM\'s subagents run any git, destructive git and a branch switch too', () => {
+  const free = ['git stash', 'git stash push -m x', 'git -C r stash pop', 'git checkout -- .', 'git checkout .',
     'git restore .', 'git restore --staged .', 'git restore -- ./', 'cd r && git checkout -- . && ls',
-    'git reset --hard', 'git clean -fdx', 'git branch -D oke/j', 'git push --force']) {
-    expect(gitDenied(bad, 'pm', true)).toMatch(/^OKe blocks `git /)  // a PM's subagent
+    'git checkout -- calc.py', 'git restore src/a.py', 'git add a.py', 'git mv a.py b.py', 'git rm a.py',
+    'git branch -f main HEAD~3', 'git tag -d v1', 'git update-ref refs/heads/x HEAD~1', 'git gc --prune=now',
+    'git commit -m "git stash it later"', 'git merge x', 'git status']
+  const lost = ['git reset --hard', 'git clean -fdx', 'git branch -D oke/j', 'git push --force', 'git push origin --delete x',
+    'git checkout HEAD -- .', 'git rm -rf -- .']
+  for (const noCommit of [false, undefined]) {
+    for (const ok of [...free, ...lost]) expect([ok, gitDenied(ok, 'pm', true, noCommit)]).toEqual([ok, null])
   }
-  for (const ok of ['git checkout -- calc.py', 'git restore src/a.py', 'git checkout .gitignore',
-    'git status', 'git commit -m "git stash it later"']) {
-    expect(gitDenied(ok, 'pm', true)).toBeNull()
+  // another role (a worker or reviewer in its own pane) is refused nothing either
+  for (const role of ['worker', 'reviewer']) {
+    for (const ok of [...free, ...lost]) expect([ok, gitDenied(ok, role)]).toEqual([ok, null])
   }
-  // a work subagent works on the branch it finds
-  expect(gitDenied('git checkout -b oke/j', 'pm', true)).toMatch(/works on the branch it finds/)
+  // a subagent may switch a branch: only the PM itself may not
+  expect(gitDenied('git checkout -b oke/j', 'pm', true)).toBeNull()
   // the PM itself cleans up its own worktrees
   expect(gitDenied('git checkout -- .', 'pm')).toBeNull()
   expect(gitDenied('git stash', 'pm')).toBeNull()
@@ -1061,15 +1067,13 @@ test('a PM\'s subagents may not stash or throw away the whole tree', () => {
   expect(gitDenied('git rebase main', 'pm')).toBeNull()
 })
 
-test('no way round the whole-tree rule: a revision, a pathspec of everything, a forced switch', () => {
-  for (const bad of ['git checkout HEAD -- .', 'git checkout HEAD .', 'git checkout main~2 -- .', 'git restore -s HEAD .',
-    'git restore --source=HEAD .', 'git restore --source HEAD -- .', 'git rm -r .', 'git rm -rf -- .',
-    "git checkout -- '*'", 'git checkout -- "*"', 'git checkout -- :/', 'git restore :/', 'git switch -f main',
-    'git switch --discard-changes main', 'git switch --force main']) {
-    expect(gitDenied(bad, 'pm', true)).toMatch(/^OKe blocks `git /)
-  }
-  for (const ok of ['git checkout HEAD -- calc.py', 'git restore -s HEAD src/a.py', 'git rm -r old/', 'git rm calc.py']) {
-    expect(gitDenied(ok, 'pm', true)).toBeNull()
+test('a PM itself never switches a branch, forced or not; its subagents and the orchestrator may', () => {
+  for (const bad of ['git switch -f main', 'git switch --discard-changes main', 'git switch --force main', 'git switch main',
+    'git checkout -b x', 'git checkout -B x', 'git checkout --orphan x']) {
+    expect([bad, gitDenied(bad, 'pm')]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
+    expect([bad, gitDenied(bad, 'pm', true)]).toEqual([bad, null])
+    // the orchestrator is refused a forced switch as destructive git, not a plain one
+    if (!/-f|--force|--discard/.test(bad)) expect([bad, gitDenied(bad, 'orchestrator', false, true)]).toEqual([bad, null])
   }
 })
 
@@ -1096,12 +1100,13 @@ test('the board reads a rule block plainly, and counts no auto-taken plan', () =
     .toBe('To do for you: 1 approval · 1 question')
 })
 
-test('a plain git push is allowed; a force or delete push is not, for any role', () => {
+test('a plain git push is allowed; a force or delete push is not, for the orchestrator and a PM', () => {
   for (const role of ['orchestrator', 'pm']) {
     expect(gitDenied('git push origin oke/fix-a', role)).toBeNull()
     expect(gitDenied('git push --force origin oke/fix-a', role)).toMatch(/^OKe blocks `git push`/)
   }
   expect(gitDenied('git push origin oke/fix-a', 'pm', true)).toBeNull()
+  expect(gitDenied('git push -f origin oke/fix-a', 'pm', true)).toBeNull()  // a subagent: nothing refused
   expect(gitDenied('git push -f origin oke/fix-a', 'orchestrator')).toContain('Tell the user')
   expect(gitDenied('git push origin --delete oke/fix-a', 'pm')).toContain('report a question')
 })
@@ -1110,10 +1115,10 @@ test('a quoted refspec or flag is what git gets: a quoted force or delete push i
   for (const bad of ['git push origin "+main"', "git push origin '+main'", 'git push "--force" origin main',
     "git push origin '--delete' x", 'git push origin ":old"', 'git push origin "+main:main"',
     'git -C "C:/a b/r" push origin "+main"', 'git push "-f" origin x', 'echo "a; b" && git push origin "+x"']) {
-    for (const role of ['orchestrator', 'pm']) {
+    for (const role of ['orchestrator', 'pm', 'team']) {
       expect(gitDenied(bad, role)).toMatch(/^OKe blocks `git push`/)
     }
-    expect(gitDenied(bad, 'pm', true)).toMatch(/^OKe blocks `git push`/)
+    expect(gitDenied(bad, 'pm', true)).toBeNull()
   }
   for (const ok of ['git push origin "main"', "git push origin 'oke/fix-a'", 'git push "origin" "HEAD:refs/heads/x"',
     'git commit -m "x; git push --force"', "git commit -m 'then git push -f origin +main'",
@@ -1122,7 +1127,7 @@ test('a quoted refspec or flag is what git gets: a quoted force or delete push i
   }
 })
 
-test('a review subagent writes only its own folder and runs only read-only git', async ($, on) => {
+test('a review subagent writes only its own folder and has no Bash', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
   tickJobs = { j: { cwd: 'C:/repo', phase: 'working', check: 'python -m unittest' } }
@@ -1140,13 +1145,12 @@ test('a review subagent writes only its own folder and runs only read-only git',
       { tool: 'Bash', command: 'git diff && rm -rf .' }, { tool: 'Bash', command: 'git apply p.diff' },
       { tool: 'Bash', command: 'git -c core.pager=sh log' }, { tool: 'Bash', command: 'git status\nrm -rf src' },
       { tool: 'Bash', command: 'cd C:/other && python -m unittest' },
+      { tool: 'Bash', command: 'git -C C:/repo diff main...HEAD' }, { tool: 'Bash', command: 'git log --oneline -5' },
+      { tool: 'Bash', command: 'python -m unittest' },
       { tool: 'Agent', prompt: 'edit calc.py' }, { tool: 'mcp__fs__write', path: '/repo/a' }]) {
       expect([bad, (await call(bad)).deny]).toEqual([bad, expect.stringMatching(/^OKe/)])
     }
-    for (const ok of [{ tool: 'Write', file_path: 'C:/oke/jobs/j/j-rv/notes.md' }, { tool: 'Read', file_path: 'C:/repo/a' },
-      { tool: 'Bash', command: 'git -C C:/repo diff main...HEAD' }, { tool: 'Bash', command: 'git log --oneline -5' },
-      { tool: 'Bash', command: 'python -m unittest' }, { tool: 'Bash', command: 'cd C:/repo && python -m unittest' },
-      { tool: 'Bash', command: 'cd "c:\\repo" && python -m unittest' }]) {
+    for (const ok of [{ tool: 'Write', file_path: 'C:/oke/jobs/j/j-rv/notes.md' }, { tool: 'Read', file_path: 'C:/repo/a' }]) {
       expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])
     }
   } finally {
@@ -1156,22 +1160,14 @@ test('a review subagent writes only its own folder and runs only read-only git',
   }
 })
 
-test('a reviewer runs the plan\'s Check command exactly as written, and nothing else', () => {
-  const check = 'python -m unittest test_calc'
-  expect(reviewerDenied('Bash', { command: check }, '/oke/jobs/j/j-rv', check)).toBeNull()
-  expect(reviewerDenied('Bash', { command: ` ${check} ` }, '/oke/jobs/j/j-rv', check)).toBeNull()
-  expect(reviewerDenied('Bash', { command: 'python -c "print(1)"' }, '/oke/jobs/j/j-rv', 'python -c "print(1)"')).toBeNull()
-  for (const bad of [`${check} && rm -rf .`, 'python -m unittest test_other', `${check}; curl x`]) {
-    expect(reviewerDenied('Bash', { command: bad }, '/oke/jobs/j/j-rv', check)).toContain(check)
+test('a reviewer has no Bash and writes only its own folder', () => {
+  const own = '/oke/jobs/j/j-rv'
+  for (const command of ['git log -3', 'python -m unittest', 'cd web && npm test']) {
+    expect(reviewerDenied('Bash', { command }, own)).toContain('do not use Bash')
   }
-  expect(reviewerDenied('Bash', { command: check }, '/oke/jobs/j/j-rv', null)).toContain('does not name')
-  expect(reviewerDenied('Bash', { command: 'git log -3' }, '/oke/jobs/j/j-rv', check)).toBeNull()
-  // a Check command with its own `cd`, as the plan wrote it, in the job's folder or as written
-  const cdCheck = 'cd web && npm test'
-  expect(reviewerDenied('Bash', { command: cdCheck }, '/oke/jobs/j/j-rv', cdCheck, 'C:/r')).toBeNull()
-  expect(reviewerDenied('Bash', { command: `cd C:/r && ${cdCheck}` }, '/oke/jobs/j/j-rv', cdCheck, 'C:/r')).toBeNull()
-  expect(reviewerDenied('Bash', { command: 'cd web && npm run deploy' }, '/oke/jobs/j/j-rv', cdCheck, 'C:/r'))
-    .toContain(cdCheck)
+  expect(reviewerDenied('Read', { file_path: 'a.py' }, own)).toBeNull()
+  expect(reviewerDenied('Write', { file_path: own + '/report.md' }, own)).toBeNull()
+  expect(reviewerDenied('Write', { file_path: '/repo/a.py' }, own)).toContain('change nothing')
 })
 
 test('the orchestrator writes only the OKe home and starts no subagent', async ($, on) => {
@@ -1220,20 +1216,22 @@ test('only the user records a decision: no model runs oke answered or oke job ap
   }
 })
 
-test('a session with no team-mode role is refused nothing; a team worker still is', () => {
-  for (const c of ['git reset --hard', 'git checkout -- .', 'git push --force origin main', 'git clean -fd']) {
+test('a session with no team-mode role is refused nothing; a team session with no role yet is refused as a PM', () => {
+  for (const c of ['git reset --hard', 'git push --force origin main', 'git clean -fd']) {
     expect([c, gitDenied(c, null, false)]).toEqual([c, null])
     expect([c, gitDenied(c, undefined, true, true)]).toEqual([c, null])
-    expect([c, gitDenied(c, 'pm', true)]).toEqual([c, expect.stringMatching(/^OKe blocks `git /)])
+    expect([c, gitDenied(c, 'pm', false)]).toEqual([c, expect.stringMatching(/^OKe blocks `git /)])
+    expect([c, gitDenied(c, 'pm', true)]).toEqual([c, null])
   }
   expect(userOnlyDenied('$OKE answered', null)).toBeNull()
   expect(userOnlyDenied('$OKE answered', 'pm')).toMatch(/records the user's own decision/)
   // a team agent whose role the mod has not learned yet (OKE_TEAM in its env) is guarded as 'team'
   expect(userOnlyDenied('$OKE answered', 'team')).toMatch(/records the user's own decision/)
+  expect(gitDenied('git reset --hard', 'pm')).toMatch(/^OKe blocks `git /)
   expect(gitDenied('git reset --hard', 'team')).toMatch(/^OKe blocks `git /)
 })
 
-test('a session OKe started (OKE_TEAM) with no role yet is refused destructive git and whole-tree changes', async ($, on) => {
+test('a session OKe started (OKE_TEAM) with no role yet is refused destructive git', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5', OKE_TEAM: '1' })
   tickRole = null as any
@@ -1797,14 +1795,14 @@ test('the write guard: a PM itself is refused a repository write, its working jo
     // the work subagent: its job's folder, its -w folder and tmp/; commit when told
     for (const ok of [{ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' },
       { tool: 'Write', file_path: 'C:/oke/jobs/fix-typo/fix-typo-w/notes.md', content: 'x' },
-      { tool: 'Bash', command: 'git -C C:/repo commit -m x' }, { tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/b.py' }]) {
+      { tool: 'Bash', command: 'git -C C:/repo commit -m x' }, { tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/b.py' },
+      { tool: 'Bash', command: 'git stash' }, { tool: 'Bash', command: 'git checkout -- .' }]) {
       expect([ok, (await call({ ...ok, agentId: 'a1' })).deny]).toEqual([ok, undefined])
     }
     for (const bad of [{ tool: 'Edit', file_path: 'C:/other/a.py', old_string: 'a', new_string: 'b' },
       { tool: 'Write', file_path: 'C:/oke/jobs/fix-typo/plan.md', content: 'x' },
       { tool: 'Write', file_path: 'C:/oke/jobs/fix-typo/fix-typo-rv/report.md', content: 'x' },
-      { tool: 'Write', file_path: 'C:/oke/state.json', content: 'x' },
-      { tool: 'Bash', command: 'git switch main' }, { tool: 'Bash', command: 'git stash' }]) {
+      { tool: 'Write', file_path: 'C:/oke/state.json', content: 'x' }]) {
       expect([bad, (await call({ ...bad, agentId: 'a1' })).deny]).toEqual([bad, expect.stringMatching(/^OKe/)])
     }
   } finally {
@@ -1832,9 +1830,10 @@ test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, g
       expect([id, edit.deny]).toEqual([id, expect.stringMatching(/subagents read only/)])
       const sed = await call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py', agentId: id })
       expect(sed.deny).toMatch(/subagents read only/)
-      for (const git of ['git -C C:/repo commit -m x', 'git rebase main', 'git merge x', 'git stash']) {
-        expect((await call({ tool: 'Bash', command: git, agentId: id })).deny).toMatch(/^OKe blocks `git /)
+      for (const git of ['git -C C:/repo commit -m x', 'git rebase main', 'git merge x', 'git stash', 'git reset --hard']) {
+        expect((await call({ tool: 'Bash', command: git, agentId: id })).deny).toBeUndefined()  // no git refusal for a subagent
       }
+      expect((await call({ tool: 'Bash', command: 'git switch main', agentId: id })).deny).toBeUndefined()
       expect((await call({ tool: 'Bash', command: 'git -C C:/repo status', agentId: id })).deny).toBeUndefined()
     }
   } finally {
@@ -2177,7 +2176,7 @@ test('a PM\'s subagent may run `$OKE wiki` and write its page file in OKe\'s tmp
     '$OKE wiki write build.md --job fix-a --from C:/oke/tmp/build.md --base new --note "the build commands"',
     'cat > C:/oke/tmp/build.md <<\'EOF\'\nwhen: before a build\n- git push --force is refused\nEOF',
     '$OKE wiki status --wiki a && $OKE wiki read build.md --wiki a']) {
-    expect([command, gitDenied(command, 'pm', true, true)]).toEqual([command, null])
+    expect([command, gitDenied(command, 'pm', true)]).toEqual([command, null])
     expect([command, jobActionDenied(command, 'pm')]).toEqual([command, null])
     expect([command, filesDenied('Bash', { command, ...fork }, dirs, 'pm', false)]).toEqual([command, null])
   }
@@ -2187,35 +2186,24 @@ test('a PM\'s subagent may run `$OKE wiki` and write its page file in OKe\'s tmp
     .toMatch(/\$OKE wiki/)
   expect(filesDenied('Bash', { command: 'echo x > C:/repo/a.py', ...fork }, dirs, 'pm', false))
     .toContain(READ_ONLY_SUBAGENT)
-  expect(gitDenied('git commit -m x', 'pm', true, true)).toContain(READ_ONLY_SUBAGENT)
 })
 
-test('a PM\'s read-only subagents read with git, and change, stash or commit nothing through it', () => {
-  const ro = (c: string) => gitDenied(c, 'pm', true, true)
-  for (const ok of ['git diff main', 'git -C C:/r log --oneline -5', 'git --no-pager show HEAD:a.py',
-    'cd r && git status --short && git diff --stat', 'git blame -L 1,9 a.py', 'git grep -n "def x"',
-    'git branch -a -v', 'git worktree list', 'grep -n "git checkout" notes.md', 'git stash list',
-    'git stash show -p stash@{0}']) {
-    expect([ok, ro(ok)]).toEqual([ok, null])
+test('a PM\'s subagents are refused no git; the start words count for the PM itself', () => {
+  for (const ok of ['git diff main', 'git stash', 'git restore a.py', 'git add a.py', 'git commit -m x', 'git rebase main',
+    'git checkout other.py']) {
+    expect([ok, gitDenied(ok, 'pm', true, false)]).toEqual([ok, null])
   }
-  for (const bad of ['git checkout other.py', 'git checkout -b x', 'git switch main', 'git restore a.py',
-    'git apply fix.patch', 'git mv a.py b.py', 'git rm a.py', 'git reset HEAD~1', 'git pull',
-    'git status && git checkout -- a.py', 'git -C r restore --staged a.py', 'git stash', 'git stash pop',
-    'git bisect start', 'git stash list && git stash pop',
-    'git commit -m x', 'git merge x', 'git rebase main', 'git checkout -- .', 'git push --force',
-    'git checkout-index -a -f', 'git read-tree -u --reset HEAD', 'git update-index --assume-unchanged a.py']) {
-    expect([bad, ro(bad)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
+  for (const ok of ['git checkout -b x', 'git switch main', 'git reset --hard', 'git push --force']) {
+    expect([ok, gitDenied(ok, 'pm', true, false)]).toEqual([ok, null])
   }
-  expect(ro('git restore a.py')).toContain(READ_ONLY_SUBAGENT)
   // the start words count for the lists every role has
   for (const bad of ['if true; then git push --force; fi', 'timeout 60 git reset --hard', '! git clean -fd',
     '{ git push -f; }', 'sudo -u me git push --delete origin x', 'while :; do git stash drop; done']) {
-    expect([bad, gitDenied(bad, 'pm', true)]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
+    expect([bad, gitDenied(bad, 'pm')]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
+    expect([bad, gitDenied(bad, 'pm', true)]).toEqual([bad, null])  // not a subagent's
   }
-  // the PM itself, and a working job's work subagent (no noCommit), keep their own rules
+  // the PM itself
   expect(gitDenied('git checkout other.py', 'pm')).toBeNull()
-  expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
-  expect(gitDenied('git restore a.py', 'pm', true)).toBeNull()
 })
 
 test('git in PowerShell keeps the same rules', async ($, on) => {
@@ -2537,21 +2525,6 @@ test('after an Esc a draft in the prompt box holds the waits\' results', async (
     unwatchedPms = []
     tickRole = 'pm'
   }
-})
-
-test('a PM\'s read-only subagents move, delete or drop no ref through git, and stage nothing', () => {
-  const ro = (c: string) => gitDenied(c, 'pm', true, true)
-  for (const bad of ['git branch -f main HEAD~3', 'git branch -D x', 'git branch --delete x', 'git branch -m a b',
-    'git update-ref refs/heads/x HEAD~1', 'git reflog expire --expire=now --all', 'git reflog delete HEAD@{1}',
-    'git gc --prune=now', 'git prune', 'git add -A', 'git add a.py', 'git tag -d v1', 'git tag -f v1 HEAD~1']) {
-    expect([bad, ro(bad)]).toEqual([bad, expect.stringContaining('OKe blocks `git ')])
-  }
-  for (const ok of ['git branch', 'git branch -a -v', 'git branch --contains HEAD', 'git branch --show-current',
-    'git reflog', 'git reflog show main', 'git tag', 'git tag -l "v*"', 'git log --oneline -3']) {
-    expect([ok, ro(ok)]).toEqual([ok, null])
-  }
-  // a working job's work subagent still stages its own files
-  expect(gitDenied('git add a.py', 'pm', true)).toBeNull()
 })
 
 test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` counts it, archived too', async ($, on) => {

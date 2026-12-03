@@ -82,7 +82,7 @@ const subagentTypes = new Map<string, string>()  // a subagent's id: the type it
 export type JobSubagent = { job: string, type: string, target?: string | null, ended?: boolean }
 const jobSubagents = new Map<string, JobSubagent>()
 // a PM's open jobs (tick): where each works, its phase and the plan's Check command
-export type JobInfo = { cwd: string | null, phase: string, check: string | null }
+export type JobInfo = { cwd: string | null, phase: string }
 let jobInfo: Record<string, JobInfo> = {}
 // a PM's subagents by id, for the `waiting` report OKe writes when the PM starts or messages one
 const waitOn = new Map<string, { job: string, kind: string }>()
@@ -1334,29 +1334,11 @@ function pushText(command: string): string {
     .replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/g, (_, d, q) => String(d ?? q).replace(/[\s;&|()$\x60]/g, '_'))
 }
 
-// Workers, reviewers and every subagent also leave uncommitted work alone as a whole: the user's
-// own files share the checkout. One path of its own (`git checkout -- calc.py`) stays allowed.
-// The whole tree: `.`, `./`, `*`, `:/` (the top), `:(top)`, also after a revision or options
-// (`git checkout HEAD -- .`, `git restore -s HEAD .`, `git rm -r .`).
-const WHOLE_TREE = String.raw`(?:--\s+)?(?:\.[\\/]?|\*|:\/[*.]?|:\(top\)[*.]?)(?=\s|$|[;&|)\x60])`
-const WORDS = String.raw`(?:[^\s;&|\x60]+\s+)*?`
-const AGENT_GIT_DENIED = new RegExp(
-  GIT_START
-  + String.raw`(stash\b(?!\s+(?:list|show)(?![\w-]))|checkout\s+${WORDS}${WHOLE_TREE}|restore\s+${WORDS}${WHOLE_TREE}|rm\s+${WORDS}${WHOLE_TREE})`,
-)
 // git commands that make or move commits: the orchestrator runs none of them, and a PM never commits
 const PM_COMMIT_DENIED =new RegExp(GIT_START + String.raw`(commit)(?![\w-])`)
 // seen live: a planning PM ran `git checkout -b` in the user's checkout: OKe makes a job's branch and worktree
 const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?:-[bB]|--orphan))(?![\w-])`)
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
-// git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
-// uncommitted lines are there)
-// and git that moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
-// `prune`, `tag -d`) or stages files (`add`)
-const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
-  + String.raw`|add|bisect|update-ref|gc|prune|reflog(?=\s+(?:expire|delete)\b)`
-  + String.raw`|branch(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[fdDmMcC](?![\w-])|--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description)\b))`
-  + String.raw`|tag(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[df](?![\w-])|--(?:delete|force)\b)))(?![\w-])`)
 
 /** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
  * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
@@ -1425,32 +1407,30 @@ const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignm
   + 'with `Review job <job>.`, then `Files: <file> <file>` (the files the job changed, new ones too; not in the '
   + 'job\'s own worktree) and, from round 2, `Earlier findings:` with each earlier finding and the work subagent\'s answer.'
 
-/** The refusal for a git command an agent must not run, else null. `noCommit`: the orchestrator and a
- * PM's read-only subagents (no commit, revert, merge or rebase). A PM itself never commits but may
- * rebase; a job's work subagent commits when the user asked for it. A PM and its subagents never
- * switch a branch. A PM's read-only subagent also changes no file of the checkout through git. */
+/** The refusal for a git command an agent must not run, else null. Destructive git (GIT_DENIED, PUSH_DENIED)
+ * is refused to the orchestrator and a PM themselves; a subagent is refused none of it. `noCommit`: the
+ * orchestrator (no commit, revert, merge or rebase). A PM itself never commits but may rebase; its
+ * subagents commit when the user asked for it. A PM itself never switches a branch. */
 export function gitDenied(command: string, role?: string | null, subagent?: boolean, noCommit?: boolean): string | null {
   if (!role) return null  // a session with no team-mode role is never refused: the user owns its safety net
   const text = unquoted(command)
-  const readOnly = role === 'pm' && subagent && noCommit
-  const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
-    ?? (subagent ? AGENT_GIT_DENIED.exec(text) : null)
+  // destructive git is refused to the orchestrator and a PM themselves (and a team session with no role yet),
+  // never to a subagent or another role; a subagent is refused no git at all
+  const m = subagent || !['orchestrator', 'pm', 'team'].includes(role)
+    ? null : GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
-  const c = m ? null : noCommit ? COMMIT_DENIED.exec(text) ?? (readOnly ? READ_ONLY_GIT_DENIED.exec(text) : null)
+  const c = m ? null : noCommit ? COMMIT_DENIED.exec(text)
     : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
-  const b = !m && !c && role === 'pm' ? PM_BRANCH_DENIED.exec(text) : null
+  const b = !m && !c && role === 'pm' && !subagent ? PM_BRANCH_DENIED.exec(text) : null
   if (b) {
-    return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: ` + (subagent
-      ? 'a PM\'s subagent works on the branch it finds: OKe made the job\'s branch and worktree.'
-      : 'a PM never switches the user\'s branch. OKe makes a job\'s branch and worktree when its plan is approved; '
-        + 'while it plans, only write plan.md and report done.')
+    return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. `
+      + 'OKe makes a job\'s branch and worktree when its plan is approved; while it plans, only write plan.md and report done.'
   }
   if (c) {
     return `OKe blocks \`git ${c[1]}\` here: `
       + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
         + 'it made after the review passed; the user commits their own work themselves.'
-        : readOnly ? READ_ONLY_SUBAGENT
         : 'a PM never commits. When the user asked for a commit, the job\'s work subagent commits after the review '
           + 'passed, when you tell it to.')
   }
@@ -1523,10 +1503,8 @@ export function userOnlyDenied(command: string, role: string | null): string | n
     + 'answers. Ask the user with AskUserQuestion (the orchestrator), or report a question.' : null
 }
 
-// no `-c`: `-c core.pager=<cmd>` and the like run commands
-const REVIEWER_GIT = /^\s*git(?:\s+(?:-C\s+\S+|--no-pager))*\s+(?:diff|log|show|status)\b/
 // Tools a review subagent uses at all; anything else, Agent and MCP tools included, is refused.
-const REVIEWER_TOOLS = ['Read', 'Grep', 'Glob', 'ToolSearch', 'Bash', 'Edit', 'Write']
+const REVIEWER_TOOLS = ['Read', 'Grep', 'Glob', 'ToolSearch', 'Edit', 'Write']
 
 /** The role and folder an OKe first or revive prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. */
@@ -1536,22 +1514,9 @@ export function promptRole(text: string): { role: string, folder: string } | nul
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
 }
 
-/** `command` without a leading `cd <cwd> &&` into the job's folder `cwd` (quotes, slashes and, on
- * Windows, case aside), else null when it starts with another `cd`. */
-function inJobFolder(command: string, cwd: string | null): string | null {
-  const m = /^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*([\s\S]*)$/.exec(command)
-  if (!m) return command
-  const norm = (p: string) => p.replace(/^["']|["']$/g, '').replace(/\\/g, '/').replace(/\/+$/, '')
-    .replace(/^\/([a-z])\//i, '$1:/').toLowerCase()
-  return cwd && norm(m[1]!) === norm(cwd) ? m[2]! : null
-}
-
-/** The refusal for a review subagent's tool call that could change anything, else null. It writes
- * only its own folder (`own`, its review assignment's), runs read-only git (diff, log, show, status)
- * and the plan's Check command (`check`) exactly as written, in the job's folder (`cwd`: plain, or
- * after `cd <cwd> &&`). */
-export function reviewerDenied(tool: string, input: any, own: string | null, check?: string | null,
-  cwd: string | null = null): string | null {
+/** The refusal for a review subagent's tool call that could change or run anything, else null. It reads,
+ * and writes only its own folder (`own`, its review assignment's); it has no Bash. */
+export function reviewerDenied(tool: string, input: any, own: string | null): string | null {
   if (!REVIEWER_TOOLS.includes(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
   if (tool === 'Edit' || tool === 'Write') {
     const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -1561,20 +1526,7 @@ export function reviewerDenied(tool: string, input: any, own: string | null, che
     if (own && plain && target.startsWith(norm(own) + '/')) return null
     return 'OKe reviewers change nothing: answer with your review, OKe saves it.'
   }
-  if (tool !== 'Bash') return null
-  // the Check command as written, its own `cd` too (`cd web && npm test`)
-  if (check && String(input.command ?? '').trim() === check.trim()) return null
-  const raw = inJobFolder(String(input.command ?? ''), cwd) ?? ''
-  if (check && raw.trim() === check.trim()) return null
-  const cmd = unquoted(raw)
-  // `$`, backticks and line breaks act inside double quotes too, so they count before unquoting
-  const safe = !/[`$\r\n]/.test(raw) && !/[;&|<>]|--output|--ext-diff/.test(cmd)
-  if (safe && REVIEWER_GIT.test(cmd)) return null
-  return 'OKe reviewers run only read-only git (git diff, log, show or status, one command, without --output) '
-    + (check ? 'and the plan\'s Check command exactly as written, with nothing added (no `; echo $?`, pipe or '
-        + `redirect: the result shows a failure): ${check} (in ${cwd ?? 'the job\'s folder'}: `
-        + `plain, or after \`cd ${cwd ?? '<folder>'} &&\`).`
-      : 'and the plan\'s Check command, which this plan does not name.')
+  return null
 }
 
 /** The refusal for an orchestrator tool call that does a job's work itself, else null.
@@ -2410,7 +2362,7 @@ export const register: Register = on => {
       }
       if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm' || team)) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
-        const noCommit = role === 'orchestrator' || (role === 'pm' && sub !== undefined && !writer)
+        const noCommit = role === 'orchestrator'
         const denied = gitDenied(String(e.command ?? ''), role ?? 'team',
           sub !== undefined, noCommit)
           ?? jobActionDenied(String(e.command ?? ''), role)
@@ -2418,7 +2370,7 @@ export const register: Register = on => {
       }
       if (mine?.type === 'oke:reviewer') {
         const own = mine.target ? mine.target.replace(/\\/g, '/').replace(/\/[^/]*$/, '') : null
-        const denied = reviewerDenied(e.tool, e, own, info?.check ?? null, info?.cwd ?? null)
+        const denied = reviewerDenied(e.tool, e, own)
         if (denied) return { deny: denied }
       }
       if (role === 'pm') {

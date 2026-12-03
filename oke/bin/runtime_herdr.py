@@ -541,21 +541,20 @@ class HerdrRuntime(object):
     def worktree_create(self, repo, branch, label, start=None, near=None):
         """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch
         starts at `start`, else HEAD; a worktree already there on `branch` is reused) and
-        open it as herdr's worktree workspace (a herdr without one: a tab in the workspace of
-        pane `near`, the PM's, else a new workspace).
+        open it as a tab in the workspace of a pane in the repository's folder (the user's
+        checkout), else in the workspace of pane `near` (the PM's), and only when there is
+        neither as a new workspace.
         Returns id (the tab, or the workspace: to close it), path, place (its first pane)."""
         path = checkout_of(repo, branch)  # reused wherever it is
         if path is None:
             path = worktree_folder(toplevel(repo), branch)
             git_worktree_add(repo, path, branch, start)
-        # herdr's own worktree workspace: herdr lists it as the repository's worktree
-        # (a herdr that cannot: a tab of the PM's workspace, as below)
-        made = (parse_json(run_herdr(["worktree", "open", "--path", path, "--cwd", toplevel(repo),
-                                      "--label", label, "--no-focus"])[1]) or {}).get("result") or {}
-        if (made.get("workspace") or {}).get("workspace_id") and (made.get("root_pane") or {}).get("pane_id"):
-            return {"id": made["workspace"]["workspace_id"], "path": path, "place": made["root_pane"]["pane_id"]}
-        ws = None
-        if near:
+        want = norm_path(toplevel(repo))
+        inside = [p for p in herdr("pane", "list").get("panes", [])
+                  if p.get("workspace_id") and path_inside(p.get("cwd"), want)]
+        inside.sort(key=lambda p: norm_path(p["cwd"]) != want)  # a pane in the folder itself first
+        ws = inside[0]["workspace_id"] if inside else None
+        if not ws and near:
             try:
                 ws = herdr("pane", "get", near).get("pane", {}).get("workspace_id")
             except HerdrError as e:

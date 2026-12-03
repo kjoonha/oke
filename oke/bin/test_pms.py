@@ -714,8 +714,6 @@ class TestTickAreas(PmBase):
         # as the disk spells it: a subagent started in it runs there
         self.assertEqual(info["notes"]["cwd"], oke.shown_path(oke.job_cwd(oke.load_state()["jobs"]["notes"])))
         self.assertTrue(info["notes"]["cwd"] and "\\" not in info["notes"]["cwd"])
-        self.assertEqual(info["notes"]["check"], "python -m unittest")  # the one command a reviewer runs
-        self.assertIsNone(info["code"]["check"])  # no plan yet
 
 
 class TestMemory(PmBase):

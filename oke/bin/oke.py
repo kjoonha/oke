@@ -3068,12 +3068,10 @@ def cmd_tick(args):
             # its cwd's memory folder and, in git, the repository's shared one (all its worktrees use it)
             out["memories"] = [m.replace("\\", "/") for m in memory_dirs(cwd)] if cwd else []
         if role == "pm":
-            # its work and review subagents, and what their rules need: where each job works, its phase
-            # and the plan's Check command (the one command besides read-only git a reviewer runs)
+            # its work and review subagents, and what their rules need: where each job works and its phase
             out["subagents"] = job_subagents(state, key)
             out["job_info"] = dict((n, {"cwd": shown_path(job_cwd(state["jobs"][n])),
-                                        "phase": state["jobs"][n].get("phase"),
-                                        "check": dict([check_spec(n)]).get("command")})
+                                        "phase": state["jobs"][n].get("phase")})
                                    for n in open_jobs(state, key))
             out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
             # jobs whose PM waits on a subagent that ended: the mod wakes the PM once for each
@@ -4433,6 +4431,62 @@ def review_prompt_parts(text):
     return files, earlier
 
 
+# what a review assignment embeds, as bytes: the reviewer has no Bash, so it reads these there
+ASSIGN_DIFF_CAP = 200 * 1024
+ASSIGN_FILE_CAP = 50 * 1024
+ASSIGN_CHECK_CAP = 20 * 1024
+
+
+def capped_text(data, limit, path):
+    """`data` (bytes) as text, cut at `limit` bytes with a note that says where to Read the rest."""
+    if len(data) <= limit:
+        return data.decode("utf-8", "replace")
+    return "%s\n(cut: %d more bytes; read %s with Read)" % (
+        data[:limit].decode("utf-8", "ignore"), len(data) - limit, path.replace("\\", "/"))
+
+
+def indented(text):
+    """`text` with each line indented four spaces: a line of a file never starts a `## ` section of the assignment."""
+    return u"\n".join(u"    " + l for l in text.split(u"\n"))
+
+
+def assignment_evidence(job, cwd, diff_args, new, folder):
+    """The sections of a review assignment that hold what the reviewer reads (it has no Bash): `## Diff`
+    (`git diff` of `diff_args` in `cwd`, run here), `## New files` (each file whole) and the work subagent's
+    latest `## Check output`. A part over its cap is cut, with a note naming the file to Read."""
+    out = []
+    if diff_args is not None:
+        p = run_timed(["git", "-C", native_path(cwd), "diff"] + list(diff_args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        diff = p.stdout if p.returncode == 0 else b""
+        full = os.path.join(folder, "diff.patch")
+        if len(diff) > ASSIGN_DIFF_CAP:
+            with io.open(full, "wb") as f:
+                f.write(diff)
+        out += [u"## Diff", capped_text(diff, ASSIGN_DIFF_CAP, full) if diff.strip() else u"(no changes to tracked files)"]
+    if new:
+        out += [u"## New files"]
+        for f in new:
+            path = os.path.join(native_path(cwd), f)
+            try:
+                with io.open(path, "rb") as fh:
+                    data = fh.read()
+            except (IOError, OSError):
+                data = None
+            if data is None:
+                body = u"(unreadable)"
+            elif b"\x00" in data[:8192]:
+                body = u"(binary file, %d bytes)" % len(data)
+            else:
+                body = indented(capped_text(data, ASSIGN_FILE_CAP, path))
+            out += [u"### %s" % f.replace("\\", "/"), body]
+    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
+    check = text_section(report_body(work), u"Check output")
+    if check:
+        out += [u"## Check output (the work subagent's)",
+                capped_text(check.encode("utf-8"), ASSIGN_CHECK_CAP, work)]
+    return out
+
+
 def cmd_reviewer(args):
     """`job reviewer`: the PM's next review round. OKe writes the review assignment (header, the next seq,
     the diff to review, the new files, the earlier findings) and refuses a round past the job's limit."""
@@ -4461,6 +4515,7 @@ def cmd_reviewer(args):
     wt = info.get("worktree") or {}
     base = info.get("base") or "HEAD"
     others = []
+    diff_args = None  # what `git diff` is given for the embedded diff (None: no diff)
     if info.get("direct"):
         if not files:
             return fail("job %s changes a folder outside git: name the files it changed (--files, or a "
@@ -4469,15 +4524,17 @@ def cmd_reviewer(args):
             ["- %s" % f for f in files]
         new = []
     elif wt.get("path"):
-        what = ["Review `git -C %s diff %s` (the job's own worktree, uncommitted work included)."
-                % (shlex.quote(cwd), wt.get("start") or base)]
+        diff_args = [wt.get("start") or base]
+        what = ["Review `git -C %s diff %s` (the job's own worktree, uncommitted work included): its output is "
+                "under `## Diff`." % (shlex.quote(cwd), diff_args[0])]
         new = untracked_files(native_path(cwd))
     else:
         if not files:
             return fail("job %s works in place: name the files it changed (--files, or a `Files: <file> <file>` "
                         "line in the reviewer's prompt; a name with a space in backticks), so the review sees only the job's change" % args.slug)
-        what = ["Review `git -C %s diff HEAD -- %s` (the job works in place: only these files are its change)."
-                % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
+        diff_args = ["HEAD", "--"] + files
+        what = ["Review `git -C %s diff HEAD -- %s` (the job works in place: only these files are its change): "
+                "its output is under `## Diff`." % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
         # --files and the listing are both paths from the job's folder (a subfolder of the checkout too)
         mine = set(same_file_path(f) for f in files)
         new = [f for f in untracked_files(native_path(cwd), below=True)
@@ -4486,7 +4543,7 @@ def cmd_reviewer(args):
         others = [f for f in changed_files(native_path(cwd))
                   if not (same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m))]
     if new:
-        what += ["New files (not in the diff: read each whole):"] + ["- %s" % f for f in new]
+        what += ["New files (not in the diff: each is whole under `## New files`):"] + ["- %s" % f for f in new]
     if others:
         what += ["Other files changed in this folder, not named as the job's change (the user's own, or a "
                  "change the job made and nobody named). Look at each (`git -C %s status --short`, "
@@ -4499,6 +4556,8 @@ def cmd_reviewer(args):
     lines = [u"agent: %s-rv" % args.slug, u"role: reviewer", u"job: %s" % args.slug, u"seq: %d" % round_,
              u"cwd: %s" % cwd, u"base: %s" % base, u"---", u"## Instruction"] + what + [
         u"## Earlier findings", earlier or u"none"]
+    # last: a line of a file or a diff never ends a section the PM's checks read
+    lines += assignment_evidence(args.slug, cwd, diff_args, new, folder)
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)

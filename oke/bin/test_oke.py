@@ -255,9 +255,8 @@ class Base(unittest.TestCase):
         for name in ("calls.log", "counters.json"):
             if os.path.exists(os.path.join(d, name)):
                 os.remove(os.path.join(d, name))
-        # a herdr without `worktree open` unless a test gives it: OKe opens a tab instead
-        scenario = dict({"worktree open": [{"stderr": "error: unrecognized subcommand", "exit": 2}]},
-                        **scenario)
+        # no pane in any repository unless a test gives them
+        scenario = dict({"pane list": [{"stdout": json.dumps({"result": {"panes": []}})}]}, **scenario)
         with io.open(os.path.join(d, "scenario.json"), "w", encoding="utf-8") as f:
             f.write(json.dumps(scenario))
         os.environ["FAKE_HERDR_DIR"] = d

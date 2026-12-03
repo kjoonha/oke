@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -473,6 +474,49 @@ class TestReviewer(FewerTurnsBase):
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             text = f.read()
         return text.split(u"New files", 1)[1] if u"New files" in text else u""
+
+    def review_text(self, *args):
+        self.assertEqual(self.cli("job", "reviewer", "fix-a", *args), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_assignment_holds_the_diff_the_new_files_and_the_check_output(self):
+        # the reviewer has no Bash: what it reads is in the assignment
+        self.put(os.path.join(self.repo, "a.txt"), u"a\n")
+        self.git(self.repo, "add", "a.txt")
+        self.git(self.repo, "commit", "-q", "-m", "a")
+        self.put(os.path.join(self.repo, "a.txt"), u"a changed line\n")
+        self.put(os.path.join(self.repo, "n.py"), u"## not a section\nx = 1\n")
+        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
+                 u"type: done\nseq: 1\n---\n## Summary\ndone\n## Check output\n5 tests ok\nexit code: 0\n## wiki\nnone\n")
+        text = self.review_text("--files", "a.txt", "n.py")
+        diff = text.split(u"\n## Diff\n", 1)[1].split(u"\n## ", 1)[0]
+        self.assertIn(u"+a changed line", diff)
+        self.assertIn(u"diff HEAD -- a.txt n.py`", text)  # the command stays, for humans
+        new = text.split(u"\n## New files\n", 1)[1].split(u"\n## ", 1)[0]
+        self.assertIn(u"### n.py\n    ## not a section\n    x = 1", new)
+        self.assertIn(u"## Check output (the work subagent's)\n5 tests ok\nexit code: 0", text)
+        self.assertNotIn(u"cut:", text)
+
+    def test_a_part_over_its_cap_is_cut_with_a_note_to_read_the_rest(self):
+        self.put(os.path.join(self.repo, "a.txt"), u"a\n")
+        self.git(self.repo, "add", "a.txt")
+        self.git(self.repo, "commit", "-q", "-m", "a")
+        for name, cap in (("ASSIGN_DIFF_CAP", 40), ("ASSIGN_FILE_CAP", 30), ("ASSIGN_CHECK_CAP", 20)):
+            self.addCleanup(setattr, oke, name, getattr(oke, name))
+            setattr(oke, name, cap)
+        self.put(os.path.join(self.repo, "a.txt"), u"x" * 100 + u"\n")
+        self.put(os.path.join(self.repo, "n.py"), u"y" * 100 + u"\n")
+        work = os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md")
+        self.put(work, u"type: done\nseq: 1\n---\n## Check output\n" + u"z" * 100 + u"\n")
+        text = self.review_text("--files", "a.txt", "n.py")
+        patch = os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "diff.patch").replace("\\", "/")
+        self.assertIn(u"read %s with Read)" % patch, text)
+        with io.open(patch, encoding="utf-8") as f:
+            self.assertIn(u"x" * 100, f.read())  # the whole diff is there
+        self.assertRegex(text, r"\(cut: 71 more bytes; read \S*n\.py with Read\)")
+        self.assertIn(u"read %s with Read)" % work.replace("\\", "/"), text)
 
     def test_a_new_dotfile_in_place_is_listed(self):
         os.makedirs(os.path.join(self.repo, ".github"))
