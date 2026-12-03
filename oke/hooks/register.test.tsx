@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, jobActive, pmActive, mailBlock, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, lastJson, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reviewerDenied, reportDenied, reviewReport, reviewJob, rmDenied, todoLine, subagentJob, userOnlyDenied, wantsSnapshot, withPlaces, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
+import { READ_ONLY_SUBAGENT, THEME_NAMES, answered, jobActive, pmActive, mailBlock, bashWrites, canonPaths, namedPm, filesDenied, framesOf, gitDenied, jobActionDenied, lastJson, waitRunning, waitTarget, orchestratorDenied, paletteOf, pendingWords, promptRole, reportDenied, reviewReport, reviewJob, rmDenied, todoLine, subagentJob, userOnlyDenied, wantsSnapshot, withPlaces, withReviewerModel, withBriefs, withPython, withSnapshot, workCallDenied, workJob, workReport, writeDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1138,97 +1138,28 @@ test('a quoted refspec or flag is what git gets: a quoted force or delete push i
   }
 })
 
-test('a review subagent runs read-only commands and writes only its own folder', async ($, on) => {
+test('the review subagent is refused nothing: it is read-only by its instructions only', async ($, on) => {
   mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
-  tickJobs = { j: { cwd: 'C:/repo', phase: 'working', check: 'python -m unittest' } }
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickJobs = { j: { cwd: 'C:/repo', phase: 'reviewing', check: null } }
   tickSubagents = { r9: { job: 'j', type: 'oke:reviewer', target: 'C:/oke/jobs/j/j-rv/assignment.md' } }
-  tickAreas = ['C:/oke/pms/pm-toy', 'C:/oke/tmp', 'C:/oke/jobs/j']
   engine(on, [], [])
-  on('tool.call', () => ({ result: { stdout: '' } }))
+  on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const call = (e: any) => $.tool.call({ ...e, agentId: 'r9' } as any) as Promise<any>
+  const call = (e: any) => $.tool.call({ agentId: 'r9', ...e } as any) as Promise<any>
   try {
-    for (const bad of [{ tool: 'Edit', file_path: 'C:/repo/calc.py', old_string: 'a', new_string: 'b' },
-      { tool: 'Write', file_path: 'C:/oke/jobs/j/plan.md' }, { tool: 'Write', file_path: 'C:/oke/jobs/j/j-w/report.md' },
-      { tool: 'Bash', command: 'git commit -m x' }, { tool: 'Bash', command: 'git -C C:/repo commit -am x' },
-      { tool: 'Bash', command: 'git diff --output=x' },
-      { tool: 'Bash', command: 'git diff && git reset --hard' }, { tool: 'Bash', command: 'git apply p.diff' },
-      { tool: 'Bash', command: 'git checkout main' }, { tool: 'Bash', command: 'git status\ngit add -A' },
-      { tool: 'Bash', command: 'echo x > a.txt' }, { tool: 'Bash', command: 'git push origin main' },
+    for (const e of [{ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b' },
+      { tool: 'Write', file_path: 'C:/oke/jobs/j/j-w/report.md', content: 'x' },
+      { tool: 'Bash', command: 'git commit -m x' }, { tool: 'Bash', command: 'git push origin main' },
+      { tool: 'Bash', command: 'git switch main' }, { tool: 'Bash', command: 'echo x > a.txt' },
       { tool: 'Bash', command: 'pip install x' }, { tool: 'Bash', command: 'gh pr comment 1 -b x' },
-      { tool: 'Agent', prompt: 'edit calc.py' }, { tool: 'mcp__fs__write', path: '/repo/a' }]) {
-      expect([bad, (await call(bad)).deny]).toEqual([bad, expect.stringMatching(/^OKe/)])
-    }
-    for (const ok of [{ tool: 'Write', file_path: 'C:/oke/jobs/j/j-rv/notes.md' }, { tool: 'Read', file_path: 'C:/repo/a' },
-      { tool: 'Bash', command: 'git diff HEAD' }, { tool: 'Bash', command: 'git log --oneline -5' },
-      { tool: 'Bash', command: 'git show HEAD~1:a.py' }, { tool: 'Bash', command: 'git status' },
-      { tool: 'Bash', command: 'git blame a.py' }, { tool: 'Bash', command: 'git grep -n foo' },
-      { tool: 'Bash', command: 'git ls-files' }, { tool: 'Bash', command: 'git rev-parse HEAD' },
-      { tool: 'Bash', command: 'grep -rn foo src | head' }, { tool: 'Bash', command: 'ls -la' },
-      { tool: 'PowerShell', command: 'Get-ChildItem src' }]) {
-      expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])
+      { tool: 'Agent', subagent_type: 'general-purpose', prompt: 'x' }, { tool: 'NotebookEdit', notebook_path: 'a.ipynb' }]) {
+      expect([e, (await call(e)).deny]).toEqual([e, undefined])
     }
   } finally {
     tickJobs = {}
     tickSubagents = {}
-    tickAreas = null
   }
-})
-
-test('a reviewer is refused only what clearly changes something', () => {
-  const own = '/oke/jobs/j/j-rv'
-  for (const command of ['git log -3', 'git diff HEAD', 'pytest -q', 'cd web && npm test', 'ls', 'grep "npm install" README.md',
-    'gh pr view 1', 'gh pr diff 1', 'gh api repos/o/r/pulls/1', 'gh api -X GET repos/o/r', 'echo x > /tmp/scratch.txt',
-    `echo x > ${own}/n.md`, 'git diff 2>/dev/null']) {
-    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, null])
-  }
-  for (const command of ['echo x > a.txt', 'echo x >> /repo/a.txt', 'sed -i s/a/b/ a.py', 'tee out.txt', 'cp a b',
-    'pip install x', 'pip3 install -r r.txt', 'python -m pip install x', 'npm install', 'npm i x', 'pnpm add x', 'yarn add x',
-    'npm ci', 'cargo install x', 'go get x', 'apt install x', 'brew install x', 'choco install x', 'winget install x',
-    'gem install x', 'uv add x', 'uv pip install x', 'cd web && npm install',
-    'gh pr comment 1 -b x', 'gh pr review 1 --approve', 'gh pr merge 1', 'gh pr create', 'gh pr edit 1', 'gh pr close 1',
-    'gh issue comment 1 -b x', 'gh issue create', 'gh issue edit 1', 'gh issue close 1',
-    'gh api -X POST repos/o/r/issues', 'gh api --method=DELETE repos/o/r', 'gh api repos/o/r/issues -f title=x',
-    'gh api repos/o/r/issues -F body=@f']) {
-    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, expect.stringMatching(/^OKe/)])
-  }
-  expect(reviewerDenied('PowerShell', { command: 'Set-Content a.txt x' }, own)).toContain('change nothing')
-  for (const tool of ['Agent', 'Task', 'Workflow', 'NotebookEdit', 'mcp__github__create_issue']) {
-    expect(reviewerDenied(tool, {}, own)).toContain(`do not use ${tool}`)
-  }
-  for (const tool of ['Read', 'Grep', 'Glob', 'ToolSearch', 'WebFetch', 'WebSearch', 'TodoWrite']) {
-    expect(reviewerDenied(tool, {}, own)).toBeNull()
-  }
-  for (const tool of ['SendMessage', 'TaskStop', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'CronCreate', 'Skill']) {
-    expect(reviewerDenied(tool, {}, own)).toContain(`do not use ${tool}`)
-  }
-  expect(reviewerDenied('Write', { file_path: own + '/report.md' }, own)).toBeNull()
-  expect(reviewerDenied('Edit', { file_path: own + '/../x.md' }, own)).toContain('change nothing')
-  expect(reviewerDenied('Write', { file_path: '/repo/a.py' }, own)).toContain('change nothing')
-})
-
-test('a reviewer: gh writes, quoted > , own folder spelled /c/, --output-indicator, wrapped shells, more installs', () => {
-  const own = 'C:/oke/jobs/j/j-rv'
-  for (const command of ['gh pr checkout 1', 'gh release create v1', 'gh release upload v1 f', 'gh workflow run x', 'gh run rerun 1',
-    'gh run cancel 1', 'gh repo clone o/r', 'gh repo fork o/r', 'gh label create x', 'gh gist create f', 'gh secret set X',
-    'gh variable delete X', 'gh api graphql -f query=\'mutation { x }\'', 'gh api -X POST repos/o/r/issues',
-    'cmd /c pip install x', 'bash -c "npm install"', 'sudo pip install x', 'sudo -u me npm i x', 'py -3 -m pip install x', 'pipx install x',
-    'conda install x', 'mamba install x', 'bun add x', 'bun install', 'powershell -Command "Install-Module X"', 'Install-Package X',
-    'git diff --output=x', 'git diff --output x', 'echo x > /c/repo/a.txt', 'cat <<EOF\nx\nEOF\necho y > a.txt']) {
-    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, expect.stringMatching(/^OKe/)])
-  }
-  for (const command of ['gh api graphql -f query=\'query { viewer { login } }\'', 'git diff --output-indicator-new=+',
-    'python -c "import x; print(a > b)"', 'awk \'{ if ($1 > 5) print }\' f', 'python -c "import x\nif n > m: print(1)"',
-    'grep -rn "a|b > c" src', 'grep -rn "a; b > c" src', 'python3 - <<\'EOF\'\nprint(1 > 0)\nEOF', 'git diff 2>&1', 'echo x >&2',
-    'ls > NUL', 'ls > $null', 'git diff 2>/dev/null', 'echo x > /c/oke/jobs/j/j-rv/n.md', 'echo x > C:/oke/jobs/j/j-rv/n.md']) {
-    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, null])
-  }
-  const here = '$x = @\'\nif (1 -gt 0) { "a > b" }\n\'@\nWrite-Output $x'
-  expect(reviewerDenied('PowerShell', { command: here }, own)).toBeNull()
-  expect(reviewerDenied('PowerShell', { command: '$x = @"\na > b\n"@' }, own)).toBeNull()
-  expect(reviewerDenied('Write', { file_path: '/c/oke/jobs/j/j-rv/report.md' }, own)).toBeNull()
-  expect(reviewerDenied('Write', { file_path: 'C:/oke/jobs/j/j-rv/report.md' }, '/c/oke/jobs/j/j-rv')).toBeNull()
 })
 
 test('a PM\'s read-only subagent is refused git behind a shell -c and more state-changing git', () => {
@@ -1888,7 +1819,7 @@ test('the write guard: a PM itself is refused a repository write, its working jo
   }
 })
 
-test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, general-purpose, and a work subagent of a job not working', async ($, on) => {
+test('a PM\'s other subagents read only: the fork, planner, Explore, general-purpose, and a work subagent of a job not working', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null },
@@ -1902,7 +1833,7 @@ test('a PM\'s other subagents read only: the fork, planner, reviewer, Explore, g
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const call = (e: any) => $.tool.call(e as any) as Promise<any>
   try {
-    for (const id of ['f1', 'p1', 'r1', 'e1', 's1', 'g1', 'w2', 'w3', 'u1']) {
+    for (const id of ['f1', 'p1', 'e1', 's1', 'g1', 'w2', 'w3', 'u1']) {
       const edit = await call({ tool: 'Edit', file_path: 'C:/repo/a.py', old_string: 'a', new_string: 'b', agentId: id })
       expect([id, edit.deny]).toEqual([id, expect.stringMatching(/subagents read only/)])
       const sed = await call({ tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/a.py', agentId: id })
@@ -1954,7 +1885,7 @@ test('a PM\'s work and review subagents are recorded with their job as they star
     await $.agent.spawn({ prompt: `Review: ${review}`, subagentType: 'oke:reviewer' } as any)
     expect(runs.some(r => r.argv.slice(2).join(' ') === `job subagent fix-typo r1 --type oke:reviewer --target ${review}`)).toBe(true)
     expect((await $.tool.call({ tool: 'Edit', file_path: 'C:/repo/wt/a.py', old_string: 'a', new_string: 'b', agentId: 'r1' } as any) as any).deny)
-      .toMatch(/^OKe/)
+      .toBeUndefined()  // read-only by its instructions only
     next = 'g1'
     await $.agent.spawn({ prompt: 'Job fix-typo: look', subagentType: 'general-purpose' } as any)
     expect(runs.some(r => r.argv.includes('g1'))).toBe(false)  // not a work or review subagent

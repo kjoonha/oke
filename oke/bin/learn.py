@@ -375,6 +375,26 @@ def _short(text, limit=100):
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
+def _whole_line(page_text, replaces, text):
+    """(line, new line) when `replaces` is a part of exactly one page line and `text` is that line's new
+    form as a whole (as long as the line minus the part, or holding the words around the part): the line
+    and `text` with the line's bullet when it has none. Else None: the part is swapped in place."""
+    hits = [l for l in page_text.splitlines()[1:] if replaces in l]
+    if len(hits) != 1 or page_text.count(hits[0]) != 1 or hits[0].strip() == replaces.strip():
+        return None
+    line = hits[0]
+    body = BULLET.sub("", line)
+    at = body.find(replaces)
+    if at < 0:
+        return None  # the part holds the bullet: the in-place swap handles it
+    around = [p.strip() for p in (body[:at], body[at + len(replaces):]) if p.strip()]
+    rest = len(body) - len(replaces)
+    if not (len(text) >= rest or (around and all(p in text for p in around))):
+        return None
+    mark = BULLET.match(line)
+    return line, text if BULLET.match(text) or not mark else mark.group(0) + text
+
+
 def put_page(oke, folder, page, text, replaces=None, out=None):
     """Write `text` to a page: a new page, the lines appended to the one there, or `replaces` swapped.
     `out` (a dict) gets `_summary`: the one line learned.log shows for it."""
@@ -383,6 +403,11 @@ def put_page(oke, folder, page, text, replaces=None, out=None):
     page = page if page.endswith(".md") else page + ".md"
     cur = w.read(folder, page)
     if cur["text"] and replaces:
+        whole = _whole_line(cur["text"], replaces, text)
+        if whole:  # `replaces` was a fragment and `text` the whole new line: the line is replaced, not nested
+            line, new = whole
+            out["_summary"] = "page %s: %s (changed)" % (page, _short(new))
+            return w.patch(folder, page, line, new, "learn", note="learned")
         at = cur["text"].find(replaces)
         mark = BULLET.match(text)
         before = cur["text"][cur["text"].rfind(NL, 0, at) + 1:at] if at >= 0 else ""

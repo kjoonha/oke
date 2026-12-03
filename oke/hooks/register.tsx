@@ -375,7 +375,7 @@ function loopId(e: any): string | undefined {
   return e?.agentId ?? e?.agent_id ?? undefined
 }
 
-export const READ_ONLY_SUBAGENT = 'A PM\'s subagents read only (the planning fork, planner, reviewer, researcher, '
+export const READ_ONLY_SUBAGENT = 'A PM\'s subagents read only (the planning fork, planner, researcher, '
   + 'Explore, general-purpose): only a job\'s work subagent (`oke:worker`) changes the job\'s folder or commits, '
   + 'while that job works.'
 
@@ -1540,68 +1540,12 @@ export function userOnlyDenied(command: string, role: string | null): string | n
     + 'answers. Ask the user with AskUserQuestion (the orchestrator), or report a question.' : null
 }
 
-// The tools a review subagent uses; any other (an agent, a message, a worktree, a cron, an MCP tool, a
-// notebook edit) is a change OKe cannot read.
-const REVIEWER_TOOLS = new Set(['Read', 'Grep', 'Glob', 'ToolSearch', 'Edit', 'Write', 'Bash', 'PowerShell',
-  'WebFetch', 'WebSearch', 'TodoWrite'])
-
-// Package installs: a reviewer installs nothing.
-const INSTALL_DENIED = new RegExp(String.raw`(?:^|[;&|(\n]\s*)(?:sudo\s+(?:-[ugCDhpRrT]\s+\S+\s+|-\S+\s+)*)?(?:\S*[\\/])?(?:`
-  + String.raw`(?:pip3?|uv\s+pip)\s+install|(?:python3?|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s+pip\s+install|uv\s+add`
-  + String.raw`|pipx\s+install|(?:conda|mamba)\s+install|bun\s+(?:install|i|add)|install-(?:module|package)`
-  + String.raw`|(?:npm|pnpm|yarn)\s+(?:install|i|add|ci)|cargo\s+(?:install|add)|go\s+(?:install|get)`
-  + String.raw`|(?:apt|apt-get|brew|choco|winget)\s+install|gem\s+install)(?![\w-])`, 'i')
-
-// `gh` that posts or changes something on GitHub; `gh api` only as a plain GET.
-const GH_START = String.raw`(?:^|[;&|(\n]\s*)(?:\S*[\\/])?gh(?:\.exe)?\s+`
-const GH_DENIED = new RegExp(GH_START + String.raw`(?:pr\s+(?:comment|review|merge|create|edit|close|reopen|ready|checkout)`
-  + String.raw`|issue\s+(?:comment|create|edit|close|reopen|delete)|release\s+(?:create|edit|delete|upload)`
-  + String.raw`|workflow\s+(?:run|enable|disable)|run\s+(?:rerun|cancel|delete)`
-  + String.raw`|repo\s+(?:clone|edit|create|delete|fork|rename|archive|unarchive)|label\s+(?:create|edit|delete)`
-  + String.raw`|gist\s+(?:create|edit|delete)|(?:secret|variable)\s+(?:set|delete))(?![\w-])`, 'i')
-const GH_API = new RegExp(GH_START + String.raw`api\b[^;&|\n]*`, 'i')
-
 /** The role and folder an OKe first or revive prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. */
 export function promptRole(text: string): { role: string, folder: string } | null {
   // a path may hold spaces (a user folder): it ends at assignment.md
   const m = /oke:(pm) skill\b[\s\S]*?assignment file (?:is )?(\S.*?assignment\.md)/.exec(text)
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
-}
-
-/** The refusal for a review subagent's tool call that clearly changes something, else null. It reads and
- * runs read-only commands; it writes only its own folder (`own`, its review assignment's), starts no agent,
- * uses no MCP tool, installs nothing and posts nothing to GitHub. Git that changes state is refused by
- * `gitDenied` (a PM's non-writer subagent). */
-export function reviewerDenied(tool: string, input: any, own: string | null): string | null {
-  if (!REVIEWER_TOOLS.has(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase().replace(/^\/([a-z])\//, '$1:/')
-  // an absolute path without `..`: a prefix check is then enough
-  const inOwn = (p: string) => {
-    const target = norm(p)
-    const plain = /^([a-z]:)?\//.test(target) && !/(^|\/)\.\.(\/|$)/.test(target)
-    return !!own && plain && target.startsWith(norm(own) + '/')
-  }
-  const none = 'OKe reviewers change nothing: answer with your review, OKe saves it.'
-  if (tool === 'Edit' || tool === 'Write') return inOwn(String(input.file_path ?? '')) ? null : none
-  if (tool === 'Bash' || tool === 'PowerShell') {
-    const command = String(input.command ?? '')
-    const text = unquoted(withInner(command))
-    if (bashWrites(command, true).some(f => !inOwn(f))) return none
-    if (INSTALL_DENIED.test(text)) return 'OKe reviewers install nothing: review what the checkout has.'
-    if (/\bgit\b[^;&|\n]*\s--output(?:[=\s]|$)/.test(text)) return none
-    const api = GH_API.exec(text)?.[0]
-    const method = api ? /(?:\s-X|\s--method)[\s=]*(\S*)/i.exec(api)?.[1] : undefined
-    // a graphql query is a read unless its body holds a mutation (the body is in the quotes `text` blanks)
-    const graphql = !!api && /\bapi\s+(?:-\S+\s+)*graphql(?![\w/-])/i.test(api)
-    const write = !!api && (graphql ? /mutation/i.test(command) || /\s--input(?![\w-])/.test(api)
-      : (method !== undefined && method.toUpperCase() !== 'GET')
-        || /\s(?:-f|-F|--field|--raw-field|--input)(?![\w-])/.test(api))
-    if (GH_DENIED.test(text) || write) {
-      return 'OKe reviewers post and change nothing on GitHub: report what you found, the PM acts on it.'
-    }
-  }
-  return null
 }
 
 /** The refusal for an orchestrator tool call that does a job's work itself, else null.
@@ -2422,11 +2366,13 @@ export const register: Register = on => {
         }
       }
       const sub = loopId(e)
-      // a PM's subagent writes and commits only as a working job's work subagent; a review subagent
-      // runs by the reviewer's rules; the others read only
+      // a PM's subagent writes and commits only as a working job's work subagent; the review subagent
+      // is refused nothing; the others read only
       const mine = role === 'pm' && sub !== undefined ? jobSubagents.get(sub) : undefined
       const info = mine ? jobInfo[mine.job] : undefined
       const writer = mine?.type === 'oke:worker' && (info?.phase === 'working' || info?.phase === 'reviewing')
+      // the reviewer is read-only by its instructions only: OKe refuses it nothing
+      const reviewer = mine?.type === 'oke:reviewer'
       const work = writer ? { job: mine!.job, cwd: info!.cwd } : null
       // still no role: a session OKe started carries OKE_TEAM in its env, and its guards stay on
       const team = role === null && (e.tool === 'Bash' || e.tool === 'PowerShell')
@@ -2439,20 +2385,15 @@ export const register: Register = on => {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator'
         const denied = gitDenied(String(e.command ?? ''), role ?? 'team',
-          sub !== undefined, noCommit, role === 'pm' && sub !== undefined && !writer)
+          sub !== undefined, noCommit, role === 'pm' && sub !== undefined && !writer && !reviewer)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
       }
-      if (mine?.type === 'oke:reviewer') {
-        const own = mine.target ? mine.target.replace(/\\/g, '/').replace(/\/[^/]*$/, '') : null
-        const denied = reviewerDenied(e.tool, e, own)
-        if (denied) return { deny: denied }
-      }
-      if (role === 'pm') {
+      if (role === 'pm' && !reviewer) {
         const denied = pathDenied(e.tool, e, work)
         if (denied) return { deny: denied }
       }
-      if (role === 'pm') {
+      if (role === 'pm' && !reviewer) {
         const files = e.tool === 'Bash' ? bashWrites(String(e.command ?? ''))
           : ['Edit', 'Write'].includes(e.tool) ? [String(e.file_path ?? '')] : []
         const type = sub !== undefined && files.some(f => /report\.md$/i.test(f)) ? await subagentType($, sub) : null

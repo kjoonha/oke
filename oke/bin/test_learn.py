@@ -494,6 +494,34 @@ class TestCurator(LearnBase):
             "page tests.md: tests need SHOP_ENV=ci (conftest refuses anything else) (changed)",
             "page tests.md: Coverage: make cov (+2 lines)"])
 
+    def test_a_page_replaces_fragment_with_the_whole_new_line_replaces_the_line(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md",
+                                   "text": "when: before running the tests\n- run pytest -x\n- tests need SHOP_ENV=test in the shell"})
+        self.apply()
+        # the whole new line (with its bullet) as `text`, a fragment as `replaces`
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "replaces": "SHOP_ENV=test",
+                                   "text": "- tests need SHOP_ENV=ci in the shell"})
+        self.apply()
+        # the whole new line without a bullet: the line keeps its own
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "replaces": "run pytest",
+                                   "text": "run pytest -x -q"})
+        self.apply()
+        page = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "pages", "tests.md"))
+        self.assertEqual(page, "when: before running the tests\n- run pytest -x -q\n- tests need SHOP_ENV=ci in the shell\n")
+
+    def test_a_page_replaces_fragment_with_a_short_text_swaps_only_the_part(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md",
+                                   "text": "when: before running the tests\n- tests need SHOP_ENV=test and a running database"})
+        self.apply()
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "replaces": "SHOP_ENV=test", "text": "SHOP_ENV=ci"})
+        self.apply()
+        page = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "pages", "tests.md"))
+        self.assertEqual(page, "when: before running the tests\n- tests need SHOP_ENV=ci and a running database\n")
+
     def test_an_injection_is_dropped_and_the_rest_goes_on(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
