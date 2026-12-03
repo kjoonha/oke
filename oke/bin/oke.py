@@ -7547,6 +7547,7 @@ def build_parser():
     p.add_argument("--as", dest="as_name", metavar="NAME",
                    help="the PM to make or extend (default: the bundle's name, or the model's pick)")
     p.add_argument("--about", help="with --from: the soul of a PM made now (at most 200 characters)")
+    p.add_argument("--dry-run", action="store_true", help="with --from: print what the model kept, write nothing")
     p = pm_sub.add_parser("remove")
     p.add_argument("name")
     p.add_argument("--cancel", action="store_true", help="the user agreed: cancel its open and held jobs")
