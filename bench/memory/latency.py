@@ -1,0 +1,65 @@
+# -*- coding: utf-8 -*-
+"""1d: latency of the hooks (subprocess p50/p95 of `oke.py hook session-start` and `hook prompt`) and of the in-process
+wiki.snapshot / learn.build_prompt on wikis of 100 / 300 / 600 / 1000 lines."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import common
+import corpus
+import metrics
+
+SIZES = (100, 300, 600, 1000)
+
+
+def clock(fn, n):
+    out = []
+    for _ in range(n):
+        t = time.perf_counter()
+        fn()
+        out.append((time.perf_counter() - t) * 1000.0)
+    return out
+
+
+def hook(event, home, session, payload):
+    env = dict(os.environ, OKE_HOME=home)
+    for k in ("OKE_TEAM", "OKE_LEARNER"):
+        env.pop(k, None)
+    cmd = [sys.executable, "-B", os.path.join(common.BIN, "oke.py"), "hook", event]
+    def run():
+        p = subprocess.run(cmd, input=json.dumps(payload).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        return p.stdout
+    return run
+
+
+def run(P, root, warm=3, timed=30, sizes=SIZES):
+    out = {"warmups": warm, "timed": timed, "sizes": {}}
+    for size in sizes:
+        home = os.path.join(root, "lat-%d" % size)
+        P.use(home, {})
+        oke = P.oke
+        with oke.locked():
+            state = oke.load_state()
+            P.learn.create_pm(oke, state, {"name": "shop", "about": "the shop service"})
+        folder, shared = oke.wiki_dir("shop"), oke.shared_wiki()
+        info = corpus.build(folder, shared, lines=size, rebuild_index=P.wiki.rebuild_index)
+        session = "s-lat"
+        P.basic.touch_session(oke, session, pm="shop", transcript=os.path.join(home, "t.jsonl"))
+        common.write_text(os.path.join(home, "t.jsonl"), "")
+        row = {"lines": info["lines"], "pages": info["pages"]}
+        start = hook("session-start", home, session, {"session_id": session, "source": "startup"})
+        prompt = hook("prompt", home, session, {"session_id": session, "prompt": "hello"})
+        for label, fn in (("session_start_ms", start), ("prompt_ms", prompt)):
+            for _ in range(warm):
+                fn()
+            row[label] = metrics.percentiles(clock(fn, timed))
+        row["session_start_prints_snapshot"] = b"Memory snapshot" in start()
+        row["snapshot_ms"] = metrics.percentiles(clock(lambda: oke.memory_snapshot("shop", soul=True), timed))
+        rec = P.basic.read_session(oke, session)
+        text = "user: run the tests\ntool: Bash pytest -q -> error: SystemExit: set SHOP_ENV=test"
+        row["build_prompt_ms"] = metrics.percentiles(clock(lambda: P.learn.build_prompt(oke, rec, text), timed))
+        row["snapshot_chars"] = len(oke.memory_snapshot("shop", soul=True))
+        out["sizes"][str(size)] = row
+    return out

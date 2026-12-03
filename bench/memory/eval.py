@@ -1,0 +1,211 @@
+# -*- coding: utf-8 -*-
+"""Memory benchmark runner.  eval.py {extract,pick,fresh,latency,all,compare,build-cases} [options]
+Dev-only (not shipped in oke/). Imports the product from oke/bin with OKE_HOME pointed at a temp folder.
+Python 3.6+ stdlib only. Model calls go through learn.run_model, so every call is in learn/cost.log and capped by --budget-usd."""
+import argparse
+import glob
+import json
+import os
+import shutil
+import sys
+import time
+
+import arms
+import common
+import extract_eval
+import fresh
+import latency
+import metrics
+import pick_eval
+
+
+def out_path(args, what):
+    if args.out:
+        return args.out
+    return os.path.join(common.RESULTS, "%s-%s.json" % (time.strftime("%Y%m%d-%H%M%S"), what))
+
+
+def save(args, what, data):
+    path = out_path(args, what)
+    common.write_json(path, data)
+    print("wrote %s" % path)
+    return path
+
+
+def case_files(*patterns):
+    out = []
+    for p in patterns:
+        out += glob.glob(os.path.join(common.CASES, p))
+    return out
+
+
+def cmd_build_cases(args):
+    common.write_json(os.path.join(common.CASES, "pick.json"), {"queries": pick_eval.build_queries()})
+    print("wrote cases/pick.json (%d queries)" % len(pick_eval.build_queries()))
+    return 0
+
+
+def cmd_extract(args, P=None):
+    P = P or common.Product()
+    root = common.temp_root()
+    ledger = common.Ledger(args.budget_usd)
+    cases = extract_eval.load_cases([c for c in (args.cases or "").split(",") if c])
+    model = args.model or "sonnet"
+    try:
+        res = extract_eval.run(P, cases, root, model, ledger, args.dry_run)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    for r in res["cases"]:
+        print("%-24s prompt %6d chars  est $%.3f  %s" % (r["id"], r["prompt_chars"], r["estimate_usd"],
+                                                         "" if args.dry_run else "cost $%.4f %s" % (r["cost_usd"], r["error"] or "")))
+    print("total: prompt %d chars, estimate $%.3f%s" % (res["prompt_chars_total"], res["estimate_usd"],
+                                                        "" if args.dry_run else ", spent $%.4f" % ledger.spent))
+    if args.dry_run:
+        return 0
+    res["meta"] = common.meta(model, case_files("extract/*.json"), {"budget_usd": args.budget_usd, "spent_usd": round(ledger.spent, 4)})
+    save(args, "extract", res)
+    print(json.dumps(res["aggregate"], indent=1))
+    return 0
+
+
+def pick_queries(args):
+    queries = pick_eval.load_queries()
+    return pick_eval.select(queries, args.split, args.positives, args.negatives), queries
+
+
+def cmd_pick(args, P=None):
+    if args.make_keys:
+        print("--make-keys needs Phase 3a (the production keys instruction); not available at baseline")
+        return 2
+    P = P or common.Product()
+    root = common.temp_root()
+    model = args.model or "haiku"
+    ledger = common.Ledger(args.budget_usd)
+    chosen, everything = pick_queries(args)
+    res = {"arms": {}, "n_queries": len(chosen), "split": args.split, "corpus": "large" if args.large else "normal"}
+    restore = None
+    try:
+        home, folder, shared = pick_eval.setup_wiki(P, root, model, large=args.large)
+        keys = common.read_json(os.path.join(common.CASES, "pick-keys.json")) if os.path.exists(os.path.join(common.CASES, "pick-keys.json")) else None
+        restore = pick_eval.cache_settings(P)
+        for arm_no in [int(a) for a in args.arms.split(",")]:
+            arm = arms.build_arm(P, arm_no, root, folder, shared, "shop", keys)
+            if arm.reason:
+                res["arms"][str(arm_no)] = {"unavailable": arm.reason}
+                print("arm %d: %s" % (arm_no, arm.reason))
+                continue
+            rows = pick_eval.run_arm(P, arm, chosen, ledger, home, workers=args.workers, repeat=args.repeat, dry=args.dry_run)
+            chars = sum(r["prompt_chars"] for r in rows)
+            est = round(len(rows) * common.estimate_cost(model, chars / max(1, len(rows))), 3)
+            entry = {"rows": rows, "prompt_chars_total": chars, "estimate_usd": est}
+            if not args.dry_run:
+                entry["scores"] = metrics.score_pick([r for r in rows if r["open"] is not None])
+                entry["errors"] = len([r for r in rows if r["error"]])
+                print("arm %d: %s" % (arm_no, json.dumps(entry["scores"]["all"])))
+            else:
+                print("arm %d (dry run): %d calls, prompt %d chars, estimate $%.3f" % (arm_no, len(rows), chars, est))
+            res["arms"][str(arm_no)] = entry
+        res["lexical"] = pick_eval.lexical_report(everything, folder)
+    finally:
+        if restore:
+            restore()
+        shutil.rmtree(root, ignore_errors=True)
+    print("lexical reference (test, with dev-tuned threshold): %s" % json.dumps(res["lexical"]["test"]["with_threshold"]["all"]))
+    if args.dry_run:
+        return 0
+    res["meta"] = common.meta(model, case_files("pick.json", "pick-keys.json"), {"budget_usd": args.budget_usd, "spent_usd": round(ledger.spent, 4)})
+    save(args, "pick", res)
+    return 0
+
+
+def cmd_fresh(args, P=None):
+    root = common.temp_root()
+    try:
+        res = fresh.run(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    res["meta"] = common.meta(None, ())
+    for name, s in res["policies"].items():
+        print("%-9s recall %s precision %s false flags (touch/crlf) %s" % (name, s["recall"], s["precision"], s["false_flags_touch_crlf"]))
+    if not args.dry_run:
+        save(args, "fresh", res)
+    return 0
+
+
+def cmd_latency(args, P=None):
+    P = P or common.Product()
+    root = common.temp_root()
+    try:
+        res = latency.run(P, root, 3, args.timed)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    res["meta"] = common.meta(None, ())
+    for size, r in sorted(res["sizes"].items(), key=lambda kv: int(kv[0])):
+        print("%5s lines: session-start p50 %.0f p95 %.0f ms, prompt p50 %.0f p95 %.0f ms, snapshot p50 %.2f ms, build_prompt p50 %.2f ms" % (
+            size, r["session_start_ms"]["p50"], r["session_start_ms"]["p95"], r["prompt_ms"]["p50"], r["prompt_ms"]["p95"],
+            r["snapshot_ms"]["p50"], r["build_prompt_ms"]["p50"]))
+    if not args.dry_run:
+        save(args, "latency", res)
+    return 0
+
+
+def cmd_all(args):
+    P = common.Product()
+    code = 0
+    for fn, what in ((cmd_extract, "extract"), (cmd_pick, "pick"), (cmd_fresh, "fresh"), (cmd_latency, "latency")):
+        args.out = None
+        code = fn(args, P) or code
+    return code
+
+
+def flat(d, prefix=""):
+    out = {}
+    for k, v in sorted(d.items()):
+        if isinstance(v, dict):
+            out.update(flat(v, prefix + k + "."))
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[prefix + k] = v
+    return out
+
+
+def cmd_compare(args):
+    if len(args.files) != 2:
+        print("compare takes two result files: baseline then new")
+        return 2
+    a, b = [flat(common.read_json(p)) for p in args.files]
+    print("%-60s %10s %10s %10s" % ("metric", "baseline", "new", "delta"))
+    for k in sorted(set(a) & set(b)):
+        print("%-60s %10s %10s %10s" % (k, a[k], b[k], round(b[k] - a[k], 4)))
+    return 0
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="eval.py", description=__doc__)
+    p.add_argument("what", choices=["extract", "pick", "fresh", "latency", "all", "compare", "build-cases"])
+    p.add_argument("files", nargs="*", help="compare: baseline and new result files")
+    p.add_argument("--model", help="extract default sonnet, pick default haiku")
+    p.add_argument("--budget-usd", type=float, default=3.0)
+    p.add_argument("--cases", help="extract: comma separated case ids or number prefixes")
+    p.add_argument("--repeat", type=int, default=1)
+    p.add_argument("--arms", default="1")
+    p.add_argument("--split", default="test", choices=["dev", "test", "all"])
+    p.add_argument("--positives", type=int, default=60)
+    p.add_argument("--negatives", type=int, default=20)
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--timed", type=int, default=30)
+    p.add_argument("--large", action="store_true", help="pick: the ~90 page corpus (its index is over the budget)")
+    p.add_argument("--make-keys", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="print prompt sizes and the estimated cost; call no model")
+    p.add_argument("--out")
+    return p
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    fn = {"extract": cmd_extract, "pick": cmd_pick, "fresh": cmd_fresh, "latency": cmd_latency, "all": cmd_all,
+          "compare": cmd_compare, "build-cases": cmd_build_cases}[args.what]
+    return fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

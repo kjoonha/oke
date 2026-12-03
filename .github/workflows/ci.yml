@@ -24,3 +24,5 @@ jobs:
       - name: unit tests
         working-directory: oke/bin
         run: python -m unittest discover -p "test_*.py"
+      - name: memory bench harness tests
+        run: python -m unittest discover -s bench/memory -p "test_*.py"
