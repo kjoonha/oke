@@ -492,34 +492,6 @@ def _whole_line(page_text, replaces, text):
     return line, text if BULLET.match(text) or not mark else mark.group(0) + text
 
 
-def split_keys(w, text):
-    """(`text` without a `keys:` line the model wrote in it, that line's terms)."""
-    rows, inline = [], []
-    for l in text.splitlines():
-        m = w.KEYS.match(l.strip())
-        if m:
-            inline += [k for k in m.group(1).split(",") if k.strip()]
-        else:
-            rows.append(l)
-    return (NL.join(rows) if inline else text), inline
-
-
-def add_keys(w, folder, page, terms):
-    """Merge `terms` into the page's `keys:` line. A bad term is dropped; a page that cannot take the line
-    (over its cap) goes without: the page was written, the keys are only a help."""
-    page = page if page.endswith(".md") else page + ".md"
-    if not w.clean_keys(terms):
-        return
-    cur = w.read(folder, page)
-    new = w.with_keys(cur["text"] or "", terms)
-    if not cur["text"] or new == cur["text"]:
-        return
-    try:
-        w.write(folder, page, new, cur["base"], "learn", "keys", dup_ok=True)
-    except w.WikiError:
-        pass
-
-
 def put_page(oke, folder, page, text, replaces=None, out=None):
     """Write `text` to a page: a new page, the lines appended to the one there, or `replaces` swapped.
     `out` (a dict) gets `_summary`: the one line learned.log shows for it."""
@@ -658,10 +630,7 @@ def _apply_item(oke, pm, item, out=None):
     replaces = item.get("replaces") if isinstance(item.get("replaces"), str) and item.get("replaces") else None
     try:
         if target == "page":
-            page = str(item.get("page") or slug_page(oke, text))
-            text, inline = split_keys(w, text)
-            put_page(oke, folder, page, text, replaces, out)
-            add_keys(w, folder, page, (item.get("keys") if isinstance(item.get("keys"), list) else []) + inline)
+            put_page(oke, folder, str(item.get("page") or slug_page(oke, text)), text, replaces, out)
             return target
         if replaces:
             try:

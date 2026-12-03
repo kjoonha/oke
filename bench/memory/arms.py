@@ -37,8 +37,25 @@ def wiki_docs(folder):
             rows = f.read().splitlines()
         context = "%s %s" % (name[:-3].replace("-", " "), rows[0][5:].strip() if rows and rows[0].startswith("when:") else "")
         for l in rows[1:]:
-            if l.strip():
+            if l.strip() and not l.startswith("keys:"):
                 docs.append(("pages/" + name, "%s %s" % (l.strip(" -"), context)))
+    return docs
+
+
+def wiki_key_docs(folder):
+    """[(key, line, keys text, context)] for the product's scorer: the page lines without the `when:` and `keys:`
+    lines, each with its page's keys and its name and `when:` text."""
+    docs = []
+    for key, text in wiki_docs(folder):
+        if not key.startswith("pages/"):
+            docs.append((key, text, "", ""))
+            continue
+        with open(os.path.join(folder, key), encoding="utf-8") as f:
+            rows = f.read().splitlines()
+        when = rows[0][5:].strip() if rows and rows[0].startswith("when:") else ""
+        keys = rows[1][5:].strip() if len(rows) > 1 and rows[1].startswith("keys:") else ""
+        line = text.rsplit(" " + key[6:-3].replace("-", " "), 1)[0]
+        docs.append((key, line, keys, "%s %s" % (key[6:-3].replace("-", " "), when)))
     return docs
 
 
@@ -80,7 +97,7 @@ def build_arm(P, arm, root, folder, shared, pm, keys=None):
 
 def injection(recall, folder, query):
     """Arm 3 only: the lexical hits above threshold as at most INJECT_LINES lines / INJECT_CHARS characters."""
-    docs = [recall.Doc(key, key.split("#")[0], text, "", "") for key, text in wiki_docs(folder)]
+    docs = [recall.Doc(key, key.split("#")[0], text, keys, context) for key, text, keys, context in wiki_key_docs(folder)]
     scorer = recall.SCORERS["lexical"]()
     scorer.fit(docs)
     out, used = [], 0

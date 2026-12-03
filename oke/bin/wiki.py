@@ -242,24 +242,6 @@ def clean_keys(terms):
     return out[:MAX_KEYS]
 
 
-def with_keys(text, terms):
-    """`text` (a page) with `terms` merged into its `keys:` line, made under `when:` when missing. Case-insensitive
-    dedupe; when the line would pass KEYS_CHARS the oldest terms go, the newest stay."""
-    have = keys_of(text)
-    merged = list(have)
-    for t in clean_keys(terms):
-        merged = [m for m in merged if m.lower() != t.lower()] + [t]
-    while len(merged) > 1 and len(", ".join(merged)) + len("keys: ") > KEYS_CHARS:
-        merged.pop(0)
-    rows = (text or "").split("\n")
-    line = "keys: " + ", ".join(merged)
-    if have:
-        rows[1] = line
-    elif merged:
-        rows.insert(1, line)
-    return "\n".join(rows)
-
-
 def rebuild_index(wiki):
     """index.md: one line per page, its name and its `when:` text (and its keys). Only OKe writes it."""
     lines = []

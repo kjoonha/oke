@@ -75,6 +75,43 @@ def setup_wiki(P, root, model, large=False, lines=None, stress=False):
     return home, folder, shared
 
 
+KEYS_BATCH = 20
+
+
+KEYS_RULE = ("- `keys`: 4 to 12 short terms that a later session would type or meet when this page matters: the "
+             "identifiers, commands and paths the lines name, the English words and synonyms a user would use, and the "
+             "Korean equivalents too (e.g. [\"pytest\", \"SHOP_ENV\", \"tests/conftest.py\", \"make check\", "
+             "\"run tests\", \"\ud14c\uc2a4\ud2b8\", \"\ud14c\uc2a4\ud2b8 \uc2e4\ud589\", \"\ud658\uacbd\ubcc0\uc218\"]). Terms, not sentences; "
+             "each at most 40 characters.")
+
+
+def make_keys(P, folder, ledger, home, workers=3):
+    """{page: [terms]} for every page of `folder`, made once by the model (never from the queries): a batch of
+    pages per call, the keys instruction under test, the page's `when:` line and first lines. Cleaned as the curator does."""
+    rule = KEYS_RULE
+    names = sorted(os.listdir(os.path.join(folder, "pages")))
+    batches = [names[i:i + KEYS_BATCH] for i in range(0, len(names), KEYS_BATCH)]
+
+    def one(batch):
+        blocks = []
+        for n in batch:
+            with open(os.path.join(folder, "pages", n), encoding="utf-8") as f:
+                blocks.append("### %s\n%s" % (n, "\n".join(f.read().splitlines()[:6])))
+        prompt = ("Each page below is a page of a PM's wiki. For each page give its `keys`.\n\n%s\n\n%s\n\n"
+                  'Answer JSON only: {"keys": {"<page>.md": ["term", ...], ...}}' % (rule, "\n\n".join(blocks)))
+        answer = P.learn.run_model(P.oke, prompt, "make-keys")
+        ledger.settle(home)
+        return answer.get("keys") if isinstance(answer.get("keys"), dict) else {}
+    out = {}
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for got in ex.map(one, batches):
+            for page, terms in got.items():
+                clean = P.wiki.clean_keys(terms)
+                if page in names and clean:
+                    out[page] = clean
+    return out
+
+
 def cache_settings(P):
     """claude -p settings are written by learn.learner_settings on every call: write once, so threads do not race."""
     orig, box, lock = P.learn.learner_settings, {}, threading.Lock()

@@ -82,9 +82,6 @@ def pick_queries(args):
 
 
 def cmd_pick(args, P=None):
-    if args.make_keys:
-        print("--make-keys needs Phase 3a (the production keys instruction); not available at baseline")
-        return 2
     P = P or common.Product()
     root = common.temp_root()
     model = args.model or "haiku"
@@ -96,6 +93,12 @@ def cmd_pick(args, P=None):
         home, folder, shared = pick_eval.setup_wiki(P, root, model, large=args.large, stress=args.stress)
         keys = common.read_json(os.path.join(common.CASES, "pick-keys.json")) if os.path.exists(os.path.join(common.CASES, "pick-keys.json")) else None
         restore = pick_eval.cache_settings(P)
+        if args.make_keys:
+            made = pick_eval.make_keys(P, folder, ledger, home)
+            common.write_json(os.path.join(common.CASES, "pick-keys.json"), made)
+            print("keys for %d of %d pages -> cases/pick-keys.json, spent $%.3f" % (
+                made and len(made), len(os.listdir(os.path.join(folder, "pages"))), ledger.spent))
+            return 0
         for arm_no in [int(a) for a in args.arms.split(",")]:
             arm = arms.build_arm(P, arm_no, root, folder, shared, "shop", keys)
             if arm.reason:

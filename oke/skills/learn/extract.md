@@ -51,7 +51,6 @@ OKe uses these to tell later when a line may have gone stale; leave one out when
 - `evidence`: `"user"` when the user said it, `"observed"` when the session saw it (a command that ran, a file that showed it).
 - `files`: the repo-relative paths the line is about that the session read or changed, as they appear in the session (at most 3). None for a `user` item.
 - `commands`: the exact commands the line is about that the session ran (at most 3).
-- `keys` (a `page` item only): 4 to 12 short terms that a later session would type or meet when this page matters: the identifiers, commands and paths the lines name, the English words and synonyms a user would use, and the Korean equivalents too (e.g. ["pytest", "SHOP_ENV", "tests/conftest.py", "make check", "run tests", "테스트", "테스트 실행", "환경변수"]). Terms, not sentences; each at most 40 characters.
 Example: {"target": "memory", "text": "...", "evidence": "observed", "files": ["tests/conftest.py"], "commands": ["SHOP_ENV=test pytest -q"]}
 
 ## Answer
