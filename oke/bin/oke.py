@@ -2694,6 +2694,37 @@ def job_summary(job_dir):
     return ""
 
 
+RESULT_MAX = 2000  # characters of a done job's result the board gets
+
+
+def job_result(job_dir):
+    """The `## Summary` of a done job's PM report: its result on the board ("" when there is none)."""
+    try:
+        with io.open(os.path.join(job_dir, "pm", "report.md"), encoding="utf-8-sig") as f:
+            text = f.read()
+    except (IOError, OSError, UnicodeDecodeError):
+        return ""
+    return (text_section(text, "Summary") or "").strip()[:RESULT_MAX]
+
+
+def job_now(job, pm, pm_report, alone):
+    """What an open job does now, on one line ("" when nothing says): the PM's task in progress that
+    names the job, then what its `waiting` report waits on, then its PM's board.md `## Now` line that names
+    it. `alone`: it is the PM's only open job, so a task or Now line that names no job is its own."""
+    def mine(line):
+        return alone or re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(job), line)
+    for t in (pm or {}).get("todos") or []:
+        if t.get("status") == "in_progress" and t.get("content") and mine(t["content"]):
+            return t["content"].strip()
+    if pm_report.get("type") == "waiting" and (pm_report.get("on") or "").strip():
+        return "waits on " + pm_report["on"].strip().strip("`")
+    for line in (text_section((pm or {}).get("board") or "", "Now") or "").splitlines():
+        line = LEAD.sub("", line).strip().rstrip("*_`").strip()
+        if line and line.lower() not in ("none", "-") and mine(line):
+            return re.sub(r"^%s\s*[:\-—]\s*" % re.escape(job), "", line)
+    return ""
+
+
 # the steps of a job, as the board shows them, and the one each plain step is on
 STEPS = ["plan", "approve", "work", "review", "done"]
 ANSWER_STEPS = ["plan", "answer", "done"]
@@ -2840,6 +2871,8 @@ def board_tree(state, agents, only_key=None):
             continue  # a removed PM's closed jobs: no line for it
         entry = state["pms"].get(key) or {}
         pm = entry.get("pm")
+        node = board_node("pm", pm["agent"], key, pm, agents) if pm and pm.get("agent") else None
+        alone = len(open_jobs(state, key)) == 1
         jobs = []
         for job in sorted(n for n, j in state["jobs"].items() if pm_owns(j, key)):
             info = state["jobs"][job]
@@ -2858,6 +2891,9 @@ def board_tree(state, agents, only_key=None):
                          "job": job, "phase": info.get("phase"), "agents": nodes,
                          "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step,
                          "summary": job_summary(os.path.join(oke_home(), "jobs", job)), "steps": steps, "at": at,
+                         "now": "" if info.get("phase") in DONE_PHASES else job_now(job, node, pm_report, alone),
+                         "result": job_result(os.path.join(oke_home(), "jobs", job))
+                         if info.get("phase") == "done" else "",
                          "size": info.get("size"), "direct": bool(info.get("direct")),
                          "held": bool(info.get("held")), "subagent": subagent,
                          "pending": waiting["kind"] if waiting and not waiting["deferred"] else None,
@@ -2869,7 +2905,6 @@ def board_tree(state, agents, only_key=None):
                          if info.get("path") else "path?",
                          "peer_wait": sorted(peer_waiting(state, job))})
         jobs.extend(board_done_jobs(key, set(state["jobs"]), done))
-        node = board_node("pm", pm["agent"], key, pm, agents) if pm and pm.get("agent") else None
         if node and node["status"] == "dead" and not open_jobs(state, key):
             node["status"] = "off"  # nothing for it to do (its jobs are done or on hold): not stuck
         tree.append({"name": key, "key": key, "jobs": jobs, "pm": node})
@@ -2900,6 +2935,7 @@ def board_done_jobs(key, live, done):
         out.append({"since": None, "auto": False, "job": job, "phase": "done",
                     "agents": subagent_nodes(job, info, folder),
                     "words": users_words(folder), "step": "done", "summary": job_summary(folder),
+                    "now": "", "result": job_result(folder),
                     "steps": steps, "at": at, "size": info.get("size"), "direct": bool(info.get("direct")),
                     "held": False, "subagent": False, "pending": None, "auto_pending": False,
                     "oke_rule": False, "archived": True, "peer_wait": [],

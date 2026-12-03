@@ -117,7 +117,7 @@ PM 은 계획 초안을 백그라운드의 자기 fork 에게 맡기고 (Agent �
 
 ### 보드
 
-보드 (`/oke:board`, 셸에서는 `oke board`, 모두 펼치려면 `oke board --full`) 맨 위에는 사용자를 기다리는 것이 있다: "To do for you: N approvals · N questions". 그 아래는 PM 별 섹션이다 (그 PM 이 최근 배운 것을 적은 `learned:` 줄이 맨 앞에 온다). 머리줄 (`▾ ▍<PM> PM●`) 을 누르면 섹션 전체가 한 줄로 접히고, 그 줄에 job 수, 지금 진행 중인 수, 사용자를 기다리는 수가 나온다 (접은 상태는 유지된다). PM 과 job 옆에는 지금 누가 일하는 동안 (PM 세션이나 job 의 작업·리뷰 subagent 가 도는 동안. 사용자를 기다리거나 보류 중일 때는 아님) spinner 가 돈다. 섹션 안에는 job 마다 카드가 있다: 첫 줄은 job 이름과 지금 단계가 얼마나 됐는지, 무엇을 기다리는지 (묻지 않고 승인하는 job 은 "⏵ auto"). 둘째 줄은 job 의 목표 한 줄 (Desired result 의 첫 줄). 셋째 줄 "▸ You said" 를 누르면 사용자가 한 말이 펼쳐진다. 넷째 줄은 모든 단계 (`plan › approve › work › review › done`, 답변 job 은 `plan › answer › done`) 이고 지금 단계만 색이 칠해진다 (셸에서는 괄호). 카드를 펼치면 크기, 일하는 절대 경로, PM (비용과 todo), 작업 subagent 와 리뷰 subagent (도는 동안 working, 답한 뒤 off) 가 나온다. 셸에서는 사용자가 한 말을 100 자에서 자르고, 잘린 것이 있으면 마지막 줄이 `oke board --full` 을 알려 준다. 끝난 job 은 `done` 단계로 작업·리뷰 subagent (off) 와 함께 카드가 남고, 카드의 ✕ 를 누르면 (셸에서는 `oke job dismiss <job>`) 보드에서 빠진다. 보관 (archive) 은 그대로 남는다. 취소한 job 은 보드에서 바로 빠진다.
+보드 (`/oke:board`, 셸에서는 `oke board`, 모두 펼치려면 `oke board --full`) 맨 위에는 사용자를 기다리는 것이 있다: "To do for you: N approvals · N questions". 그 아래는 PM 별 섹션이다 (그 PM 이 최근 배운 것을 적은 `learned:` 줄이 맨 앞에 온다). 머리줄 (`▾ ▍<PM> PM●`) 을 누르면 섹션 전체가 한 줄로 접히고, 그 줄에 job 수, 지금 진행 중인 수, 사용자를 기다리는 수가 나온다 (접은 상태는 유지된다). PM 과 job 옆에는 지금 누가 일하는 동안 (PM 세션이나 job 의 작업·리뷰 subagent 가 도는 동안. 사용자를 기다리거나 보류 중일 때는 아님) spinner 가 돈다. 섹션 안에는 job 마다 카드가 있다: 첫 줄은 job 이름과 지금 단계가 얼마나 됐는지, 무엇을 기다리는지 (묻지 않고 승인하는 job 은 "⏵ auto"). 둘째 줄은 job 의 목표 한 줄 (Desired result 의 첫 줄). 진행 중인 job 에는 그 아래 "▸ now:" 줄에 지금 하는 일이 나온다 (그 job 에 대한 PM 의 진행 중 todo, 없으면 PM 이 기다리는 것, 없으면 PM `## Now` 의 그 job 줄). 끝난 job 에는 "✓ result:" 줄에 PM done 보고 `## Summary` 의 첫 줄이 나온다 (카드를 펼치면 전부). 그 다음 줄 "▸ You said" 를 누르면 사용자가 한 말이 펼쳐진다. 그 다음은 모든 단계 (`plan › approve › work › review › done`, 답변 job 은 `plan › answer › done`) 이고 지금 단계만 색이 칠해진다 (셸에서는 괄호). 카드를 펼치면 크기, 일하는 절대 경로, PM (비용과 todo), 작업 subagent 와 리뷰 subagent (도는 동안 working, 답한 뒤 off) 가 나온다. 셸에서는 사용자가 한 말을 100 자에서 자르고, 잘린 것이 있으면 마지막 줄이 `oke board --full` 을 알려 준다. 끝난 job 은 `done` 단계로 작업·리뷰 subagent (off) 와 함께 카드가 남고, 카드 오른쪽 위의 ✕ 를 누르면 (셸에서는 `oke job dismiss <job>`) 보드에서 빠진다. 보관 (archive) 은 그대로 남는다. 취소한 job 은 보드에서 바로 빠진다.
 
 ```
 ╭───────────────────────────────────────────────────────────╮
@@ -132,11 +132,11 @@ PM 은 계획 초안을 백그라운드의 자기 fork 에게 맡기고 (Agent �
 │ plan ›  approve  › work › review › done                   │
 ╰───────────────────────────────────────────────────────────╯
 ╭───────────────────────────────────────────────────────────╮
-│ login-slow  ✓ done  ▸                                     │
+│ login-slow  ✓ done  ▸                                  ✕  │
 │ why the login takes five seconds                          │
+│ ✓ result: a cache miss on every request; fixed in auth.ts │
 │ ▸ You said                                                │
 │ plan › answer ›  done                                     │
-│ ✕                                                         │
 ╰───────────────────────────────────────────────────────────╯
 ```
 

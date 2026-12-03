@@ -31,6 +31,10 @@ export type BoardJob = {
   step?: string
   /** The first line of its intake.md `## Desired result`. */
   summary?: string
+  /** What an open job does now, on one line: its PM's task in progress, what it waits on, or its `## Now` line. */
+  now?: string
+  /** A done job's result: the `## Summary` of its PM's done report. */
+  result?: string
   /** All its steps (plan, approve, work, review; an answer: plan, answer). */
   steps?: string[]
   /** The index in `steps` of the one it is on. */

@@ -3021,21 +3021,31 @@ export const register: Register = on => {
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
         cards.push(
           <Box flexDirection="column" borderStyle="round" borderColor={job.pending ? INK.yellow : hurt ? INK.red : done ? INK.green : INK.lavender} paddingX={1} marginTop={1}>
-            <Box flexDirection="row">
-              {jobActive(job, pm) ? [spinner(`spin-job-${job.job}`), <Text> </Text>] : []}
-              <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
-                <Text bold color={INK.pink}>{job.job}</Text>
-                {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
-                {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
-                {job.auto ? <Text color={INK.green}>{'  ⏵ auto'}</Text> : ''}
-                {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
-                {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
-                {job.held ? <Text color={INK.dim}>{'  ⏸ on hold'}</Text> : ''}
-                {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
-                <Text dimColor>{isOpenJob ? '  ▾' : '  ▸'}</Text>
-              </Button>
+            <Box flexDirection="row" justifyContent="space-between">
+              <Box flexDirection="row" flexShrink={1}>
+                {jobActive(job, pm) ? [spinner(`spin-job-${job.job}`), <Text> </Text>] : []}
+                <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
+                  <Text bold color={INK.pink}>{job.job}</Text>
+                  {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
+                  {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
+                  {job.auto ? <Text color={INK.green}>{'  ⏵ auto'}</Text> : ''}
+                  {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
+                  {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
+                  {job.held ? <Text color={INK.dim}>{'  ⏸ on hold'}</Text> : ''}
+                  {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
+                  <Text dimColor>{isOpenJob ? '  ▾' : '  ▸'}</Text>
+                </Button>
+              </Box>
+              {/* the X of a finished job's card, on its top right */}
+              {done && job.archived ? <Button key={`clear-${key}`} label="✕" onPress={() => void dismiss(job.job)} /> : ''}
             </Box>
             {job.summary ? <Text color={INK.white} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>{job.summary}</Text> : ''}
+            {job.now && !done ? <Text color={INK.cyan} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>{`▸ now: ${job.now}`}</Text> : ''}
+            {job.result && done
+              ? <Text color={INK.green} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>
+                  {`✓ result: ${isOpenJob ? job.result : job.result.split('\n').find(l => l.trim())?.trim() ?? ''}`}
+                </Text>
+              : ''}
             {job.words
               ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>
                   <Text dimColor wrap={isOpenSaid ? 'wrap' : 'truncate-end'}>
@@ -3062,11 +3072,6 @@ export const register: Register = on => {
                   ...job.agents.map(n => agentBlock(n, short(n, job))),
                 ]
               : []}
-            {done && job.archived
-              ? <Box flexDirection="row">
-                  <Button key={`clear-${key}`} label="✕" onPress={() => void dismiss(job.job)} />
-                </Box>
-              : ''}
           </Box>,
         )
       }

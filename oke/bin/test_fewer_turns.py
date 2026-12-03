@@ -860,6 +860,32 @@ class TestDoneCard(FewerTurnsBase):
         self.assertEqual(nodes, {"fix-b-worker-a4fca8": ("worker", "off", "done"),
                                  "fix-b-reviewer-a4c096": ("reviewer", "off", "done")})
 
+    def test_a_done_card_shows_the_pms_summary_as_its_result(self):
+        folder = os.path.join(self.home, "archive", "fix-b-20261202-020731")
+        self.put(os.path.join(folder, "pm", "report.md"),
+                 u"type: done\nseq: 2\n---\n## Summary\n\nthe button subtracts\ntests pass\n## Check output\nok\n")
+        oke.write_json_atomic(os.path.join(folder, "job.json"), {"pm": "k", "phase": "done", "path": self.repo})
+        cards = oke.board_done_jobs("k", set(), {"fix-b": {"pm": "k", "folder": folder}})
+        self.assertEqual((cards[0]["result"], cards[0]["now"]), (u"the button subtracts\ntests pass", ""))
+        self.assertEqual(oke.job_result(os.path.join(self.home, "nothing")), "")
+
+
+class TestJobNow(FewerTurnsBase):
+    def test_an_open_job_shows_what_its_pm_does_now(self):
+        pm = {"todos": [{"content": "fix-a: write the tests", "status": "in_progress"},
+                        {"content": "plan fix-b", "status": "pending"}],
+              "board": u"agent: pm\n---\n## Now\n- fix-b: waits on the user's answer\n## Done\nnone\n"}
+        self.assertEqual(oke.job_now("fix-a", pm, {}, False), "fix-a: write the tests")
+        # a task naming another job is not this one's; fix-ab is not fix-a
+        self.assertEqual(oke.job_now("fix-ab", pm, {}, False), "")
+        self.assertEqual(oke.job_now("fix-b", pm, {}, False), u"waits on the user's answer")
+        self.assertEqual(oke.job_now("fix-b", pm, {"type": "waiting", "on": "`work subagent`"}, False),
+                         "waits on work subagent")
+        # its PM's only open job: a task naming no job is its own
+        self.assertEqual(oke.job_now("fix-c", {"todos": [{"content": "run the check", "status": "in_progress"}]},
+                                     {}, True), "run the check")
+        self.assertEqual(oke.job_now("fix-c", None, {}, True), "")
+
 
 class TestCost(FewerTurnsBase):
     def test_a_jobs_cost_counts_its_subagents_turns_archived_too(self):

@@ -121,7 +121,7 @@ PMs: say "add a PM", "rename PM <x>" or "remove PM <x>". A PM with open or held 
 
 ### The board
 
-`/oke:board` opens a live board beside the orchestrator (`oke board` prints the same in a shell; `oke board --full` with every job open). At the top, what waits on you: "To do for you: N approvals · N questions", each with its job. Then each PM's section (a `learned:` line with its newest learned facts comes first), its header (`▾ ▍<PM> PM●`) folding the whole section to one line with its number of jobs, how many are being worked on and how many wait for you (the fold is kept); a spinner turns beside a PM and beside a job while someone works on it now (the PM's session or the job's work or review subagent runs; not while it waits for you or is on hold). Under it one card per job: first its name, how long its step runs and what it waits on ("⏵ auto" for a job that approves without asking); then its goal in one line (the first line of Desired result); then "▸ You said", which opens to your words for the job; then all its steps (`plan › approve › work › review › done`; an answer: `plan › answer › done`) with the one it is on colored (in the shell, in brackets). Open the card for the job's size, the absolute path it works in, its PM (its cost and todos) and its work and review subagents (working while one runs, off once it answered). In the shell your words are cut at 100 characters, and a last line says when `oke board --full` would show more. A finished job keeps its card, on `done`, with its work and review subagents (off), until you press its ✕ (`oke job dismiss <job>` in a shell); its archive stays. A cancelled job leaves the board.
+`/oke:board` opens a live board beside the orchestrator (`oke board` prints the same in a shell; `oke board --full` with every job open). At the top, what waits on you: "To do for you: N approvals · N questions", each with its job. Then each PM's section (a `learned:` line with its newest learned facts comes first), its header (`▾ ▍<PM> PM●`) folding the whole section to one line with its number of jobs, how many are being worked on and how many wait for you (the fold is kept); a spinner turns beside a PM and beside a job while someone works on it now (the PM's session or the job's work or review subagent runs; not while it waits for you or is on hold). Under it one card per job: first its name, how long its step runs and what it waits on ("⏵ auto" for a job that approves without asking); then its goal in one line (the first line of Desired result); then, while it runs, "▸ now:" with what it does now (its PM's task in progress for it, else what the PM waits on, else its line in the PM's `## Now`); on a finished job, "✓ result:" with the first line of its PM's done report `## Summary` (all of it when the card is open); then "▸ You said", which opens to your words for the job; then all its steps (`plan › approve › work › review › done`; an answer: `plan › answer › done`) with the one it is on colored (in the shell, in brackets). Open the card for the job's size, the absolute path it works in, its PM (its cost and todos) and its work and review subagents (working while one runs, off once it answered). In the shell your words are cut at 100 characters, and a last line says when `oke board --full` would show more. A finished job keeps its card, on `done`, with its work and review subagents (off), until you press the ✕ at its top right (`oke job dismiss <job>` in a shell); its archive stays. A cancelled job leaves the board.
 
 ```
 ╭───────────────────────────────────────────────────────────╮
@@ -136,11 +136,11 @@ PMs: say "add a PM", "rename PM <x>" or "remove PM <x>". A PM with open or held 
 │ plan ›  approve  › work › review › done                   │
 ╰───────────────────────────────────────────────────────────╯
 ╭───────────────────────────────────────────────────────────╮
-│ login-slow  ✓ done  ▸                                     │
+│ login-slow  ✓ done  ▸                                  ✕  │
 │ why the login takes five seconds                          │
+│ ✓ result: a cache miss on every request; fixed in auth.ts │
 │ ▸ You said                                                │
 │ plan › answer ›  done                                     │
-│ ✕                                                         │
 ╰───────────────────────────────────────────────────────────╯
 ```
 
