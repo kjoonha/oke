@@ -184,6 +184,7 @@ class TestExtract(LearnBase):
             f.write(text)
 
     def test_the_prompt_shows_the_pages_the_session_opened_and_only_those(self):
+        self.small_budget()
         self.add_pm("backend", "the API")
         w = oke.pm_wiki_path("backend")
         self.write_page(w, "tests.md", u"when: before the tests\n- tests need SHOP_ENV=test\n")
@@ -200,7 +201,59 @@ class TestExtract(LearnBase):
         self.assertNotIn("SHARED-LINE", stdin)  # the shared wiki is not the curator's to change
         self.assertNotIn("DEPLOY-LINE-UNOPENED", stdin)
 
+    def small_budget(self):  # over EXTRACT_WIKI_CHARS: no page whole, only opened pages and neighbour lines
+        old = learn.EXTRACT_WIKI_CHARS
+        learn.EXTRACT_WIKI_CHARS = 0
+        self.addCleanup(setattr, learn, "EXTRACT_WIKI_CHARS", old)
+
+    def test_the_prompt_passes_every_page_whole_under_the_budget(self):
+        self.add_pm("backend", "the API")
+        w = oke.pm_wiki_path("backend")
+        self.write_page(w, "tests.md", u"when: before the tests\n- tests need SHOP_ENV=test\n")
+        self.write_page(w, "deploy.md", u"when: shipping\n- DEPLOY-LINE-UNOPENED\n")
+        self.page_session(("Read", {"file_path": os.path.join(w, "pages", "tests.md")}))
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        stdin = self.calls()[0]["stdin"]
+        self.assertIn("## The PM's pages", stdin)
+        self.assertIn("### deploy.md\n\nwhen: shipping\n- DEPLOY-LINE-UNOPENED", stdin)
+        self.assertEqual(stdin.count("tests need SHOP_ENV=test"), 1)  # the opened section is dropped, not doubled
+        self.assertEqual(stdin.count("## Pages the session opened"), 1)  # only extract.md names it
+
+    def test_over_the_budget_the_prompt_passes_the_neighbours_of_the_session(self):
+        self.small_budget()
+        self.add_pm("backend", "the API")
+        w = oke.pm_wiki_path("backend")
+        self.write_page(w, "tests.md", u"when: before the tests\n- tests need SHOP_ENV=test or conftest.py stops the run\n"
+                        u"- coverage is collected by pytest-cov in the nightly job only\n")
+        self.write_page(w, "deploy.md", u"when: shipping\n- DEPLOY-LINE-UNRELATED goes out by tag on Fridays\n")
+        self.append(line("user", "pytest fails with KeyError SHOP_ENV in tests/conftest.py"))
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        stdin = self.calls()[0]["stdin"]
+        self.assertIn("## The PM's page lines that fit this session", stdin)
+        self.assertIn("### tests.md\n- tests need SHOP_ENV=test or conftest.py stops the run", stdin)  # unopened, contradicted
+        self.assertNotIn("DEPLOY-LINE-UNRELATED", stdin)
+        self.assertNotIn("## The PM's pages\n", stdin)
+
+    def test_neighbours_are_capped(self):
+        self.small_budget()
+        old = learn.NEIGHBOUR_LINES
+        learn.NEIGHBOUR_LINES = 2
+        self.addCleanup(setattr, learn, "NEIGHBOUR_LINES", old)
+        self.add_pm("backend", "the API")
+        self.write_page(oke.pm_wiki_path("backend"), "t.md", u"when: tests\n" + u"".join(
+            u"- pytest rule number %d about running the shop tests\n" % i for i in range(6)))
+        self.append(line("user", "pytest shop tests"))
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(self.calls()[0]["stdin"].count("- pytest rule number"), 2)
+
     def test_no_opened_section_without_an_opened_page(self):
+        self.small_budget()
         self.add_pm("backend", "the API")
         self.write_page(oke.pm_wiki_path("backend"), "deploy.md", u"when: shipping\n- DEPLOY-LINE\n")
         self.story()

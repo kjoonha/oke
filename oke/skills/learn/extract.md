@@ -7,6 +7,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - `## Session`: the condensed transcript. `user:` and `assistant:` lines are text, `tool:` lines are one tool call each (its name, its path or command, and `-> error: <first line>` when it failed). Tool output is cut.
 - `## The PM`: the bound PM's soul, memory and page list (`index.md`), or, when the session is bound to none, the roster of PMs.
 - `## Pages the session opened` (only for a bound session, when it read some): the current text of the PM's own pages that the session read, each under `### <name>.md`. When the session showed a line of such a page to be wrong or stale, fix it with `replaces` (an item with target `page` and `"page": "<name>.md"`; `replaces` is the line's text, `text` the better line) or take it out with `remove`. Do not add a memory entry that contradicts a page line: change the line.
+- `## The PM's pages` (every page whole) or `## The PM's page lines that fit this session` (only the lines that look related, each under `### <name>.md`): the PM's wiki text beyond the pages the session opened. A line there that the session showed to be wrong or stale is fixed with `replaces` or taken out with `remove`, as above.
 - `## user.md`: what OKe knows about the user already.
 
 ## What is worth keeping

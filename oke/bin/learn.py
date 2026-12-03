@@ -15,9 +15,13 @@ import time
 
 import basic
 import prov
+import recall
 
 OPENED_CHARS = 12000  # of the pages the session opened that one extraction shows
 OPENED_TOOLS = ("Read", "Bash", "PowerShell")
+EXTRACT_WIKI_CHARS = 24000  # memory.md plus every page: under it the extractor sees all pages whole
+NEIGHBOUR_LINES = 40  # over it: the page lines that best fit the session, at most this many ...
+NEIGHBOUR_CHARS = 8000  # ... and this many characters
 CAP_CHARS = 60000  # of the condensed transcript one extraction reads; the newest part stays
 LINE_CHARS = 2000  # of one text of the transcript
 NL = chr(10)
@@ -196,6 +200,51 @@ def opened_pages(oke, pm, text, cap=OPENED_CHARS):
     return (NL + NL).join(out)
 
 
+def session_query(text):
+    """What the session was about, for ranking page lines: its `user:` and `tool:` lines (identifiers, paths, commands)."""
+    return "\n".join(l for l in text.splitlines() if l.startswith(("user:", "tool:")))[-20000:]
+
+
+def pm_pages(oke, pm, text, skip=()):
+    """`## The PM's pages`: every page of the PM whole when memory.md and the pages fit EXTRACT_WIKI_CHARS; else the
+    page lines that best fit the session (recall.Lexical over the session's user and tool lines), grouped by page.
+    The extractor then sees the line a session contradicts even on a page it never opened. "" when there are none."""
+    w = oke.pm_wiki_path(pm)
+    bodies = [(n, oke.wiki._read(oke.wiki.page_path(w, n)) or "") for n in oke.wiki.pages(w)]
+    bodies = [(n, b) for n, b in bodies if b.strip()]
+    if not bodies:
+        return ""
+    if len(oke.wiki._read(os.path.join(w, "memory.md")) or "") + sum(len(b) for _, b in bodies) <= EXTRACT_WIKI_CHARS:
+        return "## The PM's pages\n\n%s\n\n" % (NL + NL).join("### %s%s%s%s" % (n, NL, NL, b.strip()) for n, b in bodies)
+    docs = []
+    for n, b in bodies:
+        if n in skip:
+            continue
+        try:
+            when = oke.wiki.when_of(b)
+        except oke.wiki.WikiError:
+            when = ""
+        for l in b.splitlines():
+            if oke.wiki._fact(l):
+                docs.append(recall.Doc("%s#%d" % (n, len(docs)), n, l.strip(), "", "%s %s" % (n, when)))
+    if not docs:
+        return ""
+    ranked = recall.make().fit(docs).rank(session_query(text), NEIGHBOUR_LINES)
+    chosen, used = [], 0
+    for i, _ in ranked:
+        if used + len(docs[i].text) > NEIGHBOUR_CHARS:
+            break
+        chosen.append(i)
+        used += len(docs[i].text)
+    if not chosen:
+        return ""
+    by = {}
+    for i in sorted(chosen):
+        by.setdefault(docs[i].rel, []).append(docs[i].text)
+    parts = ["### %s%s%s" % (n, NL, NL.join(ls)) for n, ls in sorted(by.items())]
+    return "## The PM's page lines that fit this session\n\n%s\n\n" % (NL + NL).join(parts)
+
+
 def build_prompt(oke, rec, text):
     state = oke.load_state()
     pm = rec.get("pm") if rec.get("pm") in state["pms"] else None
@@ -216,6 +265,11 @@ def build_prompt(oke, rec, text):
     opened = opened_pages(oke, pm, text) if pm else ""
     if opened:
         opened = "## Pages the session opened\n\n%s\n\n" % opened
+    if pm:
+        near = pm_pages(oke, pm, text, skip=re.findall(r"^### (\S+\.md)$", opened, re.M))
+        if near.startswith("## The PM's pages"):  # every page whole: the opened ones are in it
+            opened = ""
+        opened += near
     return "%s\n\n## Session\n\n%s\n\n## The PM\n\n%s\n\n%s## user.md\n\n%s\n" % (head, text, who, opened, user)
 
 
