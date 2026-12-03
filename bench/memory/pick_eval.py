@@ -85,6 +85,21 @@ KEYS_RULE = ("- `keys`: 4 to 12 short terms that a later session would type or m
              "each at most 40 characters.")
 
 
+def clean_keys(P, terms, max_keys=12, max_chars=40):
+    """The usable terms of a model's `keys` field: short single-line strings without commas, no injection."""
+    out = []
+    for t in terms if isinstance(terms, list) else []:
+        t = " ".join(t.replace(",", " ").split()) if isinstance(t, str) else ""
+        if not t or len(t) > max_chars or t.lower() in [o.lower() for o in out]:
+            continue
+        try:
+            P.wiki.scan(t)
+        except P.wiki.WikiError:
+            continue
+        out.append(t)
+    return out[:max_keys]
+
+
 def make_keys(P, folder, ledger, home, workers=3):
     """{page: [terms]} for every page of `folder`, made once by the model (never from the queries): a batch of
     pages per call, the keys instruction under test, the page's `when:` line and first lines. Cleaned as the curator does."""
@@ -106,7 +121,7 @@ def make_keys(P, folder, ledger, home, workers=3):
     with ThreadPoolExecutor(max_workers=workers) as ex:
         for got in ex.map(one, batches):
             for page, terms in got.items():
-                clean = P.wiki.clean_keys(terms)
+                clean = clean_keys(P, terms)
                 if page in names and clean:
                     out[page] = clean
     return out

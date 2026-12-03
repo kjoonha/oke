@@ -226,10 +226,10 @@ def pm_pages(oke, pm, text, skip=()):
             when = ""
         for l in b.splitlines():
             if oke.wiki._fact(l):
-                docs.append(recall.Doc("%s#%d" % (n, len(docs)), n, l.strip(), "", "%s %s" % (n, when)))
+                docs.append(recall.Doc("%s#%d" % (n, len(docs)), n, l.strip(), "%s %s" % (n, when)))
     if not docs:
         return ""
-    ranked = recall.make().fit(docs).rank(session_query(text), NEIGHBOUR_LINES)
+    ranked = recall.Lexical().fit(docs).rank(session_query(text), NEIGHBOUR_LINES)
     chosen, used = [], 0
     for i, _ in ranked:
         if used + len(docs[i].text) > NEIGHBOUR_CHARS:
@@ -551,9 +551,12 @@ def tracked(oke, folder, info, fn, out=None):
     try:
         return fn()
     finally:
-        got = prov.sync_all(folder, before, prov.texts(folder), info)
-        if out is not None and got["added"]:
-            out["_key"] = got["added"][0]
+        try:  # a sidecar that cannot be updated neither replaces the markdown's own outcome nor skips the undo record
+            got = prov.sync_all(folder, before, prov.texts(folder), info)
+            if out is not None and got["added"]:
+                out["_key"] = got["added"][0]
+        except Exception as e:  # noqa: BLE001
+            note(oke, "provenance not updated for %s: %s" % (folder, e))
 
 
 def remove_item(oke, folder, item):

@@ -1497,6 +1497,20 @@ class TestProvenance(LearnBase):
         left = self.lines()
         self.assertEqual([r["text"] for r in left.values()], ["Keep this older fact here"])
 
+    def test_a_sidecar_failure_in_tracked_is_logged_and_never_replaces_the_result(self):
+        with mock.patch.object(learn.prov, "sync_all", side_effect=OSError("disk says no")):
+            self.assertEqual(learn.tracked(oke, self.folder, None, lambda: 5), 5)
+            with self.assertRaises(KeyError):  # the markdown step's own error still comes out
+                learn.tracked(oke, self.folder, None, lambda: {}["x"])
+        log = oke.wiki._read(os.path.join(learn.learn_dir(oke), "curator.log"))
+        self.assertIn("disk says no", log)
+
+    def test_the_undo_record_is_saved_though_the_sidecar_cannot_be_updated(self):
+        with mock.patch.object(learn.prov, "sync_all", side_effect=OSError("disk says no")):
+            self.queue_up({"target": "memory", "text": "A fact the sidecar never hears of"}, cwd=self.repo)
+        self.assertIn("A fact the sidecar never hears of", oke.wiki._read(os.path.join(self.folder, "memory.md")))
+        self.assertTrue(os.listdir(learn.undo_dir(oke)))
+
     def test_undo_puts_a_removed_records_back(self):
         self.queue_up({"target": "memory", "text": "Use make test for the tests"}, cwd=self.repo)
         (old,) = self.lines()

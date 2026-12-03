@@ -7,6 +7,7 @@ the files it names, with no subprocess and no write (hooks only read).
 A line's key is `<rel>#<sha1(rel + "\\n" + text)[:12]>`: `rel` is memory.md, user.md or pages/<page>.md,
 `text` the line without its bullet and with spaces collapsed."""
 import difflib
+import errno
 import hashlib
 import io
 import os
@@ -15,7 +16,6 @@ import re
 import wiki as W
 
 BULLET = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+")
-KEYS_LINE = re.compile(r"^keys:\s")
 EVIDENCE = ("user", "observed", "unknown")
 SOURCES = ("extract", "import", "seed")
 MAX_FILE = 1000000  # bytes of a file OKe anchors a line to
@@ -41,7 +41,7 @@ def key(rel, line):
 
 def _eligible(rel, line):
     s = line.strip()
-    if not s or W.WHEN.match(s) or KEYS_LINE.match(s) or s.startswith(("```", "~~~", "#")) \
+    if not s or W.WHEN.match(s) or s.startswith(("```", "~~~", "#")) \
             or set(s) <= set("|-: \t"):
         return False
     return line.startswith("- ") if rel in ("memory.md", "user.md") else True
@@ -112,7 +112,9 @@ def git_info(cwd):
                     commit = parts[0]
     elif re.match(r"^[0-9a-f]{7,64}$", head):
         commit = head
-    return {"name": os.path.basename(d), "root": fwd(d), "commit": commit, "branch": branch}
+    main = os.path.dirname(common) if os.path.basename(common) == ".git" else d  # a worktree's main checkout
+    return {"name": os.path.basename(d), "root": fwd(d), "commit": commit, "branch": branch,
+            "main_root": fwd(main), "main_name": os.path.basename(main)}
 
 
 # ---------------------------------------------------------------- anchors
@@ -246,6 +248,27 @@ def _strs(value, count, size):
         if isinstance(value, list) else []
 
 
+SECRETISH = re.compile(
+    r"\b(?:bearer|authorization|token|password|passwd|api[_-]?key|secret)\b"
+    r"|\b[A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|AUTH|CREDENTIAL)[A-Za-z0-9_]*\s*=\s*\S"
+    r"|\b(?:ghp|gho|ghs|github_pat|sk|xox[bap]|AKIA)[-_A-Za-z0-9]{8,}"
+    r"|\b(?:--?(?:password|passwd|token|secret|api-?key)\b)", re.I)
+
+
+def _safe_commands(commands):
+    """The commands that name no secret and read like no injection: a model supplied them, and a bundle may carry them."""
+    out = []
+    for c in commands:
+        if SECRETISH.search(c) or re.search(W.SECRET, c, re.I):
+            continue
+        try:
+            W.scan(c)
+        except W.WikiError:
+            continue
+        out.append(c)
+    return out
+
+
 def record(text, info):
     """The record of a new line from `info`: source, session, evidence, cwd, repo, paths, files, commands."""
     info = info or {}
@@ -258,7 +281,8 @@ def record(text, info):
         rec["checked"] = False
     repo = info.get("repo") if isinstance(info.get("repo"), dict) else None
     if repo and repo.get("root") and source != "import":
-        rec["repo"] = dict((k, repo.get(k)) for k in ("name", "root", "commit", "branch"))
+        rec["repo"] = dict((k, repo.get(k)) for k in ("name", "root", "commit", "branch", "main_root", "main_name")
+                           if k in ("name", "root", "commit", "branch") or repo.get(k))
         cwd = fwd(info.get("cwd") or "")
         root = fwd(repo["root"]).rstrip("/")
         if cwd and (cwd == root or cwd.lower().startswith(root.lower() + "/")):
@@ -267,7 +291,7 @@ def record(text, info):
             files = anchors(text, info)
             if files:
                 rec["files"] = files
-    commands = _strs(info.get("commands"), 5, 200)
+    commands = _safe_commands(_strs(info.get("commands"), 50, 200))[:5]
     if commands:
         rec["commands"] = commands
     return rec
@@ -378,20 +402,23 @@ def lines(folder):
 
 def resolve(rec, folder=None, memo=None):
     """The repository root the record's files are relative to on this machine: the recorded root when it
-    exists, else the git repository holding the wiki when its folder name is the recorded repo name (a
-    repo-shared .oke/), else None."""
+    exists, else the main checkout the worktree came from, else the git repository holding the wiki when its
+    folder name is the recorded repo (or main checkout) name (a repo-shared .oke/), else None."""
     repo = rec.get("repo") or {}
-    root = repo.get("root")
-    if root:
-        if memo is None:
-            memo = {}
-        if ("dir", root) not in memo:
-            memo[("dir", root)] = os.path.isdir(root)
-        if memo[("dir", root)]:
-            return root
-    if folder and repo.get("name"):
-        g = git_info(folder)
-        if g and g["name"] == repo["name"]:
+    if memo is None:
+        memo = {}
+    for root in (repo.get("root"), repo.get("main_root")):
+        if root:
+            if ("dir", root) not in memo:
+                memo[("dir", root)] = os.path.isdir(root)
+            if memo[("dir", root)]:
+                return root
+    names = [n for n in (repo.get("name"), repo.get("main_name")) if n]
+    if folder and names:
+        if ("git", folder) not in memo:
+            memo[("git", folder)] = git_info(folder)
+        g = memo[("git", folder)]
+        if g and (g["name"] in names or g.get("main_name") in names):
             return g["root"]
     return None
 
@@ -409,6 +436,7 @@ def check(rec, folder=None, memo=None):
     if not root:
         return unknown
     worst = {"status": "fresh", "path": None, "symbol": None}
+    unreadable = False
     rank = {"fresh": 0, "changed": 1, "symbol_missing": 2, "gone": 3}
     for f in files:
         if not isinstance(f, dict) or not isinstance(f.get("path"), str):
@@ -418,9 +446,12 @@ def check(rec, folder=None, memo=None):
         if ("stat", path) not in memo:  # records of one wiki share files: each is read once
             try:
                 memo[("stat", path)] = os.stat(path)
-            except OSError:
-                memo[("stat", path)] = None
+            except OSError as e:
+                memo[("stat", path)] = None if e.errno in (errno.ENOENT, errno.ENOTDIR) else False  # False: not readable
         st = memo[("stat", path)]
+        if st is False:
+            unreadable = True
+            continue
         if st is None:
             got["status"] = "gone"
         else:
@@ -428,8 +459,9 @@ def check(rec, folder=None, memo=None):
                 if ("raw", path) not in memo:
                     raw = _content(path)
                     memo[("raw", path)] = None if raw is None else (_sha(raw), raw.decode("utf-8", "replace"))
-                if memo[("raw", path)] is None:
-                    got["status"] = "changed"
+                if memo[("raw", path)] is None:  # over MAX_FILE or not readable: nothing to compare
+                    unreadable = True
+                    continue
                 elif memo[("raw", path)][0] != f.get("sha1"):
                     body = memo[("raw", path)][1]
                     miss = next((s for s in f.get("symbols") or [] if not _has(s, body)), None)
@@ -439,6 +471,8 @@ def check(rec, folder=None, memo=None):
                         got["status"] = "changed"
         if rank[got["status"]] > rank[worst["status"]]:
             worst = got
+    if unreadable and worst["status"] == "fresh":
+        return unknown
     return worst
 
 
@@ -476,8 +510,8 @@ def mark(item):
 # ---------------------------------------------------------------- export and import
 
 def exported(rec):
-    """A record as a bundle carries it: no machine paths, no keys of this wiki."""
-    out = dict((k, rec[k]) for k in ("source", "session", "learned", "evidence", "commands") if k in rec)
+    """A record as a bundle carries it: no machine paths, no session id, no commands (a model wrote them)."""
+    out = dict((k, rec[k]) for k in ("source", "learned", "evidence") if k in rec)
     repo = rec.get("repo") if isinstance(rec.get("repo"), dict) else None
     if repo:
         out["repo"] = dict((k, repo.get(k)) for k in ("name", "commit", "branch"))
@@ -503,7 +537,7 @@ def imported(raw):
              if isinstance(f, dict) and isinstance(f.get("path"), str)]
     if files:
         out["files"] = files
-    commands = _strs(raw.get("commands"), 5, 200)
+    commands = _safe_commands(_strs(raw.get("commands"), 50, 200))[:5]
     if commands:
         out["commands"] = commands
     return out

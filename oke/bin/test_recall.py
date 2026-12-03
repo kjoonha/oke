@@ -66,56 +66,32 @@ class Tokens(unittest.TestCase):
 class Lex(unittest.TestCase):
     def docs(self):
         D = recall.Doc
-        return [D("a", "pages/tests.md", "Tests need SHOP_ENV=test: tests/conftest.py stops without it", "", "tests.md before running the tests"),
-                D("b", "pages/release.md", "Tag then deploy: make deploy", "", "release.md before a release"),
-                D("c", "pages/db.md", u"마이그레이션은 alembic upgrade head", "", "db.md before a schema change")]
+        return [D("a", "pages/tests.md", "Tests need SHOP_ENV=test: tests/conftest.py stops without it", "tests.md before running the tests"),
+                D("b", "pages/release.md", "Tag then deploy: make deploy", "release.md before a release"),
+                D("c", "pages/db.md", u"마이그레이션은 alembic upgrade head", "db.md before a schema change")]
 
     def test_rank_finds_line(self):
-        s = recall.make().fit(self.docs())
+        s = recall.Lexical().fit(self.docs())
         r = s.rank("pytest fails, KeyError SHOP_ENV missing in conftest.py", 3)
         self.assertEqual(r[0][0], 0)
         self.assertTrue(0 < r[0][1] < 1)
 
     def test_korean(self):
-        s = recall.make().fit(self.docs())
+        s = recall.Lexical().fit(self.docs())
         self.assertEqual(s.rank(u"마이그레이션 어떻게 해?", 1)[0][0], 2)
 
     def test_nothing_matches(self):
-        self.assertEqual(recall.make().fit(self.docs()).rank("zzz qqq", 3), [])
-
-    def test_keys_raise_rank(self):
-        D = recall.Doc
-        plain = [D("a", "p", "run the checks before pushing", "", ""), D("b", "p", "something else here", "", "")]
-        keyed = [D("a", "p", "run the checks before pushing", "", ""), D("b", "p", "something else here", "lint, flake8", "")]
-        q = "flake8 lint"
-        self.assertEqual(recall.make().fit(plain).rank(q, 2), [])
-        r = recall.make().fit(keyed).rank(q, 2)
-        self.assertEqual(r[0][0], 1)
+        self.assertEqual(recall.Lexical().fit(self.docs()).rank("zzz qqq", 3), [])
 
     def test_speed_1000_docs(self):
         D = recall.Doc
-        docs = [D(str(i), "p", "line %d about topic%d with helper_%d and path src/mod%d/file.py" % (i, i % 37, i, i % 50), "", "p%d.md when x" % (i % 30))
+        docs = [D(str(i), "p", "line %d about topic%d with helper_%d and path src/mod%d/file.py" % (i, i % 37, i, i % 50), "p%d.md when x" % (i % 30))
                 for i in range(1000)]
         t0 = time.time()
-        s = recall.make().fit(docs)
+        s = recall.Lexical().fit(docs)
         r = s.rank("topic5 helper_77 src/mod7/file.py", 10)
         self.assertLess(time.time() - t0, 0.5)  # 150 ms on a quiet machine; slack for a loaded CI
         self.assertTrue(r)
-
-    def test_fake_scorer_used(self):
-        class Fake(recall.Scorer):
-            def fit(self, docs):
-                self.n = len(docs)
-                return self
-
-            def rank(self, query, k):
-                return [(self.n - 1, 1.0)]
-        recall.SCORERS["fake"] = Fake
-        try:
-            s = recall.make("fake").fit(self.docs())
-            self.assertEqual(s.rank("anything", 1), [(2, 1.0)])
-        finally:
-            del recall.SCORERS["fake"]
 
 
 if __name__ == "__main__":

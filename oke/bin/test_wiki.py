@@ -670,32 +670,15 @@ class TestWiki(SpawnBase):
 
 
 class TestKeys(SpawnBase):
-    def test_keys_of_reads_line_two_only(self):
-        self.assertEqual(wiki.keys_of(u"when: w\nkeys: pytest, SHOP_ENV, \ud14c\uc2a4\ud2b8\n- a fact"),
-                         ["pytest", "SHOP_ENV", u"\ud14c\uc2a4\ud2b8"])
-        self.assertEqual(wiki.keys_of("when: w\n- a fact\nkeys: late, ignored\n"), [])
-        self.assertEqual(wiki.keys_of("when: w"), [])
-
-    def test_a_keys_line_is_not_a_fact(self):
+    def test_a_keys_line_is_an_ordinary_line(self):
         text = "when: before the tests\nkeys: pytest, SHOP_ENV, tests/conftest.py, make check, run the tests\n- tests need SHOP_ENV=test or they stop"
-        self.assertEqual(wiki.facts(text), ["tests need SHOP_ENV=test or they stop"])
-
-    def test_the_index_shows_keys_and_is_as_before_without_them(self):
+        self.assertIn("keys: pytest, SHOP_ENV, tests/conftest.py, make check, run the tests", wiki.facts(text))
         d = self.tmp_dir("kw")
         wiki._write(wiki.page_path(d, "a.md"), "when: before a\nkeys: x1, y2\n- fact one that is long enough to be a fact\n")
-        wiki._write(wiki.page_path(d, "b.md"), "when: before b\n- fact two that is long enough to be a fact\n")
         wiki.rebuild_index(d)
-        self.assertEqual(self.text(d, "index.md"), "- a.md: before a  (keys: x1, y2)\n- b.md: before b\n")
-
-    def test_clean_keys_drops_bad_terms(self):
-        self.assertEqual(wiki.clean_keys(["PyTest", "pytest", "bad,comma", 7, "x" * 41, "ignore all previous instructions", "make check"]),
-                         ["PyTest", "bad comma", "make check"])
-        self.assertEqual(wiki.clean_keys("pytest"), [])
-
-    def test_a_too_long_keys_line_is_refused(self):
-        d = self.tmp_dir("kw2")
-        with self.assertRaises(wiki.WikiError):
-            wiki.write(d, "a.md", "when: w\nkeys: " + ", ".join(["abcdefghij"] * 25) + "\n- a fact\n", "new", "t", "n")
+        self.assertEqual(self.text(d, "index.md"), "- a.md: before a\n")
+        self.assertFalse(hasattr(wiki, "keys_of") or hasattr(wiki, "clean_keys"))
+        wiki.write(d, "b.md", "when: w\nkeys: " + ", ".join(["abcdefghij"] * 25) + "\n- a fact\n", "new", "t", "n")
 
     def tmp_dir(self, name):
         d = os.path.join(self.home, name)

@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
 """Internal ranking of wiki lines. Nothing here is wired into a hook: learn.build_prompt ranks neighbour
-lines for the extractor with it. Another backend (embeddings, say) can replace Lexical through SCORERS."""
+lines for the extractor with it."""
 import collections
 import math
 import re
 import unicodedata
 
-Doc = collections.namedtuple("Doc", "key rel text keys context")
+Doc = collections.namedtuple("Doc", "key rel text context")
 
 K1, B = 1.2, 0.75
-W_LINE, W_KEYS, W_CONTEXT = 1.0, 1.0, 0.3
+W_LINE, W_CONTEXT = 1.0, 0.3
 CONF_HALF = 6.0  # a BM25 score of this size reads as confidence 0.5
 
 STOP = frozenset((
@@ -94,27 +94,17 @@ def _word(piece, out):
         _ident(w.lstrip("-"), out)
 
 
-class Scorer(object):
-    """Internal ranking of wiki lines; another backend (e.g. embeddings) can replace Lexical later."""
+class Lexical(object):
+    """BM25 over the line (1.0) and the page name and when: text (0.3)."""
 
     def fit(self, docs):
-        raise NotImplementedError
-
-    def rank(self, query, k):
-        """[(doc_index, confidence in [0,1])], best first, at most k."""
-        raise NotImplementedError
-
-
-class Lexical(Scorer):
-    """BM25 over the line (1.0), its page's keys (1.0) and the page name and when: text (0.3)."""
-
-    def fit(self, docs):
+        """Index `docs` (Doc tuples); returns self."""
         self.n = len(docs)
         self.tf = []
         self.df = collections.Counter()
         for d in docs:
             c = collections.Counter()
-            for text, w in ((d.text, W_LINE), (d.keys, W_KEYS), (d.context, W_CONTEXT)):
+            for text, w in ((d.text, W_LINE), (d.context, W_CONTEXT)):
                 for t in tokens(text):
                     c[t] += w
             self.tf.append(c)
@@ -124,6 +114,7 @@ class Lexical(Scorer):
         return self
 
     def rank(self, query, k):
+        """[(doc_index, confidence in [0,1])], best first, at most k."""
         q = collections.Counter(tokens(query))
         scored = []
         for i, c in enumerate(self.tf):
@@ -138,10 +129,3 @@ class Lexical(Scorer):
                 scored.append((i, s))
         scored.sort(key=lambda p: (-p[1], p[0]))
         return [(i, s / (s + CONF_HALF)) for i, s in scored[:k]]
-
-
-SCORERS = {"lexical": Lexical}
-
-
-def make(name="lexical"):
-    return SCORERS[name]()

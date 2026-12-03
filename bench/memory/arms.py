@@ -3,7 +3,7 @@
 Arm 1: today's snapshot (memory.md, user.md, index with when: lines).
 Arm 2: the same wiki with `keys:` lines under the pages' when: lines (Phase 3 format).
 Arm 3: arm 2 plus a per-prompt lexical injection. Its injection lives ONLY here: the product has none.
-At baseline arms 2 and 3 are unavailable (the product has no `keys:` support and no recall.py): build_arm says so."""
+At baseline arms 2 and 3 are unavailable (no recall.py): build_arm says so."""
 import collections
 import os
 import shutil
@@ -71,12 +71,20 @@ def add_keys(folder, keys):
         common.write_text(path, "\n".join(rows) + "\n")
 
 
+def write_index(P, folder, keys):
+    """index.md with each page's keys after its `when:` text (bench only: the product's index has no keys)."""
+    lines = []
+    for page in P.wiki.pages(folder):
+        when = P.wiki._when_or(P.wiki._read(P.wiki.page_path(folder, page)))
+        terms = keys.get(page) or []
+        lines.append("- %s: %s%s\n" % (page, when, "  (keys: %s)" % ", ".join(terms) if terms else ""))
+    P.wiki._write(os.path.join(folder, "index.md"), "".join(lines))
+
+
 def build_arm(P, arm, root, folder, shared, pm, keys=None):
     """Arm(snapshot text, inject(query) -> text or "", reason when unavailable)."""
     if arm == 1:
         return Arm(P.wiki.snapshot(shared, folder, pm, True), None, None)
-    if not hasattr(P.wiki, "keys_of"):
-        return Arm(None, None, "needs Phase 3a: wiki has no keys: lines")
     if not keys:
         return Arm(None, None, "needs cases/pick-keys.json (eval.py pick --make-keys)")
     copy = os.path.join(root, "arm%d-wiki" % arm)
@@ -84,7 +92,7 @@ def build_arm(P, arm, root, folder, shared, pm, keys=None):
         shutil.rmtree(copy)
     shutil.copytree(folder, copy)
     add_keys(copy, keys)
-    P.wiki.rebuild_index(copy)
+    write_index(P, copy, keys)
     snap = P.wiki.snapshot(shared, copy, pm, True)
     if arm == 2:
         return Arm(snap, None, None)
@@ -97,9 +105,11 @@ def build_arm(P, arm, root, folder, shared, pm, keys=None):
 
 def injection(recall, folder, query):
     """Arm 3 only: the lexical hits above threshold as at most INJECT_LINES lines / INJECT_CHARS characters."""
-    docs = [recall.Doc(key, key.split("#")[0], text, keys, context) for key, text, keys, context in wiki_key_docs(folder)]
-    scorer = recall.SCORERS["lexical"]()
-    scorer.fit(docs)
+    docs = [recall.Doc(key, key.split("#")[0], text, context) for key, text, keys, context in wiki_key_docs(folder)]
+    # the page's keys score like words of the line
+    scored = [d._replace(text="%s %s" % (d.text, k)) for d, (_, _, k, _) in zip(docs, wiki_key_docs(folder))]
+    scorer = recall.Lexical()
+    scorer.fit(scored)
     out, used = [], 0
     for i, conf in scorer.rank(query, INJECT_LINES):
         line = "- %s: %s" % (docs[i].rel, docs[i].text)

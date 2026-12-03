@@ -24,7 +24,7 @@ Baseline spend: extract $0.57 (two full runs: the first exposed an ambiguous cas
 
 ## Pick eval (haiku, arm 1, test split: 60 positives + 20 negatives, 1 run)
 
-Arms 2 and 3 are unavailable at baseline (no `keys:` lines in the product, no recall.py).
+Arms 2 and 3 are unavailable at baseline (no recall.py).
 
 | corpus | language | pick_top1 | pick_any | memory_ok | false_open |
 |---|---|---|---|---|---|
@@ -94,4 +94,4 @@ Pick eval on the 200-page stress corpus (`--stress`: 32 target pages and 168 nea
 
 The first run's ko_pure 0.81 (13 of 16) came from the model listing the right page second; with two runs arm 1 holds 0.97. Spend on this step: stress arm 1 $0.15, keys for 200 pages (sonnet) $0.31, A/B $1.32.
 
-Verdicts: keys do not ship (arm 2 is below arm 1 overall and on ko_pure, and doubles the prompt); arm 3 does not ship (below arm 1; no +10 points over arm 2). The extractor and seed do not write `keys:`; `wiki.py` still reads a hand-written `keys:` line (shown in the index, not a fact). An index budget with ranking was built and measured as arm 4 (3,000 characters): the tool-less harness cannot open index.md, so top1 fell to 0.06; with no per-prompt signal the ranking has only recency to use, so it was not shipped.
+Verdicts: keys do not ship (arm 2 is below arm 1 overall and on ko_pure, and doubles the prompt); arm 3 does not ship (below arm 1; no +10 points over arm 2). The extractor and seed do not write `keys:`; `wiki.py` has no `keys:` code: a hand-written `keys:` line is an ordinary line (the bench harness writes its own for arms 2 and 3). An index budget with ranking was built and measured as arm 4 (3,000 characters): the tool-less harness cannot open index.md, so top1 fell to 0.06; with no per-prompt signal the ranking has only recency to use, so it was not shipped.

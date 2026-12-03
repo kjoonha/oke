@@ -5,6 +5,7 @@ also holds user.md (the user's preferences and corrections), a PM's also soul.md
 Writes are capped, start from the current text, refuse near-duplicates and prompt-injection
 text, and nothing is deleted: a page nobody reads goes to .archive/ by itself."""
 import difflib
+import errno
 import hashlib
 import io
 import json
@@ -29,10 +30,6 @@ PAGE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.md$")
 TOP = ("index.md", "log.md", "memory.md", "user.md", "soul.md")  # files beside pages/, never a page name
 CAPS = {"memory": MEMORY_CHARS, "user": USER_CHARS}
 WHEN = re.compile(r"^when:\s*(\S.*)$")
-KEYS = re.compile(r"^keys:\s*(\S.*)$")
-KEYS_CHARS = 200  # the `keys:` line of a page, under its `when:` line
-KEY_TERM_CHARS = 40
-MAX_KEYS = 12
 SNAPSHOT_HEAD = "## Memory snapshot"
 
 
@@ -148,7 +145,7 @@ def _fact(line):
     """A line worth comparing: not short, not the `when:` line, not a table's separator row
     (`| --- | :-: |`) and not a code fence."""
     bare = line.strip()
-    return (len(line.strip(" -*\t")) >= DUP_MIN and not WHEN.match(bare) and not KEYS.match(bare) and not set(bare) <= set("|-: \t")
+    return (len(line.strip(" -*\t")) >= DUP_MIN and not WHEN.match(bare) and not set(bare) <= set("|-: \t")
             and not bare.startswith(("```", "~~~")))
 
 
@@ -220,38 +217,15 @@ def when_of(text):
     return " ".join(m.group(1).split())
 
 
-def keys_of(text):
-    """The terms of a page's `keys:` line (the line right under `when:`), [] when it has none."""
-    rows = (text or "").lstrip("\ufeff").split("\n", 2)
-    m = KEYS.match(rows[1].strip()) if len(rows) > 1 else None
-    return [k.strip() for k in m.group(1).split(",") if k.strip()] if m else []
-
-
-def clean_keys(terms):
-    """The usable terms of a model's `keys` field: short single-line strings without commas, at most MAX_KEYS."""
-    out = []
-    for t in terms if isinstance(terms, list) else []:
-        t = " ".join(t.replace(",", " ").split()) if isinstance(t, str) else ""
-        if not t or len(t) > KEY_TERM_CHARS or t.lower() in [o.lower() for o in out]:
-            continue
-        try:
-            scan(t)
-        except WikiError:
-            continue
-        out.append(t)
-    return out[:MAX_KEYS]
-
-
 def rebuild_index(wiki):
-    """index.md: one line per page, its name and its `when:` text (and its keys). Only OKe writes it."""
+    """index.md: one line per page, its name and its `when:` text. Only OKe writes it."""
     lines = []
     for page in pages(wiki):
         try:
             when = when_of(_read(page_path(wiki, page)))
         except WikiError:
             when = "(no when: line)"
-        keys = keys_of(_read(page_path(wiki, page)))
-        lines.append("- %s: %s%s\n" % (page, when, "  (keys: %s)" % ", ".join(keys) if keys else ""))
+        lines.append("- %s: %s\n" % (page, when))
     _write(os.path.join(wiki, "index.md"), "".join(lines))
 
 
@@ -285,9 +259,6 @@ def _when_or(text):
 def check_page(wiki, page, text, old, dup_ok, merging=()):
     when_of(text)
     rows = text.lstrip("\ufeff").split("\n", 2)
-    if len(rows) > 1 and KEYS.match(rows[1].strip()) and len(rows[1].strip()) > KEYS_CHARS:
-        raise WikiError("the `keys:` line is %d characters, over %d: keep 4 to 12 short terms"
-                        % (len(rows[1].strip()), KEYS_CHARS))
     if len(text) > PAGE_CHARS:
         raise over_page(wiki, page, text)
     scan(text)
@@ -301,9 +272,7 @@ def check_page(wiki, page, text, old, dup_ok, merging=()):
 def saved(wiki, page, text, label, note, now):
     _write(page_path(wiki, page), text)
     now = time.time() if now is None else now
-    usage = load_usage(wiki)
-    usage.setdefault(page, {"created": now})["used"] = now  # who writes a page has read it
-    save_usage(wiki, usage)
+    meta_update(wiki, lambda m: m["pages"].setdefault(page, {"created": now}).__setitem__("used", now))  # who writes a page has read it
     rebuild_index(wiki)
     log(wiki, label, "pages/%s: %s" % (page, note), now)
     return {"page": page, "base": sha(text), "chars": len(text), "cap": PAGE_CHARS}
@@ -490,35 +459,64 @@ def usage_path(wiki):  # the file before .meta.json; read while .meta.json is mi
 
 
 def _json_file(path):
-    """(data, readable): the dict in `path`; (None, True) when there is no such file."""
+    """(data, state): the dict in `path`. State "ok"; "missing" (no such file: the only error that means
+    that); "bad" (not JSON, or not an object); "error" (it could not be read: a sharing violation, EACCES, EIO)."""
     try:
         with io.open(path, encoding="utf-8") as f:
             data = json.load(f)
-        return (data, True) if isinstance(data, dict) else (None, False)
-    except (IOError, OSError):
-        return None, True
+        return (data, "ok") if isinstance(data, dict) else (None, "bad")
     except ValueError:
-        return None, False
+        return None, "bad"
+    except (IOError, OSError) as e:
+        return None, "missing" if e.errno == errno.ENOENT else "error"
 
 
-def load_meta(wiki):
-    """The sidecar as {"version", "pages", "lines"}. Missing: built from .usage.json when that is there.
-    Unreadable (a merge conflict, a half-written file): empty, reported, and rewritten at the next write."""
-    data, ok = _json_file(meta_path(wiki))
-    if data is None and ok:
-        legacy, ok = _json_file(usage_path(wiki))
-        data = {"pages": legacy or {}}
-    if not ok and PROBLEM:
+def _problem(text):
+    if PROBLEM:
         try:
-            PROBLEM("cannot read %s: it is treated as empty and rewritten at the next change" % meta_path(wiki))
+            PROBLEM(text)
         except Exception:  # noqa: BLE001 -- a report never breaks a read
             pass
+
+
+def _load(wiki):
+    """(meta, state): state "ok", "bad" (the sidecar is not JSON: treated as empty), "error" (a file could
+    not be read: the meta is empty and must not be written back) or "merged" (an older OKe wrote
+    .usage.json after the sidecar: its page entries are in `pages`, and a write removes the file)."""
+    data, state = _json_file(meta_path(wiki))
+    legacy = None
+    if state in ("missing", "ok"):
+        legacy, lstate = _json_file(usage_path(wiki))
+        if lstate in ("bad", "error"):
+            if state == "missing":  # the only record of the counts: do not replace it
+                state = lstate
+        elif legacy is not None and state == "missing":
+            data, state = {"pages": legacy}, "ok"
+        elif legacy is not None:
+            try:
+                newer = os.path.getmtime(usage_path(wiki)) > os.path.getmtime(meta_path(wiki))
+            except OSError:
+                newer = False
+            if newer:
+                pages = data.get("pages") if isinstance(data.get("pages"), dict) else {}
+                data = dict(data, pages=dict(pages, **dict((k, v) for k, v in legacy.items() if isinstance(v, dict))))
+                state = "merged"
+    if state in ("bad", "error"):
+        _problem("cannot read %s: it is treated as empty%s" % (
+            meta_path(wiki), " and rewritten at the next change" if state == "bad" else ", and nothing is written"))
     data = data if isinstance(data, dict) else {}
     out = {"version": META_VERSION, "pages": data.get("pages"), "lines": data.get("lines")}
     for k in ("pages", "lines"):
         if not isinstance(out[k], dict):
             out[k] = {}
-    return out
+    return out, state
+
+
+def load_meta(wiki):
+    """The sidecar as {"version", "pages", "lines"}. Missing: built from .usage.json when that is there.
+    Unreadable: empty, reported (a file that is not JSON is rewritten at the next write, its old text kept
+    as .meta.json.bad; one that cannot be read is never written over)."""
+    return _load(wiki)[0]
 
 
 def save_meta(wiki, meta):
@@ -532,15 +530,22 @@ def save_meta(wiki, meta):
 def meta_update(wiki, fn):
     """Re-read the sidecar, let `fn(meta)` change it, write it back atomically (only when it changed), holding
     the records lock when LOCK says to. The read comes right before the write: a concurrent writer's change
-    to another part of the sidecar is kept."""
+    to another part of the sidecar is kept. A sidecar that could not be read is not written."""
     cm = LOCK() if LOCK else None
     if cm is not None:
         cm.__enter__()
     try:
-        meta = load_meta(wiki)
+        meta, state = _load(wiki)
         before = json.dumps(meta, sort_keys=True)
         fn(meta)
-        if json.dumps(meta, sort_keys=True) != before:
+        if state == "error":
+            return meta
+        if state == "merged" or json.dumps(meta, sort_keys=True) != before:
+            if state == "bad" and os.path.exists(meta_path(wiki)):
+                try:
+                    shutil.copyfile(meta_path(wiki), meta_path(wiki) + ".bad")
+                except (IOError, OSError):
+                    pass
             save_meta(wiki, meta)
         return meta
     finally:
@@ -552,7 +557,7 @@ def load_usage(wiki):
     return load_meta(wiki)["pages"]
 
 
-def save_usage(wiki, data):
+def save_usage(wiki, data):  # replaces every page's entry with `data`: for a caller that owns the whole sidecar
     meta_update(wiki, lambda m: m.__setitem__("pages", data))
 
 
@@ -612,33 +617,32 @@ def report_entries(text, root=None):
 def record(wiki, entries, now=None):
     """Count what a finished job's reports said about the pages of `wiki`."""
     now = time.time() if now is None else now
-    usage = load_usage(wiki)
-    seen = False
-    for page, verdict, why in entries:
-        if verdict == "unused" or page in TOP or not os.path.isfile(page_path(wiki, page)):
-            continue
-        u = usage.setdefault(page, {"created": now})
-        u["used"] = now
-        u["uses"] = u.get("uses", 0) + 1
-        if verdict == "wrong":
-            u["wrong"] = u.get("wrong", 0) + 1
-            u["wrong_why"] = why[:200]
-        seen = True
-    if seen:
-        save_usage(wiki, usage)
+    todo = [(page, verdict, why) for page, verdict, why in entries
+            if not (verdict == "unused" or page in TOP or not os.path.isfile(page_path(wiki, page)))]
+
+    def count(meta):
+        for page, verdict, why in todo:
+            u = meta["pages"].setdefault(page, {"created": now})
+            u["used"] = now
+            u["uses"] = u.get("uses", 0) + 1
+            if verdict == "wrong":
+                u["wrong"] = u.get("wrong", 0) + 1
+                u["wrong_why"] = why[:200]
+    if todo:
+        meta_update(wiki, count)
 
 
 def status(wiki, now=None):
     now = time.time() if now is None else now
-    usage = load_usage(wiki)
     out = []
-    new = [p for p in pages(wiki) if p not in usage]
-    for page in new:  # a page OKe has no record of: its 30 days start now
-        usage[page] = {"created": now}
-    if new:
-        save_usage(wiki, usage)
-    for page in pages(wiki):
-        u = usage[page]
+    names = pages(wiki)
+
+    def adopt(meta):
+        for page in names:  # a page OKe has no record of: its 30 days start now
+            meta["pages"].setdefault(page, {"created": now})
+    usage = meta_update(wiki, adopt)["pages"]
+    for page in names:
+        u = usage.get(page) or {"created": now}
         last = u.get("used") or u.get("created", now)
         idle = int((now - last) // DAY)
         out.append({"page": page, "chars": len(_read(page_path(wiki, page)) or ""), "cap": PAGE_CHARS,
@@ -683,9 +687,7 @@ def pin(wiki, page, on):
     check_name(page)
     if not os.path.isfile(page_path(wiki, page)):
         raise WikiError("no page %s" % page)
-    usage = load_usage(wiki)
-    usage.setdefault(page, {"created": time.time()})["pinned"] = bool(on)
-    save_usage(wiki, usage)
+    meta_update(wiki, lambda m: m["pages"].setdefault(page, {"created": time.time()}).__setitem__("pinned", bool(on)))
 
 
 # ---------------------------------------------------------------- the snapshot
@@ -700,7 +702,7 @@ VERIFY_CHARS = 700
 
 
 def _flags(folders):
-    """({folder: {rel: {line text: mark}}}, [page-line text]) of the lines whose files changed since they were
+    """({folder: {rel: {line key: mark}}}, [page-line text]) of the lines whose files changed since they were
     learned. Read only; any failure means no flags, never a broken snapshot."""
     marks, pages = {}, []
     try:
@@ -714,7 +716,7 @@ def _flags(folders):
                     pages.append("- %s: %s  %s" % (slash_path(os.path.join(folder, *item["rel"].split("/"))),
                                                    item["text"], m))
                 else:
-                    marks.setdefault(folder, {}).setdefault(item["rel"], {})[item["text"]] = m
+                    marks.setdefault(folder, {}).setdefault(item["rel"], {})[item["key"]] = m
     except Exception:  # noqa: BLE001
         return {}, []
     return marks, pages
@@ -732,7 +734,7 @@ def _marked(folder, rel, text, marks):
     import prov
     out = []
     for line in text.split("\n"):
-        m = flagged.get(prov.norm(line)) if line.startswith("- ") else None
+        m = flagged.get(prov.key(rel, line)) if line.startswith("- ") else None
         out.append("%s  %s" % (line.rstrip(), m) if m else line)
     return "\n".join(out)
 
