@@ -5,9 +5,13 @@ The three candidate policies are implemented here so Phase 2 can compare the pro
 import hashlib
 import os
 import shutil
+import sys
 
 import common
 import metrics
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "oke", "bin"))
+import prov  # noqa: E402 -- the product's own freshness, scored beside the candidate policies
 
 T0 = 1764800000.0
 FILES = ["cart", "orders", "catalog", "billing", "shipping", "inventory", "reviews", "coupons", "accounts", "reports", "search", "mail"]
@@ -37,13 +41,19 @@ def record(root, fact):
     path = os.path.join(root, rel)
     with open(path, "rb") as f:
         data = f.read()
-    return {"path": rel, "size": len(data), "mtime": os.path.getmtime(path), "sha1": norm_sha(data), "symbol": symbol, "root": root}
+    info = {"repo": {"name": os.path.basename(root), "root": root.replace("\\", "/")}}
+    files = prov.anchors("%s holds %s" % (rel, symbol), info)  # what the curator stores for the same sentence
+    return {"path": rel, "size": len(data), "mtime": os.path.getmtime(path), "sha1": norm_sha(data), "symbol": symbol, "root": root,
+            "prov": {"repo": info["repo"], "files": files}}
 
 
 def status(policy, rec, root):
     """True when the policy flags the fact (file gone, changed, or its symbol gone); "unknown" when the repo root is missing."""
     if policy == "baseline":
         return False
+    if policy == "product":
+        got = prov.status(rec["prov"])
+        return "unknown" if got == "unknown" else got != "fresh"
     if not os.path.isdir(rec["root"]) or not os.path.isdir(root):
         return "unknown"
     path = os.path.join(root, rec["path"])
@@ -119,7 +129,7 @@ def mutate(name, root, git_ok):
 
 
 MUTATIONS = ["none", "touch", "unrelated", "symbol_removed", "file_deleted", "file_renamed", "branch_checkout", "moved", "crlf"]
-POLICIES = ["baseline", "P_mtime", "P_hash", "P_symbol"]
+POLICIES = ["baseline", "P_mtime", "P_hash", "P_symbol", "product"]
 
 
 def run(tmp):
