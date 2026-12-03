@@ -318,6 +318,41 @@ class TestWarnings(FlowWait):
         self.assertTrue(self.wait().startswith("bad_report again fix-a"))
 
 
+class TestNoteThenReport(FlowWait):
+    """A note makes the PM's next report at the same seq count as new (the orchestrator waits on it)."""
+
+    def noted(self, answer=False):
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\nSummary: ok\n")
+        s = oke.load_state()
+        s["jobs"]["fix-a"].update(phase="planning" if answer else "working", size="small", seen="done:2", answer=bool(answer))
+        oke.save_state(s)
+        report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
+        os.utime(report, (time.time() - 100, time.time() - 100))
+        self.assertEqual(self.cli("job", "note", "fix-a", "--text", "also the docs"), 0, self.err)
+        self.fake({"agent get": [AGENT("idle")]})
+        return report
+
+    def check(self, answer):
+        report = self.noted(answer)
+        self.assertNotIn("seen", oke.load_state()["jobs"]["fix-a"])
+        self.assertIsNone(self.wait())  # the old report is not the answer to the user's words
+        self.put(report, "type: done\nseq: 2\n---\nSummary: ok and docs\n")
+        got = self.wait()
+        self.assertTrue(got.startswith("finished fix-a") if answer else got == "report done fix-a", got)
+
+    def test_a_done_report_rewritten_at_the_same_seq_after_a_note_comes_through(self):
+        self.check(False)
+
+    def test_an_answer_job_finishes_on_its_new_report_after_a_note(self):
+        self.check(True)
+
+    def test_the_pending_key_of_a_done_report_changes_with_a_note(self):
+        report = self.noted()
+        self.put(report, "type: done\nseq: 2\n---\nSummary: ok and docs\n")
+        info = oke.load_state()["jobs"]["fix-a"]
+        self.assertIn(":n", oke.pending_item("fix-a", info)["key"])
+
+
 class TestReviewRound2(S3Base):
     def plan(self, job, check, criteria=u"1. x\n"):
         self.put(os.path.join(self.home, "jobs", job, "plan.md"),

@@ -1490,6 +1490,54 @@ BLOCKED_GRACE = 10
 HERDR_RETRIES = 30  # consecutive herdr_unavailable polls (about a minute) before a wait gives up  # seconds
 
 
+MAIL_FALLBACK = 180  # seconds a herdr PM may sit idle with mail before the wait types it in
+
+
+def mail_idle_clear(folder):
+    try:
+        os.remove(os.path.join(folder, "idle-mail.json"))
+    except OSError:
+        pass
+
+
+def prompt_box_empty(screen):
+    """Whether the last prompt line (`>` or a box-drawn `❯`) of a screen read holds no text; None when the
+    screen shows none."""
+    last = None
+    for line in screen.splitlines():
+        m = re.match(r"^[\s│|]*[>❯]\s?(.*?)[\s│|]*$", line)
+        if m:
+            last = m.group(1).strip()
+    if last is None:
+        return None
+    return not last or last.startswith(u"Try ")
+
+
+def mail_overdue(agent, folder):
+    """A herdr PM idle with mail for MAIL_FALLBACK seconds, whose own mod did not type it: True when the wait
+    may. Unless its prompt box holds a draft (when herdr will not show it, deliver anyway)."""
+    marker = os.path.join(folder, "idle-mail.json")
+    now = time.time()
+    since = (read_json(marker, {}) or {}).get("since")
+    if not isinstance(since, (int, float)) or since > now:
+        write_json_atomic(marker, {"since": now})
+        return False
+    if now - since < MAIL_FALLBACK:
+        return False
+    try:
+        empty = prompt_box_empty(runtime().screen(agent))
+    except (HerdrError, OSError):
+        empty = None
+    if empty is False:
+        return False  # the person is typing: not over a draft
+    if empty is None:
+        try:
+            log_event("deliver_unchecked %s: its prompt box could not be read" % agent)
+        except (IOError, OSError):
+            pass
+    return True
+
+
 def look_at(agent, folder):
     """herdr's view of an agent: 'gone', 'blocked\\n<screen>', 'idle' when it has
     nothing to do, '?deliver' when idle with mail, or None while it works."""
@@ -1518,13 +1566,17 @@ def look_at(agent, folder):
                 return "blocked\n(screen unreadable: open its pane)" if lost else "gone"
             raise
     if status not in ("idle", "done"):
+        mail_idle_clear(folder)
         return None
     if retry_pending(os.path.join(folder, "api-retry.json")):
         return None  # its mod resubmits the turn after an API error
     if inbox_messages(agent):
         if isinstance(runtime(), runtime_bg.BgRuntime):
             return "?deliver"  # the caller types it: idle with mail is never "no report"
-        return None  # a herdr PM's own mod types it once its prompt box is empty (not over the user's draft)
+        # a herdr PM's own mod types it once its prompt box is empty (not over the user's draft); a mod that
+        # never does (not loaded, crashed, a turn it never saw end) is covered after MAIL_FALLBACK seconds
+        return "?deliver" if mail_overdue(agent, folder) else None
+    mail_idle_clear(folder)
     return "idle"
 
 
@@ -1710,6 +1762,7 @@ def check_pm_once(agent, key):
         # a question the user could not read goes back to the PM first (below), never to the user
         return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
                       and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
+                      and not (j[2].get("type") == "done" and note_block(j[0], state["jobs"][j[0]]))
                       and not (j[2].get("type") == "question" and pm_question_problem(j[0]))]
     jobs, fresh = reports()
     look = None
@@ -3547,6 +3600,8 @@ def cmd_note(args):
         if reopened:
             info["phase"], info["phase_at"] = "working", now
         info["note_at"] = now
+        # the PM must report again (even at the same seq): that report is new, not the one already seen
+        info.pop("seen", None)
         save_state(state)
         log_event("note on %s: %s" % (args.slug, first[:80]))
     print(json.dumps({"job": args.slug, "noted": True, "reopened": reopened}, ensure_ascii=False))
@@ -4909,7 +4964,7 @@ def pending_item(name, job):
         kind, since, mark = "answer" if is_answer(job) else "report_done", mtime, seq
     else:
         return None
-    key = "%s:%r" % (kind, mark)
+    key = "%s:%r" % (kind, mark) + (":n%r" % job["note_at"] if job.get("note_at") else "")
     item = {"job": name, "kind": kind, "rank": PENDING_RANKS[kind], "since": since or 0, "key": key}
     if kind == "blocked" and report.get("rule"):
         item["oke_rule"] = report["rule"]  # an OKe rule stops the work, not a dialog: a bug for OKe's maintainer

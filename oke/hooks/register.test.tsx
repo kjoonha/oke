@@ -1415,7 +1415,22 @@ test('a refused mail prompt gives the mail back and the next end of turn tries a
   mailFlag = false
 })
 
-test('no mail while an API-error retry waits or after the person pressed Esc', async ($, on) => {
+test('after Esc an idle PM takes its mail once the prompt box is empty, and not over a draft', async ($, on) => {
+  const s = await mailSession($, on, 'pm')
+  mailFlag = true
+  mailText = 'OKe inbox: pm-toy: after the Esc'
+  await $.prompt.submit({ text: 'go' } as any)
+  await $.turn.complete({ ...TURN, reason: 'aborted' } as any)
+  draft = 'half a sentence'
+  await s.clock.advance(10_000)
+  expect(s.prompts).not.toContain('OKe inbox: pm-toy: after the Esc')
+  draft = ''
+  await s.clock.advance(10_000)
+  expect(s.prompts).toContain('OKe inbox: pm-toy: after the Esc')
+  mailFlag = false
+})
+
+test('no mail while an API-error retry waits', async ($, on) => {
   const s = await mailSession($, on, 'pm')
   mailFlag = true
   mailText = 'OKe inbox: pm-toy: later'
@@ -1424,11 +1439,7 @@ test('no mail while an API-error retry waits or after the person pressed Esc', a
   await $.turn.complete({ ...TURN, reason: 'error' } as any)
   await s.clock.advance(10_000)
   expect(s.takes().length).toBe(0)
-  await $.prompt.submit({ text: 'person: stop that' } as any)  // cancels the retry
-  await $.turn.complete({ ...TURN, reason: 'aborted' } as any)
-  await s.clock.advance(20_000)
-  expect(s.takes().length).toBe(0)
-  await $.prompt.submit({ text: 'person: go on' } as any)
+  await $.prompt.submit({ text: 'person: go on' } as any)  // cancels the retry
   await $.turn.complete({ ...TURN, reason: 'answer' } as any)
   await s.clock.advance(1)
   expect(s.prompts).toContain('OKe inbox: pm-toy: later')

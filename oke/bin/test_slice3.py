@@ -281,6 +281,33 @@ class TestWaitDelivers(InboxBase):
         self.assertEqual(self.argv_of("agent", "prompt"), [])
         self.assertEqual(len(self.texts("pm-toy")), 1)
 
+    def overdue(self, screen):
+        self.fake({})
+        self.cli("send", "pm-toy", "one")
+        marker = os.path.join(oke.pm_dir("pm-toy"), "idle-mail.json")
+        self.put(marker, json.dumps({"since": time.time() - oke.MAIL_FALLBACK - 5}))
+        shown = [{"stdout": screen, "exit": 0}] if screen is not None else [E("pane_not_found")]
+        self.fake({"agent get": [AGENT("idle")], "agent read": shown, "agent prompt": [J({"type": "agent_prompted"})]})
+        self.wait(6)
+        return len(self.argv_of("agent", "prompt"))
+
+    def test_mail_an_idle_pm_never_took_is_typed_in_after_the_fallback_seconds(self):
+        # its mod was not loaded, or an Esc left it waiting for a turn end that never comes
+        self.assertEqual(self.overdue(u"| > |\n"), 1)
+
+    def test_the_fallback_waits_while_the_prompt_box_holds_a_draft(self):
+        self.assertEqual(self.overdue(u"| > half a sentence |\n"), 0)
+
+    def test_the_fallback_delivers_when_the_prompt_box_cannot_be_read(self):
+        self.assertEqual(self.overdue(None), 1)
+
+    def test_mail_is_not_overdue_the_first_time_it_is_seen(self):
+        self.fake({})
+        self.cli("send", "pm-toy", "one")
+        self.fake({"agent get": [AGENT("idle")], "agent read": [{"stdout": u"> \n", "exit": 0}]})
+        self.wait(6)
+        self.assertEqual(self.argv_of("agent", "prompt"), [])
+
     def test_mail_holds_an_idle_verdict(self):
         # a message still on its way means the PM has work: not "idle, no report"
         self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "assignment.md"),

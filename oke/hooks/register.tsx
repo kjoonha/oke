@@ -87,6 +87,7 @@ async function submitPm($: any, text: string): Promise<boolean> {
 }
 
 let taking = false
+let escaped = false  // the person pressed Esc in this PM: inTurn is null until a turn or an empty prompt box says idle
 let naming = false  // a tick run by takeMail to learn agentName
 
 /** `text` with each real path of `aliases` written as the path OKe names it: a folder reached
@@ -397,9 +398,14 @@ async function tick($: any, fresh = false) {
  * agent working (a background subagent or task runs): the waits then cannot deliver,
  * and a new job would sit until that work is done. */
 async function takeMail($: any) {
-  if (taking || naming || inTurn !== false || pending || !pane) return
+  if (taking || naming || (inTurn !== false && !escaped) || pending || !pane) return
   if (role !== 'pm') return
   if ((await $.prompt.read()).text.trim()) return  // the person is typing here: mail waits for the next tick
+  // an Esc ended the turn and no turn ends after it while the PM sits idle: an empty prompt box is idle
+  if (escaped && inTurn === null) {
+    inTurn = false
+    escaped = false
+  }
   if (inTurn !== false) return
   if (!agentName) {
     // a PM's first turn can run before spawn records it: its ticks then knew no name
@@ -637,6 +643,7 @@ async function compactAtBoundary($: any): Promise<boolean> {
   }
   // after this turn has settled, not inside its hook. No mail while it compacts.
   inTurn = null
+  escaped = false
   $.clock.after(0, async () => {
     try {
       await $.session.compact({ instructions: compactNote(done, out.next ?? '') })
@@ -1867,6 +1874,7 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     inTurn = true
+    escaped = false
     quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
     // The person typed during a backoff: their turn replaces the retry.
     pending?.cancel()
@@ -1962,9 +1970,11 @@ export const register: Register = on => {
         quietUntil = (await $.clock.now()) + ESC_QUIET_MS
         $.clock.after(ESC_QUIET_MS, () => void flushWaits($))
       } else if (e.reason === 'aborted') {
-        inTurn = null  // the person stepped in (Esc) and may type next: a PM's mail waits for its next turn
+        inTurn = null  // the person stepped in (Esc) and may type next: mail waits while the prompt box holds text
+        escaped = true
       } else if (!compacting) {
         inTurn = false
+        escaped = false
         for (const [pm, how] of paused) if (how === 'sent') paused.delete(pm)
         // after this turn has settled
         $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($)) : takeMail($)))
