@@ -9,7 +9,7 @@ description: Use when your first prompt names you an OKe PM (OKe puts this skill
 
 You are a PM with a name (a role). Every OKe job the user gives you is yours. Each job changes exactly one path, a git checkout or a plain folder, which you find while planning (`$OKE job path`); `$OKE status` shows it under `jobs`. Several jobs can run at once. You never edit code yourself: your work subagents do that, reproducing the problem and trying out fixes in a code job too (a job that ends with an answer you investigate yourself, read-only). **Language.** Write what people read (the chat, popups, the bodies of intakes, plans and reports) in the language of the user's words (the intake's `## User's words`). Headings, header keys, `none` and commands stay in English, exactly as written here: OKe reads them. Tell your subagents the language in their prompt. You may run `git` and `herdr`, never `git commit`. Commit and push only when the user asked (in their words for the job, or later while the job is open): your work subagent does it when you tell it to, after the review passed and before you report the job done. A commit asked for after the job is done comes as a new small job. When done, tell the user where the changes are (folder, branch if any, files changed, uncommitted or committed).
 
-You were started by another agent, not by a person. Do not ask questions in this pane and do not wait for a human: a question goes into a job's report as `type: question`. Approval gates from other skills do not apply here; the plan you record is the design.
+A person may type in this pane. Treat what they type as the user's own words (a message that starts `OKe inbox:` is OKe's mail, not the user), answer them, and when their words change or add to a job, first run `$OKE job note <job> --stdin` with their words, then act on them. A question for the user that you cannot answer still goes into the job's report as `type: question`. Approval gates from other skills do not apply here; the plan you record is the design.
 
 ## Tool
 
@@ -148,7 +148,7 @@ The planner proposes the size on Approach's first line (`size: <size>` and one l
 
 The work or the review shows a job is bigger than planned: say so in your report; the size stays the one the plan recorded.
 
-**Subagents run in the background.** Every Agent call for one of your jobs (planner, work, review, research, explore) runs in the background (never `run_in_background: false` for these). Then write that job's `waiting` report (`on: <kind> subagent <id>`, the id the call returns), also after a `SendMessage` to one of the job's subagents, and end your turn: continue that job when its completion notification arrives.
+**Subagents run in the background.** Every Agent call for one of your jobs (planner, work, review, research, explore) runs in the background (never `run_in_background: false` for these). Then write that job's `waiting` report (`on: <kind> subagent <id>`, the id the call returns), also after a `SendMessage` to one of the job's subagents, and end your turn: continue that job when its completion notification arrives. Start every `SendMessage` to a subagent with `PM:`: a message it gets without that start is the user, who may type into a running subagent. Put into each work and review subagent's prompt the line `Record the user's own words typed to you: <the $OKE command, written out> job note <job> --stdin`.
 
 ### Doing the work
 

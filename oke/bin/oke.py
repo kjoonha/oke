@@ -2307,6 +2307,7 @@ def board_tree(state, agents, only_key=None):
                          "size": info.get("size"), "direct": bool(info.get("direct")),
                          "subagent": subagent,
                          "pending": waiting["kind"] if waiting else None,
+                         "note": info.get("note_at"),
                          "oke_rule": bool(waiting and waiting.get("oke_rule")),
                          # where it works: its worktree, or the path itself
                          "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
@@ -3476,6 +3477,54 @@ def cmd_reviewer(args):
 
 
 JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reviewer=cmd_reviewer)
+
+
+NOTE_CAP = 300  # characters of a user's note that become an acceptance criterion
+
+
+def cmd_note(args):
+    """`job note`: the user talked to a PM or a subagent directly. Their words go into the job's intake.md; a
+    plan gets them as one more acceptance criterion; a done job works again. The orchestrator sees it once."""
+    text = (stdin_text() if args.stdin else args.text or "").strip()
+    if not text:
+        return fail("give the user's words: `--stdin` (piped in) or `--text`")
+    with locked():
+        state = load_state()
+        info = state["jobs"].get(args.slug)
+        if info is None:
+            return fail("unknown job: %s" % args.slug)
+        if info.get("phase") == "failed":
+            return fail("job %s failed: a note cannot reopen it. Tell the user to start a new job" % args.slug)
+        job_dir = os.path.join(oke_home(), "jobs", args.slug)
+        now = time.time()
+        with io.open(os.path.join(job_dir, "intake.md"), "a", encoding="utf-8", newline="\n") as f:
+            f.write(u"\n## User's words (direct, %s)\n%s\n" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(now)), text))
+        first = text.splitlines()[0].strip()[:NOTE_CAP]
+        plan_md = os.path.join(job_dir, "plan.md")
+        if os.path.isfile(plan_md):
+            with io.open(plan_md, encoding="utf-8") as f:
+                plan = f.read()
+            n = max(plan_criteria(args.slug) or [0]) + 1
+            line = u"%d. %s\n" % (n, first)
+            m = re.search(r"^## Acceptance criteria[^\n]*\n.*?(?=^## |\Z)", plan, re.M | re.S)
+            if m:
+                body = m.group(0).rstrip("\n") + u"\n" + line + (u"\n" if m.end() < len(plan) else u"")
+                plan = plan[:m.start()] + body + plan[m.end():]
+            else:
+                plan = plan.rstrip("\n") + u"\n\n## Acceptance criteria\n" + line
+            with io.open(plan_md, "w", encoding="utf-8", newline="\n") as f:
+                f.write(plan)
+        reopened = info.get("phase") == "done"
+        if reopened:
+            info["phase"], info["phase_at"] = "working", now
+        info["note_at"] = now
+        save_state(state)
+        log_event("note on %s: %s" % (args.slug, first[:80]))
+    print(json.dumps({"job": args.slug, "noted": True, "reopened": reopened}, ensure_ascii=False))
+    return 0
+
+
+JOB_COMMANDS.update(note=cmd_note)
 
 
 def latest_report(job_dir, pattern):
@@ -4740,7 +4789,7 @@ def cmd_take_mail(args):
 # an assignment written (an answer acted on) but not sent yet comes before anything else:
 # the user's answer is never pushed back by other jobs' reports
 PENDING_RANKS = {"unsent": -1, "report_done": 0, "answer": 0,
-                 "silent": 1,
+                 "silent": 1, "note": 1,
                  "question": 1, "blocked": 1, "failed": 1}
 ASKING_PHASES = ("planning", "working", "reviewing")
 
@@ -4779,7 +4828,9 @@ def pending_item(name, job):
         return None
     seq, report, mtime = pm_job_report(name)
     rtype = report.get("type") if seq is not None and report.get("seq") == seq else None
-    if seq is not None and job.get("sent_seq") != seq:
+    if job.get("note_at") and job.get("note_seen") != job["note_at"]:
+        kind, since, mark = "note", job["note_at"], job["note_at"]  # the user spoke to the PM or a subagent
+    elif seq is not None and job.get("sent_seq") != seq:
         kind, since, mark = "unsent", job.get("phase_at"), seq  # written, never sent
     elif rtype == "question" and pm_question_problem(name) and not is_silent(name, job, seq):
         return None  # the PM's wait sends it back to the PM to ask in the required form
@@ -4804,6 +4855,9 @@ def pending_item(name, job):
         item["text"] = ("PM %s reported job %s done, but %s. Never commit it yourself. Give the PM "
                         "`kind: answer`: \"Have it reviewed, then report done again.\""
                         % (job.get("pm"), name, review_block(name)))
+    if kind == "note":
+        item["text"] = ("the user talked to job %s's PM or a subagent directly: their words are in its intake.md "
+                        "(`## User's words (direct, ...)`). Nothing to do unless it asks you." % name)
     if kind == "answer":
         item["text"] = ("job %s is answered: nothing changes. Tell the user the report's Summary, then "
                         "`job finish %s`" % (name, name))
@@ -4825,6 +4879,13 @@ def cmd_pending(args):
                 body = report_body(os.path.join(pm_job_dir(i["job"]), "report.md")).strip()
                 i["report"] = body if len(body) <= REPORT_CHARS else body[:REPORT_CHARS] + "\n... (cut: read %s)" % (
                     os.path.join(i["pm_job_dir"], "report.md"))
+    if getattr(args, "full", False) and any(i["kind"] == "note" for i in items):
+        with locked():  # shown once: the orchestrator's prompt carries it now
+            state = load_state()
+            for i in items:
+                if i["kind"] == "note" and i["job"] in state["jobs"]:
+                    state["jobs"][i["job"]]["note_seen"] = state["jobs"][i["job"]].get("note_at")
+            save_state(state)
     print(json.dumps({"items": items}, ensure_ascii=False, indent=2))
     return 0
 
@@ -4862,6 +4923,10 @@ def build_parser():
     jsub.add_argument("--type", choices=SUBAGENT_TYPES)
     jsub.add_argument("--target", help="a reviewer's assignment.md")
     jsub.add_argument("--ended", action="store_true")
+    jn = job_sub.add_parser("note", help="the user spoke to a PM or a subagent directly: record their words")
+    jn.add_argument("slug")
+    jn.add_argument("--stdin", action="store_true", help="their words come on stdin")
+    jn.add_argument("--text", help="their words")
     job_sub.add_parser("cancel", help="the user gave the job up: close it and drop its mail").add_argument("slug")
     archive = job_sub.add_parser("archive")
     archive.add_argument("slug")

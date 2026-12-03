@@ -354,5 +354,60 @@ class TestReviewRound2(S3Base):
         self.assertEqual([len(x["options"]) for x in q], [2, 0])
 
 
+class TestNote(S3Base):
+    def intake_text(self, job):
+        with io.open(os.path.join(self.home, "jobs", job, "intake.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_a_note_is_appended_to_the_intake(self):
+        self.job("fix-a", "working")
+        self.put(os.path.join(self.home, "jobs", "fix-a", "intake.md"), "## User's words\nfix it\n")
+        self.assertEqual(self.cli("job", "note", "fix-a", "--text", "also the docs"), 0, self.err)
+        text = self.intake_text("fix-a")
+        self.assertRegex(text, r"## User's words \(direct, \d{4}-\d\d-\d\d \d\d:\d\d\)\nalso the docs")
+        self.assertEqual(oke.users_words(os.path.join(self.home, "jobs", "fix-a")), "fix it")
+        self.assertTrue(oke.load_state()["jobs"]["fix-a"]["note_at"])
+
+    def test_a_note_without_words_is_refused(self):
+        self.job("fix-a", "working")
+        self.assertNotEqual(self.cli("job", "note", "fix-a", "--text", "  "), 0)
+        self.assertNotIn("note_at", oke.load_state()["jobs"]["fix-a"])
+
+    def test_a_note_adds_the_next_acceptance_criterion(self):
+        self.job("fix-a", "working")
+        plan = os.path.join(self.home, "jobs", "fix-a", "plan.md")
+        self.put(plan, "## Approach\nsize: normal\n## Acceptance criteria\n1. a\n2. b\n## Questions\nnone\n")
+        self.assertEqual(self.cli("job", "note", "fix-a", "--text", "keep the old flag\nmore"), 0, self.err)
+        with io.open(plan, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("2. b\n3. keep the old flag\n\n## Questions", text)
+        self.assertEqual(oke.plan_criteria("fix-a"), [1, 2, 3])
+
+    def test_a_note_reopens_a_done_job_and_refuses_a_failed_one(self):
+        self.job("fix-a", "working")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "done"
+        oke.save_state(s)
+        self.assertEqual(self.cli("job", "note", "fix-a", "--text", "one more thing"), 0, self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "failed"
+        oke.save_state(s)
+        self.assertNotEqual(self.cli("job", "note", "fix-a", "--text", "again"), 0)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
+
+    def test_a_note_shows_once_as_a_pending_item(self):
+        self.job("fix-a", "working")
+        self.pm_job("fix-a", 1)
+        self.assertEqual(self.cli("job", "note", "fix-a", "--text", "hello"), 0, self.err)
+        item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
+        self.assertEqual((item["kind"], item["rank"]), ("note", 1))
+        self.assertIn("intake.md", item["text"])
+        self.assertEqual(self.cli("pending", "--full"), 0)
+        self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
+        self.assertEqual(self.cli("job", "note", "fix-a", "--text", "again"), 0, self.err)
+        self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "note")
+
+
 if __name__ == "__main__":
     unittest.main()

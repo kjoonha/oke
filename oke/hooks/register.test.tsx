@@ -1049,6 +1049,7 @@ test('the board reads a rule block plainly and counts what waits for the user', 
   expect(pendingWords({ pending: 'blocked', oke_rule: true })).toBe('blocked by an OKe rule')
 
   expect(pendingWords({ pending: 'blocked' })).toBe('PM is blocked')
+  expect(pendingWords({ pending: 'note' })).toBe('user note')
   expect(todoLine([{ pending: 'report_done', phase: 'working' }, { pending: 'question', phase: 'working' },
     { pending: 'blocked', phase: 'working' }, { pending: 'question', phase: 'done' }]))
     .toBe('To do for you: 2 questions')
@@ -1278,7 +1279,7 @@ test('without the new-mail file the mod runs no python for mail', async ($, on) 
   expect(s.takes().length).toBe(0)
 })
 
-test('a PM checks for mail every tick once idle, a draft in its prompt box or not', async ($, on) => {
+test("a PM's mail waits while its prompt box holds text, and goes in once it is empty", async ($, on) => {
   const s = await mailSession($, on, 'pm')
   await $.prompt.submit({ text: 'go' } as any)
   await $.turn.complete({ ...TURN, reason: 'answer' } as any)
@@ -1286,8 +1287,10 @@ test('a PM checks for mail every tick once idle, a draft in its prompt box or no
   draft = 'half a sentence'
   mailText = 'OKe inbox: pm-toy: new instruction (seq 3).'
   await s.clock.advance(10_000)
-  expect(s.prompts).toContain('OKe inbox: pm-toy: new instruction (seq 3).')
+  expect(s.prompts).not.toContain('OKe inbox: pm-toy: new instruction (seq 3).')
   draft = ''
+  await s.clock.advance(10_000)
+  expect(s.prompts).toContain('OKe inbox: pm-toy: new instruction (seq 3).')
   mailFlag = false
 })
 

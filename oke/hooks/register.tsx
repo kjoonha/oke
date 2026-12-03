@@ -90,6 +90,7 @@ async function submitPm($: any, text: string): Promise<boolean> {
 
 async function deliverWakes($: any): Promise<void> {
   if (!pmWakes.length || role !== 'pm' || inTurn !== false || taking || naming || pending) return
+  if ((await $.prompt.read()).text.trim()) return  // the person is typing here: it waits for the next tick
   taking = true
   try {
     const text = pmWakes.splice(0).join('\n\n')
@@ -412,6 +413,7 @@ async function tick($: any, fresh = false) {
 async function takeMail($: any) {
   if (taking || naming || inTurn !== false || pending || !pane) return
   if (role !== 'pm') return
+  if ((await $.prompt.read()).text.trim()) return  // the person is typing here: mail waits for the next tick
   await deliverWakes($)  // what OKe must tell the PM goes before its mail
   if (inTurn !== false) return
   if (!agentName) {
@@ -738,8 +740,15 @@ const PENDING: Record<string, string> = {
   report_done: 'read the PM report',
   answer: 'read the answer',
   unsent: 'assignment not sent',
+  note: 'user note',
 }
 
+
+/** Epoch seconds as local HH:MM. */
+function hhmm(sec: number): string {
+  const d = new Date(sec * 1000)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
 /** What a job waits on the person for, as they read it: a block by an OKe rule is no dialog. */
 export function pendingWords(job: { pending: string | null, oke_rule?: boolean }): string {
@@ -1772,6 +1781,7 @@ export const register: Register = on => {
           <Text dimColor>{role === 'orchestrator' ? (r.last ? '└ ' : '├ ') : '• '}</Text>
           {job.job}
           <Text color={job.pending ? 'yellow' : 'cyan'}>{` ${job.pending ? 'waiting' : job.step ?? STEPS[step(job)] ?? 'done'}`}</Text>
+          {job.pending === 'note' && job.note ? <Text dimColor>{` user note ${hhmm(job.note)}`}</Text> : ''}
           {cost ? <Text dimColor>{` ${usd(cost)}`}</Text> : ''}
           {agentDots(job)}
         </Text>

@@ -124,6 +124,7 @@ Run the queue after every wait result, after the start procedure, and after each
    - `blocked` with `oke_rule`: an OKe rule stops the work, not a choice of the user. Tell the user plainly what the job cannot do and why (the rule), and that this is a bug to report to OKe's maintainer. Then ask: cancel it / tell the PM what to do instead (their words go to the PM as `kind: answer`).
    - `blocked`: tell the user what stands in the way (the report's `rule:` line or Summary), and ask what to do: give the PM `kind: answer` with their choice, or give the job up (see "Giving up").
    - `failed`: show the summary (an "API error" summary means automatic retries ran out). Ask: retry (give the PM the same step again) / give up (see "Giving up") / later.
+   - `note`: the user talked to a PM or a subagent directly; the job's intake has their words. Nothing to do unless they ask you.
    - `unsent` or `silent`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
 4. Repeat until no item is left.
 

@@ -53,6 +53,8 @@ export type BoardJob = {
   auto_pending?: boolean
   /** Its PM is blocked by an OKe rule (`rule:` in its report), not by a dialog. */
   oke_rule?: boolean
+  /** When the user last spoke to its PM or a subagent directly (`oke job note`), epoch seconds. */
+  note?: number
 }
 
 export type BoardPm = { name: string; key: string; pm: BoardNode | null; jobs: BoardJob[] }
