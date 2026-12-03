@@ -32,8 +32,6 @@ const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string,
 const subagentsKept = atom({ plugin: 'oke', key: 'subagents' } as const, {} as Record<string, JobSubagent>,
   { shape: 'subagents-1' })
 // the module that runs now: a wait an older copy started (before a hot reload) hands its result to the file
-const live = atom({ plugin: 'oke', key: 'live' } as const, '' as string, { shape: 'live-1' })
-const GENERATION = crypto.randomUUID()
 
 // Module state starts over on a reload; session.start runs again then.
 let pane: string | undefined
@@ -79,8 +77,6 @@ let jobInfo: Record<string, JobInfo> = {}
 const usageJobs = new Map<string, string>()
 // prompts for an idle PM: submitted as mail is, else at its turn's end or the next tick
 const pmWakes: string[] = []
-// (job, subagent) pairs a PM was woken for: a stall (tick's `stalled`) wakes it once for each
-const stallWoken = new Set<string>()
 
 /** Submit `text` as the PM's prompt. Whether the prompt went in. */
 async function submitPm($: any, text: string): Promise<boolean> {
@@ -593,13 +589,11 @@ async function tick($: any, fresh = false) {
   let finished = () => {}
   ticking = new Promise<void>(resolve => { finished = resolve })
   try {
-    tickStarted = await $.clock.now()
     if (role === null && !(await okeRunning($))) return
     const args = ['tick', ...here(), '--board']
     if (eventsOffset !== null) args.push('--events-from', String(eventsOffset))
     const call = await okeCall($, args)
     const out = call.ok ? call.out : null
-    tickFailed = out ? null : (call.err.split('\n').filter(Boolean).pop() ?? 'no output').slice(0, 200)
     if (!out) return
     // a role the first prompt named stays until spawn has recorded the agent
     if (out.role || !named) {
@@ -622,6 +616,7 @@ async function tick($: any, fresh = false) {
     memoryDirs = ((out.memories ?? []) as string[]).map(d => canonPaths(d, aliases))
     if (folder) folder = canonPaths(folder, aliases)
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
+    watchList = role === 'orchestrator' && Array.isArray(out.watch) ? out.watch.filter((a: unknown) => typeof a === 'string') : []
     for (const [id, s] of Object.entries((out.subagents ?? {}) as Record<string, any>)) {
       // ended: as OKe's state says, or as this mod saw it end before its `--ended` reached OKe
       if (s?.job && s?.type) {
@@ -631,15 +626,6 @@ async function tick($: any, fresh = false) {
     }
     await keepSubagents($)
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
-    if (role === 'pm' && inTurn === false) {
-      // its report waits on a subagent that ended, and nothing woke it (seen live: ten minutes idle)
-      for (const st of (Array.isArray(out.stalled) ? out.stalled : []) as any[]) {
-        const key = `${st?.job}:${st?.id}`
-        if (!st?.job || !st?.id || stallWoken.has(key) || typeof st.text !== 'string') continue
-        stallWoken.add(key)
-        pmWakes.push(`OKe: ${st.text}`)
-      }
-    }
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
@@ -659,7 +645,6 @@ async function tick($: any, fresh = false) {
     }
   } finally {
     ticking = null
-    tickStarted = 0
     finished()
   }
 }
@@ -688,10 +673,8 @@ async function takeMail($: any) {
     if (!(await $.fs.exists(flag))) return
     const out = await oke($, ['take-mail', '--agent', agentName, '--pane', pane])
     if (!out?.text) {
-      takeWhy = out ? `take-mail gave nothing${out.why ? ` (${out.why})` : ''}` : 'take-mail failed'
       return
     }
-    takeWhy = null
     const back = () => oke($, ['take-mail', '--agent', agentName as string, '--pane', pane as string,
       '--give-back', ...(out.names as string[])])
     if (inTurn !== false) {
@@ -699,85 +682,15 @@ async function takeMail($: any) {
       return
     }
     // a refused prompt (or one that throws): the mail goes back
-    if (!(await submitPm($, out.text))) {
-      takeWhy = 'the PM\'s prompt was refused'
-      await back()
-    } else {
-      tookMail = true
-    }
+    if (!(await submitPm($, out.text))) await back()
   } finally {
     taking = false
   }
 }
 
-// Mail that waits: since when, and the last reason written to its deliver.log
-const MAIL_LATE_MS = 30_000
-let mailSince: number | null = null
-let mailLogged = ''
-let takeWhy: string | null = null  // what the last take-mail answered when it took nothing
-let tookMail = false  // takeMail typed mail in since watchMail last looked
-let tickStarted = 0  // when the tick that runs now began (0: none runs)
-let tickFailed: string | null = null  // why the last `oke tick` gave nothing (null: it answered)
-
-/** Why a PM's mail has not gone in yet, in a few words for its deliver.log. */
-export function mailBlock(s: { inTurn: boolean | null, pending: boolean, taking: boolean, now: number,
-  tickStarted: number, tickFailed: string | null, takeWhy: string | null }): string {
-  if (s.inTurn === true) return 'the PM is in a turn: it goes in as the turn ends'
-  if (s.inTurn === null) return 'the person stopped the PM\'s turn (Esc) or it compacts: it goes in after its next turn'
-  if (s.pending) return 'an API error retry is armed: it goes in after the retry\'s turn'
-  if (s.taking) return 'a delivery is running'
-  const why = [s.takeWhy, s.tickFailed ? `oke tick fails: ${s.tickFailed}` : '',
-    s.tickStarted && s.now - s.tickStarted > 20_000 ? `oke tick has run ${Math.round((s.now - s.tickStarted) / 1000)}s` : '']
-  return why.filter(Boolean).join('; ') || 'unknown'
-}
-
-/** Add a line to the PM's deliver.log (its last 200 lines kept). */
-async function logMail($: any, line: string) {
-  const file = `${home}/inbox/${agentName}/deliver.log`.replace(/\\/g, '/')
-  let old = ''
-  try {
-    old = String(await $.fs.read(file))
-  } catch {
-    // a new log
-  }
-  try {
-    await $.fs.write(file, [...old.split('\n').filter(Boolean).slice(-199), line].join('\n') + '\n')
-  } catch {
-    // the log only explains a delay
-  }
-}
-
-/** A PM's own timer, apart from its tick (a tick that fails or hangs held its mail, seen live): take the
- * inbox, and write to deliver.log why mail waits past half a minute and when it went in. */
-async function watchMail($: any) {
-  if (role !== 'pm' || !pane) return
-  await takeMail($)
-  if (!home || !agentName) return
-  const now = await $.clock.now()
-  const up = await $.fs.exists(`${home}/inbox/${agentName}/.new`.replace(/\\/g, '/'))
-  const took = tookMail
-  tookMail = false
-  if (took || !up) {
-    // what waited went in, or left the inbox another way (the orchestrator's wait, a cancelled job)
-    if (mailLogged && mailSince !== null) {
-      await logMail($, `${new Date(now).toISOString()} mail ${took ? 'went in' : 'left the inbox'} after `
-        + `${Math.round((now - mailSince) / 1000)}s`)
-    }
-    mailSince = null
-    mailLogged = ''
-    takeWhy = null
-    if (!up) return
-  }
-  mailSince ??= now
-  if (now - mailSince < MAIL_LATE_MS) return
-  const why = mailBlock({ inTurn, pending: !!pending, taking, now, tickStarted, tickFailed, takeWhy })
-  if (why === mailLogged) return
-  mailLogged = why
-  await logMail($, `${new Date(now).toISOString()} mail waits ${Math.round((now - mailSince) / 1000)}s: ${why}`)
-}
-
-// The orchestrator's PMs that no wait of its own watches: the mod waits on them (seen live:
-// an orchestrator ended its turns without `oke wait`, and an idle PM was never nudged).
+// The orchestrator's PMs with open work (tick's `watch`): the mod waits on each (seen live: an
+// orchestrator ended its turns without `oke wait`, and an idle PM was never nudged).
+let watchList: string[] = []
 const ownWaits = new Set<string>()
 const waitResults: string[] = []
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
@@ -811,81 +724,17 @@ async function checkPending($: any) {
 // that cannot go in): its next wait starts once the orchestrator's turn that got it has ended ('sent').
 const paused = new Map<string, 'waiting' | 'sent'>()
 const afterBlocked = new Set<string>()  // its next wait leaves the dialog just answered alone
-const PAUSE = /^(blocked|gone|deliver_failed)\b/
+const PAUSE = /^(blocked|gone)\b/
 // jobs OKe finished: the orchestrator's next prompt says so
 const finishedNotes: string[] = []
 const FINISHED_NOTE = 'OKe finished job'
 const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no wait result goes in sooner
 let quietUntil = 0
-// lines on their way into a prompt: the file still holds them until it is written, and a read meanwhile
-// must not take them back
-const delivering = new Set<string>()
-
-/** The orchestrator's own file of wait results and notes not yet in a prompt: a `{"deliver"}` result
- * carries mail OKe marked read, so a mod reload or a restart must not lose it. */
-function waitsFile(): string | null {
-  // the orchestrator has no folder of its own (tick says null): its file is in OKe's home
-  return role === 'orchestrator' && home ? `${home}/orchestrator/waits.json`.replace(/\\/g, '/') : null
-}
-
-/** The file as this module keeps it: what it read there first (an earlier copy's, or a wait that copy
- * still ran), then its own lines. */
-async function keepWaits($: any) {
-  const file = waitsFile()
-  if (!file) return
-  await restoreWaits($)
-  try {
-    await $.fs.write(file, JSON.stringify({ waits: waitResults, notes: finishedNotes }))
-  } catch {
-    // kept in memory until the next write
-  }
-}
-
-/** What the file holds and this module does not: an earlier copy's lines (before a reload or a restart), or
- * one its wait added since. Lines on their way into a prompt stay out. */
-async function restoreWaits($: any) {
-  const file = waitsFile()
-  if (!file) return
-  try {
-    const kept = JSON.parse(await $.fs.read(file))  // none there: the read throws
-    for (const w of (Array.isArray(kept?.waits) ? kept.waits : []) as unknown[]) {
-      if (typeof w === 'string' && !waitResults.includes(w) && !delivering.has(w)) waitResults.push(w)
-    }
-    for (const n of (Array.isArray(kept?.notes) ? kept.notes : []) as unknown[]) {
-      if (typeof n === 'string' && !finishedNotes.includes(n) && !delivering.has(n)) finishedNotes.push(n)
-    }
-  } catch {
-    // no readable file: nothing was left
-  }
-}
-
-/** A wait an older copy of this module started (before a hot reload): its result goes into the file, where
- * the copy that runs now reads it. */
-async function handOver($: any, line: string) {
-  const file = waitsFile()
-  if (!file) return
-  try {
-    let kept: any = {}
-    try {
-      kept = JSON.parse(await $.fs.read(file))
-    } catch {
-      // none yet
-    }
-    const waits = Array.isArray(kept?.waits) ? kept.waits : []
-    if (!waits.includes(line)) waits.push(line)
-    await $.fs.write(file, JSON.stringify({ waits, notes: Array.isArray(kept?.notes) ? kept.notes : [] }))
-  } catch {
-    // the copy that runs now has no way to get it
-  }
-}
-
 /** The orchestrator's PMs are all watched by the mod: one wait per PM with open jobs, started again on
  * the next tick after one ends. Its results come to the orchestrator as a prompt, with the queue. */
 async function watchPms($: any) {
   if (role !== 'orchestrator' || !python) return
-  await restoreWaits($)
-  const out = await oke($, ['unwatched'])
-  for (const pm of (out?.pms ?? []) as string[]) {
+  for (const pm of watchList) {
     if (ownWaits.has(pm) || paused.has(pm)) continue
     ownWaits.add(pm)
     void (async () => {
@@ -902,17 +751,10 @@ async function watchPms($: any) {
       } finally {
         ownWaits.delete(pm)
       }
-      // a newer wait took over, or no job is left: nothing for the orchestrator to do. A `{"deliver"}`
-      // (a background PM) carries mail already marked read: only the orchestrator's SendMessage sends it
-      if (text.startsWith('superseded') || text === 'no_jobs') return
+      // no job is left: nothing for the orchestrator to do. A `{"deliver"}` (a background PM) carries
+      // mail already marked read: only the orchestrator's SendMessage sends it
+      if (text === 'no_jobs') return
       if (text && text !== 'still') {
-        let stale = false
-        try {
-          stale = (await read($, live)) !== GENERATION
-        } catch {
-          // unsure: this copy keeps it
-        }
-        if (stale) return void await handOver($, `$OKE wait ${pm} --jobs returned: ${text}`)
         const finished = /^finished (\S+)/.exec(text)
         if (finished && (inTurn !== false || (await $.prompt.read()).text.trim())) {
           // OKe finished a done job for the orchestrator: mid-conversation, a note with the report waits for the
@@ -920,7 +762,6 @@ async function watchPms($: any) {
           finishedNotes.push(`${FINISHED_NOTE} ${finished[1]} (its PM reported it done; run no \`job finish\`). `
             + `Act as the oke:orchestrator skill's Flow says for it (the shared wiki, then tell the user it is done), `
             + `from its report:\n${text.split('\n').slice(1).join('\n')}`)
-          await keepWaits($)
           return void await flushWaits($)
         }
         if (PAUSE.test(text)) {
@@ -928,7 +769,6 @@ async function watchPms($: any) {
           if (text.startsWith('blocked')) afterBlocked.add(pm)
         }
         waitResults.push(`$OKE wait ${pm} --jobs returned: ${text}`)
-        await keepWaits($)
         await flushWaits($)
       }
     })()
@@ -971,18 +811,14 @@ async function flushWaits($: any) {
   const sent = waitResults.splice(0)
   const sentNudges = nudges.splice(0)
   const sentNotes = finishedNotes.splice(0)
-  for (const l of [...sent, ...sentNotes]) delivering.add(l)
   inTurn = true
   try {
     if ((await $.prompt.submit({ text }))?.drop === undefined) {
       for (const [pm, how] of paused) if (how === 'waiting') paused.set(pm, 'sent')
-      await keepWaits($)
       return
     }
   } catch {
     // goes back below
-  } finally {
-    for (const l of [...sent, ...sentNotes]) delivering.delete(l)
   }
   inTurn = false
   waitResults.unshift(...sent)
@@ -1142,7 +978,6 @@ const PENDING: Record<string, string> = {
   blocked: 'PM is blocked',
   failed: 'PM reports a failure',
   silent: 'PM is silent',
-  stalled: 'PM waits on a subagent that ended',
   report_done: 'read the PM report',
   answer: 'read the answer',
   unsent: 'assignment not sent',
@@ -1334,22 +1169,6 @@ export function gitDenied(command: string, role?: string | null, subagent?: bool
     + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
       : 'If you really need it, report a question instead.') : null
 }
-
-/** The PM a command's `oke wait <pm> --jobs` waits on, else null. */
-export function waitTarget(command: string): string | null {
-  const m = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+wait\s+([A-Za-z0-9][\w-]*)\b[^;&|\n]*--jobs\b`).exec(command)
-  return m ? m[1]! : null
-}
-
-/** Whether a wait mark (`$OKE_HOME/waits/<pm>`, written `mtimeMs`) is a wait still running at `now`:
- * not ended, and it looked within the last 30 s (a wait looks every 2 to 10 s). */
-export function waitRunning(mark: any, mtimeMs: number, now: number): boolean {
-  return !!mark && typeof mark === 'object' && !mark.ended && now - mtimeMs < 30_000
-}
-
-// seen live: an orchestrator started a wait each time the one it replaced ended, and never ended its turn
-export const waitRunningDenied = (pm: string) => `A wait on ${pm} runs already: end your turn now. It types `
-  + `${pm}'s mail in and wakes you with its report; a new wait would only replace it.`
 
 // `oke job` actions only a PM runs
 const PM_JOB = new RegExp(String.raw`(?:oke\.py|\$\{?OKE\}?)["']?\s+job\s+answer\b`)
@@ -2080,12 +1899,8 @@ export const register: Register = on => {
         for (const [id, s] of Object.entries((await read($, subagentsKept)) ?? {})) jobSubagents.set(id, s)
       }
     }
-    await update($, live, () => GENERATION)
     await tick($)
     if (role === 'orchestrator') {
-      // what an earlier copy left unsent, before anything writes the file; and this copy's own waits now,
-      // which end the older copy's (`superseded`)
-      await restoreWaits($)
       void watchPms($).then(() => flushWaits($))
     }
     if (role === 'orchestrator') {
@@ -2101,13 +1916,13 @@ export const register: Register = on => {
     $.clock.every(TICK_MS, () => {
       if (role === null && --early < 0 && ++skipped < UNKNOWN_EVERY) return
       skipped = 0
-      if (role === 'orchestrator') void watchPms($).then(() => flushWaits($))
-      return tick($)
+      if (role !== 'orchestrator') return tick($)
+      return tick($).then(() => watchPms($)).then(() => flushWaits($))
     })
     // a plain session's learned line: now, and after each turn (in turn.complete)
     await refreshLearned($)
     // a PM's mail on its own timer: a tick that fails or runs long does not hold it
-    $.clock.every(TICK_MS, () => watchMail($))
+    $.clock.every(TICK_MS, () => takeMail($))
     // The conductor moves while there is something to show; rest breathes at half speed.
     $.clock.every(400, () => {
       if (!bandId || mood === 'stop') return
@@ -2171,19 +1986,6 @@ export const register: Register = on => {
         const type = sub !== undefined && files.some(f => /report\.md$/i.test(f)) ? await subagentType($, sub) : null
         const denied = files.map(f => reportDenied(f, sub !== undefined, type)).find(Boolean)
         if (denied) return { deny: denied }
-      }
-      const waited = role === 'orchestrator' && e.tool === 'Bash' && !sub && home
-        ? waitTarget(String(e.command ?? '')) : null
-      if (waited) {
-        try {
-          const mark = `${home}/waits/${waited}`.replace(/\\/g, '/')
-          const [text, stat] = await Promise.all([$.fs.read(mark), $.fs.stat(mark)])
-          if (waitRunning(JSON.parse(String(text)), Number(stat?.mtimeMs ?? 0), Date.now())) {
-            return { deny: waitRunningDenied(waited) }
-          }
-        } catch {
-          // no mark: no wait runs on it
-        }
       }
       if (role === 'orchestrator') {
         let root: string | null = null  // asked on each write: /cd or a worktree move changes it
@@ -2419,12 +2221,6 @@ export const register: Register = on => {
       if (finishedNotes.length) {
         // what OKe noted since the orchestrator's last prompt goes with this one
         const notes = finishedNotes.splice(0)
-        for (const n of notes) delivering.add(n)
-        try {
-          await keepWaits($)
-        } finally {
-          for (const n of notes) delivering.delete(n)
-        }
         e = { ...e, context: [...((e as any).context ?? []), notes.join('\n')] } as any
       }
     }
@@ -2676,10 +2472,8 @@ export const register: Register = on => {
                 </Text>
               : ''}
           </Box>
-          {pm?.mail_late
-            ? <Text color={INK.yellow} wrap="truncate-end">
-                {`  ✉ mail to its PM waits ${elapsed(pm.mail_late.age * 1000)}${pm.mail_late.why ? `: ${pm.mail_late.why}` : ''}`}
-              </Text>
+          {pm?.quiet
+            ? <Text color={INK.yellow} wrap="truncate-end">{`  quiet ${pm.quiet}m`}</Text>
             : []}
           {pm && !running.length && !isShut ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
         </Box>,

@@ -52,7 +52,6 @@ The OKe mod in every agent does this without you:
 - OKe never restarts a dead agent by itself: a dead PM reaches you as `gone` from its wait. The board shows a dead agent of an open job in red ("stuck").
 - An agent whose turn ends on an API error that clears by itself (rate limit, overload, server error) resubmits it, up to `api_retry_limit` (default 20) tries; then a PM reports `failed` with "API error" in the summary.
 - A PM that ends its turn without a readable report for a job gets one nudge from OKe; only a second one reaches you (`idle_no_report again`, below).
-- A PM whose report waits on a subagent that has ended is woken by OKe (its mod, then its wait); only when it still waits does it reach you (`stalled again`, below).
 - The user opens the board with `/oke:board` (a command of the mod, typed in this pane). A host that draws no mod pane (an SDK host) has none: there, when the user asks for the board or a job changes phase, run `$OKE board` and put its text in your reply.
 
 ## Intake
@@ -100,7 +99,7 @@ $OKE job give <job> <plan|answer|curate> [--text "<details>"]
 
 ## Wait
 
-OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself. The wait also types queued messages into the PM when it is idle, and the PM's own mod types them in as its turn ends, even while its subagents run: `oke send` printing `queued` is not a failure. A PM's mail that waits two minutes shows in `oke status` as `mail waiting <n>m (<why>)`: tell the user what holds it rather than typing the message into the PM's pane. What a wait returns comes to you as a prompt once your turn has ended: `OKe waits on your PMs for you ... These waits returned:`, one line per wait (`$OKE wait <pm> --jobs returned: <output>`), then the queue as it is now (see "Queue"). If the user speaks first, answer them; the waits keep running.
+OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself. The wait also types queued messages into the PM when it is idle, and the PM's own mod types them in as its turn ends, even while its subagents run: `oke send` printing `queued` is not a failure. A PM that shows `quiet <n>m` on the board (an open job and no sign of life for that long) is not stopped: look at its pane (`$OKE attach <pm>`) when the user asks, and do not type into it. What a wait returns comes to you as a prompt once your turn has ended: `OKe waits on your PMs for you ... These waits returned:`, one line per wait (`$OKE wait <pm> --jobs returned: <output>`), then the queue as it is now (see "Queue"). If the user speaks first, answer them; the waits keep running.
 
 | First line | Do |
 |---|---|
@@ -108,10 +107,8 @@ OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself
 | `finished <job> (an answer...)` | OKe finished an answer job (done, then archive); the PM's report follows the line. Act as "Flow" says for a PM's answer, with no `job finish` |
 | `blocked` | The PM itself is at a dialog. This comes before the queue. Ask: approve once / deny / go to that pane. Send the key yourself: `$OKE keys <pm> enter` to approve, `$OKE keys <pm> esc` to deny, or `$OKE attach <pm>` (then tell the user to answer the dialog there and to tell you when done, end your turn, and continue only after the user says so). Never send a second key for the same dialog. |
 | `idle_no_report again <job>`, `bad_report again <job> ...` | OKe nudged the PM once and it did not help. Do not nudge again: the queue lists that job as `silent`. Run the queue |
-| `stalled again <job> <id>` | The PM waits on subagent `<id>` of the job, which has ended; OKe told the PM and it still waits. The queue lists the job as `stalled` a few minutes after it ended. Run the queue. No choices in chat: a decision the user must make goes in an `AskUserQuestion` popup |
 | `gone` | The PM died. Ask once for all its open jobs: resume (`$OKE revive <pm> --reset`) / cancel (see "Giving up") |
 | `{"deliver": {"to": ..., "text": ...}}` | The PM runs as a background session. Call `SendMessage` with `to` and `text` exactly as given. Not a result to show the user |
-| `deliver_failed` | Messages for the PM could not be typed in three times in a row. Tell the user and offer to go to the PM pane (`$OKE attach <pm>`); the messages stay in `$OKE_HOME/inbox/<pm>/` |
 
 ## Queue
 
@@ -128,7 +125,7 @@ Run the queue after every wait result, after the start procedure, and after each
    - `blocked` with `oke_rule`: an OKe rule stops the work, not a choice of the user. Tell the user plainly what the job cannot do and why (the rule), and that this is a bug to report to OKe's maintainer. Then ask: cancel it / tell the PM what to do instead (their words go to the PM as `kind: answer`).
    - `blocked`: tell the user what stands in the way (the report's `rule:` line or Summary), and ask what to do: give the PM `kind: answer` with their choice, or give the job up (see "Giving up").
    - `failed`: show the summary (an "API error" summary means automatic retries ran out). Ask: retry (give the PM the same step again) / give up (see "Giving up") / later.
-   - `unsent`, `silent` or `stalled`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
+   - `unsent` or `silent`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
 4. Repeat until no item is left.
 
 "Give the PM" always means `$OKE job give` (see "Give the job to the PM").

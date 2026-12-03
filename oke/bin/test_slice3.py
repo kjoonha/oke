@@ -292,13 +292,6 @@ class TestWaitDelivers(InboxBase):
         self.fake({"agent get": [AGENT("idle")], "agent prompt": [E("agent_not_idle")]})
         self.assertIsNone(self.wait(8))
 
-    def test_mail_that_never_goes_in_ends_the_wait(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent get": [AGENT("idle")], "agent prompt": [E("agent_not_idle")]})
-        self.assertEqual(self.wait(20), "deliver_failed")
-        self.assertEqual(self.texts("pm-toy"), ["user: one"])
-
     def test_a_prompt_that_timed_out_after_typing_counts_as_delivered(self):
         self.fake({})
         self.cli("send", "pm-toy", "one")
@@ -329,51 +322,12 @@ class TestWaitDelivers(InboxBase):
             oke.check_pm_once = original
         self.assertEqual(len(calls), 3)
 
-    def test_a_result_found_after_a_newer_wait_started_is_dropped(self):
-        # not a report: the newer wait looks again and finds it itself
-        self.fake({})
-        original = oke.check_pm_once
-
-        def newer_wait_meanwhile(*a, **kw):
-            oke.claim_wait("pm-toy")
-            return "blocked" + NL + "Allow? 1. Yes"
-        oke.check_pm_once = newer_wait_meanwhile
-        try:
-            self.assertEqual(self.wait(3), "superseded")
-        finally:
-            oke.check_pm_once = original
-
     def test_a_working_target_gets_no_mail(self):
         self.fake({})
         self.cli("send", "pm-toy", "one")
         self.fake({"agent get": [AGENT("working")]})
         self.assertIsNone(self.wait(5))
         self.assertEqual(self.argv_of("agent", "prompt"), [])
-
-    def test_a_newer_wait_supersedes_an_older_one(self):
-        self.fake({"agent get": [AGENT("working")]})
-        original = oke.check_pm_once
-
-        def newer_wait_starts(*a, **kw):
-            oke.claim_wait("pm-toy")
-            return original(*a, **kw)
-        oke.check_pm_once = newer_wait_starts
-        try:
-            self.assertEqual(self.wait(5), "superseded")
-        finally:
-            oke.check_pm_once = original
-
-    def test_a_superseded_wait_exits_quietly_in_one_line(self):
-        real = oke.wait_loop
-        oke.wait_loop = lambda *a, **kw: "superseded"
-        try:
-            self.assertEqual(self.cli("wait", "pm-toy", "--jobs"), oke.WAIT_SUPERSEDED)
-        finally:
-            oke.wait_loop = real
-        self.assertEqual(oke.WAIT_SUPERSEDED, 0)  # not an error: the newer wait reports
-        self.assertEqual(self.out.strip(), "superseded: a newer wait on pm-toy replaced this one; nothing to do")
-        self.assertEqual(len(self.out.strip().splitlines()), 1)
-
 
 NL = chr(10)
 
@@ -529,34 +483,14 @@ class TestPmWait(InboxBase):
         self.put(os.path.join(folder, "report.md"), REPORT("blocked", 2))
         self.assertEqual(self.wait(), "report blocked fix-a")
 
-    def test_a_report_found_by_a_superseded_jobs_wait_is_still_returned(self):
-        # it already marked the report seen: the newer wait would never return it
-        self.pm_job("fix-a", 2, REPORT("done", 2))
-        self.fake({"agent get": [AGENT("working")]})
-        original = oke.check_pm_once
-
-        def newer_wait_meanwhile(*a, **kw):
-            result = original(*a, **kw)
-            oke.claim_wait("pm-toy")
-            return result
-        oke.check_pm_once = newer_wait_meanwhile
-        try:
-            self.assertTrue(self.wait().startswith("report done fix-a"))
-        finally:
-            oke.check_pm_once = original
-
-    def test_a_pm_with_open_jobs_and_no_running_wait_is_unwatched(self):
-        # seen live: the orchestrator never ran a wait, and a PM that went idle was never nudged
+    def test_a_pm_with_open_jobs_or_queued_mail_is_watched(self):
+        # the orchestrator's mod waits on each PM `tick` lists
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.assertEqual(oke.unwatched(oke.load_state()), ["pm-toy"])
-        self.fake({"agent get": [AGENT("working")]})
-        self.wait(1)  # a wait looked at it, and ended: it watches nothing now
-        self.assertEqual(oke.unwatched(oke.load_state()), ["pm-toy"])
-        oke.write_json_atomic(oke.wait_mark("pm-toy"), {"token": "t"})  # a wait that runs
-        self.assertEqual(oke.unwatched(oke.load_state()), [])
-        old = time.time() - oke.WAIT_STALE - 1
-        os.utime(oke.wait_mark("pm-toy"), (old, old))  # that wait ended long ago
-        self.assertEqual(oke.unwatched(oke.load_state()), ["pm-toy"])
+        self.assertEqual(oke.watched_pms(oke.load_state()), ["pm-toy"])
+        self.advance("fix-a", "done")
+        self.assertEqual(oke.watched_pms(oke.load_state()), [])
+        oke.queue_mail("pm-toy", "orchestrator", "hello")
+        self.assertEqual(oke.watched_pms(oke.load_state()), ["pm-toy"])
 
     def test_a_wait_with_a_time_limit_says_still_when_nothing_came(self):
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
@@ -697,13 +631,6 @@ class TestPmWait(InboxBase):
         self.put(os.path.join(folder, "assignment.md"),
                  "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: plan\n")
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 0, self.err)
-
-    def test_a_wait_that_ended_says_so_in_its_mark(self):
-        # the mod refuses a second wait only while one runs: an ended one must say it ended
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.fake({"agent get": [AGENT("working")]})
-        self.wait(1)
-        self.assertTrue(oke.read_json(oke.wait_mark("pm-toy"), {}).get("ended"))
 
     def test_send_to_an_unknown_job_queues_nothing(self):
         self.fake({})

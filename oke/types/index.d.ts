@@ -8,8 +8,8 @@ export type BoardNode = {
   overdue?: string | null
   board: string
   revives: number
-  /** A PM's mail its mod has not typed in for two minutes: seconds waited, and the reason its deliver.log gave. */
-  mail_late?: { age: number, why: string | null } | null
+  /** Minutes a PM with an open job has shown no sign of life, once past `quiet_minutes`. */
+  quiet?: number | null
   /** US dollars the agent's session has cost, from its usage.json; null before its first turn. */
   cost?: number | null
   /** The agent's own task list (TaskCreate/TaskUpdate/TodoWrite), from its todos.json. */

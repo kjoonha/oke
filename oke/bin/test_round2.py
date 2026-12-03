@@ -187,68 +187,6 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         self.assertNotIn(u"size_hint", mail)
 
 
-class TestStalled(CodeDoneBase):
-    """A PM whose report waits on a subagent that has ended: seen live, a review subagent the mod started itself
-    ended, its answer reached no one, and the PM waited ten minutes. Its mod wakes it, the orchestrator's wait
-    tells it, and `pending` shows it."""
-
-    def setUp(self):
-        CodeDoneBase.setUp(self)
-        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: review subagent r1\n---\n## Summary\nw\n")
-        target = os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md")
-        self.assertEqual(self.cli("job", "subagent", "fix-a", "r1", "--type", "oke:reviewer", "--target",
-                                  target), 0, self.err)
-
-    def ended(self, ago):
-        self.assertEqual(self.cli("job", "subagent", "fix-a", "r1", "--ended"), 0, self.err)
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"]["subagents"]["r1"]["ended"] -= ago
-            oke.save_state(st)
-        report = os.path.join(oke.pm_job_dir("fix-a"), "report.md")
-        os.utime(report, (os.path.getmtime(report) - ago, os.path.getmtime(report) - ago))
-
-    def stalled(self):
-        return oke.stalled_jobs(oke.load_state(), "pm-toy")
-
-    def test_a_running_subagent_is_no_stall(self):
-        self.assertEqual(self.stalled(), [])
-
-    def test_an_ended_one_is_named_with_its_answer(self):
-        self.ended(100)
-        [s] = self.stalled()
-        self.assertEqual((s["job"], s["id"], s["on"]), ("fix-a", "r1", "review subagent r1"))
-        self.assertGreaterEqual(s["ended_ago"], 100)
-        self.assertIsNone(s["answer"])  # no answer OKe could save
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"), REVIEW_PASS.format(
-            seq=1, findings=u"none"))
-        self.assertTrue(self.stalled()[0]["answer"].endswith("fix-a-rv/report.md"))
-        self.assertEqual(oke.stalled_jobs(oke.load_state(), "pm-toy", oke.STALL_WAKE + 100), [])
-
-    def test_an_id_oke_never_saw_with_nothing_running_is_a_stall(self):
-        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: review subagent zz9\n---\n## Summary\nw\n")
-        self.assertEqual(self.stalled(), [])  # r1 still runs
-        self.ended(0)
-        self.assertEqual(self.stalled()[0]["id"], "zz9")
-
-    def test_the_wait_tells_the_pm_and_pending_shows_it(self):
-        self.ended(oke.STALL_PENDING + 10)
-        self.assertTrue(oke.nudge("pm-toy", "stalled fix-a r1"))
-        [(_, mail)] = oke.inbox_messages("pm-toy")
-        self.assertIn(u"Job fix-a: your report waits on review subagent r1, which ended", mail)
-        item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
-        self.assertEqual(item["kind"], "stalled")
-        self.assertIn(u"kind: answer", item["text"])
-
-    def test_a_report_that_moved_on_is_no_stall(self):
-        self.ended(500)
-        self.pm_job("fix-a", 2, u"type: waiting\nseq: 2\non: work subagent w2\n---\n## Summary\nw\n")
-        self.assertEqual(self.cli("job", "subagent", "fix-a", "w2", "--type", "oke:worker"), 0, self.err)
-        self.assertEqual(self.stalled(), [])
-        self.assertNotEqual((oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]) or {}).get("kind"),
-                            "stalled")
-
-
 class TestFinishedByCode(FlowWait):
     """A PM's done report that `job finish` takes: OKe finishes the job, and the orchestrator only tells
     the user."""

@@ -115,6 +115,8 @@ def load_config():
         "theme": "disco",  # the band's characters: disco (default), slime, mushroom, cute-dog, cute-cat, ... (README lists all)
         # a PM, worker or reviewer compacts at a task boundary only from this much context used
         "compact_min_percent": 30,
+        # the board says `quiet Nm` for a PM with open work and no sign of life for this many minutes
+        "quiet_minutes": 10,
         "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
         # basic mode's learning: the model that reads a session at compact and end, and the KB a
         # transcript grows by before the Stop hook extracts mid-session
@@ -1658,22 +1660,22 @@ def wait_target(header):
     return (header.get("on") or "").strip().strip("`").strip().lower()
 
 
-SILENT_AFTER = 2  # warnings for one job and seq before the wait stops raising it
+SILENT_AFTER = 2  # misses of one job and seq before the wait stops nudging: the orchestrator is told
 
 
 def warn_job(result):
-    """Count an idle_no_report/bad_report of a job. The second one says "again"; after
-    that the shared PM wait skips the job, and `pending` lists it as silent."""
+    """Count an idle_no_report/bad_report of a job and its assignment. The second one says "again";
+    after that the PM's wait skips the job, and `pending` lists it as silent."""
     name = result.split(" ")[1]
     with locked():
         state = load_state()
         job = state["jobs"].get(name)
         if job is None:
             return result
-        seq, header, mtime = pm_job_report(name)
+        seq = pm_job_report(name)[0]
         warned = job.get("warned") or [None, 0]
-        count = warned[1] + 1 if warned[0] == seq and not rewritten_valid(name, warned, seq, header, mtime) else 1
-        job["warned"] = [seq, count, mtime]  # the report it was warned about
+        count = warned[1] + 1 if warned[0] == seq else 1
+        job["warned"] = [seq, count]
         save_state(state)
     if count >= SILENT_AFTER:
         word, rest = result.split(" ", 1)
@@ -1682,16 +1684,14 @@ def warn_job(result):
 
 
 def nudge(agent, said):
-    """A PM's first idle_no_report or bad_report of a job: OKe tells the PM itself (the orchestrator did,
-    with the same words). True when it did; a second one ("again") goes to the orchestrator."""
+    """A PM's first idle_no_report or bad_report of an assignment: OKe tells the PM itself. True when it
+    did; a second one ("again") goes to the orchestrator."""
     parts = said.split(" ", 2)
-    if parts[0] not in ("idle_no_report", "bad_report", "stalled") or len(parts) < 2 or parts[1] == "again":
+    if parts[0] not in ("idle_no_report", "bad_report") or len(parts) < 2 or parts[1] == "again":
         return False
     job = parts[1]
     if parts[0] == "idle_no_report":
         text = "Job %s: continue" % job
-    elif parts[0] == "stalled":
-        text = stalled_text(job)
     else:
         text = "Job %s: rewrite %s: %s" % (job, os.path.join(pm_job_dir(job), "report.md").replace("\\", "/"),
                                            parts[2] if len(parts) > 2 else "it is not a valid report")
@@ -1699,49 +1699,17 @@ def nudge(agent, said):
     return True
 
 
-def stalled_text(job):
-    """What a PM that waits on an ended subagent of `job` is told."""
-    s = stalled_on(job, load_state()["jobs"].get(job) or {}) or {}
-    return ("Job %s: your report waits on %s, which ended %d s ago; its answer did not reach you. %s Go on "
-            "with the job from it (a review's findings go to the work subagent; a passing review: finish as "
-            "references/finish.md says), or start that step again, and write your report." % (
-                job, s.get("on") or "a subagent", s.get("ended_ago") or 0,
-                "Its answer: %s." % s["answer"] if s.get("answer") else "OKe saved no answer of it."))
-
-
 def is_silent(name, job, seq):
-    """The PM was warned twice about this seq, and has not written a valid report since."""
+    """The PM was warned twice about this assignment, and has no valid report for it now."""
     warned = job.get("warned") or [None, 0]
     if not (warned[0] == seq and warned[1] >= SILENT_AFTER):
         return False
-    _, header, mtime = pm_job_report(name)
-    return not rewritten_valid(name, warned, seq, header, mtime)
-
-
-def spend_warnings(name, job, seq, header, mtime):
-    """The wait saw the PM recover (a valid report rewritten since its warnings): the count ends
-    here, so a wait that gets stuck later is counted from one."""
-    warned = job.get("warned") or [None, 0]
-    if warned[0] != seq or not warned[1] or not rewritten_valid(name, warned, seq, header, mtime):
-        return
-    with locked():
-        state = load_state()
-        current = state["jobs"].get(name)
-        if current is not None and current.get("warned") == warned:
-            current["warned"] = [seq, 0, mtime]
-            save_state(state)
-    job["warned"] = [seq, 0, mtime]
-
-
-def rewritten_valid(name, warned, seq, header, mtime):
-    """The PM rewrote its report since its last warning, and the report is now valid for this seq
-    (a `waiting`, or a final report in the required form): the warnings are spent."""
-    if len(warned) < 3 or warned[2] == mtime or header.get("seq") != seq:
-        return False
-    kind = header.get("type")
-    if kind == "question":
-        return not pm_question_problem(name)
-    return kind in REPORT_TYPES
+    header = pm_job_report(name)[1]
+    if header.get("seq") != seq:
+        return True
+    if header.get("type") == "question":
+        return bool(pm_question_problem(name))
+    return header.get("type") not in REPORT_TYPES
 
 
 def seen_mark(header):
@@ -1802,7 +1770,6 @@ def check_pm_once(agent, key):
             continue  # the orchestrator is still handing it over: the message is not sent yet
         if is_silent(name, state["jobs"][name], seq):
             continue  # the user was told twice; `pending` keeps it in view
-        spend_warnings(name, state["jobs"][name], seq, header, mtime)
         if header.get("seq") == seq and header.get("type") == "question":
             # a question out of form goes back to the PM:
             # it never reaches the user as it is
@@ -1810,9 +1777,6 @@ def check_pm_once(agent, key):
             if problem:
                 word, why = problem.split(" ", 1)
                 return "?%s %s %s" % (word, name, why)
-        stalled = stalled_on(name, state["jobs"][name]) if header.get("type") == "waiting" else None
-        if stalled and stalled["ended_ago"] >= STALL_NUDGE:
-            return "?stalled %s %s" % (name, stalled["id"])
         if not (header.get("seq") == seq and header.get("type") in REPORT_TYPES):
             report = os.path.join(pm_job_dir(name), "report.md")
             problem = report_problem(report, read_header(report))
@@ -1823,58 +1787,14 @@ def check_pm_once(agent, key):
     return None
 
 
-DELIVER_TRIES = 3  # failed deliveries in a row before the wait says deliver_failed
-_claims = [0]
-
-
-def wait_mark(agent):
-    return os.path.join(oke_home(), "waits", agent)
-
-
-def claim_wait(agent):
-    """The newest wait on an agent is the only one: two would report one dialog twice
-    and deliver one message twice. Older waits see a foreign token and stop."""
-    _claims[0] += 1
-    token = "%.6f-%d-%d" % (time.time(), os.getpid(), _claims[0])
-    write_json_atomic(wait_mark(agent), {"token": token})
-    return token
-
-
-def superseded(agent, token):
-    mark = read_json(wait_mark(agent), None)
-    try:
-        os.utime(wait_mark(agent), None)  # each look: a wait is still running (`unwatched`)
-    except OSError:
-        pass
-    return isinstance(mark, dict) and mark.get("token") not in (None, token)
-
-
-WAIT_STALE = 90  # seconds since a wait's last look: no wait watches that agent any more
-
-
-def unwatched(state):
-    """The PM agents with open jobs that no running wait watches: no wait looked at them for
-    WAIT_STALE seconds."""
+def watched_pms(state):
+    """The PM agents with an open job or queued mail: the orchestrator's mod waits on each."""
     out = []
     for key, record in sorted(state["pms"].items()):
         agent = (record.get("pm") or {}).get("agent")
-        if not agent or not (open_jobs(state, key) or inbox_messages(agent)):
-            continue
-        try:
-            # a wait that ended watches nothing: the mod starts the next one at once
-            fresh = time.time() - os.path.getmtime(wait_mark(agent)) < WAIT_STALE \
-                and not (read_json(wait_mark(agent), None) or {}).get("ended")
-        except (OSError, AttributeError):
-            fresh = False
-        if not fresh:
+        if agent and (open_jobs(state, key) or inbox_messages(agent)):
             out.append(agent)
     return out
-
-
-def cmd_unwatched(args):
-    """`unwatched`: the PMs the orchestrator's mod waits on itself, as no wait of its own does."""
-    print(json.dumps({"pms": unwatched(load_state())}))
-    return 0
 
 
 RETRY_MARKER_GRACE = 120  # seconds past the marker's own delay
@@ -1891,22 +1811,6 @@ def retry_pending(marker):
 
 
 def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, jobs_key=None, max_seconds=None):
-    """`wait_body`, then the wait's mark says it ended when it is still this wait's: the mod refuses
-    a second wait only while one runs (seen live: an orchestrator started a wait each time the one it
-    replaced ended, and never ended its turn). `unwatched` still counts the mark's time."""
-    token = claim_wait(agent)
-    try:
-        return wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_key, max_seconds)
-    finally:
-        mark = read_json(wait_mark(agent), None)
-        if isinstance(mark, dict) and mark.get("token") == token:
-            try:
-                write_json_atomic(wait_mark(agent), {"token": token, "ended": True})
-            except (IOError, OSError):
-                pass
-
-
-def wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_key, max_seconds):
     """No time limit: a five hour simulation is a normal wait. A herdr state read
     right after input can be stale and a report can be mid-write, so an idle
     verdict needs IDLE_CONFIRMATIONS consecutive polls."""
@@ -1918,11 +1822,9 @@ def wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_ke
     # the agent may already be at its next dialog when this wait starts.
     armed = not after_blocked
     started = time.time()
-    failed_deliveries = 0
+    refused = None
     while max_polls is None or polls < max_polls:
         polls += 1
-        if superseded(agent, token):
-            return "superseded"
         if max_seconds is not None and time.time() - started > max_seconds:
             return "still"  # nothing yet: the caller waits again
         try:
@@ -1969,8 +1871,6 @@ def wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_ke
             idle += 1
             if idle >= IDLE_CONFIRMATIONS:
                 if result != "?deliver":
-                    if superseded(agent, token):
-                        return "superseded"
                     if jobs_key is not None:
                         said = warn_job(result[1:])
                         if nudge(agent, said):
@@ -1982,32 +1882,24 @@ def wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_ke
                     return result[1:]
                 try:
                     sent = deliver(agent)
-                    if sent is False:  # the mail stays; the next round tries again
-                        failed_deliveries += 1
-                    else:
-                        failed_deliveries = 0
                 except HerdrError as e:
                     sent = None  # a passing outage: the next check_once counts it
                     if e.code != "herdr_unavailable":
-                        failed_deliveries += 1  # refused (a lost name): never loop on it
-                        try:  # the reason, for whoever reads deliver_failed later
-                            log_event("deliver_refused %s: %s" % (agent, (str(e).strip().splitlines() or [""])[0]))
-                        except (IOError, OSError):
-                            pass
+                        why = (str(e).strip().splitlines() or [""])[0]
+                        if why != refused:  # refused (a lost name): the next round tries again
+                            refused = why
+                            try:
+                                log_event("deliver_refused %s: %s" % (agent, why))
+                            except (IOError, OSError):
+                                pass
                 except OSError:
                     sent = None
                 if isinstance(sent, str):
                     # the caller sends it (SendMessage) and starts this wait again
                     return json.dumps({"deliver": {"to": agent, "text": sent}}, ensure_ascii=False)
-                if failed_deliveries >= DELIVER_TRIES:
-                    return "deliver_failed"  # never loop silently on mail that cannot go in
                 idle = 0
         else:
-            # A newer wait may have started while this one looked. A --jobs report is
-            # already marked seen, so the newer wait would never return it: keep it.
-            if jobs_key is not None and result.startswith("report "):
-                return result
-            return "superseded" if superseded(agent, token) else result
+            return result
         if poll:
             time.sleep(poll)
     return None
@@ -2022,20 +1914,8 @@ def cmd_wait(args):
     keys = [k for k, r in state["pms"].items() if (r.get("pm") or {}).get("agent") == args.agent]
     if not keys:
         return fail(never_started(state, args.agent) or "--jobs needs a PM agent: %s is not one" % args.agent)
-    return wait_said(args.agent, wait_loop(args.agent, None, None, poll=args.poll,
-                                           after_blocked=args.after_blocked, jobs_key=keys[0],
-                                           max_seconds=args.max_seconds))
-
-
-WAIT_SUPERSEDED = 0  # a newer wait on the same agent replaced this one: nothing to do, not an error
-
-
-def wait_said(agent, result):
-    """Print a wait's result; a superseded wait says only that, in one line."""
-    if result == "superseded":
-        print("superseded: a newer wait on %s replaced this one; nothing to do" % agent)
-        return WAIT_SUPERSEDED
-    print(result)
+    print(wait_loop(args.agent, None, None, poll=args.poll, after_blocked=args.after_blocked, jobs_key=keys[0],
+                    max_seconds=args.max_seconds))
     return 0
 
 
@@ -2102,60 +1982,6 @@ def job_subagents(state, key):
                 out[sid] = {"job": job, "type": rec.get("type"), "target": rec.get("target")}
                 if rec.get("ended"):
                     out[sid]["ended"] = True
-    return out
-
-
-STALL_WAKE, STALL_NUDGE, STALL_PENDING = 60, 180, 300  # seconds a PM waits on an ended subagent: its mod
-# wakes it, then the orchestrator's wait tells it, then `pending` shows it to the orchestrator
-
-
-def stalled_on(job, info, now=None):
-    """{job, id, on, ended_ago, answer} when the job's PM report waits on a subagent that has ended (its end
-    recorded, or an id OKe never saw while none of the job's subagents runs), else None. Seen live: a review
-    subagent the mod started itself ended, its answer reached no one, and the PM waited ten minutes."""
-    folder = pm_job_dir(job)
-    header = read_header(os.path.join(folder, "report.md")) or {}
-    if header.get("type") != "waiting" or info.get("phase") in DONE_PHASES:
-        return None
-    on = wait_target(header)
-    m = re.search(r"subagent\s+`?([A-Za-z0-9_-]+)", on)
-    if not m:
-        return None
-    sid = m.group(1)
-    subs = info.get("subagents") or {}
-    rec = subs.get(sid)
-    try:
-        written = os.path.getmtime(os.path.join(folder, "report.md"))
-    except OSError:
-        return None
-    if isinstance(rec, dict):
-        if not rec.get("ended"):
-            return None
-        since = max(rec["ended"], written)
-    elif any(isinstance(r, dict) and not r.get("ended") and not r.get("gone") for r in subs.values()):
-        return None  # another of its subagents runs: the id may be a mistyped one of it
-    else:
-        since = written
-    if isinstance(rec, dict) and rec.get("target"):
-        answer = rec["target"]
-    elif isinstance(rec, dict) and rec.get("type") == "oke:reviewer":
-        answer = os.path.join(oke_home(), "jobs", job, job + "-rv", "report.md")
-    else:
-        answer = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
-    if not os.path.isfile(answer):
-        answer = None  # its answer was not one OKe could save
-    return {"job": job, "id": sid, "on": on, "ended_ago": int((now or time.time()) - since),
-            "answer": answer.replace("\\", "/") if answer else None}
-
-
-def stalled_jobs(state, key, after=0):
-    """stalled_on for each open job of PM `key` that has waited `after` seconds or more."""
-    out = []
-    for job in open_jobs(state, key):
-        s = stalled_on(job, state["jobs"][job])
-        if s and s["ended_ago"] >= after:
-            s["text"] = stalled_text(job)  # what the PM is told
-            out.append(s)
     return out
 
 
@@ -2605,51 +2431,38 @@ def job_step(job, info, pm_report):
     return step
 
 
-MAIL_LATE = 120  # seconds a PM's oldest mail waits before the board shows it
-
-
-def mail_late(agent, now=None, live=True):
-    """{"age": seconds, "why": ...} when the oldest message in `agent`'s inbox has waited
-    MAIL_LATE or longer, else None. `why` is the last line its mod wrote to deliver.log
-    while this message waited (None when it wrote none); for a PM not running, that says so, as its
-    mod's last line may be from before it stopped."""
-    d = inbox_dir(agent)
+def pm_quiet(state, key, now=None):
+    """Whole minutes PM `key` has made no sign of life while it has an open job (the newest change of its
+    report, board, usage and todo files, and its open jobs' reports), once that reaches the config's
+    `quiet_minutes` (default 10); else None."""
+    jobs = open_jobs(state, key)
+    if not jobs:
+        return None
+    folder = pm_dir(key)
+    paths = [os.path.join(folder, n) for n in ("report.md", "board.md", "usage.csv", "todos.json")]
+    paths += [os.path.join(pm_job_dir(j), "report.md") for j in jobs]
+    newest = 0
+    for p in paths:
+        try:
+            newest = max(newest, os.path.getmtime(p))
+        except OSError:
+            pass
+    if not newest:
+        return None
     try:
-        names = sorted(n for n in os.listdir(d) if n.endswith(".txt"))
-    except OSError:
-        return None
-    if not names:
-        return None
-    try:
-        sent = float(names[0].split("-", 1)[0])
-    except ValueError:
-        return None
-    age = (time.time() if now is None else now) - sent
-    if age < MAIL_LATE:
-        return None
-    if not live:
-        return {"age": int(age), "why": "its PM is not running"}
-    why = None
-    log = os.path.join(d, "deliver.log")
-    try:
-        if os.path.getmtime(log) >= sent:
-            with io.open(log, encoding="utf-8") as f:
-                lines = [l.strip() for l in f.read().splitlines() if l.strip()]
-            m = re.match(r"\S+ mail waits \d+s: (.*)$", lines[-1]) if lines else None
-            why = m.group(1) if m else None
-    except (IOError, OSError, UnicodeDecodeError):
-        pass
-    return {"age": int(age), "why": why}
+        limit = float(load_config()["quiet_minutes"])
+    except (TypeError, ValueError):
+        limit = 10
+    age = (time.time() if now is None else now) - newest
+    return int(age // 60) if age >= limit * 60 else None
 
 
-def mail_words(late):
-    """A PM's late mail in the status text: how long it waits, and why when its mod said."""
-    if not late:
-        return ""
-    return ", mail waiting %dm%s" % (late["age"] // 60, " (%s)" % late["why"] if late.get("why") else "")
+def quiet_words(minutes):
+    """A quiet PM in the status text."""
+    return ", quiet %dm" % minutes if minutes else ""
 
 
-def board_node(role, name, key, record, agents):
+def board_node(role, name, key, record, agents, state=None):
     folder = agent_folder(role, name, key, record)
     a = live_agent(record, agents)
     # a PM reports per job; an old pm/report.md from before is not its state
@@ -2670,7 +2483,7 @@ def board_node(role, name, key, record, agents):
             "report": (report or {}).get("type"), "board": board,
             "overdue": overdue(os.path.join(folder, "report.md"), report) if report else None,
             "revives": record.get("revives", 0),
-            "mail_late": mail_late(name, live=bool(a)) if role == "pm" else None,
+            "quiet": pm_quiet(state or load_state(), key) if role == "pm" else None,
             "cost": cost if isinstance(cost, (int, float)) else None,
             "todos": [{"content": str(t.get("content", "")), "status": str(t.get("status", "pending"))}
                       for t in todos]}
@@ -2713,7 +2526,7 @@ def board_tree(state, agents, only_key=None):
             continue  # a removed PM's closed jobs: no line for it
         entry = state["pms"].get(key) or {}
         pm = entry.get("pm")
-        node = board_node("pm", pm["agent"], key, pm, agents) if pm and pm.get("agent") else None
+        node = board_node("pm", pm["agent"], key, pm, agents, state) if pm and pm.get("agent") else None
         alone = len(open_jobs(state, key)) == 1
         jobs = []
         for job in sorted(n for n, j in state["jobs"].items() if pm_owns(j, key)):
@@ -2848,7 +2661,7 @@ def board_lines(tree, full=False, learned=None):
         out.append((depth, "%s %s: %s%s%s%s%s" % (
             n["role"], n["agent"], n["status"], ", report " + n["report"] if n.get("report") else "",
             ", waiting past its expected %s" % n["overdue"] if n.get("overdue") else "",
-            mail_words(n.get("mail_late")),
+            quiet_words(n.get("quiet")),
             ", $%.2f" % n["cost"] if n.get("cost") else "")))
         for t in n.get("todos") or []:
             out.append((depth + 1, "%s %s" % (TODO_MARKS.get(t["status"], "o"), t["content"])))
@@ -2947,9 +2760,8 @@ def cmd_tick(args):
                                         "phase": state["jobs"][n].get("phase")})
                                    for n in open_jobs(state, key))
             out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
-            # jobs whose PM waits on a subagent that ended: the mod wakes the PM once for each
-            out["stalled"] = stalled_jobs(state, key, STALL_WAKE)
         if role == "orchestrator":
+            out["watch"] = watched_pms(state)  # the PMs its mod waits on
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
         elif role == "pm":
@@ -5082,7 +4894,7 @@ def cmd_send(args):
                     assignment_kind(args.job), "rewrite its assignment, then send" if kinds
                     else "run `$OKE job phase %s planning` first" % args.job))
             if current["jobs"][args.job].get("sent_seq") != seq:
-                current["jobs"][args.job].pop("warned", None)  # a nudge keeps the count
+                current["jobs"][args.job].pop("warned", None)
             current["jobs"][args.job]["sent_seq"] = seq
             save_state(current)
             if current["jobs"][args.job].get("pm"):  # the job's assignment carries the wikis' snapshot
@@ -5243,7 +5055,7 @@ def cmd_take_mail(args):
 
 # an assignment written (an answer acted on) but not sent yet comes before anything else:
 # the user's answer is never pushed back by other jobs' reports
-PENDING_RANKS = {"unsent": -1, "report_done": 0, "answer": 0, "stalled": 0,
+PENDING_RANKS = {"unsent": -1, "report_done": 0, "answer": 0,
                  "silent": 1,
                  "question": 1, "blocked": 1, "failed": 1}
 ASKING_PHASES = ("planning", "working", "reviewing")
@@ -5289,9 +5101,6 @@ def pending_item(name, job):
         return None  # the PM's wait sends it back to the PM to ask in the required form
     elif rtype in ("question", "blocked", "failed") and not (rtype == "question" and pm_question_problem(name)):
         kind, since, mark = rtype, mtime, seq
-    elif rtype == "waiting" and (stalled_on(name, job) or {}).get("ended_ago", -1) >= STALL_PENDING:
-        # its PM waits on a subagent that ended: the mod and the wait told it, and it still waits
-        kind, since, mark = "stalled", mtime, "%s:%s" % (seq, stalled_on(name, job)["id"])
     elif rtype not in FINAL_TYPES and is_silent(name, job, seq) or rtype == "question":
         # no report, a bad one, or a wait the PM was told twice will not end
         kind, since, mark = "silent", mtime, seq
@@ -5311,10 +5120,6 @@ def pending_item(name, job):
         item["text"] = ("PM %s reported job %s done, but %s. Never commit it yourself. Give the PM "
                         "`kind: answer`: \"Have it reviewed, then report done again.\""
                         % (job.get("pm"), name, review_block(name)))
-    if kind == "stalled":
-        item["text"] = ("PM %s waits on a subagent of job %s that has ended, and was told so: give the PM "
-                        "`kind: answer`: \"%s\" (no question to the user)"
-                        % (job.get("pm"), name, stalled_text(name)))
     if kind == "answer":
         item["text"] = ("job %s is answered: nothing changes. Tell the user the report's Summary, then "
                         "`job finish %s`" % (name, name))
@@ -5444,8 +5249,6 @@ def build_parser():
     spawn.add_argument("--resume")
     spawn.set_defaults(func=cmd_spawn)
 
-    sub.add_parser("unwatched", help="PMs with open jobs that no wait watches (the mod)").set_defaults(
-        func=cmd_unwatched)
     wait = sub.add_parser("wait")
     wait.add_argument("agent")
     wait.add_argument("--jobs", action="store_true")

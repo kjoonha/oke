@@ -55,19 +55,6 @@ class TestWaitingOn(FlowWait):
             self.pm_job("fix-a", 2, WAITING(2, on))
             self.assertIsNone(self.wait(), on)
 
-    def test_a_wait_on_a_subagent_that_ended_long_ago_is_told_then_raised(self):
-        # seen live: a review subagent the mod started ended unseen, and its PM waited ten minutes
-        self.pm_job("fix-a", 2, WAITING(2, "review subagent r1"))
-        self.subagent("r1", "oke:reviewer", ended=True, at=time.time() - oke.STALL_NUDGE - 20)
-        report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
-        os.utime(report, (time.time() - 600, time.time() - 600))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe told the PM itself
-        [(_, mail)] = oke.inbox_messages("pm-toy")
-        self.assertIn(u"Job fix-a: your report waits on review subagent r1, which ended", mail)
-        take_nudge(self)
-        self.assertEqual(self.wait(), "stalled again fix-a r1")
-
     def test_a_done_before_its_review_is_a_report_the_orchestrator_hears(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["phase"] = "working"
