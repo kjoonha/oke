@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The light path: a size hint and anchors from the user's words, an interview only without anchors,
-per-job auto-approval, the step's elapsed time on the board, the queue order after an answer,
+"""The light path: the PM pick, the step's elapsed time on the board, the queue order after an answer,
 questions in the user's language, and the review round cap."""
 import io
 import json
@@ -17,60 +16,6 @@ def QUESTION(seq, body):
     return "type: question%sseq: %d%s---%s## Questions%s%s%s" % (NL, seq, NL, NL, NL, body, NL)
 
 
-class TestTriage(unittest.TestCase):
-    def test_size_hint_follows_the_words(self):
-        self.assertEqual(oke.size_hint("quick: bump the version")[0], "small")
-        self.assertEqual(oke.size_hint("just: fix it")[0], "small")
-        self.assertEqual(oke.size_hint("refactor the auth module")[0], "large")
-        self.assertEqual(oke.size_hint("migrate the database to postgres")[0], "large")
-        self.assertEqual(oke.size_hint("look at the entire codebase for dead code")[0], "large")
-        self.assertEqual(oke.size_hint(" ".join(["word"] * 201))[0], "large")
-        self.assertEqual(oke.size_hint("fix the typo " + " ".join(["word"] * 60))[0], "small")
-        # few words are no small change (seen live: a short request for a simple CLI was a new file)
-        self.assertEqual(oke.size_hint("add a csv export")[0], "normal")
-        self.assertEqual(oke.size_hint(u"간단한 CLI 만들어줘")[0], "normal")
-        self.assertEqual(oke.size_hint(" ".join(["word"] * 80))[0], "normal")
-
-    def test_size_hint_reads_korean(self):
-        self.assertEqual(oke.size_hint(u"README 오타 고쳐줘")[0], "small")
-        self.assertEqual(oke.size_hint(u"함수 이름 바꿔줘")[0], "small")
-        self.assertEqual(oke.size_hint(u"인증 모듈 리팩터링해줘")[0], "large")
-        self.assertEqual(oke.size_hint(u"전체 구조를 다시 짜줘")[0], "large")
-        self.assertEqual(oke.size_hint(u"구조체 필드 하나 추가해줘")[0], "normal")  # a struct is not the structure
-
-    def test_anchors_are_concrete_things(self):
-        kinds = lambda words: [a["kind"] for a in oke.anchors_in(words)]
-        self.assertEqual(kinds("make the report better"), [])
-        self.assertEqual(kinds(u"보고서 화면을 더 좋게 해줘"), [])
-        self.assertEqual(kinds("and/or w/o"), [])
-        self.assertIn("path", kinds("fix src/app/report.ts"))
-        self.assertIn("file", kinds(u"README.md 고쳐줘"))
-        self.assertIn("symbol", kinds("rename parseQuestionText"))
-        self.assertIn("symbol", kinds("fix user_id in the form"))
-        self.assertIn("symbol", kinds("fix load()"))
-        self.assertIn("path", kinds("look at ./build.sh"))
-        self.assertIn("path", kinds("under docs/guide/intro"))
-        self.assertIn("path", kinds(u"C:\\work\\a 폴더"))
-
-    def test_plain_words_with_a_slash_or_a_dot_are_no_anchor(self):
-        kinds = lambda words: [a["kind"] for a in oke.anchors_in(words)]
-        for words in ("improve the UI/UX of the iOS app", "split it into client/server",
-                      "input/output, read/write, on/off, yes/no and I/O", "rename parseQuestions",
-                      "the iPhone layout", "move it to Node.js or Vue.js", "port it to ASP.NET",
-                      "fix the login page"):
-            self.assertEqual(kinds(words), [], words)
-        self.assertIn("symbol", kinds("call `oke status`"))
-        self.assertIn("error", kinds("it fails with KeyError on start"))
-        self.assertIn("command", kinds("npm test fails"))
-        self.assertIn("steps", kinds("do this:\n1. open it\n2. close it"))
-
-    def test_an_interview_only_without_anchors(self):
-        self.assertFalse(oke.triage("fix the crash in report.py")["interview"])
-        self.assertTrue(oke.triage("make it nicer")["interview"])  # small, but names nothing concrete
-        self.assertTrue(oke.triage("make the whole report page work the way our customers expect, "
-                                   + " ".join(["more"] * 50))["interview"])
-
-
 class TriageBase(S3Base):
     def setUp(self):
         super(TriageBase, self).setUp()
@@ -79,34 +24,6 @@ class TriageBase(S3Base):
     def intake(self, job, words):
         self.put(os.path.join(self.home, "jobs", job, "intake.md"),
                  u"job: %s\n---\n## Desired result\nx\n## User's words\n%s\n" % (job, words))
-
-
-class TestJobTriage(TriageBase):
-    def test_triage_records_the_hint_and_lets_planning_start_without_an_interview(self):
-        self.assertEqual(self.cli("job", "new", "fix-a", "--repo", self.repo), 0, self.err)
-        self.assertNotEqual(self.cli("job", "triage", "fix-a"), 0)  # no user's words yet
-        self.intake("fix-a", "fix the crash in src/report.py " + " ".join(["please"] * 60))
-        self.assertEqual(self.cli("job", "triage", "fix-a"), 0, self.err)
-        out = json.loads(self.out)
-        self.assertEqual((out["size_hint"], out["interview"]), ("normal", False))
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["size_hint"], "normal")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 0, self.err)
-        self.assertEqual(self.cli("status"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["jobs"]["fix-a"]["size_hint"], "normal")
-
-    def test_without_anchors_the_interview_runs(self):
-        self.assertEqual(self.cli("job", "new", "fix-b", "--repo", self.repo), 0, self.err)
-        self.intake("fix-b", "make the page feel the way our customers expect " + " ".join(["more"] * 60))
-        self.assertEqual(self.cli("job", "triage", "fix-b"), 0, self.err)
-        self.assertTrue(json.loads(self.out)["interview"])
-
-    def test_the_orchestrator_may_still_interview_an_anchored_request(self):
-        self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo), 0, self.err)
-        self.intake("fix-c", "fix report.py")
-        self.assertEqual(self.cli("job", "triage", "fix-c"), 0, self.err)
-        self.assertEqual(self.cli("interview", "fix-c", "--goal", 0.3, "--constraints", 0.3, "--criteria", 0.3),
-                         0, self.err)
-        self.assertFalse(json.loads(self.out)["done"])
 
 
 class TestPmPick(TriageBase):

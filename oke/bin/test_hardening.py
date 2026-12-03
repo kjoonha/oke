@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Review findings 4-11 (timeouts, outages during a revive, phase gates, sender,
-reviewer verdict and permissions, orchestrator conflict) and the intake interview."""
+reviewer verdict and permissions, orchestrator conflict)."""
 import json
 import os
 import unittest
@@ -75,56 +75,6 @@ class TestPhaseGates(SpawnBase):
     def test_failed_is_always_allowed(self):
         self.job("fix-a", "reviewing")
         self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 0)
-
-
-class TestInterview(SpawnBase):
-    def setUp(self):
-        SpawnBase.setUp(self)
-        self.assertEqual(self.cli("job", "new", "fix-a", "--repo", self.repo), 0)
-
-    def round(self, goal, constraints, criteria, *extra):
-        code = self.cli("interview", "fix-a", "--goal", goal, "--constraints", constraints,
-                        "--criteria", criteria, *extra)
-        return code, (json.loads(self.out) if code == 0 else None)
-
-    def test_a_job_name_cannot_reach_outside_the_jobs_folder(self):
-        os.makedirs(os.path.join(self.home, "wiki"), exist_ok=True)  # jobs/../wiki exists
-        self.assertEqual(self.cli("interview", "../wiki", "--goal", 1, "--constraints", 1, "--criteria", 1), 1)
-        self.assertNotIn("interview.json", os.listdir(os.path.join(self.home, "wiki")))
-
-    def test_a_clear_request_ends_at_round_zero(self):
-        code, out = self.round(1, 0.8, 0.9)  # 1 - (0.40 + 0.24 + 0.27) = 0.09
-        self.assertEqual((code, out["round"], out["done"], out["reason"]), (0, 0, True, "clear"))
-        self.assertAlmostEqual(out["ambiguity"], 0.09)
-        self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 0, self.err)
-
-    def test_the_weakest_weighted_dimension_is_asked_next(self):
-        _, out = self.round(0.5, 0.4, 0.9)  # gaps: goal 0.20, constraints 0.18, criteria 0.03
-        self.assertEqual(out["weakest"], "goal")
-        self.assertFalse(out["done"])
-        _, out = self.round(0.9, 0.4, 0.9, "--question", "q", "--answer", "a")
-        self.assertEqual((out["round"], out["weakest"]), (1, "constraints"))
-        with open(oke.interview_path("fix-a")) as f:
-            rounds = json.load(f)["rounds"]
-        self.assertEqual((rounds[1]["question"], rounds[1]["answer"]), ("q", "a"))
-
-    def test_challenges_and_stall(self):
-        outs = [self.round(0.5, 0.5, 0.5)[1] for _ in range(4)]
-        self.assertEqual([o["challenge"] for o in outs], [None, None, None, "contrarian"])
-        self.assertEqual([o["stalled"] for o in outs], [False, False, True, True])
-
-    def test_the_user_may_stop_and_the_round_cap_stops(self):
-        _, out = self.round(0.5, 0.5, 0.5, "--stop")
-        self.assertEqual((out["done"], out["reason"]), (True, "user_stop"))
-        self.assertEqual(self.round(1, 1, 1)[0], 1)  # done is done
-        self.assertEqual(self.cli("job", "new", "fix-b", "--repo", self.repo), 0)
-        for _ in range(oke.INTERVIEW_MAX_ROUNDS + 1):
-            self.cli("interview", "fix-b", "--goal", 0.1, "--constraints", 0.1, "--criteria", 0.1)
-        self.assertEqual(json.loads(self.out)["reason"], "round_cap")
-
-    def test_scores_must_be_between_0_and_1(self):
-        self.assertEqual(self.round(1.5, 1, 1)[0], 1)
-        self.assertEqual(self.cli("interview", "nope", "--goal", 1, "--constraints", 1, "--criteria", 1), 1)
 
 
 class TestSender(SpawnBase):

@@ -103,9 +103,7 @@ class Base(unittest.TestCase):
 
     def advance(self, name, phase):
         """Walk job `name` through the phases up to `phase`, as the orchestrator does
-        (a clear interview first)."""
-        if not os.path.exists(oke.interview_path(name)):
-            self.assertEqual(self.cli("interview", name, "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
+        ."""
         if phase == "reviewing":
             self.advance(name, "working")  # a job is reviewed only after it worked
         if phase in ("failed", "reviewing"):
@@ -324,21 +322,13 @@ class TestState(Base):
         self.assertEqual(os.path.normcase(path), os.path.normcase(os.path.join(root, "pms", "backend")))
         self.assertTrue(os.path.isdir(path))
         self.assertEqual(oke.wiki_dir("backend"), path)
-    def test_size_is_one_of_the_sizes(self):
-        self.assertEqual(self.cli("job", "new", "tiny", "--repo", self.git_repo("r-tiny")), 0)
-        self.advance("tiny", "planning")
-        self.assertEqual(self.cli("job", "size", "tiny", "small"), 0, self.err)
-        self.assertNotEqual(self.cli("job", "size", "tiny", "huge"), 0)  # not a size
-        self.assertEqual(oke.load_state()["jobs"]["tiny"]["size"], "small")
-
-    def test_an_old_lane_in_state_json_becomes_a_size(self):
+    def test_an_old_lane_in_state_json_is_dropped(self):
         jobs = {"a": {"phase": "working", "lane": "trivial"}, "b": {"phase": "working", "lane": "small"},
                 "c": {"phase": "working", "lane": "normal"}, "d": {"phase": "intake", "lane": "research"}}
         with io.open(oke.state_path(), "w", encoding="utf-8") as f:
             f.write(json.dumps({"jobs": jobs}))
         got = oke.load_state()["jobs"]
-        self.assertEqual({k: v.get("size") for k, v in got.items()},
-                         {"a": "small", "b": "normal", "c": "large", "d": "research"})
+        self.assertEqual(set(got), set("abcd"))
         self.assertFalse(any("lane" in v for v in got.values()))
 
     def test_review_rounds_stop_at_the_limit_until_the_user_allows_more(self):
@@ -493,21 +483,18 @@ class TestState(Base):
         self.assertNotIn("size", json.loads(self.out))  # no kind of job to pick at intake
         self.assertEqual(self.cli("job", "answer", "look"), 1)  # only while its PM investigates
         self.assertIn("phase planning", self.err)
-        self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", "look", "planning"), 0, self.err)
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"job": "look", "answer": True})
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)  # again: no change
         self.assertTrue(json.loads(self.out)["unchanged"])
-        for refused in (("job", "size", "look", "small"),
-                        ("job", "phase", "look", "awaiting_approval"), ("job", "phase", "look", "working")):
+        for refused in (("job", "phase", "look", "awaiting_approval"), ("job", "phase", "look", "working")):
             self.assertEqual(self.cli(*refused), 1, refused)
         self.assertEqual(self.cli("job", "phase", "look", "done"), 0, self.err)  # straight from planning
 
     def test_a_job_past_its_approval_is_no_answer(self):
         repo = self.git_repo("r")
         self.assertEqual(self.cli("job", "new", "fix", "--repo", repo), 0, self.err)
-        self.assertEqual(self.cli("interview", "fix", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", "fix", "planning"), 0, self.err)
         st = oke.load_state()
         st["jobs"]["fix"]["approved"] = True  # approved once, then planned again

@@ -329,14 +329,11 @@ class TestReviewRound1(S3Base):
     def test_an_answer_goes_back_to_a_plan_while_it_plans(self):
         self.job("look", "planning")
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)
-        self.assertEqual(self.cli("job", "size", "look", "small"), 1)
-        self.assertIn("--undo", self.err)
         self.assertEqual(self.cli("job", "answer", "look", "--undo"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"job": "look", "answer": False})
         self.assertFalse(oke.is_answer(oke.load_state()["jobs"]["look"]))
         self.assertEqual(self.cli("job", "answer", "look", "--undo"), 0, self.err)  # again: no change
         self.assertTrue(json.loads(self.out)["unchanged"])
-        self.assertEqual(self.cli("job", "size", "look", "small"), 0, self.err)
         self.planned("look")
         self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)
         st = oke.load_state()
@@ -355,16 +352,10 @@ class TestReviewRound1(S3Base):
         self.pm_job("look", 1, REPORT("done", 1))
         self.assertEqual(oke.pending_item("look", oke.load_state()["jobs"]["look"])["kind"], "answer")
 
-    def test_an_older_research_job_has_no_plan_to_approve_until_it_plans_a_change(self):
+    def test_an_older_research_job_cannot_work_while_it_plans(self):
         self.old_research("look", "planning")
         for phase in ("awaiting_approval", "working"):
             self.assertEqual(self.cli("job", "phase", "look", phase), 1, phase)
-        # its `kind: research` was read as `kind: plan`, and the planner found a change: the size it records
-        # makes it a job with a plan
-        self.assertEqual(self.cli("job", "size", "look", "normal"), 0, self.err)
-        self.assertFalse(oke.is_answer(oke.load_state()["jobs"]["look"]))
-        self.planned("look")
-        self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)
 
     def test_an_older_research_job_already_working_goes_on(self):
         self.old_research("look", "planning")
@@ -380,7 +371,6 @@ class TestOlderInstructions(S3Base):
         self.assertEqual(self.cli("job", "new", "look", "--pm", pm, "--research"), 0, self.err)
         self.assertIn("job answer", json.loads(self.out)["note"])
         self.assertFalse(oke.is_answer(oke.load_state()["jobs"]["look"]))
-        self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", "look", "working"), 1)  # the older flow's next step
         self.assertIn("allowed only from planning", self.err)
         with redirect_stdout(io.StringIO()) as shown:
@@ -482,18 +472,6 @@ class TestReviewRound2(S3Base):
         self.assertIn("question 1 lacks 2 or more options", why)
         q = oke.parse_questions(NL.join([body, "- word: shows sub", "job: second", "- aside: x"]))
         self.assertEqual([len(x["options"]) for x in q], [2, 0])
-
-    def test_an_older_research_job_at_work_plans_again_with_no_write_area(self):
-        self.job("look", "planning")
-        st = oke.load_state()
-        st["jobs"]["look"].update(size="research", phase="working", approved=True, worked=True,
-                                  path=st["jobs"]["look"].get("path") or self.repo)  # an older OKe set these
-        oke.save_state(st)
-        self.assertEqual(self.cli("job", "size", "look", "normal"), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"job": "look", "size": "normal", "phase": "planning"})
-        info = oke.load_state()["jobs"]["look"]
-        self.assertFalse(oke.is_answer(info))
-        self.assertFalse(info.get("approved") or info.get("worked"))
 
 
 if __name__ == "__main__":

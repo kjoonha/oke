@@ -61,21 +61,18 @@ The OKe mod in every agent does this without you:
 2. Pick the PM: read and follow "Pick the PM" below.
 3. Pick a job name: lowercase letters, digits and `-`, at most 24 characters, starting with a letter. It must differ from every open job.
    - The request goes on from an earlier job of the same code: an open code job in `$OKE status` (`jobs`), or a finished one whose branch is still there (`kept_worktrees` entries with `done: true` and a `branch`). Ask with `AskUserQuestion`: new job / continue <A> (branch oke/<A>). Continue with <A> open: make no new job; write the request into <A>'s intake.md as new requirements and `$OKE job give <A> answer --text "New requirements from the user: <the request>"`. Continue with <A> finished: a new job of <A>'s PM (`pm` in `$OKE_HOME/archive/<A>-<stamp>/job.json`) with `--path` the path <A> worked in, and the line `continues job <A>: its branch starts from oke/<A>` under Constraints in its intake.md. <A>'s worktree and branch stay as they are.
-4. `$OKE job new <job> --pm <pm> --intake -`, with `--path <path>` only when the user said one, and the intake (below) on stdin as far as you know it now: at least the header and `## User's words`. When the user said where the job works (in their checkout as it is, or a separate worktree), put it under Constraints in the intake; otherwise the PM chooses. It makes the job, writes `<job_dir>/intake.md`, runs `job triage` on it and prints `job_dir`, `path` (null until the PM sets it), `direct`, `pm_dir`, `pm_job_dir`, `pm_agent`, `wiki`, `shared_wiki`, and `no_soul` when the PM has no `soul.md`: then ask the user once for a description of what the PM is for (at most 200 characters, suggest one; take your suggestion) and run `$OKE pm soul <pm> --about "<it>"`; the job goes on either way. Use these values as they are; do not build the paths yourself. `direct: true` (the folder is not a git checkout): tell the user in one line that the files there change in place, with no branch and no undo. Do not suggest `git init`. If it fails because the name or its branch already exists, pick another name (add `-2`); a path it refuses: tell the user why and run it without `--path`.
-5. With them it prints the triage of the user's words: `size_hint` (`small`, `normal` or `large`, with `why`; the PM decides the size), `anchors` (the concrete things the words name), and `interview`.
-6. `interview: true`: interview the user (see "Interview"). `interview: false`: no interview, unless the request is clearly ambiguous all the same (two readings that lead to different work); then interview.
-7. Fill in the rest of `<job_dir>/intake.md` (Edit) when the interview added to it:
+4. `$OKE job new <job> --pm <pm> --intake -`, with `--path <path>` only when the user said one, and the intake (below) on stdin as far as you know it now: at least the header and `## User's words`. When the user said where the job works (in their checkout as it is, or a separate worktree), put it under Constraints in the intake; otherwise the PM chooses. It makes the job, writes `<job_dir>/intake.md` and prints `job_dir`, `path` (null until the PM sets it), `direct`, `pm_dir`, `pm_job_dir`, `pm_agent`, `wiki`, `shared_wiki`, and `no_soul` when the PM has no `soul.md`: then ask the user once for a description of what the PM is for (at most 200 characters, suggest one; take your suggestion) and run `$OKE pm soul <pm> --about "<it>"`; the job goes on either way. Use these values as they are; do not build the paths yourself. `direct: true` (the folder is not a git checkout): tell the user in one line that the files there change in place, with no branch and no undo. Do not suggest `git init`. If it fails because the name or its branch already exists, pick another name (add `-2`); a path it refuses: tell the user why and run it without `--path`.
+5. Ask the user a clarifying question yourself when the request is unclear (two readings that lead to different work, or nothing concrete to start from). Ask only what the files do not show, one question at a time with `AskUserQuestion`, in plain words, 2 to 4 options with your recommended one first. Put the answers in `<job_dir>/intake.md` (Edit) before you give the job to the PM.
+6. Fill in the rest of `<job_dir>/intake.md` (Edit):
 
 ```
 job: <job>
 path: <the path the user said, or none>
-ambiguity: <the last ambiguity from the interview, or none>
 ---
 ## Desired result
 ## Constraints          (what must not change, limits, required tools, scope boundaries)
 ## Out of scope
 ## Success criteria     (how the user will judge it; testable where possible)
-## Interview        (one line per round: question -> answer)
 ## User's words
 <the user's words, verbatim, not summarized>
 ```
@@ -90,27 +87,6 @@ No PM exists yet (`$OKE pm list` prints `[]`): ask no question. Make the first P
    - The user named an existing PM ("give it to backend"), or exactly one PM has `only_fit: true`: take that PM, ask nothing, and name it in one line ("PM backend takes it.").
 2. Otherwise ask with `AskUserQuestion`: one option per PM (the label is its name, the description its open jobs and first places) and a last option "New PM". Mark one PM "(Recommended)" and put it first: the PM the user named, else the PM with `recommended: true`. Neither: recommend none. With more than 3 PMs (at most 4 options), show the recommended one and the PMs with the most open jobs (ties: the first by name), then "New PM"; say in the question that the user may type any other PM's name under Other.
 3. "New PM": ask for a name (lowercase letters, digits and `-`, at most 24 characters, starting with a letter) and a description of what the PM is for (at most 200 characters, it becomes the PM's `soul.md`); suggest both from what the user says the role is. Then `$OKE pm add <name> --about "<description>"`. A description over 200 characters is refused with its length: shorten it with the user.
-
-### Interview
-
-Run it only as step 6 of Intake says. The PM plans from intake.md alone. Measure how clear the request is and ask only about the weakest part.
-
-1. Score what you know so far, each from 0.0 to 1.0:
-   - `goal`: what result the user wants and what changes. 1.0: you could state it in one sentence and the user would agree.
-   - `constraints`: what must not change, limits, required tools or style, what is out of scope.
-   - `criteria`: how the user will judge success; a test, a command, an observable behavior.
-   Score strictly: 0.9 or more only when a stranger could act on it without guessing. Facts the files show (where the code lives, structure, build commands, conventions) are not the user's job: never ask the user about them and do not lower a score for them.
-2. Run `$OKE interview <job> --goal <g> --constraints <c> --criteria <s>`. The first run scores the user's first request (round 0, no question). Later runs add `--question "<what you asked>" --answer "<what the user chose or wrote>"`. It prints `ambiguity`, `threshold`, `weakest`, `done`, `stalled` and `challenge`.
-3. `done` true: go to step 7 of Intake. A clear request is done at round 0 with no question.
-4. Otherwise ask one question with `AskUserQuestion` about the `weakest` dimension, in plain words only: the scores and the dimension's name never go in the popup. Ask about the thing itself (for example "When is the result right for you?"). Give 2 to 4 concrete options, your recommended one first with "(Recommended)", and always a last option "Enough, start planning". Then score again and run step 2 with the question and the answer; when the user picked "Enough, start planning", add `--stop`.
-   - `challenge: contrarian`: this once, ask instead whether a core assumption of the request is wrong (the problem may sit elsewhere).
-   - `challenge: simplifier`: this once, ask what could be left out and still satisfy the user.
-   - `stalled` true: ask whether to start planning as it is or to describe the goal differently. When `challenge` is also set, ask the challenge first.
-   A job still in `intake` with no interview: start at round 0 now.
-   New requirements after the interview is done: write them into intake.md (and, after planning started, into the next assignment); do not run the interview again.
-5. The interview also ends by itself at the round cap (`interview_max_rounds` in config, default 10). Then name the least clear dimension in intake.md under Success criteria or Constraints as an open risk.
-
-Autonomy does not change the interview.
 
 ## Give the job to the PM
 
@@ -153,7 +129,7 @@ Run the queue after every wait result, after the start procedure, and after each
    - `blocked` with `oke_rule`: an OKe rule stops the work, not a choice of the user. Tell the user plainly what the job cannot do and why (the rule), and that this is a bug to report to OKe's maintainer. Then ask: hold the job / cancel it / tell the PM what to do instead (their words go to the PM as `kind: answer`).
    - `blocked`: tell the user what stands in the way (the report's `rule:` line or Summary), and ask what to do: give the PM `kind: answer` with their choice, or give the job up (see "Giving up").
    - `failed`: show the summary (an "API error" summary means automatic retries ran out). Ask: retry (give the PM the same step again) / give up (see "Giving up") / later.
-   - `split`: no question. Tell the user its `text` ("PM <pm> split job <job>: new job <new job> (<path>)"), then `$OKE job give <new job> plan`. Its interview is the old job's.
+   - `split`: no question. Tell the user its `text` ("PM <pm> split job <job>: new job <new job> (<path>)"), then `$OKE job give <new job> plan`. 
    - `unsent`, `silent`, `stalled` or `peer`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
 4. Repeat until no item is left.
 

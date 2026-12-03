@@ -434,7 +434,6 @@ class TestWiki(SpawnBase):
         os.makedirs(folder)
         self.assertEqual(self.cli("job", "new", "calc", "--repo", folder), 0, self.err)
         self.assertEqual(self.cli("job", "new", "look", "--pm", self.pm), 0, self.err)
-        self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", "look", "planning"), 0, self.err)
         self.assertEqual(self.cli("job", "path", "look", folder), 0, self.err)  # it only reads while it plans
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)

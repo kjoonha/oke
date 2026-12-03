@@ -186,25 +186,16 @@ class TestPlanned(FewerTurnsBase):
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "report.md")))
 
 class TestNewWithIntake(FewerTurnsBase):
-    def test_the_job_its_intake_and_its_triage_in_one_call(self):
+    def test_the_job_and_its_intake_in_one_call(self):
         words = u"## User's words\nfix the typo in README.md\n## Desired result\nno typo\n"
         self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo, "--intake", words), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertIn("size_hint", out)
+        self.assertIn("job_dir", out)
+        for gone in ("size_hint", "anchors", "interview", "why"):
+            self.assertNotIn(gone, out)
+        self.assertNotIn("size_hint", oke.load_state()["jobs"]["fix-c"])
         with io.open(os.path.join(self.home, "jobs", "fix-c", "intake.md"), encoding="utf-8") as f:
             self.assertIn("fix the typo", f.read())
-
-    def test_a_triage_that_fails_after_the_job_is_made_says_to_run_triage(self):
-        # a retry of `job new` failed for good with "job already exists"
-        was = oke.cmd_triage
-        self.addCleanup(setattr, oke, "cmd_triage", was)
-        oke.cmd_triage = lambda job: oke.fail("triage broke")
-        words = u"## User's words\nfix the typo in README.md\n"
-        self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo, "--intake", words), 1)
-        self.assertIn("`$OKE job triage fix-c`", self.err)
-        self.assertIn("never `job new` again", self.err)
-        oke.cmd_triage = was
-        self.assertEqual(self.cli("job", "triage", "fix-c"), 0, self.err)
 
     def test_an_intake_without_the_users_words_is_refused(self):
         self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo, "--intake", "## Goal\nx\n"), 1)

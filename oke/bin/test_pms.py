@@ -33,7 +33,6 @@ class PmBase(SpawnBase):
     def answered(self, job, pm, *extra):
         """A new job its PM ends as an answer (`job answer`, while it plans)."""
         self.assertEqual(self.new(job, pm, *extra), 0, self.err)
-        self.assertEqual(self.cli("interview", job, "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", job, "planning"), 0, self.err)
         self.assertEqual(self.cli("job", "answer", job), 0, self.err)
 
@@ -412,7 +411,6 @@ class TestJobPath(PmBase):
 
     def test_an_older_research_job_sets_its_path_while_it_works(self):
         self.old_research("look", "a")
-        self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.started("look")
         self.assertEqual(self.cli("job", "path", "look", self.repo), 0, self.err)
         self.assertEqual(oke.load_state()["jobs"]["look"]["path"], self.norm(self.repo))
@@ -591,7 +589,6 @@ class TestJobSplit(PmBase):
         self.pmc("add", "a")
         self.assertEqual(self.new("fix-a", "a"), 0, self.err)
         self.write("home/jobs/fix-a/intake.md", "job: fix-a\n---\n## Desired result\nboth\n")
-        self.assertEqual(self.cli("interview", "fix-a", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 0, self.err)
 
     def test_split_makes_a_job_of_the_same_pm_with_the_intake_and_tells_the_orchestrator(self):
@@ -606,7 +603,6 @@ class TestJobSplit(PmBase):
         self.assertIn("both", intake)
         self.assertIn("Split from job fix-a", intake)
         self.assertNotIn("after", new)
-        self.assertTrue(os.path.exists(oke.interview_path("fix-a-api")))
         out = json.loads(self.out)
         item = oke.pending_item("fix-a-api", new)
         self.assertEqual(item["kind"], "split")
@@ -615,7 +611,7 @@ class TestJobSplit(PmBase):
                              ("a", oke.wiki_dir("a").replace("\\", "/"), oke.shared_wiki().replace("\\", "/"),
                               oke.pm_job_dir("fix-a-api").replace("\\", "/")))
         self.assertEqual(item["text"], "PM a split job fix-a: new job fix-a-api (%s)" % self.norm(api))
-        self.assertEqual(self.cli("job", "phase", "fix-a-api", "planning"), 0, self.err)  # interview copied
+        self.assertEqual(self.cli("job", "phase", "fix-a-api", "planning"), 0, self.err)
 
     def test_a_second_split_of_the_same_path_names_the_first(self):
         api = self.git_repo("api")
@@ -825,7 +821,6 @@ class TestPendingStart(PmBase):
 
     def test_a_phase_set_after_its_assignment_or_again_marks_nothing(self):
         self.old_research("look", "a")
-        self.assertEqual(self.cli("interview", "look", "--goal", 1, "--constraints", 1, "--criteria", 1), 0)
         self.research_sent(1, "research")  # "Give the job to the PM": write (step 2), then the phase (step 3)
         self.started("look")
         self.assertNotIn("look", self.kinds())

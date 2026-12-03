@@ -333,7 +333,11 @@ class TestSmallByCode(CodeDoneBase):
         self.assertFalse(self.reported()["done"])
 
     def test_a_normal_job_still_waits_for_its_review(self):
-        self.assertEqual(self.cli("job", "size", "fix-a", "normal"), 0, self.err)  # the work showed it is bigger
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-a"]["size"] = "normal"  # the work showed it is bigger
+            st["jobs"]["fix-a"].pop("no_review", None)
+            oke.save_state(st)
         out = self.reported()
         self.assertFalse(out["done"])
         self.assertIsNotNone(oke.review_block("fix-a"))
@@ -358,12 +362,6 @@ class TestSmallByCode(CodeDoneBase):
         self.assertEqual(oke.check_spec("fix-a")[0], "command")
         self.assertFalse(self.reported()["done"])
         self.assertIn("no review report", oke.review_block("fix-a"))
-
-    def test_small_after_the_approval_is_refused(self):
-        self.assertEqual(self.cli("job", "size", "fix-a", "normal"), 0, self.err)
-        self.assertEqual(self.cli("job", "size", "fix-a", "small"), 1)
-        self.assertIn("approved", self.err)
-        self.assertIsNotNone(oke.review_block("fix-a"))
 
     def test_a_pm_done_before_its_work_subagent_answered_is_no_done(self):
         # seen in review: the PM wrote done right after the execute, and OKe finished the job
@@ -745,7 +743,7 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         self.put(os.path.join(self.home, "jobs", "fix-b", "intake.md"),
                  u"job: fix-b\n---\n## User's words\n%s\n\n## Interview\nnone: the user said not to ask\n" % words)
         s = oke.load_state()
-        s["jobs"]["fix-b"].update({"path": self.repo, "size_hint": "small"})
+        s["jobs"]["fix-b"].update({"path": self.repo})
         oke.save_state(s)
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
         return [t for t in self.texts("pm-toy") if "assignment updated" in t][-1]
@@ -755,7 +753,7 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         self.assertIn(u"Its intake: ## User's words; div(a, 0) raises ValueError \ub300\uc2e0", mail)
         self.assertIn(u"none: the user said not to ask", mail)
         self.assertIn(u"path: %s" % self.repo.replace("\\", "/"), mail)
-        self.assertIn(u"size_hint: small", mail)
+        self.assertNotIn(u"size_hint", mail)
         # delivered by the mod, the files below it do not bring the intake twice
         full = oke.with_files(mail.split(": ", 1)[1])
         self.assertEqual(full.count(u"none: the user said not to ask"), 1, full)
@@ -764,7 +762,7 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         mail = self.plan_mail(u"change the parser " * 200)
         self.assertNotIn(u"change the parser", mail)
         self.assertIn(u"Its intake is long: read %s/jobs/fix-b/intake.md" % self.home.replace("\\", "/"), mail)
-        self.assertIn(u"size_hint: small", mail)
+        self.assertNotIn(u"size_hint", mail)
 
 
 class TestStalled(CodeDoneBase):

@@ -218,10 +218,8 @@ def load_state(recover=False):
     for job in state["jobs"].values():
         if isinstance(job, dict) and job.get("phase") in OLD_PHASES:
             job["phase"] = OLD_PHASES[job["phase"]]
-        if isinstance(job, dict) and "lane" in job:
-            lane = job.pop("lane")
-            if lane in OLD_LANES:
-                job["size"] = OLD_LANES[lane]
+        if isinstance(job, dict):
+            job.pop("lane", None)
     if loaded.get("runtime") in RUNTIMES:
         state["runtime"] = loaded["runtime"]
     # an OKe with one PM per repository wrote jobs with "repo" and no "pm": its finished
@@ -3332,8 +3330,6 @@ def status_locked(args, herdr_info):
                                 "subagents": dict((i, {"type": r.get("type"), "live": not r.get("ended")})
                                                   for i, r in (job.get("subagents") or {}).items()
                                                   if isinstance(r, dict))}
-        # `job triage`'s size from the user's words (the PM decides `size`)
-        result["jobs"][name].update(size_hint=job.get("size_hint"))
 
     here = runtime().whoami()
     recorded = state["orchestrator"].get("pane")
@@ -3487,8 +3483,6 @@ def cmd_job(args):
     if args.action == "rounds" and args.n is not None and not caller_is_orchestrator(load_state()):
         # a PM never raises its own review cap: the user allows more rounds, the orchestrator sets them
         return fail("only the orchestrator sets a job's review round limit, once the user allowed more rounds")
-    if args.action == "triage":
-        return cmd_triage(args.slug)
     if args.action == "new" and getattr(args, "intake", None):
         return new_with_intake(args)
     if args.action == "cancel":
@@ -3655,7 +3649,7 @@ def hand_off_message(job, seq, path, kind, text):
 
 
 def intake_in_message(job):
-    """What a plan's message says of the job's intake, path and size guess: the intake itself when short
+    """What a plan's message says of the job's intake and path: the intake itself when short
     (the planner needs it first), else where it is."""
     intake = os.path.join(oke_home(), "jobs", job, "intake.md")
     try:
@@ -3666,8 +3660,8 @@ def intake_in_message(job):
     # below its header, when it has one
     body = None if text is None else (report_body(intake) if re.search(r"^---\s*$", text, re.M) else text)
     info = load_state()["jobs"].get(job) or {}
-    known = u" Its path: %s; direct: %s; size_hint: %s." % (
-        (info.get("path") or "none").replace("\\", "/"), bool(info.get("direct")), info.get("size_hint") or "none")
+    known = u" Its path: %s; direct: %s." % (
+        (info.get("path") or "none").replace("\\", "/"), bool(info.get("direct")))
     if body is None:
         return known
     flat = u"; ".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
@@ -3860,11 +3854,16 @@ def cmd_planned(args):
     size = plan_size(args.slug)
     if size is None:
         return fail("plan.md's `## Approach` starts with `size: <small|normal|large>`: add it, then run this again")
+    if info.get("answer"):
+        return fail("job %s is an answer: it has no size (`job answer %s --undo` while it plans, if it needs a "
+                    "change after all)" % (args.slug, args.slug))
     if size != info.get("size"):
         with locked():
-            code, _ = quietly(job_locked, argparse.Namespace(action="size", slug=args.slug, size=size))
-        if code:
-            return code
+            state = load_state()
+            state["jobs"][args.slug]["size"] = size  # an older research size is replaced too
+            if size != "small":
+                state["jobs"][args.slug].pop("no_review", None)
+            save_state(state)
     state = load_state()
     problems = plan_problems(args.slug, state)
     if problems:
@@ -3892,7 +3891,7 @@ def cmd_planned(args):
 
 
 def new_with_intake(args):
-    """`job new --intake -`: the new job, its intake.md from stdin, and `job triage` on it, in one call."""
+    """`job new --intake -`: the new job, its intake.md from stdin, in one call."""
     text = stdin_text() if args.intake == "-" else args.intake
     if not re.search(r"^## User's words\s*$", text or "", re.M):
         return fail("the intake needs its `## User's words` section (the user's words, verbatim)")
@@ -3907,12 +3906,7 @@ def new_with_intake(args):
             f.write(text.rstrip("\n") + "\n")
     except (IOError, OSError) as e:
         return fail("job %s is made, but its intake.md could not be written (%s): write it, then run "
-                    "`$OKE job triage %s`; %s" % (args.slug, e, args.slug, again))
-    code, out = quietly(lambda a: cmd_triage(args.slug), None)
-    if code:
-        return fail("job %s and its intake.md are made, but its triage failed (above): once that is fixed, run "
-                    "`$OKE job triage %s`; %s" % (args.slug, args.slug, again))
-    made.update(json.loads(out.strip().splitlines()[-1]))
+                    "%s" % (args.slug, e, again))
     print(json.dumps(made, ensure_ascii=False))
     return 0
 
@@ -5043,8 +5037,6 @@ def forget_worktree(where, admins):
 
 # Job sizes, which the PM decides while planning: how deep it plans and how much the review reads
 SIZES = ("small", "normal", "large")
-# state.json from before the rename kept a "lane" with the old names
-OLD_LANES = {"trivial": "small", "small": "normal", "normal": "large", "research": "research"}
 
 
 def no_change_plan(path):
@@ -5059,7 +5051,7 @@ def no_change_plan(path):
 
 def is_answer(info):
     """A job that ends with the PM's answer and changes nothing: `job answer`, or a job an older OKe
-    saved with size research. Such a job stops being one when its PM plans a change for it: `job size`
+    saved with size research. Such a job stops being one when its PM plans a change for it: `job planned`
     then replaces `research` with the planned size (and `job answer --undo` drops it)."""
     return bool(info.get("answer")) or info.get("size") == "research"
 
@@ -5079,224 +5071,6 @@ PHASE_FROM = {
     "reviewing": ("working", "reviewing"),
     "done": ("working", "reviewing", "done"),
 }
-
-
-# ---------------------------------------------------------------- interview
-
-DIMENSIONS = (("goal", 0.40), ("constraints", 0.30), ("criteria", 0.30))
-INTERVIEW_THRESHOLD = 0.2  # ambiguity at or below this ends the interview
-INTERVIEW_MAX_ROUNDS = 10
-STALL_ROUNDS, STALL_BAND = 3, 0.05
-CHALLENGES = {3: "contrarian", 5: "simplifier"}  # round -> one-time challenge question
-
-
-def interview_path(job):
-    return os.path.join(oke_home(), "jobs", job, "interview.json")
-
-
-def ambiguity(scores):
-    return round(1 - sum(scores[name] * weight for name, weight in DIMENSIONS), 3)
-
-
-def clarity(value):
-    """An interview score: how clear one dimension of the request is, from 0 to 1."""
-    try:
-        score = float(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("%r is not a score: give how clear it is, a number from 0 (unknown) to 1 "
-                                         "(clear), e.g. 0.3; the words go in the intake" % value)
-    if not 0 <= score <= 1:
-        raise argparse.ArgumentTypeError("%s is not between 0 and 1" % value)
-    return score
-
-
-def cmd_interview(args):
-    """One round of the intake interview: record the orchestrator's clarity scores
-    (and the question just answered), compute ambiguity, say what to ask next."""
-    path = interview_path(args.job)
-    if args.job != slug(args.job) or not os.path.isdir(os.path.dirname(path)):
-        return fail("unknown job: %s (run `$OKE job new` first)" % args.job)
-    scores = {}
-    for name, _ in DIMENSIONS:
-        value = getattr(args, name)
-        if not 0.0 <= value <= 1.0:
-            return fail("--%s must be between 0 and 1" % name)
-        scores[name] = value
-    config = load_config()
-    try:
-        threshold = float(config.get("interview_threshold", INTERVIEW_THRESHOLD))
-        max_rounds = int(config.get("interview_max_rounds", INTERVIEW_MAX_ROUNDS))
-    except (TypeError, ValueError):
-        return fail("interview_threshold / interview_max_rounds in config.json must be numbers")
-    data = read_json(path, None)
-    if not isinstance(data, dict) or data.get("reason") in TRIAGE_SKIPS and not data.get("rounds"):
-        data = {"rounds": [], "done": False}  # `job triage` skipped it, but the request is unclear after all
-    if data.get("done"):
-        return fail("the interview of %s is already done (%s)" % (args.job, data.get("reason")))
-    number = len(data["rounds"])  # round 0 scores the user's first request, no question
-    amb = ambiguity(scores)
-    data["rounds"].append({"round": number, "scores": scores, "ambiguity": amb,
-                           "question": args.question, "answer": args.answer})
-    if amb <= threshold:
-        reason = "clear"
-    elif args.stop:
-        reason = "user_stop"
-    elif number >= max_rounds:
-        reason = "round_cap"
-    else:
-        reason = None
-    data.update(done=reason is not None, reason=reason, threshold=threshold)
-    write_json_atomic(path, data)
-    last = [r["ambiguity"] for r in data["rounds"][-STALL_ROUNDS:]]
-    out = {"job": args.job, "round": number, "ambiguity": amb, "threshold": threshold,
-           "scores": scores, "done": data["done"], "reason": reason,
-           # the weakest dimension weighs most: it is what the next question is about
-           "weakest": min(DIMENSIONS, key=lambda d: (scores[d[0]] - 1) * d[1])[0],
-           "stalled": len(last) == STALL_ROUNDS and max(last) - min(last) <= STALL_BAND,
-           "challenge": None if reason else CHALLENGES.get(number)}
-    print(json.dumps(out, ensure_ascii=False))
-    return 0
-
-
-# ---------------------------------------------------------------- triage
-
-# A first look at the user's words, so the orchestrator follows facts, not a judgement: how big the
-# request looks (the PM may still choose another size) and whether it names something concrete.
-SMALL_PREFIX = re.compile(r"^\s*(?:quick|simple|tiny|minor|small|just|only)\s*:", re.I)
-LARGE_SIGNAL = re.compile(u"\\b(?:refactor\\w*|migrat\\w*|architect\\w*|redesign\\w*|rewrite)\\b|"
-                          u"\\b(?:entire|whole) (?:codebase|code base|repo(?:sitory)?|project)\\b|"
-                          u"리팩터|리팩토링|마이그레이션|아키텍처|재설계|전체|구조(?!체)", re.I)
-SMALL_SIGNAL = re.compile(u"\\b(?:typos?|renam\\w*|one[- ]liner|one[- ]line)\\b|"
-                          u"오타|이름\\s*(?:을|만)?\\s*바꿔|이름\\s*변경|한\\s*줄", re.I)
-LARGE_WORDS = 200
-# a path: starts at the top, home, here or a drive letter, or has 2+ separators, or ends in a file name
-PATH_LIKE = re.compile(r"(?<![\w.~:/\\-])(?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/])?[\w.~-]+(?:[\\/][\w.~-]*)+")
-PATH_START = re.compile(r"^(?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/][\w.~-])")
-NOT_PATHS = frozenset(["ui/ux", "client/server", "input/output", "read/write", "on/off", "and/or", "yes/no",
-                       "i/o", "either/or", "w/o", "true/false", "front/back", "pros/cons", "tcp/ip"])
-# a framework or product name, not a file the user means
-NOT_FILES = frozenset(["node.js", "vue.js", "next.js", "nuxt.js", "react.js", "angular.js", "express.js",
-                       "nest.js", "three.js", "chart.js", "ember.js", "backbone.js", "svelte.js", "deno.js",
-                       "asp.net", "ado.net", "vb.net", "socket.io", "math.js", "moment.js", "d3.js"])
-FILE_LIKE = re.compile(r"\b[A-Za-z_][\w-]+\.(?:[a-z]{2,5}|[ch]|[A-Z]{2,4})\b")
-
-
-def path_anchor(words):
-    for m in PATH_LIKE.finditer(words):
-        text = m.group(0).rstrip(".,;:!?)")
-        if text.lower() in NOT_PATHS or "://" in words[m.start():m.end() + 3]:
-            continue
-        parts = [s for s in re.split(r"[\\/]", text) if s]
-        if PATH_START.match(text) or len(re.findall(r"[\\/]", text.rstrip("/\\"))) >= 2 \
-                or re.search(r"\.\w{1,5}$", parts[-1] if parts else ""):
-            return text
-    return None
-
-
-def file_anchor(words):
-    for m in FILE_LIKE.finditer(words):
-        if m.group(0).lower() not in NOT_FILES:
-            return m.group(0)
-    return None
-
-
-ANCHORS = (  # (kind, pattern or function): something concrete the PM can start from
-    ("path", path_anchor),
-    ("file", file_anchor),
-    # code, a call, camelCase with 2+ humps, snake_case, a::b
-    ("symbol", re.compile(r"`[^`\n]+`|\b[A-Za-z_]\w*\(\)|\b[a-z]+(?:[A-Z][a-z0-9]+){2,}\b|"
-                          r"\b\w*[A-Za-z]_[A-Za-z]\w*\b|\b\w+::\w+")),
-    ("error", re.compile(r"\b\w*(?:Error|Exception)\b|Traceback|\berror:|\bE\d{3,5}\b|exit (?:code|status) \d+")),
-    ("command", re.compile(r"\b(?:(?:npm|pnpm|yarn) (?:run|test|install|build|i)|npx \w+|pytest|cargo \w+|"
-                           r"go (?:test|build|run|vet)|make (?:test|build|check|all|install|lint)|"
-                           r"python3? (?:-m \w+|\S+\.py)|node \S+\.[cm]?js|(?:ba)?sh \S+\.sh|pip3? install|"
-                           r"git (?:status|diff|log|commit|push|pull|merge|rebase|checkout|branch|clone|stash|"
-                           r"reset|add|show|fetch|cherry-pick|bisect|blame)|mvn \w+|gradle \w+|dotnet \w+|"
-                           r"docker \w+|kubectl \w+)\b")),
-    ("url", re.compile(r"https?://\S+")),
-    ("issue", re.compile(r"(?<![\w&])#\d+\b")),
-)
-NUMBERED_STEP = re.compile(r"^\s*\d+[.)]\s+\S", re.M)
-# interview.json reasons for an interview `job triage` skipped
-TRIAGE_SKIPS = ("anchored", "small", "auto_asked")
-
-
-def size_hint(words):
-    """(small | normal | large, why) from the user's words alone: an escape prefix (quick:, just:, ...),
-    large signals or more than LARGE_WORDS words, small signals (a typo, a rename, one line), else normal."""
-    count = len(words.split())
-    if SMALL_PREFIX.match(words):
-        return "small", "starts with %s" % words.strip().split(":", 1)[0].lower() + ":"
-    m = LARGE_SIGNAL.search(words)
-    if m:
-        return "large", "says %s" % m.group(0)
-    if count > LARGE_WORDS:
-        return "large", "%d words" % count
-    m = SMALL_SIGNAL.search(words)
-    if m:
-        return "small", "says %s" % m.group(0)
-    # few words are no small change (seen live: "a simple CLI" in a short request was a new file and interface)
-    return "normal", "%d words" % count
-
-
-def anchors_in(words):
-    """The concrete things the user's words name: [{"kind", "text"}], at most one per kind."""
-    found = []
-    for kind, pattern in ANCHORS:
-        if callable(pattern):
-            text = pattern(words)
-        else:
-            m = pattern.search(words)
-            text = m.group(0) if m else None
-        if text:
-            found.append({"kind": kind, "text": text.strip()[:80]})
-    if len(NUMBERED_STEP.findall(words)) >= 2:
-        found.append({"kind": "steps", "text": "%d numbered steps" % len(NUMBERED_STEP.findall(words))})
-    return found
-
-
-def triage(words):
-    hint, why = size_hint(words)
-    anchors = anchors_in(words)
-    return {"size_hint": hint, "why": why, "anchors": anchors,
-            # an interview whenever the words name nothing concrete, whatever their size
-            "interview": not anchors}
-
-
-def skip_interview(job, reason):
-    """A finished interview with no rounds, so planning may start."""
-    write_json_atomic(interview_path(job), {"rounds": [], "done": True, "reason": reason})
-
-
-def cmd_triage(job):
-    """`job triage`: size hint and anchors from intake.md's User's words, recorded on the job. A
-    request that needs no interview gets a finished one, so planning may start."""
-    try:
-        with io.open(os.path.join(oke_home(), "jobs", job, "intake.md"), encoding="utf-8-sig") as f:
-            words = (text_section(f.read(), u"User's words") or "").strip()
-    except (IOError, OSError, UnicodeDecodeError):
-        words = ""
-    if not words:
-        return fail("job %s: write intake.md with the user's words under `## User's words` first" % job)
-    out = dict(triage(words), job=job)
-    with locked():
-        state = load_state()
-        if job not in state["jobs"]:
-            return fail("unknown job: %s" % job)
-        info = state["jobs"][job]
-        # a job on `job auto` (the user said not to ask) gets no interview: the PM plans from the words
-        auto = bool(info.get("auto"))
-        out.update(auto_asked=auto, interview=out["interview"] and not auto)
-        info.update(size_hint=out["size_hint"], anchors=[a["kind"] for a in out["anchors"]])
-        save_state(state)
-    data = read_json(interview_path(job), None)
-    asked = isinstance(data, dict) and data.get("rounds")
-    if not out["interview"] and not asked:
-        skip_interview(job, "auto_asked" if out["auto_asked"] or not out["anchors"] else "anchored")
-    elif out["interview"] and not asked and isinstance(data, dict) and data.get("reason") in TRIAGE_SKIPS:
-        os.remove(interview_path(job))  # new words that name nothing concrete: the interview runs
-    print(json.dumps(out, ensure_ascii=False))
-    return 0
 
 
 def archived_dirs(job):
@@ -5639,8 +5413,6 @@ def job_locked(args):
             args.slug, state["jobs"][new]["path"])
         with io.open(os.path.join(new_dir, "intake.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(intake)
-        if os.path.exists(interview_path(args.slug)):
-            shutil.copyfile(interview_path(args.slug), interview_path(new))
         save_state(state)
         out = {"job": new, "split_from": args.slug, "path": state["jobs"][new]["path"],
                "direct": bool(state["jobs"][new].get("direct"))}
@@ -5705,35 +5477,6 @@ def job_locked(args):
         return 0
     if args.action == "answer":
         return answer_job(state, args.slug, undo=args.undo)
-    if args.action == "size":
-        info = state["jobs"][args.slug]
-        if info.get("answer"):
-            return fail("job %s is an answer: it has no size (`job answer %s --undo` while it plans, if it needs a "
-                        "change after all)" % (args.slug, args.slug))
-        if info.get("size") == "research":
-            # an older research job its PM planned as a change (`kind: research` read as `kind: plan`): the
-            # size it records makes it a job with a plan, no longer an answer. It changed nothing (an answer
-            # changes nothing), so the flags an older OKe set when it started working go: it
-            # plans again if it was working
-            if info.get("phase") not in ("intake", "planning", "working"):
-                return fail("job %s is an answer: it has no size" % args.slug)
-            replan = info.get("phase") == "working"
-            for flag in ("approved", "worked"):
-                info.pop(flag, None)
-            info["size"] = args.size
-            if replan:
-                info.update(phase="planning", phase_at=time.time())
-            save_state(state)
-            print(json.dumps({"job": args.slug, "size": args.size, "phase": info["phase"]}))
-            return 0
-        if args.size == "small" and info.get("size") != "small" and info.get("approved"):
-            return fail("job %s was approved as a %s job: it stays one that its review checks (a job that grows "
-                        "is `normal` or `large`)" % (args.slug, info.get("size") or "normal"))
-        info["size"] = args.size
-        if args.size != "small":
-            info.pop("no_review", None)  # bigger than planned: it is reviewed
-        save_state(state)
-        return 0
     if args.action == "hold":
         info = state["jobs"][args.slug]
         if info.get("held"):
@@ -6524,8 +6267,8 @@ def with_files(text):
                 pass
             state = state or load_state()
             info = state["jobs"].get(job) or {}
-            parts.append(u"--- job %s in `$OKE status` ---\npath: %s\ndirect: %s\nsize_hint: %s" % (
-                job, info.get("path") or "none", bool(info.get("direct")), info.get("size_hint") or "none"))
+            parts.append(u"--- job %s in `$OKE status` ---\npath: %s\ndirect: %s" % (
+                job, info.get("path") or "none", bool(info.get("direct"))))
     if not parts:
         return text
     full = text + u"\n\nThe files these messages name, as they are now:\n\n" + u"\n\n".join(parts)
@@ -6708,8 +6451,7 @@ def build_parser():
     new.add_argument("slug")
     new.add_argument("--pm", required=True, help="the PM the user picked")
     new.add_argument("--path", help="the folder the job changes, only when the user said it")
-    new.add_argument("--intake", help="the job's intake.md (- reads it from stdin): written, then `job triage` "
-                     "runs on it")
+    new.add_argument("--intake", help="the job's intake.md (- reads it from stdin): written")
     new.add_argument("--research", action="store_true", help=argparse.SUPPRESS)  # older instructions: ignored
     ja = job_sub.add_parser("answer", help="the PM investigated and nothing needs to change: the job ends with "
                             "its done report (no plan or review)")
@@ -6746,11 +6488,6 @@ def build_parser():
     clean.add_argument("slug")
     clean.add_argument("--force", action="store_true",
                        help="the user agreed: git's --force and -D, so a changed worktree or an unmerged branch goes too")
-    size = job_sub.add_parser("size", help="the job's size, which the PM decides while planning")
-    size.add_argument("slug")
-    size.add_argument("size", choices=SIZES)
-    job_sub.add_parser("triage", help="size hint and anchors from intake.md's User's words; says whether to "
-                       "interview").add_argument("slug")
     job.set_defaults(func=cmd_job)
 
     wk = sub.add_parser("wiki", help="read and write a wiki (shared, or a PM's): memory entries, pages with a "
@@ -6875,17 +6612,6 @@ def build_parser():
     retry.add_argument("--error", default="")
     retry.add_argument("--clear", action="store_true")
     retry.set_defaults(func=cmd_api_retry)
-
-    interview = sub.add_parser("interview")
-    interview.add_argument("job")
-    for name, _ in DIMENSIONS:
-        # seen live: an orchestrator passed the goal's text and got only "invalid float value"
-        interview.add_argument("--" + name, type=clarity, required=True, metavar="0..1",
-                               help="how clear the user's %s is, a score from 0 to 1, never its text" % name)
-    interview.add_argument("--question")
-    interview.add_argument("--answer")
-    interview.add_argument("--stop", action="store_true", help="the user chose to stop asking")
-    interview.set_defaults(func=cmd_interview)
 
     pending = sub.add_parser("pending")
     pending.add_argument("--full", action="store_true", help="with each item's report (the mod)")

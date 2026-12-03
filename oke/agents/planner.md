@@ -34,7 +34,7 @@ job: <job>
 ## Approach             (first line: size: <size> and one line why)
 ## Workspace        (the folder, absolute path; in place or a new worktree (branch oke/<job>); and why, in one or two lines)
 ## Steps        (ordered list for the worker)
-## Acceptance criteria        (numbered list: the interview's Success criteria, one checkable line each)
+## Acceptance criteria        (numbered list: the intake's Success criteria, one checkable line each)
 ## Check command        (required: `<one bash command>` in backticks on the first line, then what passing looks like; or `none (<why>)` on the first line)
 ## Impact elsewhere    (who was asked, each answer, what changed in the plan, and a job this one must wait for; or none and why)
 ## Questions for the user (or none)
