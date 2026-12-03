@@ -68,17 +68,13 @@ class TestWaitingOn(FlowWait):
         take_nudge(self)
         self.assertEqual(self.wait(), "stalled again fix-a r1")
 
-    def test_a_done_before_its_review_comes_through_without_the_review_line(self):
+    def test_a_done_before_its_review_is_a_report_the_orchestrator_hears(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["phase"] = "working"
         oke.save_state(s)
         self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "report done fix-a")  # `job phase done` refuses it and says why
-        self.pm_job("fix-a", 3, "type: done\nseq: 3\n---\n## Summary\nfixed\n")
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
-                 "type: done\nseq: 1\n---\nverdict: pass\n## Acceptance criteria\n- 1: VERIFIED - a.txt:1\n")
-        self.assertTrue(self.wait().startswith("finished fix-a (its review passed"))
+        self.assertEqual(self.wait(), "report done fix-a")  # `job finish` refuses it and says why
 
     def test_a_restarted_pm_is_told_which_jobs_lost_their_subagents(self):
         # seen live: a crash took a PM's workers; revived, the PM ended its turns without going on

@@ -75,51 +75,27 @@ const jobSubagents = new Map<string, JobSubagent>()
 // a PM's open jobs (tick): where each works, its phase and the plan's Check command
 export type JobInfo = { cwd: string | null, phase: string }
 let jobInfo: Record<string, JobInfo> = {}
-// a PM's subagents by id, for the `waiting` report OKe writes when the PM starts or messages one
-const waitOn = new Map<string, { job: string, kind: string }>()
 // a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns
 const usageJobs = new Map<string, string>()
-// a PM's review subagents by id, once each answered: whether OKe reported the job done itself (`oke job
-// reviewed`), so the answer's task notification starts no PM turn
-const doneByCode = new Map<string, Promise<boolean>>()
-const pmNotes: string[] = []  // what OKe did for the PM meanwhile: they go with its next prompt
-/** The subagents this mod started itself (a review round) by id. The runtime sends no
- * completion notification for them to anyone (seen live: a review OKe started answered `changes`, and its
- * PM waited ten minutes): whatever of their answer code does not settle wakes the PM (`wakePm`). */
-export type OwnSpawn = { job: string, kind: 'review', seq?: number, prompt?: string }
-const ownSpawns = new Map<string, OwnSpawn>()
-// those being started, by prompt: the agent.spawn hook moves each to ownSpawns under the id it got
-const spawningOwn = new Map<string, OwnSpawn>()
 // prompts for an idle PM: submitted as mail is, else at its turn's end or the next tick
 const pmWakes: string[] = []
 // (job, subagent) pairs a PM was woken for: a stall (tick's `stalled`) wakes it once for each
 const stallWoken = new Set<string>()
 
-/** Submit `text` as the PM's prompt, OKe's notes in its text (a prompt this mod submits does not pass its
- * own prompt.submit hook: seen live, a note that a job was done missed the inbox prompt after it). Whether
- * the prompt went in; the notes stay for the next prompt when it did not. */
+/** Submit `text` as the PM's prompt. Whether the prompt went in. */
 async function submitPm($: any, text: string): Promise<boolean> {
-  const notes = pmNotes.splice(0)
   inTurn = true
   let dropped = true
   try {
     // a refused prompt resolves with { drop }
-    dropped = (await $.prompt.submit({ text: notes.length ? `${text}\n\n${notes.join('\n')}` : text }))?.drop !== undefined
+    dropped = (await $.prompt.submit({ text }))?.drop !== undefined
   } catch {
     // dropped stays true
   }
   if (dropped) {
     inTurn = false
-    pmNotes.unshift(...notes)
   }
   return !dropped
-}
-
-/** Wake the PM with `text`: now when it is idle, else as its turn ends or at the mail timer's next look
- * (takeMail). */
-async function wakePm($: any, text: string): Promise<void> {
-  pmWakes.push(text)
-  await deliverWakes($)
 }
 
 async function deliverWakes($: any): Promise<void> {
@@ -131,48 +107,6 @@ async function deliverWakes($: any): Promise<void> {
   } finally {
     taking = false
   }
-}
-
-/** What the PM is told when a review OKe started answered and OKe did not finish the job. */
-export function reviewWake(job: string, id: string, seq: number | undefined, reason: string, answer: string,
-  file: string | null, saved: boolean, why: string | null): string {
-  const round = `the review of job ${job} that OKe started (round ${seq ?? '?'}, review subagent ${id})`
-  if (saved) {
-    const verdict = /^verdict:\s*(pass|changes)\b/m.exec(answer)?.[1] ?? '?'
-    return `OKe: ${round} answered \`verdict: ${verdict}\`, and OKe did not finish the job`
-      + `${why ? `: ${why}` : ''}. Its report is ${file}. Act on it now as on a review's answer (your skill's `
-      + '**Review**: `changes` findings go to the work subagent; a `pass` with something left to do: finish.md).'
-  }
-  const text = answer.trim()
-  return `OKe: ${round} ended with no report OKe could read (${reason === 'answer' ? 'no `type`, `seq` and '
-    + '`verdict` lines' : `it ended: ${reason}`}), so it is no review. `
-    + (text ? `Its answer:\n${text.length > 4000 ? `${text.slice(0, 4000)}\n... (cut)` : text}\n` : 'It gave no answer. ')
-    + `Call the review again now (\`Review job ${job}.\`, the same round).`
-}
-
-/** A work subagent answered done for a job that needs its review: `oke job autoreview` writes the next review
- * round (the files git shows the job changed, the earlier findings, the round limit), and OKe starts the
- * review subagent itself, as the PM's own call would (the agent.spawn hook runs it in the job's folder on
- * models.reviewer and writes the PM's `waiting` report). Whether it started one. */
-async function reviewByCode($: any, job: string): Promise<boolean> {
-  const out = await oke($, ['job', 'autoreview', job])
-  if (!out?.review || typeof out.prompt !== 'string') return false
-  let prompt: string = out.prompt
-  if (agentName) {  // as the PM's own call gets it (tool.call): what the wikis hold now
-    const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
-    if (typeof snap?.text === 'string') prompt = withSnapshot(prompt, snap.text)
-  }
-  spawningOwn.set(prompt, { job, kind: 'review', seq: Number(out.seq) || undefined })  // agent.spawn: ownSpawns
-  try {
-    const r: any = await $.agent.spawn({ prompt, subagentType: 'oke:reviewer', description: `Review job ${job}` })
-    if (!r || r.deny !== undefined) return false
-  } catch {
-    return false  // the PM gets the work answer and calls the review itself (the same round)
-  } finally {
-    spawningOwn.delete(prompt)
-  }
-  pmNotes.push(AUTO_REVIEW_NOTE(job, out.seq))
-  return true
 }
 
 let taking = false
@@ -1064,14 +998,6 @@ async function keepSubagents($: any) {
   if (JSON.stringify(was) !== JSON.stringify(now)) await update($, subagentsKept, () => now)
 }
 
-/** A PM started or wrote to subagent `id`: its job's report says the PM waits on it. */
-async function waitingOn($: any, id: string) {
-  if (role !== 'pm' || !id) return
-  const known = jobSubagents.get(id)
-  const w = waitOn.get(id) ?? (known ? { job: known.job, kind: known.type === 'oke:reviewer' ? 'review' : 'work' } : null)
-  if (w) await oke($, ['job', 'waiting', w.job, '--on', `${w.kind} subagent ${id}`, ...here()])
-}
-
 let asked: Set<string> | null = null
 
 /** A new item waiting on the person raises a native notification at once (they may be
@@ -1371,28 +1297,6 @@ async function assignmentSeq($: any, path: string): Promise<number | null> {
     return null
   }
 }
-
-/** The note a PM gets with its next prompt once OKe reported a job done after its review passed. */
-export const REVIEWED_NOTE = (job: string) => `OKe: job ${job} is done: OKe wrote your \`done\` report `
-  + `(pm/report.md) and the orchestrator has it. Nothing is left for you to do on it.`
-
-/** The refusal of a review call for a job whose review subagent `id` has not answered yet. */
-export const REVIEW_RUNNING = (job: string, id: string) => `OKe: job ${job}'s review subagent ${id} has not `
-  + 'answered yet: wait for its answer (its completion notification, or OKe\'s prompt for a review OKe started) '
-  + 'and start no other review of the job.'
-
-/** The note a PM gets with its next prompt once OKe started a job's review on its work subagent's done. */
-export const AUTO_REVIEW_NOTE = (job: string, seq: unknown) => `OKe: job ${job}'s work subagent answered done, so `
-  + `OKe started its review (round ${seq}) as your \`Review job ${job}.\` call would. Its answer comes to OKe, `
-  + 'not as a completion notification: OKe finishes the job, or gives you the answer in a prompt.'
-
-export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
-  + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
-
-// seen live: a PM gave its reviewer a prompt of its own, so no <job>-rv/report.md came and done was refused
-const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignment OKe writes. Start its prompt '
-  + 'with `Review job <job>.`, then `Files: <file> <file>` (the files the job changed, new ones too; not in the '
-  + 'job\'s own worktree) and, from round 2, `Earlier findings:` with each earlier finding and the work subagent\'s answer.'
 
 /** The refusal for a git command an agent must not run, else null. Destructive git (GIT_DENIED, PUSH_DENIED)
  * is refused to the orchestrator and a PM themselves, and to a PM's subagent that is not the job's work
@@ -2297,11 +2201,6 @@ export const register: Register = on => {
             .map(f => orchestratorDenied('Write', { file_path: f }, dirs)).find(Boolean) ?? null : null)
         if (denied) return { deny: denied }
       }
-      if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
-        && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
-        // the checks below (the review's assignment and round limit, the job's phase) are the PM's own calls'
-        return { deny: SUB_STARTS_JOB_AGENT }
-      }
       if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:reviewer' && !e.resume
         && !reviewAssignment(e)) {
         // `Review job <job>.`: OKe writes the round's review assignment itself (`job reviewer`), from the
@@ -2312,10 +2211,6 @@ export const register: Register = on => {
           const reviewed = asked[1]!.toLowerCase()
           if (!(reviewed in jobInfo)) await tick($, true)  // a job given to this PM a moment ago
           if (!(reviewed in jobInfo)) return { deny: NOT_MY_JOB(reviewed) }
-          // one review at a time: a second reviewer would read the same round (seen in review: after a reload
-          // the PM called the review OKe had started)
-          const running = [...jobSubagents].find(([, s]) => s.job === reviewed && s.type === 'oke:reviewer' && !s.ended)
-          if (running) return { deny: REVIEW_RUNNING(reviewed, running[0]) }
           const r = await okeCall($, ['job', 'reviewer', reviewed, '--prompt', '-'],
             { stdin: String(e.prompt) })
           if (!r.ok || typeof r.out?.prompt !== 'string') {
@@ -2326,16 +2221,7 @@ export const register: Register = on => {
       }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
         const review = reviewAssignment(e)
-        if (String(e.subagent_type ?? '') === 'oke:reviewer') {
-          let there = !!review
-          try {
-            if (review) there = await $.fs.exists(review.path.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'))
-          } catch {
-            // unsure: the prompt names one
-          }
-          if (!there) return { deny: review ? `${REVIEW_PROMPT} (${review.path} does not exist.)` : REVIEW_PROMPT }
-          e = withReviewerModel(e, reviewerModel)
-        }
+        if (String(e.subagent_type ?? '') === 'oke:reviewer') e = withReviewerModel(e, reviewerModel)
         const job = review?.job ?? null
         const named = subagentJob(String(e.subagent_type ?? 'general-purpose'), String(e.prompt ?? ''))
         if (!named && !e.resume && !joblessCall(e)) return { deny: JOB_FORM }
@@ -2367,9 +2253,6 @@ export const register: Register = on => {
       // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
       // so look right after its oke call instead of leaving the band dark for up to a minute
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
-      if (role === 'pm' && !sub && e.tool === 'SendMessage' && ran?.deny === undefined && !ran?.isError) {
-        await waitingOn($, String(e.to ?? e.recipient ?? ''))
-      }
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
@@ -2495,14 +2378,9 @@ export const register: Register = on => {
     let spawn = cwd ? { ...e, cwd } : e
     // every review subagent runs on `models.reviewer`, a full model id too
     if (role === 'pm' && type === 'oke:reviewer' && !e.resume && reviewerModel) spawn = { ...spawn, model: reviewerModel }
-    // a resumed subagent answers again: what OKe did with its last answer does not hold for the next
-    if (e.resume?.agentId) doneByCode.delete(String(e.resume.agentId))
-    const own = e.resume ? undefined : spawningOwn.get(String(e.prompt ?? ''))
     const r: any = await next(spawn)
     const id = r?.agentId ? String(r.agentId) : null
     if (id) subagentTypes.set(id, type)
-    if (id && own) ownSpawns.set(id, own)
-    if (id && e.resume) doneByCode.delete(id)
     const known = id && e.resume ? jobSubagents.get(id) : undefined
     const mine: JobSubagent | null = id && job ? { job, type, target: review?.path ?? null }
       : known ? { ...known, ended: false } : null
@@ -2511,11 +2389,8 @@ export const register: Register = on => {
       await keepSubagents($)
       void oke($, ['job', 'subagent', mine.job, id, '--type', mine.type, ...(mine.target ? ['--target', mine.target] : [])])
     }
-    // the PM waits on it: OKe writes the job's `waiting` report (a resumed one: the same again)
-    if (id && named?.kind) waitOn.set(id, { job: named.job, kind: named.kind })
     const usageJob = mine?.job ?? (named?.kind ? named.job : null)
     if (id && usageJob) usageJobs.set(id, usageJob)
-    if (id && (named?.kind || e.resume)) await waitingOn($, id)
     return r
   })
 
@@ -2526,19 +2401,7 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (role === 'pm' && (e as any).origin?.kind === 'task-notification') {
-      // the answer of a review whose job OKe reported done: nothing is left for the PM to do
-      const ids = [...String((e as any).text ?? '').matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => m[1]!.trim())
-      if (ids.length && (await Promise.all(ids.map(id => doneByCode.get(id) ?? false)))
-        .every(Boolean)) {
-        for (const id of ids) doneByCode.delete(id)  // that answer's notification came: its next one is the PM's
-        return { drop: 'OKe handled what the PM\'s subagent answered' }
-      }
-    }
     inTurn = true
-    if (role === 'pm' && pmNotes.length) {
-      e = { ...e, context: [...((e as any).context ?? []), pmNotes.splice(0).join('\n')] } as any
-    }
     quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
     // The person typed during a backoff: their turn replaces the retry.
     pending?.cancel()
@@ -2580,12 +2443,8 @@ export const register: Register = on => {
     if (e.agentId !== undefined) {
       const id = String(e.agentId)
       const mine = jobSubagents.get(id)
-      // one this mod started itself: no completion notification takes its answer to anyone
-      const own = ownSpawns.get(id)
-      ownSpawns.delete(id)
       const reason = String(e.reason ?? (e.isAborted ? 'aborted' : 'answer'))
-      // subagents' turns too: they are part of the agent's cost. Not awaited before doneByCode knows the
-      // answer: its notification may come in meanwhile
+      // subagents' turns too: they are part of the agent's cost
       const usage = logUsage($, e)
       let saved: Promise<boolean> = Promise.resolve(false)
       if (mine) {
@@ -2596,8 +2455,8 @@ export const register: Register = on => {
         const answer = e.isAborted ? '' : String(e.answer ?? '')
         let report = mine.type === 'oke:reviewer' ? reviewReport(answer) : workReport(answer)
         if (!report && mine.type === 'oke:reviewer' && answer.trim()) {
-          // the round it reviewed: as OKe started it, else its assignment's `seq:`
-          report = reviewReport(answer, own?.seq ?? (mine.target ? await assignmentSeq($, mine.target) : null))
+          // the round it reviewed: its assignment's `seq:`
+          report = reviewReport(answer, mine.target ? await assignmentSeq($, mine.target) : null)
         }
         const file = mine.type === 'oke:reviewer'
           ? mine.target?.replace(/assignment\.md$/, 'report.md')
@@ -2611,32 +2470,9 @@ export const register: Register = on => {
           }
           return true
         })()
-        if ((mine.type === 'oke:reviewer' || mine.type === 'oke:worker') && role === 'pm') {
-          // a passing review (a small job: the work subagent's done) of a job with nothing else to do: OKe
-          // reports it done, no PM turn needed
-          // after the usage line: OKe may archive the job's folder
-          doneByCode.set(id, Promise.all([saved, usage]).then(async ([ok]) => {
-            const out = ok ? await oke($, ['job', 'reviewed', mine.job]) : null
-            if (out?.done) {
-              pmNotes.push(REVIEWED_NOTE(mine.job))
-              return true
-            }
-            if (own?.kind === 'review') {
-              // a review OKe started that OKe did not finish: the PM gets its answer, or it waits forever
-              stallWoken.add(`${mine.job}:${id}`)
-              await wakePm($, reviewWake(mine.job, id, own.seq, reason, ok ? report ?? '' : answer,
-                file ? file.replace(/\\/g, '/') : null, ok,
-                ok ? (typeof out?.why === 'string' ? out.why : 'OKe could not check it') : null))
-              return false
-            }
-            // a job that needs its review: OKe starts it, and the work answer needs nothing from the PM
-            return ok && mine.type === 'oke:worker' ? reviewByCode($, mine.job) : false
-          }))
-        }
       }
       await usage
       await saved
-      await doneByCode.get(id)
       return next(e)
     }
     await logUsage($, e)

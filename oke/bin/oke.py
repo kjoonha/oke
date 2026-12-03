@@ -1794,18 +1794,6 @@ def check_pm_once(agent, key):
                     "its report)\n%s" % (name, text)
             return "report done %s (an answer: OKe recorded it as one; run `$OKE job finish %s` now, " \
                 "then tell the user the answer)" % (name, name)
-        if header["type"] == "done" and state["jobs"][name].get("phase") in ("working", "reviewing") \
-                and review_block(name) is None:
-            # seen live: an orchestrator told the user a job was done and never ran `job phase done`
-            # (a small job has no review)
-            how = ("its review passed" if latest_report(os.path.join(oke_home(), "jobs", name), r"-rv\d*$")
-                   else "a small job with no review" if state["jobs"][name].get("size") == "small"
-                   else "its PM reported it done")
-            done, text = finish_by_code(name)
-            if done:
-                return "finished %s (%s: OKe set it done and archived it; tell the user from its report)\n%s" \
-                    % (name, how, text)
-            return "report done %s (%s: run `$OKE job finish %s` now, then tell the user)" % (name, how, name)
         return "report %s %s" % (header["type"], name)
     if look != "idle":
         return look
@@ -2535,21 +2523,6 @@ def users_words(job_dir):
         return ""
     words = text_section(text, u"User's words") or ""
     return " ".join(words.split())
-
-
-LANGUAGE_SCRIPTS = ((u"Korean", u"가-힣ᄀ-ᇿ㄰-㆏"), (u"Japanese", u"぀-ヿ"),
-                    (u"Chinese", u"一-鿿"), (u"Russian", u"Ѐ-ӿ"), (u"Greek", u"Ͱ-Ͽ"),
-                    (u"Arabic", u"؀-ۿ"), (u"Hebrew", u"֐-׿"), (u"Thai", u"฀-๿"))
-
-
-def user_language(words):
-    """The language of the user's words when their script tells it (Korean, Japanese, ...), else None: a
-    named language is followed where a quoted line of the words was not (seen live: a review in English for a
-    user who wrote Korean)."""
-    for name, chars in LANGUAGE_SCRIPTS:  # Japanese before Chinese: kana tell it, Han characters do not
-        if re.search(u"[%s]" % chars, words or u""):
-            return name
-    return None
 
 
 def job_summary(job_dir):
@@ -3500,12 +3473,6 @@ def give_assignment(job, kind, text):
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)
-    if text and asks_commit(text):  # a commit asked for later: the PM, not OKe, finishes the job
-        with locked():
-            st = load_state()
-            if job in st["jobs"]:
-                st["jobs"][job]["commit_asked"] = True
-                save_state(st)
     return seq, path
 
 
@@ -3622,7 +3589,7 @@ def give_job_locked(job, kind, text):
     first = never_started(load_state(), info["pm"]) is not None
     if first:  # queued before it starts: its first prompt carries it
         code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None,
-                                                       unstarted=True, handoff=True))
+                                                       unstarted=True))
         if code:
             return code
     try:
@@ -3634,8 +3601,7 @@ def give_job_locked(job, kind, text):
         return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once the PM runs: "
                     "`$OKE send %s --job %s \"%s\"`" % (job, seq, e, info["pm"], job, message))
     if not first:
-        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None,
-                                                       handoff=True))
+        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None))
         if code:
             return code
     print(json.dumps({"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
@@ -3659,7 +3625,7 @@ def cmd_finish(args):
 
 def finish_by_code(job):
     """A done job's `job finish`, run by OKe for the orchestrator: (True, the report's text) or
-    (False, why). Only for a job `job phase done` takes: its review passed, or it is an answer."""
+    (False, why). Only for an answer job."""
     body = report_body(os.path.join(pm_job_dir(job), "report.md")).strip()
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
@@ -3667,56 +3633,6 @@ def finish_by_code(job):
         if code == 0:
             code, _ = quietly(move_job, argparse.Namespace(action="archive", slug=job, decision=None))
     return (True, body) if code == 0 else (False, err.getvalue().strip() or "refused")
-
-
-def write_pm_report(job, kind, seq, summary, on=None, wiki_lines=None, unless=None):
-    """A PM report OKe writes for the PM; the `## wiki` lines of the report it replaces stay. `unless`: a
-    look at the report there right before it is replaced; true leaves that report as it is (returns None)."""
-    report = os.path.join(pm_job_dir(job), "report.md")
-    kept = (text_section(report_body(report), u"wiki") or "").strip() if os.path.exists(report) else ""
-    lines = [u"type: %s" % kind, u"seq: %d" % seq] + ([u"on: %s" % on] if on else []) + [
-        u"---", u"## Summary", summary.strip(), u"## wiki", (wiki_lines or u"").strip() or kept or u"none"]
-    with io.open(report + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-        f.write(u"\n".join(lines) + u"\n")
-    if unless is not None and unless():
-        os.remove(report + ".tmp")
-        return None
-    replace_file(report + ".tmp", report)
-    return report
-
-
-WAIT_ON = re.compile(r"^(planner|work|review|research|explore) subagent \S+$")
-
-
-def cmd_waiting(args):
-    """`job waiting`: the PM's mod, after the PM started (or wrote to) a subagent for the job: the job's
-    report says the PM waits on it."""
-    if not WAIT_ON.match(args.on or ""):
-        return fail("--on is `<planner|work|review|research|explore> subagent <id>`")
-    state = load_state()
-    info = state["jobs"].get(args.slug)
-    me, _ = whoami(state, args.pane, args.session)
-    if info is not None and (me is None or me[0] != "pm" or not pm_owns(info, me[2])):
-        # a subagent another PM started leaves this job's report alone
-        return fail("job %s is not this PM's: its report stays" % args.slug)
-    seq, header, _ = pm_job_report(args.slug)
-    if info is None or info.get("phase") in DONE_PHASES or not isinstance(seq, int) \
-            or header.get("seq") == seq and header.get("type") in FINAL_TYPES:
-        # nothing to wait for, or the PM has answered this assignment: its report stays
-        print(json.dumps({"job": args.slug, "written": False}))
-        return 0
-    kind, sid = args.on.split(" ")[0], args.on.split(" ")[-1]
-
-    def answered():
-        # the PM may write its final report while OKe writes this one: look again right before
-        now, header, _ = pm_job_report(args.slug)
-        return now != seq or header.get("seq") == seq and header.get("type") in FINAL_TYPES
-    if write_pm_report(args.slug, "waiting", seq, u"Waiting for the %s subagent %s." % (kind, sid),
-                       on=args.on, unless=answered) is None:
-        print(json.dumps({"job": args.slug, "written": False}))
-        return 0
-    print(json.dumps({"job": args.slug, "written": True, "seq": seq, "on": args.on}))
-    return 0
 
 
 def plan_header_path(job):
@@ -4029,7 +3945,7 @@ def cmd_reviewer(args):
         mine = set(same_file_path(f) for f in files)
         new = [f for f in untracked_files(native_path(cwd), below=True)
                if same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m)]
-        # a file the job changed and the PM did not name would go unreviewed, and done would still pass
+        # a file the job changed and the PM did not name would go unreviewed
         others = [f for f in changed_files(native_path(cwd))
                   if not (same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m))]
     if new:
@@ -4058,285 +3974,13 @@ def cmd_reviewer(args):
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)
     shown = path.replace("\\", "/")
-    with locked():  # the files the job changed: OKe's done report names them
-        st = load_state()
-        if args.slug in st["jobs"]:
-            st["jobs"][args.slug]["review_files"] = files
-            save_state(st)
     print(json.dumps({"job": args.slug, "assignment": shown, "seq": round_,
                       "prompt": "Review: %s" % shown, "other_changes": others}, ensure_ascii=False))
     return 0
 
 
-# the user asked for a commit or a push: the PM has its work subagent commit after the review
-# (a pull request too: \ucee4\ubc0b, \ud478\uc2dc, \ud478\uc26c, PR, \uae43\ud5c8\ube0c/\uae43\ud5d9/github\uc5d0 \uc62c\ub824)
-COMMIT_WORDS = re.compile(u"\\b(?:commit|push)\\w*|\\bpull[ -]?requests?\\b|\\bPRs?\\b|\ucee4\ubc0b|\ud478\uc2dc|"
-                          u"\ud478\uc26c|(?:\uae43\ud5c8\ube0c|\uae43\ud5d9|github)\\S*\\s*\uc62c\ub824", re.I)
+JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reviewer=cmd_reviewer)
 
-
-# a commit word that asks for nothing: negated before it ("don't commit", "without pushing", 미커밋) or,
-# in Korean, after it (커밋되지 않은, 커밋하지 마, 커밋 전), or a state, not a request ("committed", 커밋된)
-COMMIT_NOT_BEFORE = re.compile(u"(?:\\b(?:not|no|don'?t|never|without|nor|isn'?t|aren'?t|wasn'?t|nothing to)"
-                               u"(?:\\s+\\w+){0,2}\\s+|미\\s*)$", re.I)
-COMMIT_NOT_AFTER = re.compile(u"^\\s*(?:되|됐|돼|된|됨|안|전|없이|하지|"
-                              u"[은는]\\s*(?:하지|말|안))")
-
-
-def asks_commit(text):
-    """Do the words ask for a commit, a push or a pull request: a commit word that no negation or state reads
-    (seen live: an orchestrator's re-plan said that an earlier job's change was not committed yet, and the job
-    was left to its PM for a commit nobody asked for)?"""
-    text = text or u""
-    for m in COMMIT_WORDS.finditer(text):
-        word = m.group(0).lower()
-        if word in ("committed", "pushed"):
-            continue
-        if COMMIT_NOT_BEFORE.search(text[max(0, m.start() - 40):m.start()]):
-            continue
-        if re.search(u"[^\\x00-\\x7f]", word) and COMMIT_NOT_AFTER.match(text[m.end():m.end() + 12]):
-            continue
-        return True
-    return False
-
-
-def commit_asked(job, info):
-    """Did the user ask for a commit or a push for `job`: in their words for it, or in an assignment of it?"""
-    return bool(info.get("commit_asked") or asks_commit(users_words(os.path.join(oke_home(), "jobs", job))))
-
-
-def section_or_none(text, name):
-    found = (text_section(text, name) or u"").strip()
-    return u"none" if not found or found.lower().strip("`*. ") == "none" else found
-
-
-def where_changes(job, info):
-    """(lines, why): where a finished job's changes are, as its done report names them: the folder, the
-    branch, the files changed and whether they are committed; or (None, why) when OKe cannot say."""
-    cwd = job_cwd(info)
-    if not cwd:
-        return None, "the job has no folder"
-    native = native_path(cwd)
-    code, branch = git_out(native, "rev-parse", "--abbrev-ref", "HEAD")
-    if code:
-        return None, "%s is no git checkout" % cwd
-    wt = info.get("worktree") or {}
-    if wt.get("path"):
-        status = git_out(native, "status", "--short", keep_lead=True)[1]
-        start = wt.get("start") or info.get("base") or "HEAD"
-        commits = git_out(native, "log", "--oneline", "%s..HEAD" % start)[1]
-    else:
-        files = info.get("review_files")
-        if not files:
-            files, why = job_files(job, info)
-            if files is None:
-                return None, why
-        status = git_out(native, "status", "--short", "--", *files, keep_lead=True)[1] if files else ""
-        commits = ""
-    status = "\n".join(l for l in status.splitlines() if not byproduct(l))
-    if not status.strip() and not commits.strip():
-        return None, "the job changed no file"
-    lines = [u"- folder: %s" % shown_path(cwd), u"- branch: %s" % branch,
-             u"- files changed:"] + [u"  %s" % l for l in status.splitlines() if l.strip()]
-    if commits.strip():
-        lines += [u"- commits on the branch (not pushed by OKe):"] + [u"  %s" % l for l in commits.splitlines()]
-    lines.append(u"- committed: no, the job's changes are uncommitted" if status.strip() else
-                 u"- committed: yes")
-    return lines, None
-
-
-def job_files(job, info):
-    """(files, None): the files changed in the job's folder, as paths from it; or (None, why) when it has no
-    git folder."""
-    cwd = job_cwd(info)
-    if not cwd or info.get("direct"):
-        return None, "the job has no git folder"
-    return changed_files(native_path(cwd)), None
-
-
-def code_done_refusal(job, state):
-    """Why OKe leaves a job whose review (a small job: whose work subagent) just answered to its PM, or None:
-    then OKe reports it done itself."""
-    info = state["jobs"].get(job)
-    if info is None or info.get("phase") not in ("working", "reviewing"):
-        return "job %s is not working" % job
-    if info.get("direct"):
-        return "a direct job: its PM finishes it"
-    if info.get("size") == "small":
-        return "a small job: no review, its PM reports it done"
-    seq, header, _ = pm_job_report(job)
-    if not (header.get("seq") == seq and header.get("type") == "waiting"
-            and str(header.get("on") or "").startswith("review subagent")):
-        return "its PM's report does not wait on the review"
-    if commit_asked(job, info):
-        return "the user asked for a commit or a push: the PM has it made"
-    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
-    if (read_header(work) or {}).get("type") != "done":
-        return "its work subagent's last answer is not done"
-    if no_change_answer(work):
-        return "its work subagent says no change was needed: its PM reports that"
-    return review_block(job)
-
-
-def no_change_answer(work):
-    """Does the work subagent's answer (its report.md) say the job needed no change (its Summary starts
-    `no change needed`, as no-change.md has the PM ask for)?"""
-    summary = (text_section(report_body(work), u"Summary") or u"").strip().lstrip("`*- ")
-    return summary.lower().startswith(u"no change needed")
-
-
-def cmd_reviewed(args):
-    """`job reviewed`: the PM's mod, once a review subagent's answer is saved. A passing review of a job with
-    nothing else to do (no commit asked, changes made): OKe writes the PM's `done`
-    report itself, so the PM need not wake for it. Prints {"done": true|false, "why"}."""
-    state = load_state()
-    why = code_done_refusal(args.slug, state)
-    where = None
-    if why is None:
-        where, why = where_changes(args.slug, state["jobs"][args.slug])
-    if why:
-        print(json.dumps({"job": args.slug, "done": False, "why": why}, ensure_ascii=False))
-        return 0
-    job_dir = os.path.join(oke_home(), "jobs", args.slug)
-    review = latest_report(job_dir, r"-rv\d*$")[1]
-    rv = report_body(review) if review else u""
-    work = report_body(os.path.join(job_dir, args.slug + "-w", "report.md"))
-    findings = [l.strip() for l in (text_section(rv, u"Findings") or u"").splitlines()
-                if re.search(r"\[(suggest|pre-existing)\]", l, re.I)]
-    wiki = [l for l in (section_or_none(work, u"wiki").splitlines() + section_or_none(rv, u"wiki").splitlines())
-            if l.strip() and l.strip().lower() != "none"]
-    seq = pm_job_report(args.slug)[0]
-    said = [u"Review: passed in round %s. %s (OKe wrote this report from the work and review answers.)" % (
-                (read_header(review) or {}).get("seq"), section_or_none(rv, u"Summary")),
-            u"## Check output", section_or_none(rv, u"Check command"),
-            u"## Acceptance criteria", section_or_none(rv, u"Acceptance criteria")]
-    lines = [u"type: done", u"seq: %d" % seq, u"---", u"## Summary",
-             section_or_none(work, u"Summary")] + said + [
-             u"## Findings", u"\n".join(findings) or u"none",
-             u"## Where the changes are"] + where + [
-             u"## Questions", u"none",
-             u"## wiki", u"\n".join(wiki) or u"none"]
-    report = os.path.join(pm_job_dir(args.slug), "report.md")
-
-    def answered():
-        now, header, _ = pm_job_report(args.slug)
-        return now != seq or header.get("type") != "waiting"
-    with io.open(report + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-        f.write(u"\n".join(lines) + u"\n")
-    if answered():  # the PM wrote its own report meanwhile: that one stays
-        os.remove(report + ".tmp")
-        print(json.dumps({"job": args.slug, "done": False, "why": "its PM reported meanwhile"}))
-        return 0
-    replace_file(report + ".tmp", report)
-    log_event("reported %s done for its PM (the review passed)" % args.slug)
-    print(json.dumps({"job": args.slug, "done": True, "report": report.replace("\\", "/")}, ensure_ascii=False))
-    return 0
-
-
-def auto_review_refusal(job, state):
-    """Why OKe leaves the review of `job` to its PM as its work subagent answers, or None: then OKe starts the
-    review itself (`job autoreview`). The job needs its review: it works, not direct, not a small job with a
-    Check command, its PM waits on the work subagent, whose answer is `done` (with Check output when the plan
-    has a Check command), and its last review did not pass (a work answer after a passing review is the
-    answer to a commit)."""
-    info = state["jobs"].get(job)
-    if info is None or info.get("phase") not in ("working", "reviewing"):
-        return "job %s is not working" % job
-    if info.get("direct"):
-        return "a direct job: its PM names the files to review"
-    if info.get("size") == "small":
-        return "a small job: no review"
-    seq, header, _ = pm_job_report(job)
-    if not (header.get("seq") == seq and header.get("type") == "waiting"
-            and str(header.get("on") or "").startswith("work subagent")):
-        return "its PM's report does not wait on the work subagent"
-    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
-    if (read_header(work) or {}).get("type") != "done":
-        return "its work subagent's last answer is not done"
-    if no_change_answer(work):
-        return "its work subagent says no change was needed: its PM has that checked"
-    rv = latest_report(os.path.join(oke_home(), "jobs", job), r"-rv\d*$")
-    if rv and review_block(job) is None:
-        return "its last review passed: the work answer is for its PM (a commit)"
-    return None
-
-
-def earlier_findings(job):
-    """The `Earlier findings:` of the job's next review round: the earlier rounds' own, the last review's
-    findings and failed criteria, and the work subagent's answer to them; empty before the first review."""
-    job_dir = os.path.join(oke_home(), "jobs", job)
-    rv = latest_report(job_dir, r"-rv\d*$")
-    if not rv:
-        return u""
-    folder = os.path.dirname(rv[1])
-    before = section_or_none(report_body(os.path.join(folder, "assignment.md")), u"Earlier findings")
-    body = report_body(rv[1])
-    found = [l.strip() for l in (text_section(body, u"Findings") or u"").splitlines()
-             if l.strip() and l.strip().lower() != u"none"]
-    answer = section_or_none(report_body(os.path.join(job_dir, job + "-w", "report.md")), u"Summary")
-    parts = [] if before == u"none" else [before]
-    parts += [u"Round %s:" % (read_header(rv[1]) or {}).get("seq")] + (found or [u"none"])
-    parts += [u"The work subagent's answer to them:", answer]
-    return u"\n".join(parts)
-
-
-def cmd_autoreview(args):
-    """`job autoreview`: the PM's mod, once a work subagent's `done` is saved. For a job that needs its review,
-    OKe writes the next review round as the PM's `Review job <job>.` call would (the files git shows the job
-    changed, the earlier findings; the round limit holds). Prints {"review":
-    true, "prompt", "seq", "files"} (the mod starts the review subagent with that prompt), else {"review":
-    false, "why"}: the work answer then goes to the PM as before."""
-    job = args.slug
-
-    def no(why):
-        print(json.dumps({"job": job, "review": False, "why": why}, ensure_ascii=False))
-        return 0
-    state = load_state()
-    why = auto_review_refusal(job, state)
-    if why:
-        return no(why)
-    info = state["jobs"][job]
-    files, why = job_files(job, info)
-    if files is None:
-        return no(why)
-    native = native_path(job_cwd(info))
-    wt = info.get("worktree") or {}
-    committed = wt.get("path") and git_out(native, "log", "--oneline", "%s..HEAD" % (
-        wt.get("start") or info.get("base") or "HEAD"))[1].strip()
-    if not files and not committed:
-        return no("the job changed no file: its PM decides (nothing needed changing?)")
-    text = u"Review job %s." % job
-    if not wt.get("path"):
-        text += u"\nFiles: %s" % u" ".join(u"`%s`" % f for f in files)
-    words = users_words(os.path.join(oke_home(), "jobs", job))
-    language = user_language(words)
-    if language:
-        text += u"\nWrite your answer's prose in %s, the language of the user's words." % language
-    elif words:
-        text += u"\nWrite your answer's prose in the language of the user's words: %s" % (
-            words if len(words) <= 200 else words[:200] + u"...")
-    earlier = earlier_findings(job)
-    if earlier:
-        text += u"\nEarlier findings:\n%s" % earlier
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        # the files as OKe found them, never read back from the prompt (a name may hold a space)
-        code = cmd_reviewer(argparse.Namespace(slug=job, files=None if wt.get("path") else files,
-                                               earlier=earlier or None, prompt=None))
-    if code:
-        return no(err.getvalue().strip() or "the review assignment could not be written")
-    written = json.loads(out.getvalue().strip().splitlines()[-1])
-    # seen live: an answer that began at `verdict:` was no report OKe could read
-    text += (u"\nYour answer is your report: its first three lines are exactly `type: done`, `seq: %d` and "
-             u"`---`, then `verdict: pass` or `verdict: changes` and the sections (agents/reviewer.md step 5)."
-             % written["seq"])
-    print(json.dumps({"job": job, "review": True, "seq": written["seq"], "files": files,
-                      "prompt": u"%s\n\n%s" % (written["prompt"], text)}, ensure_ascii=False))
-    return 0
-
-
-JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, waiting=cmd_waiting,
-                    planned=cmd_planned, reviewer=cmd_reviewer, reviewed=cmd_reviewed,
-                    autoreview=cmd_autoreview)
 
 def latest_report(job_dir, pattern):
     """(mtime, path) of the newest report.md in the job's folders matching pattern."""
@@ -5440,10 +5084,6 @@ def cmd_send(args):
             if current["jobs"][args.job].get("sent_seq") != seq:
                 current["jobs"][args.job].pop("warned", None)  # a nudge keeps the count
             current["jobs"][args.job]["sent_seq"] = seq
-            if not getattr(args, "handoff", False) and asks_commit(text.replace(args.job, "")):
-                # a commit or a push asked for in a message: the PM, not OKe, finishes the job
-                # (`job give`'s own hand-off says so in the assignment it writes)
-                current["jobs"][args.job]["commit_asked"] = True
             save_state(current)
             if current["jobs"][args.job].get("pm"):  # the job's assignment carries the wikis' snapshot
                 seal_snapshot(os.path.join(pm_job_dir(args.job), "assignment.md"), current["jobs"][args.job]["pm"])
@@ -5787,25 +5427,15 @@ def build_parser():
     jg.add_argument("kind", choices=GIVE_KINDS)
     jg.add_argument("--text", help="the instruction's details (an answer's text); - reads them from stdin")
     job_sub.add_parser("finish", help="a finished job: phase done, then its archive").add_argument("slug")
-    jw = job_sub.add_parser("waiting", help="the PM's mod: the PM waits on a subagent for the job")
-    jw.add_argument("slug")
-    jw.add_argument("--on", required=True, help="<planner|work|review|research|explore> subagent <id>")
-    jw.add_argument("--pane", required=True, help="the PM's pane (its mod's)")
-    jw.add_argument("--session")
     jpl = job_sub.add_parser("planned", help="the PM wrote plan.md: its path and size are recorded, it is "
-                             "checked, and the PM's done report is written")
+                             "checked, and the job moves to working")
     jpl.add_argument("slug")
-    jpl.add_argument("--wiki", help="the report's `## wiki` lines (the pages the planning opened)")
     jrv = job_sub.add_parser("reviewer", help="the PM's next review round: OKe writes its review assignment")
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="+", help="the files the job changed or made (required in place)")
     jrv.add_argument("--earlier", help="the earlier findings with the work subagent's answers; - reads stdin")
     jrv.add_argument("--prompt", help="the PM's mod: the PM's Agent prompt (`Review job <job>.`, a `Files:` line, "
                      "`Earlier findings:` and what follows); - reads stdin")
-    job_sub.add_parser("reviewed", help="the PM's mod: a review answered; a passing one with nothing else to do "
-                       "is reported done by OKe").add_argument("slug")
-    job_sub.add_parser("autoreview", help="the PM's mod, as a work subagent answers done: the job's next "
-                       "review round, which the mod starts itself").add_argument("slug")
     spawn = sub.add_parser("spawn")
     spawn.add_argument("assignment")
     where = spawn.add_mutually_exclusive_group()  # neither: next to the caller

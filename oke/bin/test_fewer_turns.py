@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Routine steps OKe runs in one command: the orchestrator's hand-off (`job give`), finishing (`job finish`), the PM's waiting report (`job waiting`), its plan
+"""Routine steps OKe runs in one command: the orchestrator's hand-off (`job give`), finishing (`job finish`), its plan
 check (`job planned`), its review assignment (`job reviewer`), a new job with its intake, mail that
 carries the files it names, and the nudges a wait sends itself."""
 import io
@@ -91,65 +91,6 @@ class TestFinish(FewerTurnsBase):
     def test_finish_stops_when_done_is_refused(self):
         self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 1)  # no passing review
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
-
-
-class TestWaiting(FewerTurnsBase):
-    PM_HERE = ("--pane", "w1:p3", "--session", "s-pm")
-
-    def setUp(self):
-        FewerTurnsBase.setUp(self)
-        self.fake({"agent list": [J({"agents": []})] * 5})
-
-    def test_only_the_jobs_own_pm_waits_on_it(self):
-        # seen in review: another PM's Explore named the asking job, and its mod overwrote that job's report
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-a"]["pm"] = "pm-other"
-            oke.save_state(st)
-        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "explore subagent e1", *self.PM_HERE), 1)
-        self.assertIn("not this PM's", self.err)
-        self.assertNotIn("explore", self.report_of("fix-a")[1])
-
-    def test_the_mod_writes_the_waiting_report(self):
-        self.pm_job("fix-a", 2)
-        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "work subagent abc1", *self.PM_HERE), 0, self.err)
-        header, body = self.report_of("fix-a")
-        self.assertEqual((header["type"], header["seq"], header["on"]), ("waiting", 2, "work subagent abc1"))
-        self.assertIn("Waiting for the work subagent abc1.", body)
-        self.assertIsNone(oke.report_problem(os.path.join(oke.pm_job_dir("fix-a"), "report.md"), header))
-
-    def test_a_final_report_stays(self):
-        self.pm_job("fix-a", 2, REPORT("done", 2))
-        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "review subagent r1", *self.PM_HERE), 0, self.err)
-        self.assertEqual(self.report_of("fix-a")[0]["type"], "done")
-
-    def test_a_report_with_no_wiki_section_is_replaced(self):
-        # a PM's own waiting report has no `## wiki`: OKe's write raised on it
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "work subagent w1", *self.PM_HERE), 0, self.err)
-        self.assertEqual(self.report_of("fix-a")[0]["on"], "work subagent w1")
-
-    def test_a_final_report_written_meanwhile_stays(self):
-        # the PM's done landed between OKe's look at the report and its write: it was overwritten, a stall
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        report = os.path.join(oke.pm_job_dir("fix-a"), "report.md")
-        was = oke.report_body
-        self.addCleanup(setattr, oke, "report_body", was)
-
-        def pm_writes_done(path):
-            body = was(path)
-            self.put(report, REPORT("done", 2))
-            return body
-        oke.report_body = pm_writes_done
-        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "review subagent r1", *self.PM_HERE), 0, self.err)
-        self.assertFalse(json.loads(self.out.strip().splitlines()[-1])["written"])
-        self.assertEqual(self.report_of("fix-a")[0]["type"], "done")
-        self.assertFalse(os.path.exists(report + ".tmp"))
-
-    def test_on_names_a_known_kind(self):
-        self.pm_job("fix-a", 2)
-        self.assertEqual(self.cli("job", "waiting", "fix-a", "--on", "lunch", *self.PM_HERE), 1)
 
 
 class TestPlanned(FewerTurnsBase):
