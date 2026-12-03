@@ -1138,7 +1138,7 @@ test('a quoted refspec or flag is what git gets: a quoted force or delete push i
   }
 })
 
-test('a review subagent writes only its own folder and has no Bash', async ($, on) => {
+test('a review subagent runs read-only commands and writes only its own folder', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p2' })
   tickJobs = { j: { cwd: 'C:/repo', phase: 'working', check: 'python -m unittest' } }
@@ -1152,16 +1152,21 @@ test('a review subagent writes only its own folder and has no Bash', async ($, o
     for (const bad of [{ tool: 'Edit', file_path: 'C:/repo/calc.py', old_string: 'a', new_string: 'b' },
       { tool: 'Write', file_path: 'C:/oke/jobs/j/plan.md' }, { tool: 'Write', file_path: 'C:/oke/jobs/j/j-w/report.md' },
       { tool: 'Bash', command: 'git commit -m x' }, { tool: 'Bash', command: 'git -C C:/repo commit -am x' },
-      { tool: 'Bash', command: 'python -c "open(1)"' }, { tool: 'Bash', command: 'git diff --output=x' },
-      { tool: 'Bash', command: 'git diff && rm -rf .' }, { tool: 'Bash', command: 'git apply p.diff' },
-      { tool: 'Bash', command: 'git -c core.pager=sh log' }, { tool: 'Bash', command: 'git status\nrm -rf src' },
-      { tool: 'Bash', command: 'cd C:/other && python -m unittest' },
-      { tool: 'Bash', command: 'git -C C:/repo diff main...HEAD' }, { tool: 'Bash', command: 'git log --oneline -5' },
-      { tool: 'Bash', command: 'python -m unittest' },
+      { tool: 'Bash', command: 'git diff --output=x' },
+      { tool: 'Bash', command: 'git diff && git reset --hard' }, { tool: 'Bash', command: 'git apply p.diff' },
+      { tool: 'Bash', command: 'git checkout main' }, { tool: 'Bash', command: 'git status\ngit add -A' },
+      { tool: 'Bash', command: 'echo x > a.txt' }, { tool: 'Bash', command: 'git push origin main' },
+      { tool: 'Bash', command: 'pip install x' }, { tool: 'Bash', command: 'gh pr comment 1 -b x' },
       { tool: 'Agent', prompt: 'edit calc.py' }, { tool: 'mcp__fs__write', path: '/repo/a' }]) {
       expect([bad, (await call(bad)).deny]).toEqual([bad, expect.stringMatching(/^OKe/)])
     }
-    for (const ok of [{ tool: 'Write', file_path: 'C:/oke/jobs/j/j-rv/notes.md' }, { tool: 'Read', file_path: 'C:/repo/a' }]) {
+    for (const ok of [{ tool: 'Write', file_path: 'C:/oke/jobs/j/j-rv/notes.md' }, { tool: 'Read', file_path: 'C:/repo/a' },
+      { tool: 'Bash', command: 'git diff HEAD' }, { tool: 'Bash', command: 'git log --oneline -5' },
+      { tool: 'Bash', command: 'git show HEAD~1:a.py' }, { tool: 'Bash', command: 'git status' },
+      { tool: 'Bash', command: 'git blame a.py' }, { tool: 'Bash', command: 'git grep -n foo' },
+      { tool: 'Bash', command: 'git ls-files' }, { tool: 'Bash', command: 'git rev-parse HEAD' },
+      { tool: 'Bash', command: 'grep -rn foo src | head' }, { tool: 'Bash', command: 'ls -la' },
+      { tool: 'PowerShell', command: 'Get-ChildItem src' }]) {
       expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])
     }
   } finally {
@@ -1171,13 +1176,32 @@ test('a review subagent writes only its own folder and has no Bash', async ($, o
   }
 })
 
-test('a reviewer has no Bash and writes only its own folder', () => {
+test('a reviewer is refused only what clearly changes something', () => {
   const own = '/oke/jobs/j/j-rv'
-  for (const command of ['git log -3', 'python -m unittest', 'cd web && npm test']) {
-    expect(reviewerDenied('Bash', { command }, own)).toContain('do not use Bash')
+  for (const command of ['git log -3', 'git diff HEAD', 'pytest -q', 'cd web && npm test', 'ls', 'grep "npm install" README.md',
+    'gh pr view 1', 'gh pr diff 1', 'gh api repos/o/r/pulls/1', 'gh api -X GET repos/o/r', 'echo x > /tmp/scratch.txt',
+    `echo x > ${own}/n.md`, 'git diff 2>/dev/null']) {
+    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, null])
   }
-  expect(reviewerDenied('Read', { file_path: 'a.py' }, own)).toBeNull()
+  for (const command of ['echo x > a.txt', 'echo x >> /repo/a.txt', 'sed -i s/a/b/ a.py', 'tee out.txt', 'cp a b',
+    'pip install x', 'pip3 install -r r.txt', 'python -m pip install x', 'npm install', 'npm i x', 'pnpm add x', 'yarn add x',
+    'npm ci', 'cargo install x', 'go get x', 'apt install x', 'brew install x', 'choco install x', 'winget install x',
+    'gem install x', 'uv add x', 'uv pip install x', 'cd web && npm install',
+    'gh pr comment 1 -b x', 'gh pr review 1 --approve', 'gh pr merge 1', 'gh pr create', 'gh pr edit 1', 'gh pr close 1',
+    'gh issue comment 1 -b x', 'gh issue create', 'gh issue edit 1', 'gh issue close 1',
+    'gh api -X POST repos/o/r/issues', 'gh api --method=DELETE repos/o/r', 'gh api repos/o/r/issues -f title=x',
+    'gh api repos/o/r/issues -F body=@f']) {
+    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, expect.stringMatching(/^OKe/)])
+  }
+  expect(reviewerDenied('PowerShell', { command: 'Set-Content a.txt x' }, own)).toContain('change nothing')
+  for (const tool of ['Agent', 'Task', 'Workflow', 'NotebookEdit', 'mcp__github__create_issue']) {
+    expect(reviewerDenied(tool, {}, own)).toContain(`do not use ${tool}`)
+  }
+  for (const tool of ['Read', 'Grep', 'Glob', 'ToolSearch', 'WebFetch', 'TaskStop']) {
+    expect(reviewerDenied(tool, {}, own)).toBeNull()
+  }
   expect(reviewerDenied('Write', { file_path: own + '/report.md' }, own)).toBeNull()
+  expect(reviewerDenied('Edit', { file_path: own + '/../x.md' }, own)).toContain('change nothing')
   expect(reviewerDenied('Write', { file_path: '/repo/a.py' }, own)).toContain('change nothing')
 })
 

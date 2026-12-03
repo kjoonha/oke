@@ -482,7 +482,7 @@ class TestReviewer(FewerTurnsBase):
             return f.read()
 
     def test_the_assignment_holds_the_diff_the_new_files_and_the_check_output(self):
-        # the reviewer has no Bash: what it reads is in the assignment
+        # what the reviewer reads is in the assignment
         self.put(os.path.join(self.repo, "a.txt"), u"a\n")
         self.git(self.repo, "add", "a.txt")
         self.git(self.repo, "commit", "-q", "-m", "a")

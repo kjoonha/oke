@@ -3485,7 +3485,7 @@ def job_brief(job):
     small = info.get("size") == "small" or plan_size(job) == "small"
     checked = ("checked by: `%s` (%s)" % (value, "the work subagent runs it: a small job has no review unless its "
                                           "change adds a file or more than %d lines" % SMALL_CHANGE_LINES if small
-                                          else "the work subagent and the reviewer run it")
+                                          else "the work subagent runs it")
                if kind == "command" else
                "checked by review only (no command): %s. The reviewer grades each acceptance criterion; "
                "no test runs" % value if kind == "none" else
@@ -4435,7 +4435,7 @@ def review_prompt_parts(text):
     return files, earlier
 
 
-# what a review assignment embeds, as bytes: the reviewer has no Bash, so it reads these there
+# what a review assignment embeds, as bytes: the reviewer reads these there
 ASSIGN_DIFF_CAP = 200 * 1024
 ASSIGN_FILE_CAP = 50 * 1024
 ASSIGN_CHECK_CAP = 20 * 1024
@@ -4456,7 +4456,7 @@ def indented(text):
 
 
 def assignment_evidence(job, cwd, diff_args, new, folder, base=None):
-    """The sections of a review assignment that hold what the reviewer reads (it has no Bash): `## Diff`
+    """The sections of a review assignment that hold what the reviewer reads: `## Diff`
     (`git diff` of `diff_args` in `cwd`, run here), `## New files` (each file whole, within a total budget),
     `## Review rules` (the checkout's REVIEW.md as it is at `base`: the worker cannot rewrite it) and the work subagent's
     latest `## Check output`. A part over its cap is cut, with a note naming the file to Read."""
@@ -4517,7 +4517,7 @@ def cmd_reviewer(args):
     info = state["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
-    cwd = shown_path(job_cwd(info))  # the reviewer's commands run there: as the disk spells it
+    cwd = shown_path(job_cwd(info))  # the reviewer's git runs there: as the disk spells it
     if not cwd:
         return fail("job %s has no path yet" % args.slug)
     folder = os.path.join(oke_home(), "jobs", args.slug, args.slug + "-rv")

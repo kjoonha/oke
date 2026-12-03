@@ -275,8 +275,8 @@ const NOT_A_FILE = /^(?:\/dev\/(?:null|stdout|stderr)|\$null|nul|&\d|\d)$/i
  * PowerShell's Set-Content, Add-Content and Out-File, `cp`/`mv` targets. Relative paths are joined
  * to a leading `cd <dir>`, else left out (they are in the agent's own cwd). Seen live: PMs refused
  * an Edit wrote the same file with sed, PowerShell and a heredoc. Not every write: a script's own
- * writes are not seen. */
-export function bashWrites(command: string): string[] {
+ * writes are not seen. `relative`: relative targets are returned too, as written. */
+export function bashWrites(command: string, relative = false): string[] {
   const text = command.replace(/<<-?\s*['"]?(\w+)['"]?([^\n]*)\n[\s\S]*?\n\s*\1\b/g, '<<_$2')
   const files: string[] = []
   let dir: string | null = null
@@ -310,7 +310,7 @@ export function bashWrites(command: string): string[] {
   }
   const abs = (f: string) => /^([A-Za-z]:)?[\\/]/.test(f)
   return files.filter(f => !NOT_A_FILE.test(f)).map(f => abs(f) || !dir ? f : `${dir}/${f}`)
-    .filter(abs).map(f => f.replace(/\\/g, '/'))
+    .filter(f => relative || abs(f)).map(f => f.replace(/\\/g, '/'))
     // a scratch file in a temporary folder is nobody's work
     .filter(f => !/^\/tmp\/|\/temp\//i.test(f))
 }
@@ -1340,9 +1340,9 @@ const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
 // git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
 // uncommitted lines are there)
-// and git that moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
+// and git that pushes, moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
 // `prune`, `tag -d`) or stages files (`add`)
-const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
+const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(push|checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
   + String.raw`|add|bisect|stash(?![\w-])(?!\s+(?:list|show)(?![\w-]))|update-ref|gc|prune|reflog(?=\s+(?:expire|delete)\b)`
   + String.raw`|branch(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[fdDmMcC](?![\w-])|--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description)\b))`
   + String.raw`|tag(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[df](?![\w-])|--(?:delete|force)\b)))(?![\w-])`)
@@ -1515,8 +1515,21 @@ export function userOnlyDenied(command: string, role: string | null): string | n
     + 'answers. Ask the user with AskUserQuestion (the orchestrator), or report a question.' : null
 }
 
-// Tools a review subagent uses at all; anything else, Agent and MCP tools included, is refused.
-const REVIEWER_TOOLS = ['Read', 'Grep', 'Glob', 'ToolSearch', 'Edit', 'Write']
+// Tools a review subagent never uses: it starts no agent, and an MCP tool or a notebook edit is a change
+// OKe cannot read.
+const REVIEWER_NO_TOOLS = /^(?:Agent|Task|Workflow|NotebookEdit|mcp__.*)$/
+
+// Package installs: a reviewer installs nothing.
+const INSTALL_DENIED = new RegExp(String.raw`(?:^|[;&|(\n]\s*)(?:\S*[\\/])?(?:`
+  + String.raw`(?:pip3?|uv\s+pip)\s+install|python3?(?:\.exe)?\s+-m\s+pip\s+install|uv\s+add`
+  + String.raw`|(?:npm|pnpm|yarn)\s+(?:install|i|add|ci)|cargo\s+(?:install|add)|go\s+(?:install|get)`
+  + String.raw`|(?:apt|apt-get|brew|choco|winget)\s+install|gem\s+install)(?![\w-])`, 'i')
+
+// `gh` that posts or changes something on GitHub; `gh api` only as a plain GET.
+const GH_START = String.raw`(?:^|[;&|(\n]\s*)(?:\S*[\\/])?gh(?:\.exe)?\s+`
+const GH_DENIED = new RegExp(GH_START + String.raw`(?:pr\s+(?:comment|review|merge|create|edit|close|reopen|ready)`
+  + String.raw`|issue\s+(?:comment|create|edit|close|reopen|delete))(?![\w-])`, 'i')
+const GH_API = new RegExp(GH_START + String.raw`api\b[^;&|\n]*`, 'i')
 
 /** The role and folder an OKe first or revive prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. */
@@ -1526,17 +1539,33 @@ export function promptRole(text: string): { role: string, folder: string } | nul
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
 }
 
-/** The refusal for a review subagent's tool call that could change or run anything, else null. It reads,
- * and writes only its own folder (`own`, its review assignment's); it has no Bash. */
+/** The refusal for a review subagent's tool call that clearly changes something, else null. It reads and
+ * runs read-only commands; it writes only its own folder (`own`, its review assignment's), starts no agent,
+ * uses no MCP tool, installs nothing and posts nothing to GitHub. Git that changes state is refused by
+ * `gitDenied` (a PM's non-writer subagent). */
 export function reviewerDenied(tool: string, input: any, own: string | null): string | null {
-  if (!REVIEWER_TOOLS.includes(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
-  if (tool === 'Edit' || tool === 'Write') {
-    const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-    const target = norm(String(input.file_path ?? ''))
-    // an absolute path without `..`: a prefix check is then enough
+  if (REVIEWER_NO_TOOLS.test(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  // an absolute path without `..`: a prefix check is then enough
+  const inOwn = (p: string) => {
+    const target = norm(p)
     const plain = /^([a-z]:)?\//.test(target) && !/(^|\/)\.\.(\/|$)/.test(target)
-    if (own && plain && target.startsWith(norm(own) + '/')) return null
-    return 'OKe reviewers change nothing: answer with your review, OKe saves it.'
+    return !!own && plain && target.startsWith(norm(own) + '/')
+  }
+  const none = 'OKe reviewers change nothing: answer with your review, OKe saves it.'
+  if (tool === 'Edit' || tool === 'Write') return inOwn(String(input.file_path ?? '')) ? null : none
+  if (tool === 'Bash' || tool === 'PowerShell') {
+    const command = String(input.command ?? '')
+    const text = unquoted(command)
+    if (bashWrites(command, true).some(f => !inOwn(f))) return none
+    if (INSTALL_DENIED.test(text)) return 'OKe reviewers install nothing: review what the checkout has.'
+    if (/\bgit\b[^;&|\n]*\s--output\b/.test(text)) return none
+    const api = GH_API.exec(text)?.[0]
+    const method = api ? /(?:\s-X|\s--method)[\s=]*(\S*)/i.exec(api)?.[1] : undefined
+    if (GH_DENIED.test(text) || (api && ((method !== undefined && method.toUpperCase() !== 'GET')
+      || /\s(?:-f|-F|--field|--raw-field|--input)(?![\w-])/.test(api)))) {
+      return 'OKe reviewers post and change nothing on GitHub: report what you found, the PM acts on it.'
+    }
   }
   return null
 }
