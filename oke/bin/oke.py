@@ -1315,6 +1315,7 @@ def cmd_pm(args):
             if problem:
                 return fail(problem)
             try:
+                wiki.scan(args.about)  # before wiki_dir() makes the folder: a refused soul leaves none
                 about = wiki.write_soul(wiki_dir(args.name), args.name, args.about)
             except wiki.WikiError as e:
                 return fail(str(e))
