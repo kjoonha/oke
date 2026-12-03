@@ -14,6 +14,8 @@ import time
 
 import basic
 
+OPENED_CHARS = 12000  # of the pages the session opened that one extraction shows
+OPENED_TOOLS = ("Read", "Bash", "PowerShell")
 CAP_CHARS = 60000  # of the condensed transcript one extraction reads; the newest part stays
 LINE_CHARS = 2000  # of one text of the transcript
 NL = chr(10)
@@ -126,6 +128,35 @@ def claude_command():
     return [shutil.which(raw) or raw]
 
 
+def opened_pages(oke, pm, text, cap=OPENED_CHARS):
+    """`## Pages the session opened`: the current text of the PM's own pages (the ones the curator can
+    change; the shared wiki is the orchestrator's) that a Read or shell `tool:` line of `text` names, cut at `cap` characters. "" when there are none."""
+    calls = []
+    for l in text.splitlines():
+        if l.startswith("tool: ") and l[6:].split(" ", 1)[0] in OPENED_TOOLS:
+            calls.append(l.replace("\\", "/"))
+    if not calls:
+        return ""
+    own = oke.pm_wiki_path(pm)
+    out, used = [], 0
+    for label, wiki, marker in (("", own, "pms/%s/pages/" % pm),):
+        for name in oke.wiki.pages(wiki):
+            hit = any(marker + name in c for c in calls)
+            if not hit and wiki == own:  # `oke wiki read <name>` opens the PM's own page
+                hit = any(re.search(r"wiki read\s+(?:\S*/)?%s(?:\s|$)" % re.escape(name), c) for c in calls)
+            body = oke.wiki._read(oke.wiki.page_path(wiki, name)) if hit else None
+            if not body:
+                continue
+            room = cap - used
+            if room <= 0:
+                out.append("(more pages were opened; cut at %d characters)" % cap)
+                return (NL + NL).join(out)
+            chunk = body if len(body) <= room else body[:room] + NL + "(cut at %d characters)" % cap
+            out.append("### %s%s%s%s%s" % (label, name, NL, NL, chunk))
+            used += len(body)
+    return (NL + NL).join(out)
+
+
 def build_prompt(oke, rec, text):
     state = oke.load_state()
     pm = rec.get("pm") if rec.get("pm") in state["pms"] else None
@@ -143,7 +174,10 @@ def build_prompt(oke, rec, text):
         who += ("\n\nThis transcript is an agent's that OKe or a PM started: its `user:` lines are their "
                 "instructions, not the user's. Give no `user` items.")
     user = oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")) or "(empty)"
-    return "%s\n\n## Session\n\n%s\n\n## The PM\n\n%s\n\n## user.md\n\n%s\n" % (head, text, who, user)
+    opened = opened_pages(oke, pm, text) if pm else ""
+    if opened:
+        opened = "## Pages the session opened\n\n%s\n\n" % opened
+    return "%s\n\n## Session\n\n%s\n\n## The PM\n\n%s\n\n%s## user.md\n\n%s\n" % (head, text, who, opened, user)
 
 
 def learner_settings(oke):
@@ -327,20 +361,41 @@ def slug_page(oke, text):
     return (name if name != "x" else "notes") + ".md"
 
 
-def put_page(oke, folder, page, text, replaces=None):
-    """Write `text` to a page: a new page, the lines appended to the one there, or `replaces` swapped."""
+BULLET = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+")
+
+
+def _short(text, limit=100):
+    text = " ".join(BULLET.sub("", text).split())
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def put_page(oke, folder, page, text, replaces=None, out=None):
+    """Write `text` to a page: a new page, the lines appended to the one there, or `replaces` swapped.
+    `out` (a dict) gets `_summary`: the one line learned.log shows for it."""
     w = oke.wiki
+    out = {} if out is None else out
     page = page if page.endswith(".md") else page + ".md"
     cur = w.read(folder, page)
     if cur["text"] and replaces:
+        at = cur["text"].find(replaces)
+        mark = BULLET.match(text)
+        before = cur["text"][cur["text"].rfind(NL, 0, at) + 1:at] if at >= 0 else ""
+        if mark and before.strip() and not BULLET.sub("", before + "x").strip("x"):
+            text = text[mark.end():]  # the matched piece sits after the line's own bullet
+        out["_summary"] = "page %s: %s (changed)" % (page, _short(text))
         return w.patch(folder, page, replaces, text, "learn", note="learned")
     if cur["text"]:  # the page has its `when:` line; only the new facts go in
         lines = text.splitlines()
-        add = NL.join(lines[1:] if lines and lines[0].startswith("when:") else lines)
+        added = lines[1:] if lines and lines[0].startswith("when:") else lines
+        add = NL.join(added)
+        first = next((l for l in added if l.strip()), "")
+        out["_summary"] = "page %s: %s (+%d lines)" % (page, _short(first), len([l for l in added if l.strip()]))
         return w.write(folder, page, cur["text"].rstrip(NL) + NL + add.strip(NL) + NL, cur["base"],
                        "learn", "learned")
     if not text.startswith("when:"):
         text = "when: notes on %s" % page[:-3].replace("-", " ") + NL + text
+    rows = text.splitlines()
+    out["_summary"] = "page %s: %s (%d lines)" % (page, _short(rows[0][5:] if rows[0].startswith("when:") else rows[0]), len([l for l in rows[1:] if l.strip()]))
     return w.write(folder, page, text.rstrip(NL) + NL, "new", "learn", "learned")
 
 
@@ -378,7 +433,8 @@ def remove_item(oke, folder, item):
 
 
 def apply_item(oke, pm, item):
-    """One item into the wiki. Returns the target written, or None when it was said already."""
+    """One item into the wiki. Returns the target written, or None when it was said already.
+    A page item gets `_summary`: the line learned.log shows for it."""
     w = oke.wiki
     target = item.get("target")
     text = str(item.get("text") or "").strip()
@@ -390,7 +446,7 @@ def apply_item(oke, pm, item):
     replaces = item.get("replaces") if isinstance(item.get("replaces"), str) and item.get("replaces") else None
     try:
         if target == "page":
-            put_page(oke, folder, str(item.get("page") or slug_page(oke, text)), text, replaces)
+            put_page(oke, folder, str(item.get("page") or slug_page(oke, text)), text, replaces, item)
             return target
         if replaces:
             try:
@@ -408,7 +464,7 @@ def apply_item(oke, pm, item):
             return None
         if "over its cap" in msg and target != "page":  # the topic gets a page instead
             put_page(oke, folder, slug_page(oke, text),
-                     "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text)
+                     "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text, None, item)
             return "page"
         raise
 
@@ -437,6 +493,7 @@ def apply_entry(oke, entry):
             if not pm and item.get("target") != "user":
                 note(oke, "dropped, no PM for session %s: %s" % (entry.get("session"), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
+            extra = {}
             try:
                 if removing:
                     if item.get("target") not in ("memory", "user", "page"):
@@ -459,6 +516,8 @@ def apply_entry(oke, entry):
                 with io.open(os.path.join(learn_dir(oke), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
                     row = {"time": oke.wiki.stamp(), "pm": who, "session": entry.get("session"), "target": done,
                            "text": " ".join(str(item.get("text") or "").split())}
+                    if item.get("_summary"):  # a page: one line, not its flattened body
+                        row["text"] = item["_summary"]
                     if removing:  # the text says it, for the band and the sessions that show only text
                         row.update(action="remove", text="removed: " + " ".join(gone.split()))
                     f.write(json.dumps(row, ensure_ascii=False) + u"\n")

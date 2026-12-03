@@ -6,6 +6,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 
 - `## Session`: the condensed transcript. `user:` and `assistant:` lines are text, `tool:` lines are one tool call each (its name, its path or command, and `-> error: <first line>` when it failed). Tool output is cut.
 - `## The PM`: the bound PM's soul, memory and page list (`index.md`), or, when the session is bound to none, the roster of PMs.
+- `## Pages the session opened` (only for a bound session, when it read some): the current text of the PM's own pages that the session read, each under `### <name>.md`. When the session showed a line of such a page to be wrong or stale, fix it with `replaces` (an item with target `page` and `"page": "<name>.md"`; `replaces` is the line's text, `text` the better line) or take it out with `remove`. Do not add a memory entry that contradicts a page line: change the line.
 - `## user.md`: what OKe knows about the user already.
 
 ## What is worth keeping
@@ -14,6 +15,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - Not the work's progress or the code's current state (which function exists, what is done or not yet applied, "X has no check yet"): the code says that, and the line goes stale at the next commit. Keep the rule, trap, convention or decision, and why. Bad: "add_tax is done and tested; price has no check yet". Good: "every price function validates its input with check_positive (a negative price once reached the invoice)".
 - Keep exact names, commands, flags, paths and numbers: a rule made vague teaches nothing. Name the folder or checkout a fact is about.
 - One rule plus one clause of why, in one line. No story.
+- A page line stands on its own: it never refers to a memory entry or to another line ("an exception to X", "as above"); say the rule itself.
 - A way of doing a job, as steps: a multi-step task the next session will do again, the path that worked after the session got stuck, or a way the user corrected. Keep the steps that worked, in order, with the exact commands, and the trap each step avoids; not the attempts that failed. Only steps the session carried out or the user gave: add none of your own. It goes in a page (below).
 - Nothing about a one-off task, a job name, a date, a ticket number, or a quote of the user.
 - Do not record a failure of one machine's setup (command not found, a missing package), a transient error, a claim that a tool is broken, or an approach that did not work in the end.

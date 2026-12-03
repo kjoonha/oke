@@ -173,6 +173,58 @@ class TestExtract(LearnBase):
         self.assertEqual(self.extract(), 0, self.err)
         self.assertIn("- deploy: when: shipping", self.calls()[0]["stdin"])
 
+    def page_session(self, *tool_lines):
+        calls = [line("assistant", [{"type": "tool_use", "id": "p%d" % i, "name": n, "input": a}])
+                 for i, (n, a) in enumerate(tool_lines)]
+        self.append(line("user", "run the tests"), *calls)
+
+    def write_page(self, wiki, name, text):
+        os.makedirs(os.path.join(wiki, "pages"), exist_ok=True)
+        with io.open(os.path.join(wiki, "pages", name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def test_the_prompt_shows_the_pages_the_session_opened_and_only_those(self):
+        self.add_pm("backend", "the API")
+        w = oke.pm_wiki_path("backend")
+        self.write_page(w, "tests.md", u"when: before the tests\n- tests need SHOP_ENV=test\n")
+        self.write_page(w, "deploy.md", u"when: shipping\n- DEPLOY-LINE-UNOPENED\n")
+        self.write_page(oke.shared_wiki(), "style.md", u"when: style\n- SHARED-LINE\n")
+        self.page_session(("Read", {"file_path": os.path.join(w, "pages", "tests.md")}),
+                          ("Bash", {"command": "cat " + os.path.join(oke.shared_wiki(), "pages", "style.md")}))
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        stdin = self.calls()[0]["stdin"]
+        self.assertIn("## Pages the session opened", stdin)
+        self.assertIn("### tests.md\n\nwhen: before the tests\n- tests need SHOP_ENV=test", stdin)
+        self.assertNotIn("SHARED-LINE", stdin)  # the shared wiki is not the curator's to change
+        self.assertNotIn("DEPLOY-LINE-UNOPENED", stdin)
+
+    def test_no_opened_section_without_an_opened_page(self):
+        self.add_pm("backend", "the API")
+        self.write_page(oke.pm_wiki_path("backend"), "deploy.md", u"when: shipping\n- DEPLOY-LINE\n")
+        self.story()
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertNotIn("### ", self.calls()[0]["stdin"].split("## The PM")[-1])
+        self.assertNotIn("DEPLOY-LINE", self.calls()[0]["stdin"])
+
+    def test_the_opened_pages_are_cut_at_the_cap(self):
+        self.add_pm("backend", "the API")
+        w = oke.pm_wiki_path("backend")
+        self.write_page(w, "big.md", u"when: big\n" + u"- " + u"x" * 300 + u"\n")
+        self.write_page(w, "other.md", u"when: other\n- OTHER-LINE\n")
+        self.page_session(("Read", {"file_path": os.path.join(w, "pages", "big.md")}),
+                          ("Read", {"file_path": os.path.join(w, "pages", "other.md")}))
+        with io.open(self.transcript, encoding="utf-8") as f:
+            text = "\n".join(learn.condense(f.read().splitlines()))
+        out = learn.opened_pages(oke, "backend", text, cap=100)
+        self.assertIn("### big.md", out)
+        self.assertIn("(cut at 100 characters)", out)
+        self.assertNotIn("OTHER-LINE", out)
+        self.assertIn("more pages were opened", out)
+
     def test_a_held_lock_leaves_quietly(self):
         self.add_pm("backend", "the API")
         self.story()
@@ -370,6 +422,26 @@ class TestCurator(LearnBase):
         self.assertTrue(page.startswith("when: before running the tests"))
         self.assertIn("make cov", page)
         self.assertEqual([e["target"] for e in self.learned()], ["user", "page", "page"])
+
+    def test_a_page_replaces_item_changes_the_line_and_logs_a_summary(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md",
+                                   "text": "when: before running the tests\n- run pytest -x\n- tests need SHOP_ENV=test"})
+        self.apply()
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "replaces": "tests need SHOP_ENV=test",
+                                   "text": "- tests need SHOP_ENV=ci (conftest refuses anything else)"})
+        self.apply()
+        page = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "pages", "tests.md"))
+        self.assertEqual(page, "when: before running the tests\n- run pytest -x\n"
+                               "- tests need SHOP_ENV=ci (conftest refuses anything else)\n")
+        self.assertEqual((self.memory("backend") or "").strip(), "")
+        self.queue_up("s1", None, {"target": "page", "page": "tests.md", "text": "- Coverage: make cov\n- lint: make lint"})
+        self.apply()
+        self.assertEqual([e["text"] for e in self.learned()], [
+            "page tests.md: before running the tests (2 lines)",
+            "page tests.md: tests need SHOP_ENV=ci (conftest refuses anything else) (changed)",
+            "page tests.md: Coverage: make cov (+2 lines)"])
 
     def test_an_injection_is_dropped_and_the_rest_goes_on(self):
         self.add_pm("backend", "the API")
