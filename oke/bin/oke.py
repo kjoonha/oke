@@ -2310,6 +2310,12 @@ def record_subagent(args):
             return fail("no job %s" % args.slug)
         subs = info.setdefault("subagents", {})
         rec = subs.get(args.id)
+        cwd = job_cwd(info)
+        if not args.ended and args.type == "oke:worker" and not info.get("rules_base") and cwd:
+            # REVIEW.md is read at this commit: a copy the worker rewrites and commits is not the rules
+            code, sha = git_out(native_path(cwd), "rev-parse", "-q", "--verify", "HEAD")
+            if code == 0 and sha:
+                info["rules_base"] = {"commit": sha, "prefix": git_out(native_path(cwd), "rev-parse", "--show-prefix")[1]}
         if args.ended:
             if isinstance(rec, dict) and not rec.get("ended"):
                 rec["ended"] = time.time()
@@ -4440,6 +4446,7 @@ ASSIGN_DIFF_CAP = 200 * 1024
 ASSIGN_FILE_CAP = 50 * 1024
 ASSIGN_CHECK_CAP = 20 * 1024
 ASSIGN_NEW_BUDGET = 200 * 1024  # all the new files together: past it a file is listed by path only
+ASSIGN_TOTAL_CAP = 300 * 1024  # rules, diff, new files and check output together: the new files get what the rest leaves
 
 
 def capped_text(data, limit, path, total=None):
@@ -4455,17 +4462,22 @@ def indented(text):
     return u"\n".join(u"    " + l for l in text.split(u"\n"))
 
 
-def assignment_evidence(job, cwd, diff_args, new, folder, base=None):
+def assignment_evidence(job, cwd, diff_args, new, folder, base=None, prefix=""):
     """The sections of a review assignment that hold what the reviewer reads: `## Diff`
-    (`git diff` of `diff_args` in `cwd`, run here), `## New files` (each file whole, within a total budget),
-    `## Review rules` (the checkout's REVIEW.md as it is at `base`: the worker cannot rewrite it) and the work subagent's
+    (`git diff` of `diff_args` in `cwd`, run here), `## New files` (each file whole, within what is left of the
+    total budget), `## Review rules` (REVIEW.md as it is at the commit `base`, from `prefix` (the job's folder
+    within the repo) else the repo root: the worker cannot rewrite it) and the work subagent's
     latest `## Check output`. A part over its cap is cut, with a note naming the file to Read."""
     out = []
+    used = 0
     if base and diff_args is not None:
-        p = run_timed(["git", "-C", native_path(cwd), "show", "%s:REVIEW.md" % base], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        if p.returncode == 0 and p.stdout.strip():
-            out += [u"## Review rules (REVIEW.md at %s)" % base,
-                    indented(capped_text(p.stdout, ASSIGN_FILE_CAP, "REVIEW.md at " + base))]
+        for rel in ([prefix + "REVIEW.md"] if prefix else []) + ["REVIEW.md"]:
+            p = run_timed(["git", "-C", native_path(cwd), "show", "%s:%s" % (base, rel)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if p.returncode == 0 and p.stdout.strip():
+                out += [u"## Review rules (%s at %s)" % (rel, base),
+                        indented(capped_text(p.stdout, ASSIGN_FILE_CAP, "%s at %s" % (rel, base)))]
+                used += min(len(p.stdout), ASSIGN_FILE_CAP)
+                break
     if diff_args is not None:
         p = run_timed(["git", "-C", native_path(cwd), "diff", "--no-ext-diff", "--no-textconv", "--no-color"] + list(diff_args),
                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -4477,21 +4489,28 @@ def assignment_evidence(job, cwd, diff_args, new, folder, base=None):
         if len(diff) > ASSIGN_DIFF_CAP:
             with io.open(full, "wb") as f:
                 f.write(diff)
+        used += min(len(diff), ASSIGN_DIFF_CAP)
         out += [u"## Diff", capped_text(diff, ASSIGN_DIFF_CAP, full) if diff.strip() else u"(no changes to tracked files)"]
+    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
+    check = text_section(report_body(work), u"Check output")
+    used += min(len(check.encode("utf-8")), ASSIGN_CHECK_CAP) if check else 0
     if new:
         out += [u"## New files"]
-        budget = ASSIGN_NEW_BUDGET
+        budget = min(ASSIGN_NEW_BUDGET, ASSIGN_TOTAL_CAP - used)
         for f in new:
             path = os.path.join(native_path(cwd), f)
             data = None
             if budget <= 0:
                 body = u"(over the new files' budget: not embedded; read %s with Read)" % path.replace("\\", "/")
-            elif not os.path.isfile(path):  # a FIFO, a device, a link to one: never opened
+            elif os.path.islink(path):  # never followed: its target may be anywhere
+                body = u"(a link: not embedded; read %s with Read)" % path.replace("\\", "/")
+            elif not os.path.isfile(path):  # a FIFO, a device: never opened
                 body = u"(not a regular file)"
             else:
+                limit = min(ASSIGN_FILE_CAP, budget)
                 try:
                     with io.open(path, "rb") as fh:
-                        data = fh.read(ASSIGN_FILE_CAP + 1)
+                        data = fh.read(limit + 1)
                 except (IOError, OSError):
                     data = None
                 if data is None:
@@ -4499,11 +4518,9 @@ def assignment_evidence(job, cwd, diff_args, new, folder, base=None):
                 elif b"\x00" in data[:8192]:
                     body = u"(binary file)"
                 else:
-                    budget -= len(data)
-                    body = indented(capped_text(data, ASSIGN_FILE_CAP, path, os.path.getsize(path)))
+                    budget -= min(len(data), limit)
+                    body = indented(capped_text(data, limit, path, os.path.getsize(path)))
             out += [u"### %s" % f.replace("\\", "/"), body]
-    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
-    check = text_section(report_body(work), u"Check output")
     if check:
         out += [u"## Check output (the work subagent's)",
                 capped_text(check.encode("utf-8"), ASSIGN_CHECK_CAP, work)]
@@ -4576,11 +4593,17 @@ def cmd_reviewer(args):
     if not os.path.isdir(folder):
         os.makedirs(folder)
     path = os.path.join(folder, "assignment.md")
+    earlier_seq = (read_header(path) or {}).get("seq")
+    if earlier_seq and str(earlier_seq) != str(round_) and os.path.isfile(path):
+        shutil.copyfile(path, os.path.join(folder, "assignment-%s.md" % earlier_seq))  # the round before stays
     lines = [u"agent: %s-rv" % args.slug, u"role: reviewer", u"job: %s" % args.slug, u"seq: %d" % round_,
              u"cwd: %s" % cwd, u"base: %s" % base, u"---", u"## Instruction"] + what + [
         u"## Earlier findings", earlier or u"none"]
     # last: a line of a file or a diff never ends a section the PM's checks read
-    lines += assignment_evidence(args.slug, cwd, diff_args, new, folder, diff_args[0] if wt.get('path') and diff_args else base)
+    rb = info.get("rules_base") or {}  # REVIEW.md as it was when the work began
+    lines += assignment_evidence(args.slug, cwd, diff_args, new, folder,
+                                 rb.get("commit") or (diff_args[0] if wt.get('path') and diff_args else base),
+                                 rb.get("prefix") or "")
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)

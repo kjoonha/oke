@@ -17,6 +17,8 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - One rule plus one clause of why, in one line. No story.
 - A page line stands on its own: it never refers to a memory entry or to another line ("an exception to X", "as above"); say the rule itself.
 - A way of doing a job, as steps: a multi-step task the next session will do again, the path that worked after the session got stuck, or a way the user corrected. Keep the steps that worked, in order, with the exact commands, and the trap each step avoids; not the attempts that failed. Only steps the session carried out or the user gave: add none of your own. It goes in a page (below).
+- Keep only what the user said or the session confirmed (a command that ran, a file that showed it). No rule the session merely inferred or decided by itself, such as its own caution.
+- Nothing about how OKe itself works (its job flow, who commits, review rounds, plans, popups): OKe's skills say that. Keep only facts about the project and the user.
 - Nothing about a one-off task, a job name, a date, a ticket number, or a quote of the user.
 - Do not record a failure of one machine's setup (command not found, a missing package), a transient error, a claim that a tool is broken, or an approach that did not work in the end.
 - Nothing that is in the PM's memory or in user.md already. A line that is there but wrong or weaker: give the better line with `replaces`.
@@ -29,7 +31,7 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - `user`: a preference or correction of the user that holds for every PM (one line).
 - `page`: a topic of its own, or a procedure: then the `when:` line names the job (`when: before a release: bump, tag, deploy order`) and the lines are numbered steps, one per line. Give its name as `"page": "<name>.md"` (lower case letters, digits, `-`). For a new page, `text` starts with `when: <when to read it, the trigger first>` (at most 120 characters) and goes on with one fact per line. For a page that exists, `text` is only the new lines.
 - Work this session handed to another PM's subagent (its Agent prompt opens with `You work as OKe's PM <name>`): that subagent learns it into its own PM. Keep none of it here, not even the rules the user gave for that work; at most one line saying which PM owns that area.
-- `replaces`: a piece of an existing memory entry (or page text) that your `text` replaces.
+- `replaces`: a piece of an existing memory entry (or page text) that your `text` replaces. `text` is then the whole new entry (or line), not only the changed words.
 - `remove`: an item with `remove` and no `text` takes out the one memory entry (or page line) that holds that piece. Remove only what this session showed to be wrong or no longer true: the user said it changed or asked to forget it, or the session proved it false (the command it names fails, the file it names is gone). Never remove to save room, and never because the session did not use it. When a better line takes its place, use `replaces` instead. At most 3 removals per answer.
 
 ## Which PM

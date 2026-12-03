@@ -230,7 +230,18 @@ class TestExtract(LearnBase):
         self.write_page(oke.pm_wiki_path("backend"), "tests.md", u"when: before the tests\n- OWN-LINE\n")
         for cmd, shown in (("oke wiki read tests.md", True), ("oke wiki read tests.md --wiki backend", True),
                            ("oke wiki read tests.md --wiki shared", False), ("oke wiki read tests.md --wiki design", False),
-                           ("oke wiki read tests.md --job fix-b", False)):
+                           ("oke wiki read tests.md --job fix-b", False)):  # no such job here
+            out = learn.opened_pages(oke, "backend", "tool: Bash " + cmd)
+            self.assertEqual("OWN-LINE" in out, shown, cmd)
+
+    def test_wiki_read_with_the_job_of_this_pm_counts(self):
+        self.add_pm("backend", "the API")
+        st = oke.load_state()
+        st["jobs"] = {"fix-a": {"pm": "backend"}, "fix-b": {"pm": "design"}}
+        oke.save_state(st)
+        self.write_page(oke.pm_wiki_path("backend"), "tests.md", u"when: before the tests\n- OWN-LINE\n")
+        for cmd, shown in (("oke wiki read tests.md --job fix-a", True), ("oke wiki read tests.md --job fix-b", False),
+                           ("oke wiki read tests.md --job nope", False)):
             out = learn.opened_pages(oke, "backend", "tool: Bash " + cmd)
             self.assertEqual("OWN-LINE" in out, shown, cmd)
 
@@ -434,6 +445,16 @@ class TestCurator(LearnBase):
         mem = self.memory("backend")
         self.assertEqual(mem.count("pytest"), 1)
         self.assertIn("SHOP_ENV=test", mem)
+
+    def test_replaces_with_a_short_text_swaps_only_that_part_of_the_entry(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        entry = "The deploy script is refused when the checks fail: it is blocked with exit code 3 and prints the failing check"
+        self.queue_up("s1", None, {"target": "memory", "text": entry})
+        self.apply()
+        self.queue_up("s1", None, {"target": "memory", "replaces": "blocked with exit code 3", "text": "blocked with exit code 4"})
+        self.apply()
+        self.assertEqual(self.memory("backend").strip(), "- " + entry.replace("code 3", "code 4"))
 
     def test_user_items_go_to_the_shared_user_md_and_pages_are_written(self):
         self.add_pm("backend", "the API")

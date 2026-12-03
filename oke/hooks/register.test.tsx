@@ -1197,12 +1197,58 @@ test('a reviewer is refused only what clearly changes something', () => {
   for (const tool of ['Agent', 'Task', 'Workflow', 'NotebookEdit', 'mcp__github__create_issue']) {
     expect(reviewerDenied(tool, {}, own)).toContain(`do not use ${tool}`)
   }
-  for (const tool of ['Read', 'Grep', 'Glob', 'ToolSearch', 'WebFetch', 'TaskStop']) {
+  for (const tool of ['Read', 'Grep', 'Glob', 'ToolSearch', 'WebFetch', 'WebSearch', 'TodoWrite']) {
     expect(reviewerDenied(tool, {}, own)).toBeNull()
+  }
+  for (const tool of ['SendMessage', 'TaskStop', 'EnterWorktree', 'ExitWorktree', 'Artifact', 'CronCreate', 'Skill']) {
+    expect(reviewerDenied(tool, {}, own)).toContain(`do not use ${tool}`)
   }
   expect(reviewerDenied('Write', { file_path: own + '/report.md' }, own)).toBeNull()
   expect(reviewerDenied('Edit', { file_path: own + '/../x.md' }, own)).toContain('change nothing')
   expect(reviewerDenied('Write', { file_path: '/repo/a.py' }, own)).toContain('change nothing')
+})
+
+test('a reviewer: gh writes, quoted > , own folder spelled /c/, --output-indicator, wrapped shells, more installs', () => {
+  const own = 'C:/oke/jobs/j/j-rv'
+  for (const command of ['gh pr checkout 1', 'gh release create v1', 'gh release upload v1 f', 'gh workflow run x', 'gh run rerun 1',
+    'gh run cancel 1', 'gh repo clone o/r', 'gh repo fork o/r', 'gh label create x', 'gh gist create f', 'gh secret set X',
+    'gh variable delete X', 'gh api graphql -f query=\'mutation { x }\'', 'gh api -X POST repos/o/r/issues',
+    'cmd /c pip install x', 'bash -c "npm install"', 'sudo pip install x', 'sudo -u me npm i x', 'py -3 -m pip install x', 'pipx install x',
+    'conda install x', 'mamba install x', 'bun add x', 'bun install', 'powershell -Command "Install-Module X"', 'Install-Package X',
+    'git diff --output=x', 'git diff --output x', 'echo x > /c/repo/a.txt', 'cat <<EOF\nx\nEOF\necho y > a.txt']) {
+    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, expect.stringMatching(/^OKe/)])
+  }
+  for (const command of ['gh api graphql -f query=\'query { viewer { login } }\'', 'git diff --output-indicator-new=+',
+    'python -c "import x; print(a > b)"', 'awk \'{ if ($1 > 5) print }\' f', 'python -c "import x\nif n > m: print(1)"',
+    'grep -rn "a|b > c" src', 'grep -rn "a; b > c" src', 'python3 - <<\'EOF\'\nprint(1 > 0)\nEOF', 'git diff 2>&1', 'echo x >&2',
+    'ls > NUL', 'ls > $null', 'git diff 2>/dev/null', 'echo x > /c/oke/jobs/j/j-rv/n.md', 'echo x > C:/oke/jobs/j/j-rv/n.md']) {
+    expect([command, reviewerDenied('Bash', { command }, own)]).toEqual([command, null])
+  }
+  const here = '$x = @\'\nif (1 -gt 0) { "a > b" }\n\'@\nWrite-Output $x'
+  expect(reviewerDenied('PowerShell', { command: here }, own)).toBeNull()
+  expect(reviewerDenied('PowerShell', { command: '$x = @"\na > b\n"@' }, own)).toBeNull()
+  expect(reviewerDenied('Write', { file_path: '/c/oke/jobs/j/j-rv/report.md' }, own)).toBeNull()
+  expect(reviewerDenied('Write', { file_path: 'C:/oke/jobs/j/j-rv/report.md' }, '/c/oke/jobs/j/j-rv')).toBeNull()
+})
+
+test('a PM\'s read-only subagent is refused git behind a shell -c and more state-changing git', () => {
+  for (const command of ['cmd /c git commit -m x', 'cmd.exe /c "git push origin main"', "bash -c 'git push'", 'sh -c "git add -A"',
+    'powershell -Command "git reset --hard"', 'pwsh -c \'git checkout main\'', 'git worktree add ../x', 'git worktree remove x',
+    'git worktree prune', 'git config user.name x', 'git config --global user.name x', 'git notes add -m x', 'git submodule update --init',
+    'git sparse-checkout set a']) {
+    expect([command, gitDenied(command, 'pm', true, false, true)]).toEqual([command, expect.stringMatching(/^OKe/)])
+  }
+  for (const command of ['git config --get user.name', 'git config --list', 'git config -l', 'git config --local --get-regexp x',
+    'git notes list', 'git notes show HEAD', 'git worktree list', 'git sparse-checkout list', 'bash -c "git log -3"',
+    'cmd /c git status']) {
+    expect([command, gitDenied(command, 'pm', true, false, true)]).toEqual([command, null])
+  }
+  // the work subagent is not refused; a PM itself still may run git worktree
+  for (const command of ['bash -c "git commit -m x"', 'git worktree add ../x', 'git config user.name x']) {
+    expect([command, gitDenied(command, 'pm', true, false, false)]).toEqual([command, null])
+  }
+  expect(gitDenied('git worktree add ../x', 'pm', false)).toBeNull()
+  expect(gitDenied('bash -c "git commit -m x"', 'pm', false)).toMatch(/^OKe/)
 })
 
 test('the orchestrator writes only the OKe home and starts no subagent', async ($, on) => {

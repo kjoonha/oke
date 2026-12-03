@@ -139,9 +139,12 @@ def opened_pages(oke, pm, text, cap=OPENED_CHARS):
         return ""
     own = oke.pm_wiki_path(pm)
     out, used = [], 0
-    # `wiki read` of another wiki (`--wiki`, or another PM's `--job`) opens that one's page, not this PM's
-    calls_own = [c for c in calls if not re.search(r"\s--job(?![\w-])", c)
-                 and all(w == pm for w in re.findall(r"--wiki[ =](\S+)", c))]
+    # `wiki read` of another wiki (`--wiki`, or `--job` of another PM's job) opens that one's page, not this PM's
+    jobs = oke.load_state().get("jobs") or {}
+
+    def job_is_pm(c):  # `--job <job>` of this PM's own job reads this PM's wiki
+        return all((jobs.get(j) or {}).get("pm") == pm for j in re.findall(r"--job[ =](\S+)", c))
+    calls_own = [c for c in calls if job_is_pm(c) and all(w == pm for w in re.findall(r"--wiki[ =](\S+)", c))]
     for label, wiki, marker in (("", own, "pms/%s/pages/" % pm),):
         for name in oke.wiki.pages(wiki):
             hit = any(marker + name in c for c in calls)
@@ -435,6 +438,25 @@ def remove_item(oke, folder, item):
     return gone.lstrip("-* ").strip()
 
 
+def swap_part(entry, part, text):
+    """`text` is the new wording of `part`, a strict piece of `entry` that is much longer than `text`
+    (a model sent the fragment, not the whole entry): the entry with the piece swapped, else `text`."""
+    flat, want = " ".join(entry.split()), " ".join(part.split())
+    if want and want != flat and want in flat and len(text) * 2 < len(flat):
+        return flat.replace(want, text, 1)
+    return text
+
+
+def fragment_text(w, folder, target, replaces, text):
+    """The entry `memory_patch` writes: `text`, unless `replaces` is a piece of one entry and `text` only its new wording."""
+    rows = w._rows(w._lines(folder, target))
+    try:
+        entry = rows[w._unique(rows, replaces, target)][1]
+    except w.WikiError:
+        return text
+    return swap_part(entry, replaces, text)
+
+
 def apply_item(oke, pm, item, out=None):
     """One item into the wiki. Returns the target written, or None when it was said already.
     `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it."""
@@ -453,7 +475,7 @@ def apply_item(oke, pm, item, out=None):
             return target
         if replaces:
             try:
-                r = w.memory_patch(folder, target, replaces, text, "learn")
+                r = w.memory_patch(folder, target, replaces, fragment_text(w, folder, target, replaces, text), "learn")
             except w.WikiError as e:
                 if "matches 0 entries" not in str(e):
                     raise

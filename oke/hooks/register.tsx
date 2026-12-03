@@ -278,9 +278,16 @@ const NOT_A_FILE = /^(?:\/dev\/(?:null|stdout|stderr)|\$null|nul|&\d|\d)$/i
  * writes are not seen. `relative`: relative targets are returned too, as written. */
 export function bashWrites(command: string, relative = false): string[] {
   const text = command.replace(/<<-?\s*['"]?(\w+)['"]?([^\n]*)\n[\s\S]*?\n\s*\1\b/g, '<<_$2')
+    .replace(/@(['"])[ \t]*\r?\n[\s\S]*?\r?\n\1@/g, '""')
   const files: string[] = []
   let dir: string | null = null
-  for (const seg of text.split(/&&|\|\||;|\n|\|/)) {
+  // split where a command ends, not inside quotes (`python -c "a; b > c"`, `grep "a|b" f`)
+  const masked = text.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, q => q.replace(/[;&|\n]/g, '_'))
+  const segs: string[] = []
+  let from = 0
+  for (const m of masked.matchAll(/&&|\|\||;|\n|\|/g)) { segs.push(text.slice(from, m.index)); from = m.index! + m[0].length }
+  segs.push(text.slice(from))
+  for (const seg of segs) {
     const all = words(seg.trim())
     if (!all.length) continue
     if (all[0]!.v === 'cd' && all[1]) { dir = all[1].v; continue }
@@ -1314,6 +1321,22 @@ const GIT_DENIED = new RegExp(
   + String.raw`|filter-(?:branch|repo)\b|worktree\s+remove\s[^;&|\n]*--force)`,
 )
 
+// a shell started with a command string: `cmd /c ...`, `bash -c '...'`, `powershell -Command "..."`
+const SHELL_C = new RegExp(String.raw`(?:^|[;&|(\n]\s*)(?:\S*[\\/])?(?:cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/[ck]`
+  + String.raw`|(?:ba|z|da)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c|(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-(?:c|command))`
+  + String.raw`\s+("(?:\\.|[^"\\])*"|'[^']*'|[^\n]*)`, 'gi')
+
+/** The command with the command strings of the shells it starts (`bash -c '...'`) added as lines of
+ * their own, so a check for git or an install reads them as commands. */
+function withInner(command: string, depth = 0): string {
+  let out = command
+  if (depth > 3) return out
+  for (const m of command.matchAll(SHELL_C)) {
+    out += '\n' + withInner(m[1]!.replace(/^(["'])([\s\S]*)\1$/, '$2'), depth + 1)
+  }
+  return out
+}
+
 /** The command with quoted text and heredoc bodies blanked: what git would see as words. A
  * quoted pathspec that names the whole tree (`'*'`, `":/"`) stays, unquoted. */
 function unquoted(command: string): string {
@@ -1343,6 +1366,8 @@ const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pi
 // and git that pushes, moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
 // `prune`, `tag -d`) or stages files (`add`)
 const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(push|checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
+  + String.raw`|worktree\s+(?:add|remove|move|prune)|submodule\s+(?:update|add|deinit)|sparse-checkout(?!\s+list(?![\w-]))`
+  + String.raw`|config(?![^;&|\n]*\s(?:--get|--get-all|--get-regexp|--list|-l)(?![\w-]))|notes(?!\s*(?:$|[;&|\n]|(?:list|show)(?![\w-])))`
   + String.raw`|add|bisect|stash(?![\w-])(?!\s+(?:list|show)(?![\w-]))|update-ref|gc|prune|reflog(?=\s+(?:expire|delete)\b)`
   + String.raw`|branch(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[fdDmMcC](?![\w-])|--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description)\b))`
   + String.raw`|tag(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[df](?![\w-])|--(?:delete|force)\b)))(?![\w-])`)
@@ -1422,11 +1447,11 @@ const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignm
  * its subagents commit when the user asked for it. A PM itself never switches a branch. */
 export function gitDenied(command: string, role?: string | null, subagent?: boolean, noCommit?: boolean, readOnly?: boolean): string | null {
   if (!role) return null  // a session with no team-mode role is never refused: the user owns its safety net
-  const text = unquoted(command)
+  const text = unquoted(withInner(command))
   // destructive git is refused to the orchestrator and a PM themselves (and a team session with no role yet),
   // never to a subagent or another role; a subagent is refused no git at all
   const m = (subagent && !readOnly) || !['orchestrator', 'pm', 'team'].includes(role)
-    ? null : GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(command))
+    ? null : GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(withInner(command)))
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
   const c = m ? null : noCommit || readOnly
@@ -1515,20 +1540,25 @@ export function userOnlyDenied(command: string, role: string | null): string | n
     + 'answers. Ask the user with AskUserQuestion (the orchestrator), or report a question.' : null
 }
 
-// Tools a review subagent never uses: it starts no agent, and an MCP tool or a notebook edit is a change
-// OKe cannot read.
-const REVIEWER_NO_TOOLS = /^(?:Agent|Task|Workflow|NotebookEdit|mcp__.*)$/
+// The tools a review subagent uses; any other (an agent, a message, a worktree, a cron, an MCP tool, a
+// notebook edit) is a change OKe cannot read.
+const REVIEWER_TOOLS = new Set(['Read', 'Grep', 'Glob', 'ToolSearch', 'Edit', 'Write', 'Bash', 'PowerShell',
+  'WebFetch', 'WebSearch', 'TodoWrite'])
 
 // Package installs: a reviewer installs nothing.
-const INSTALL_DENIED = new RegExp(String.raw`(?:^|[;&|(\n]\s*)(?:\S*[\\/])?(?:`
-  + String.raw`(?:pip3?|uv\s+pip)\s+install|python3?(?:\.exe)?\s+-m\s+pip\s+install|uv\s+add`
+const INSTALL_DENIED = new RegExp(String.raw`(?:^|[;&|(\n]\s*)(?:sudo\s+(?:-[ugCDhpRrT]\s+\S+\s+|-\S+\s+)*)?(?:\S*[\\/])?(?:`
+  + String.raw`(?:pip3?|uv\s+pip)\s+install|(?:python3?|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s+pip\s+install|uv\s+add`
+  + String.raw`|pipx\s+install|(?:conda|mamba)\s+install|bun\s+(?:install|i|add)|install-(?:module|package)`
   + String.raw`|(?:npm|pnpm|yarn)\s+(?:install|i|add|ci)|cargo\s+(?:install|add)|go\s+(?:install|get)`
   + String.raw`|(?:apt|apt-get|brew|choco|winget)\s+install|gem\s+install)(?![\w-])`, 'i')
 
 // `gh` that posts or changes something on GitHub; `gh api` only as a plain GET.
 const GH_START = String.raw`(?:^|[;&|(\n]\s*)(?:\S*[\\/])?gh(?:\.exe)?\s+`
-const GH_DENIED = new RegExp(GH_START + String.raw`(?:pr\s+(?:comment|review|merge|create|edit|close|reopen|ready)`
-  + String.raw`|issue\s+(?:comment|create|edit|close|reopen|delete))(?![\w-])`, 'i')
+const GH_DENIED = new RegExp(GH_START + String.raw`(?:pr\s+(?:comment|review|merge|create|edit|close|reopen|ready|checkout)`
+  + String.raw`|issue\s+(?:comment|create|edit|close|reopen|delete)|release\s+(?:create|edit|delete|upload)`
+  + String.raw`|workflow\s+(?:run|enable|disable)|run\s+(?:rerun|cancel|delete)`
+  + String.raw`|repo\s+(?:clone|edit|create|delete|fork|rename|archive|unarchive)|label\s+(?:create|edit|delete)`
+  + String.raw`|gist\s+(?:create|edit|delete)|(?:secret|variable)\s+(?:set|delete))(?![\w-])`, 'i')
 const GH_API = new RegExp(GH_START + String.raw`api\b[^;&|\n]*`, 'i')
 
 /** The role and folder an OKe first or revive prompt names, else null: the mod knows
@@ -1544,8 +1574,8 @@ export function promptRole(text: string): { role: string, folder: string } | nul
  * uses no MCP tool, installs nothing and posts nothing to GitHub. Git that changes state is refused by
  * `gitDenied` (a PM's non-writer subagent). */
 export function reviewerDenied(tool: string, input: any, own: string | null): string | null {
-  if (REVIEWER_NO_TOOLS.test(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  if (!REVIEWER_TOOLS.has(tool)) return `OKe reviewers do not use ${tool}: read, review and report.`
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase().replace(/^\/([a-z])\//, '$1:/')
   // an absolute path without `..`: a prefix check is then enough
   const inOwn = (p: string) => {
     const target = norm(p)
@@ -1556,14 +1586,18 @@ export function reviewerDenied(tool: string, input: any, own: string | null): st
   if (tool === 'Edit' || tool === 'Write') return inOwn(String(input.file_path ?? '')) ? null : none
   if (tool === 'Bash' || tool === 'PowerShell') {
     const command = String(input.command ?? '')
-    const text = unquoted(command)
+    const text = unquoted(withInner(command))
     if (bashWrites(command, true).some(f => !inOwn(f))) return none
     if (INSTALL_DENIED.test(text)) return 'OKe reviewers install nothing: review what the checkout has.'
-    if (/\bgit\b[^;&|\n]*\s--output\b/.test(text)) return none
+    if (/\bgit\b[^;&|\n]*\s--output(?:[=\s]|$)/.test(text)) return none
     const api = GH_API.exec(text)?.[0]
     const method = api ? /(?:\s-X|\s--method)[\s=]*(\S*)/i.exec(api)?.[1] : undefined
-    if (GH_DENIED.test(text) || (api && ((method !== undefined && method.toUpperCase() !== 'GET')
-      || /\s(?:-f|-F|--field|--raw-field|--input)(?![\w-])/.test(api)))) {
+    // a graphql query is a read unless its body holds a mutation (the body is in the quotes `text` blanks)
+    const graphql = !!api && /\bapi\s+(?:-\S+\s+)*graphql(?![\w/-])/i.test(api)
+    const write = !!api && (graphql ? /mutation/i.test(command) || /\s--input(?![\w-])/.test(api)
+      : (method !== undefined && method.toUpperCase() !== 'GET')
+        || /\s(?:-f|-F|--field|--raw-field|--input)(?![\w-])/.test(api))
+    if (GH_DENIED.test(text) || write) {
       return 'OKe reviewers post and change nothing on GitHub: report what you found, the PM acts on it.'
     }
   }

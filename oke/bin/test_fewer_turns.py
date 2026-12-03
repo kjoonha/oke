@@ -528,6 +528,54 @@ class TestReviewer(FewerTurnsBase):
         self.assertIn(u"## Review rules (REVIEW.md at HEAD)\n    ## rules\n    OWNER-RULE", text)
         self.assertNotIn(u"WORKER-REWRITE", text)
 
+    def test_review_md_is_read_where_the_work_began_and_round_one_stays(self):
+        self.put(os.path.join(self.repo, "REVIEW.md"), u"## rules\nOWNER-RULE\n")
+        self.put(os.path.join(self.repo, "a.txt"), u"a\n")
+        self.git(self.repo, "add", "a.txt", "REVIEW.md")
+        self.git(self.repo, "commit", "-q", "-m", "a")
+        self.assertEqual(self.cli("job", "subagent", "fix-a", "w1", "--type", "oke:worker"), 0, self.err)
+        self.put(os.path.join(self.repo, "REVIEW.md"), u"WORKER-REWRITE\n")
+        self.put(os.path.join(self.repo, "a.txt"), u"b\n")
+        self.git(self.repo, "commit", "-q", "-am", "work")
+        text = self.review_text("--files", "a.txt")
+        self.assertIn(u"OWNER-RULE", text)
+        self.assertNotIn(u"WORKER-REWRITE", text)
+        rv = os.path.join(self.home, "jobs", "fix-a", "fix-a-rv")
+        self.put(os.path.join(rv, "report.md"), u"type: done\nseq: 1\n---\nverdict: pass\n")
+        self.review_text("--files", "a.txt")
+        self.assertEqual(oke.read_header(os.path.join(rv, "assignment.md"))["seq"], 2)
+        self.assertEqual(oke.read_header(os.path.join(rv, "assignment-1.md"))["seq"], 1)
+
+    def test_the_whole_assignment_is_capped_and_a_link_is_not_followed(self):
+        for name, cap in (("ASSIGN_TOTAL_CAP", 100), ("ASSIGN_FILE_CAP", 80), ("ASSIGN_NEW_BUDGET", 500)):
+            self.addCleanup(setattr, oke, name, getattr(oke, name))
+            setattr(oke, name, cap)
+        self.put(os.path.join(self.repo, "n1.py"), u"a" * 200 + u"\n")
+        self.put(os.path.join(self.repo, "n2.py"), u"b" * 200 + u"\n")
+        link = os.path.join(self.repo, "n3.py")
+        try:
+            os.symlink(os.path.join(self.repo, "n1.py"), link)
+        except (OSError, NotImplementedError, AttributeError):
+            link = None
+        files = ["n1.py", "n2.py"] + (["n3.py"] if link else [])
+        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, None, files, self.home))
+        self.assertIn(u"a" * 80 + u"\n    (cut", text.replace(u"\n(cut", u"\n    (cut"))  # n1 stops at its cap
+        self.assertIn(u"b" * 20, text)  # n2 gets the 20 bytes the total leaves
+        self.assertNotIn(u"b" * 21, text)
+        if link:
+            self.assertIn(u"### n3.py\n(over the new files' budget", text)
+            self.assertNotIn(u"(a link", text)
+
+    def test_a_link_among_the_new_files_is_listed_not_followed(self):
+        self.put(os.path.join(self.repo, "n1.py"), u"SECRET-TARGET\n")
+        try:
+            os.symlink(os.path.join(self.repo, "n1.py"), os.path.join(self.repo, "n3.py"))
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("no symlinks here")
+        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, None, ["n3.py"], self.home))
+        self.assertIn(u"### n3.py\n(a link: not embedded", text)
+        self.assertNotIn(u"SECRET-TARGET", text)
+
     def test_a_failed_git_diff_is_not_shown_as_no_changes(self):
         text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, ["no-such-ref", "--"], [], self.home))
         self.assertIn(u"(git diff failed: exit ", text)
