@@ -63,24 +63,6 @@ class TestWaitingOn(FlowWait):
         self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "report done fix-a")  # `job finish` refuses it and says why
 
-    def test_a_restarted_pm_is_told_which_jobs_lost_their_subagents(self):
-        # seen live: a crash took a PM's workers; revived, the PM ended its turns without going on
-        self.pm_job("fix-a", 2, WAITING(2, "work subagent a1"))
-        self.subagent("a1b2c3d4")
-        self.assertNotIn("subagents ended", oke.pm_jobs_note(oke.load_state(), "pm-toy", dead=True))
-        oke.end_subagents("pm-toy")
-        rec = oke.load_state()["jobs"]["fix-a"]["subagents"]["a1b2c3d4"]
-        self.assertTrue(rec["ended"] and rec["gone"])
-        self.assertIn("subagents ended with your old session (jobs fix-a)",
-                      oke.pm_jobs_note(oke.load_state(), "pm-toy", dead=True))
-        self.assertNotIn("subagents ended", oke.pm_jobs_note(oke.load_state(), "pm-toy"))
-
-    def test_a_lost_subagent_the_pm_replaced_is_no_longer_named_on_a_restart(self):
-        self.subagent("a1b2c3d4", at=1)
-        oke.end_subagents("pm-toy")  # a restart took it
-        self.subagent("e5f6a7b8", ended=True, at=time.time())  # the PM went on with a new one, which finished
-        self.assertNotIn("subagents ended", oke.pm_jobs_note(oke.load_state(), "pm-toy", dead=True))
-
     def test_the_board_shows_a_jobs_subagents_running_and_the_newest_one_ended(self):
         # seen live: a crash-killed worker kept its job red on the board while a newer one worked
         self.subagent("old111111", ended=True, at=1)

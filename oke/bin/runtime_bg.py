@@ -168,7 +168,7 @@ def with_bg_settings(argv, folder):
 
 class BgRuntime(object):
     name = "bg"
-    owns_orchestrator = False  # the orchestrator is the user's own session: never revived
+    owns_orchestrator = False  # the orchestrator is the user's own session: a PM's tick does not record it
 
     def inside(self):
         return True  # any terminal or host where claude runs

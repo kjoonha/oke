@@ -438,7 +438,7 @@ class HerdrRuntime(object):
     herdr pane id. Errors are HerdrError with herdr's own codes."""
 
     name = "herdr"
-    owns_orchestrator = True  # a PM may revive a dead orchestrator in its pane
+    owns_orchestrator = True  # a PM's tick records the orchestrator's session when herdr knows it
 
     def inside(self):
         return os.environ.get("HERDR_ENV") == "1"

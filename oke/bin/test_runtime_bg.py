@@ -254,20 +254,13 @@ class TestIdentityInBg(BgBase):
         self.assertEqual(self.cli("tick", "--pane", "session:s-2"), 0, self.err)
         self.assertEqual(json.loads(self.out)["agent"], "pm-toy")
 
-    def test_compact_hook_finds_a_bg_pm_by_its_session(self):
-        self.bg_pm()
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-2"
-        self.assertIn("pms/pm-toy/assignment.md", oke.compact_message())
-
-    def test_a_bg_pm_never_revives_the_orchestrator(self):
+    def test_a_bg_pms_tick_names_it(self):
         os.environ["OKE_RUNTIME"] = "bg"
         st = oke.load_state()
         st["orchestrator"] = {"pane": "session:sid-orch"}
         put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
         oke.save_state(st)
         self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
-        self.addCleanup(setattr, oke, "revive", oke.revive)
-        oke.revive = lambda name: self.fail("revived " + name)
         self.assertEqual(self.cli("tick", "--pane", "session:s-2"), 0, self.err)
         out = json.loads(self.out)
         self.assertEqual(out["role"], "pm")

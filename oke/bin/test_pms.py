@@ -450,17 +450,6 @@ class TestJobPath(PmBase):
         self.assertNotIn("restart", json.loads(self.out))
         self.assertFalse(hasattr(oke, "restart_later") or hasattr(oke, "cmd_restart_pm"))
 
-    def test_a_revived_pm_gets_its_own_workspace(self):
-        st = oke.load_state()
-        st["orchestrator"]["pane"] = "w1:p1"
-        oke.save_state(st)
-        self.fake({"pane list": [J({"panes": [{"pane_id": "w1:p1", "cwd": self.home}]})],
-                   "workspace create": [J({"root_pane": {"pane_id": "w5:p1"}})]})
-        self.assertEqual(oke.new_pane(oke.load_state(), "pm", "a", oke.pm_dir("a")), "w5:p1")
-        argv = " ".join(self.argv_of("workspace", "create")[-1])
-        self.assertIn("--label a", argv)
-        self.assertEqual(self.argv_of("pane", "split"), [])
-
     def test_a_job_that_worked_keeps_its_path(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
         self.advance("fix-a", "working")

@@ -349,7 +349,7 @@ class TestState(Base):
         self.assertEqual(self.cli("job", "subagent", "j", "x1", "--type", "general-purpose"), 1)
         self.assertEqual(self.cli("job", "subagent", "nope", "x1", "--type", "oke:worker"), 1)
 
-    def test_a_revived_agents_cost_adds_to_what_its_folder_cost_before(self):
+    def test_a_new_sessions_cost_adds_to_what_its_folder_cost_before(self):
         d = os.path.join(self.home, "jobs", "j", "j-w1")
         os.makedirs(d)
         with open(os.path.join(d, "usage.json"), "w") as f:
@@ -824,7 +824,7 @@ class TestSpawn(SpawnBase):
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
         self.assertIn("Select login method", self.err)
         self.assertEqual(self.argv_of("agent", "send-keys"), [])
-        # the user may answer it: a revive must be able to close this pane
+        # the user may answer it: the record keeps the terminal
         self.assertEqual(self.pm_record()["terminal"], "t-9")
 
     def test_spawn_reports_herdr_error_as_exit_1(self):
@@ -1109,11 +1109,6 @@ class TestStatus(SpawnBase):
         self.assertEqual(dead["jobs"]["j-work"]["class"], "disconnected")
         self.assertEqual(dead["jobs"]["j-plan"]["class"], "disconnected")
 
-    def test_orphan_job_dir(self):
-        os.makedirs(os.path.join(self.home, "jobs", "old-job"))
-        self.job("fix-a", "working")
-        self.assertEqual(self.status([])["orphan_job_dirs"], ["old-job"])
-
     def test_orchestrator_conflict(self):
         s = oke.load_state()
         s["orchestrator"] = {"pane": "w8:p1"}
@@ -1146,45 +1141,6 @@ class TestStatus(SpawnBase):
     def test_recovered_flag(self):
         self.write("home/state.json", "{broken")
         self.assertTrue(self.status([])["state_recovered"])
-
-
-class TestCompactHook(SpawnBase):
-    def setUp(self):
-        SpawnBase.setUp(self)
-        self.key = oke.repo_key(self.repo)
-
-    def test_compact_hook_silent_for_strangers(self):
-        os.environ["HERDR_PANE_ID"] = "w3:p9"
-        self.assertEqual(self.cli("compact-hook"), 0)
-        self.assertEqual(self.out, "")
-
-    def test_compact_hook_silent_without_pane_env(self):
-        self.assertEqual(self.cli("compact-hook"), 0)
-        self.assertEqual(self.out, "")
-
-    def test_compact_hook_for_pm(self):
-        s = oke.load_state()
-        put_pm(s, self.key, {"agent": "pm-toy", "pane": "w1:p3"})
-        oke.save_state(s)
-        os.environ["HERDR_PANE_ID"] = "w1:p3"
-        self.cli("compact-hook")
-        self.assertIn(oke.pm_dir(self.pm).replace("\\", "/") + "/assignment.md", self.out)
-
-    def test_compact_hook_for_orchestrator(self):
-        s = oke.load_state()
-        s["orchestrator"] = {"pane": "w7:p1"}
-        oke.save_state(s)
-        os.environ["HERDR_PANE_ID"] = "w7:p1"
-        self.cli("compact-hook")
-        self.assertIn("state.json", self.out)
-        self.assertIn("status", self.out)
-
-    def test_compact_hook_never_fails(self):
-        self.write("home/state.json", "{broken")
-        os.environ["HERDR_PANE_ID"] = "w7:p1"
-        self.assertEqual(self.cli("compact-hook"), 0)
-        self.assertEqual(self.out, "")
-        self.assertTrue(os.path.exists(os.path.join(self.home, "state.json")))
 
 
 def PANE(cwd, pane="w1:p9"):

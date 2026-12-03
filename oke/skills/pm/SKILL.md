@@ -91,10 +91,6 @@ on: <what you wait for, when type is waiting>
 4. Write decisions into files as you make them.
 5. Batch what does not depend on each other: several tool calls in one response, or one Bash call with the commands joined by `&&`. Every response costs a turn. For example: the checkout's `git status --short`, the Check command's run and the files a small plan touches, all at once; the plan's Write together with `$OKE job planned <job>`; a report's Write together with the board's Write.
 
-## If you were restarted or compacted
-
-Your first prompt says "You were restarted after a crash", or a message says "OKe: context was compacted": before you act, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/restart.md`.
-
 ## Rare cases
 
 - `direct: true` for a job (`$OKE job path` or `$OKE status`): read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/direct.md` for that job, from its plan on.
@@ -175,11 +171,9 @@ When it finishes, OKe saves its answer as `$OKE_HOME/jobs/<job>/<job>-w/report.m
 | `failed` | Once: send it back with what you see in its answer. Second time: report `failed` for that job with its answer |
 | no answer saved (no `type:` and `---` lines) | Once: send it back asking for its answer in its report format. Second time: report `failed` |
 
-**Sending it back.** A new instruction for the work subagent (findings, an answer, a commit): call `SendMessage` to its id with the instruction, so it goes on with what it knows. It is gone (`SendMessage` fails, or you were restarted): a new `oke:worker` call as in step 2, its prompt adding the changes its last answer named (`<job>-w/report.md`) and the job's current diff (`git -C <cwd> diff` and `git -C <cwd> status --short`; outside git, the files it named).
+**Sending it back.** A new instruction for the work subagent (findings, an answer, a commit): call `SendMessage` to its id with the instruction, so it goes on with what it knows. It is gone (`SendMessage` fails): a new `oke:worker` call as in step 2, its prompt adding the changes its last answer named (`<job>-w/report.md`) and the job's current diff (`git -C <cwd> diff` and `git -C <cwd> status --short`; outside git, the files it named).
 
 **Wrong wiki pages.** A report's `## wiki` section (work, review or planning) that marks a page `wrong` is yours to fix before you report the job `done`: `$OKE wiki status --job <job>` lists the pages with `wrong` above 0; correct each from what the report says is true, or archive it, with the `$OKE wiki` commands of `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/wiki.md`.
-
-**Recovery.** The subagents end with your session. Restarted after a crash, a job whose report is `waiting` on a work subagent continues with a new one, as under Sending it back, with what it was doing.
 
 **Review.** The work is uncommitted when it is reviewed. When a work subagent answers `done` and the job needs its review, call Agent in the background with `subagent_type: oke:reviewer` and a prompt that starts `Review job <job>.`, then a line `Files: <the files the job changed, new ones too; a name with a space in backticks>` (not needed for a job in its own worktree), and the language. As the call starts, OKe writes the round's assignment (`$OKE_HOME/jobs/<job>/<job>-rv/assignment.md`: the diff's text, each new file whole, the work subagent's latest Check output (each cut at a size cap, with a note naming the file to Read), in place the folder's other changed files that `Files:` does not name, the Earlier findings) and puts `Review: <its path>` before your prompt; it refuses the call with the reason. OKe runs the reviewer on `models.reviewer` from `$OKE_HOME/config.json`. Write your `waiting` report (`on: review subagent <id>`) and end your turn. When it finishes, OKe saves its answer as `report.md` next to the assignment; its completion notification holds the same text, so act on that. No `report.md` there means its answer lacked the `type`, `seq` and `verdict` lines: no review, so call it again. Every new review round is a new call. `job phase done` refuses until the job's last review passed. Once a review passes, change none of the job's files: a change after it, even a small fix, needs a new review round (`Review job <job>.`). A `small` job has no review and `job phase done` takes it as it is.
 

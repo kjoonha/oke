@@ -6,7 +6,7 @@ import time
 import unittest
 
 from test_oke import put_pm, AG, AGENT, E, J, OK, SpawnBase
-from test_revive import PANE_OK, ReviveBase, started
+from test_agents import PANE_OK, AgentBase, started
 import oke
 
 
@@ -459,7 +459,7 @@ class TestPmWait(InboxBase):
             oke.look_at = original
 
     def test_a_job_whose_message_is_not_sent_yet_is_not_owed(self):
-        # the orchestrator writes the assignment, then sets the phase, then maybe revives
+        # the orchestrator writes the assignment, then sets the phase, then maybe starts the PM
         # the PM, and only then sends: that gap is no "idle, no report"
         self.pm_job("fix-a", 3, REPORT("waiting", 2), sent=False)
         self.fake({"agent get": [AGENT("idle")]})
@@ -557,7 +557,7 @@ class TestPmWait(InboxBase):
         self.assertEqual(self.wait(), "no_jobs")
 
     def test_a_cancel_for_the_last_job_of_a_dead_pm_is_dropped(self):
-        # nobody revives a PM without open jobs: the cancel must not wait for the next PM
+        # nobody starts a PM without open jobs: the cancel must not wait for the next PM
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({})
         self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 3)")
@@ -656,52 +656,22 @@ class TestPmWait(InboxBase):
         self.assertFalse(any("assignment updated" in t for t in texts))
 
 
-class TestPmFolderUsers(ReviveBase):
+class TestPmFolderUsers(AgentBase):
     pm_job = S3Base.pm_job
     put = S3Base.put
 
     def setUp(self):
-        # ReviveBase's PM, without its children: a PM has no worker panes
+        # AgentBase's PM, without its children: a PM has no worker panes
         SpawnBase.setUp(self)
         os.environ["HERDR_ENV"] = "1"
         self.key = oke.repo_key(self.repo)
         self.job("fix-a", "working")
         s = oke.load_state()
         put_pm(s, self.key, {"agent": "pm-toy", "pane": "w1:p3", "session": "s-pm", "seq": 1})
-        s["orchestrator"] = {"pane": "w7:p1", "session": "s-o", "cwd": self.repo,
-                             "argv": ["--plugin-dir", "X", "--resume", "old", "--model", "opus"]}
+        s["orchestrator"] = {"pane": "w7:p1", "session": "s-o", "cwd": self.repo}
         oke.save_state(s)
         os.makedirs(oke.pm_dir(self.pm))
         self.write_pm_assignment()
-
-    def pm_scenario(self):
-        self.revive_scenario(**{"pane get": [PANE_OK("w1:p3")],
-                                "pane list": [J({"panes": []})],  # a revived PM gets its own workspace
-                                "workspace create": [J({"root_pane": {"pane_id": "w9:p1"}})],
-                                "agent get": [AGENT("working", name="pm-toy", pane="w9:p1", session="s-pm")]})
-
-    def test_a_new_job_report_resets_the_pm_revive_count(self):
-        folder = self.pm_job("fix-a", 1, REPORT("waiting", 1))
-        s = oke.load_state()
-        s["pms"][self.pm]["pm"].update(revives=3, report_mtime=1.0)
-        oke.save_state(s)
-        self.pm_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        pm = oke.load_state()["pms"][self.pm]["pm"]
-        self.assertEqual(pm["revives"], 1)
-        self.assertEqual(pm["report_mtime"], os.path.getmtime(os.path.join(folder, "report.md")))
-
-    def test_the_pm_revive_prompt_names_each_open_job_assignment(self):
-        self.pm_job("fix-a", 1)
-        self.pm_scenario()
-        oke.revive("pm-toy")
-        prompt = self.argv_of("agent", "prompt")[0][3]
-        self.assertIn("jobs/fix-a/pm/assignment.md", prompt)
-
-    def test_the_pm_compact_message_names_each_open_job_assignment(self):
-        self.pm_job("fix-a", 1)
-        os.environ["HERDR_PANE_ID"] = "w1:p3"
-        self.assertIn("jobs/fix-a/pm/assignment.md", oke.compact_message())
 
     def give_up(self):
         self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})

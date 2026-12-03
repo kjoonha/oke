@@ -919,7 +919,7 @@ export function withReviewerModel(e: any, configured: string | null): any {
   return configured && AGENT_MODELS.includes(configured) ? { ...rest, model: configured } : rest
 }
 
-/** The role and folder an OKe first or revive prompt names, else null: the mod knows
+/** The role and folder an OKe first prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. */
 export function promptRole(text: string): { role: string, folder: string } | null {
   // a path may hold spaces (a user folder): it ends at assignment.md
@@ -2026,8 +2026,7 @@ export const register: Register = on => {
     const agentBlock = (n: BoardNode, name: string) => {
       const t = times[n.agent]
       const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, undefined]
-      const extra = [n.report ? `report ${n.report}` : '', n.overdue ? `over expected ${n.overdue}` : '',
-        n.revives ? `revived ${n.revives}x` : ''].filter(Boolean)
+      const extra = [n.report ? `report ${n.report}` : '', n.overdue ? `over expected ${n.overdue}` : ''].filter(Boolean)
       const isOpen = open.includes(n.agent)
       const notes = NOTES.flatMap(([title, mark, label, noteColor]) =>
         section(n.board, title, 5).map(line => (

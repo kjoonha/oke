@@ -462,7 +462,6 @@ class TestWiki(SpawnBase):
         texts = [t.split(": ", 1)[1] for _, t in oke.inbox_messages(pm)]
         self.assertEqual(texts[0], "Job fix-b: go on")  # the PM still hears of the cancel itself
         self.assertTrue(texts[1].startswith("Job fix-a was cancelled"))
-        self.assertFalse(oke.should_be_alive(oke.load_state(), "pm", self.pm, "pm-x", {}))
 
     def test_cancel_never_ends_a_done_job(self):
         self.fake({})

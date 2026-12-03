@@ -1,4 +1,4 @@
-"""Slice 2: revive, tick, api-retry, locks. Shares the fake-herdr harness of test_oke."""
+"""Wait, tick, boundary, api-retry, spawn and locks. Shares the fake-herdr harness of test_oke."""
 import io
 import json
 import os
@@ -24,7 +24,7 @@ def started(argv):
     return [c for c in argv if c[:2] == ["agent", "start"]]
 
 
-class ReviveBase(SpawnBase):
+class AgentBase(SpawnBase):
     def setUp(self):
         SpawnBase.setUp(self)
         os.environ["HERDR_ENV"] = "1"
@@ -33,8 +33,7 @@ class ReviveBase(SpawnBase):
         s = oke.load_state()
         put_pm(s, self.key, {"agent": "pm-toy", "pane": "w1:p3", "session": "s-pm", "seq": 1,
                              "terminal": "term-3"})
-        s["orchestrator"] = {"pane": "w7:p1", "session": "s-o", "cwd": self.repo,
-                             "argv": ["--plugin-dir", "X", "--resume", "old", "--model", "opus"]}
+        s["orchestrator"] = {"pane": "w7:p1", "session": "s-o", "cwd": self.repo}
         oke.save_state(s)
         os.makedirs(oke.pm_dir(self.pm))
         self.write_pm_assignment()
@@ -68,7 +67,7 @@ class ReviveBase(SpawnBase):
         with io.open(p, encoding="utf-8") as f:
             return f.read()
 
-    def revive_scenario(self, **over):
+    def scenario(self, **over):
         s = {"agent list": [J({"agents": []})],
              "pane get": [J({"pane": {"pane_id": "w1:p3", "terminal_id": "term-3"}})],
              "pane process-info": [PINFO("bash")],
@@ -83,322 +82,13 @@ class ReviveBase(SpawnBase):
         self.fake(s)
 
 
-class TestRevive(ReviveBase):
-    def test_closes_the_old_pane_and_starts_in_a_place_of_its_own_with_resume(self):
-        # live: a force-killed claude leaves terminal modes set and the next start command
-        # typed into that shell arrives garbled, so the old pane is never reused
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertEqual(self.argv_of("pane", "close"), [["pane", "close", "w1:p3"]])
-        start = started(self.calls())
-        self.assertEqual(len(start), 1)
-        self.assertIn("w9:p1", start[0])
-        self.assertEqual(start[0][start[0].index("--resume") + 1], "s-pm")
-        prompt = self.argv_of("agent", "prompt")[0]
-        self.assertIn("restarted", prompt[3])
-        rec = self.rec()
-        self.assertEqual((rec["revives"], rec["session"], rec["pane"]), (1, "s-pm2", "w9:p1"))
-        self.assertIn("revived pm-toy", self.events())
-
-    def test_a_pm_revive_ends_its_subagents_and_names_their_jobs(self):
-        # a PM's work and review subagents live in its session: a restart ends them
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["subagents"] = {"a1": {"type": "oke:worker", "at": 1.0},
-                                           "r1": {"type": "oke:reviewer", "at": 2.0, "ended": 3.0}}
-        oke.save_state(s)
-        self.assertEqual(sorted(oke.job_subagents(oke.load_state(), self.pm)), ["a1", "r1"])
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        subs = oke.load_state()["jobs"]["fix-a"]["subagents"]
-        self.assertTrue(subs["a1"]["ended"])
-        self.assertTrue(subs["a1"]["gone"])
-        self.assertEqual(subs["r1"]["ended"], 3.0)  # ended before: left as it was
-        self.assertNotIn("gone", subs["r1"])
-        self.assertEqual(oke.job_subagents(oke.load_state(), self.pm), {"r1": {
-            "job": "fix-a", "type": "oke:reviewer", "target": None, "ended": True}})  # a1 went with the session
-        prompt = self.argv_of("agent", "prompt")[0][3]
-        self.assertIn("Your work and review subagents ended with your old session (jobs fix-a)", prompt)
-
-    def test_a_pm_revive_without_subagents_names_none(self):
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertNotIn("subagents ended", self.argv_of("agent", "prompt")[0][3])
-
-    def test_a_reused_pane_id_is_not_closed(self):
-        # after a herdr restart the recorded pane id can be a user's new shell
-        self.set_rec(terminal="term-old")
-        self.revive_scenario(**{"pane get": [J({"pane": {"pane_id": "w1:p3", "terminal_id": "term-user"}})]})
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertEqual(self.argv_of("pane", "close"), [])
-
-    def test_a_pane_with_no_recorded_terminal_is_not_closed(self):
-        s = oke.load_state()
-        s["pms"][self.pm]["pm"].pop("terminal", None)
-        oke.save_state(s)
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertEqual(self.argv_of("pane", "close"), [])
-
-    def test_revive_records_the_new_terminal(self):
-        self.revive_scenario(**{"pane get": [J({"pane": {"pane_id": "w9:p1", "terminal_id": "term-9"}})]})
-        oke.revive("pm-toy")
-        self.assertEqual(self.rec()["terminal"], "term-9")
-
-    def test_revives_are_counted_before_the_start(self):
-        # a watcher killed mid-start must not leave the count where it was
-        seen = []
-        original = oke.relaunch
-
-        def spy(*a):
-            seen.append(self.rec()["revives"])
-            return original(*a)
-        oke.relaunch = spy
-        try:
-            self.revive_scenario()
-            oke.revive("pm-toy")
-        finally:
-            oke.relaunch = original
-        self.assertEqual(seen, [1])
-
-    def test_a_record_gone_under_the_lock_is_unknown(self):
-        self.revive_scenario()
-        original = oke.find_target
-        calls = []
-
-        def vanishing(state, name):
-            calls.append(name)
-            return original(state, name) if len(calls) == 1 else None
-        oke.find_target = vanishing
-        try:
-            self.assertEqual(oke.revive("pm-toy"), "unknown")
-        finally:
-            oke.find_target = original
-
-    def test_a_pane_that_refuses_to_close_is_left(self):
-        self.revive_scenario(**{"pane close": [E("confirmation_required")]})
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertIn("w9:p1", started(self.calls())[0])
-
-    def test_the_orchestrator_pane_is_never_closed(self):
-        self.revive_scenario(**{
-                                "agent get": [AGENT("working", name="oke-orch", pane="w1:p8", session="s-o2")]})
-        self.assertEqual(oke.revive("orchestrator"), "revived")
-        self.assertEqual(self.argv_of("pane", "close"), [])
-
-    def test_busy_when_another_watcher_holds_the_lock(self):
-        self.assertTrue(oke.try_lock("revive-pm-toy"))
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "busy")
-        self.assertEqual(self.calls(), [])
-
-    def test_lock_released_after_revive(self):
-        self.revive_scenario()
-        oke.revive("pm-toy")
-        self.assertTrue(oke.try_lock("revive-pm-toy"))
-
-    def test_listed_agent_is_alive(self):
-        self.revive_scenario(**{"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3")]})]})
-        self.assertEqual(oke.revive("pm-toy"), "alive")
-        self.assertEqual(started(self.calls()), [])
-
-    def test_another_claude_in_the_recorded_pane_is_not_this_agent(self):
-        # a pane id alone is no identity: oke wait would otherwise loop on "alive" forever
-        self.revive_scenario(**{"agent list": [J({"agents": [AG(None, pane="w1:p3", session=None)]})]})
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-
-    def test_an_asked_revive_has_no_limit(self):
-        self.set_rec(revives=3, report_mtime=None)
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-
-    def test_an_automatic_resume_is_never_repeated_without_a_report(self):
-        # `--auto`: a revive that failed or died at once goes to the user
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy", auto=True), "revived")
-        self.assertTrue(self.rec()["auto_revived"])
-        self.assertEqual(oke.revive("pm-toy", auto=True), "ask")
-        self.assertEqual(oke.revive("pm-toy"), "revived")  # the user said resume
-        self.assertFalse(self.rec()["auto_revived"])
-        self.assertEqual(oke.revive("pm-toy", auto=True), "revived")
-
-    def test_a_revived_agent_gets_the_mail_queued_while_it_was_down(self):
-        # seen in an e2e: the mail stayed in the inbox and the PM worked from the older assignment
-        oke.queue_mail("pm-toy", "orchestrator", "use the new plan")
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertIn("OKe inbox: orchestrator: use the new plan", json.dumps(self.calls()))
-        self.assertEqual(oke.inbox_messages("pm-toy"), [])
-
-    def test_mail_a_deliver_holds_is_left_to_it(self):
-        oke.queue_mail("pm-toy", "orchestrator", "use the new plan")
-        self.assertTrue(oke.try_lock("deliver-pm-toy"))
-        try:
-            self.revive_scenario()
-            self.assertEqual(oke.revive("pm-toy"), "revived")
-        finally:
-            oke.unlock("deliver-pm-toy")
-        self.assertNotIn("use the new plan", json.dumps(self.calls()))
-        self.assertEqual(len(oke.inbox_messages("pm-toy")), 1)
-
-    def test_only_mail_that_fits_goes_with_the_start(self):
-        # a Windows command line holds about 32k characters
-        for i in range(3):
-            oke.queue_mail("pm-toy", "orchestrator", ("m%d " % i) + "x" * 7000)
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertIn("m1 x", json.dumps(self.calls()))
-        self.assertNotIn("m2 x", json.dumps(self.calls()))
-        self.assertEqual([t[:17] for _, t in oke.inbox_messages("pm-toy")], ["orchestrator: m2 "])  # left to deliver
-
-    def test_mail_stays_queued_when_the_revive_fails(self):
-        oke.queue_mail("pm-toy", "orchestrator", "use the new plan")
-        original = oke.relaunch
-
-        def broken(*a):
-            raise runtime_herdr.HerdrError("agent_not_ready", "no")
-        self.revive_scenario()
-        self.assertEqual(len(oke.inbox_messages("pm-toy")), 1)
-        oke.relaunch = broken
-        try:
-            self.assertEqual(oke.revive("pm-toy"), "failed")
-        finally:
-            oke.relaunch = original
-        self.assertEqual(len(oke.inbox_messages("pm-toy")), 1)
-
-    def test_an_automatic_resume_lost_to_an_outage_does_not_count(self):
-        original = oke.relaunch
-
-        def down(*a):
-            raise runtime_herdr.HerdrError("herdr_unavailable", "down")
-        oke.relaunch = down
-        try:
-            self.revive_scenario()
-            with self.assertRaises(runtime_herdr.HerdrError):
-                oke.revive("pm-toy", auto=True)
-        finally:
-            oke.relaunch = original
-        self.assertFalse(self.rec().get("auto_revived"))
-        self.assertEqual(oke.revive("pm-toy", auto=True), "revived")  # not refused as a second one
-
-    def test_a_report_after_an_automatic_resume_allows_the_next(self):
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy", auto=True), "revived")
-        self.job_report("type: waiting\nseq: 2\n---\n")
-        os.utime(os.path.join(oke.pm_job_dir("fix-a"), "report.md"), (1e9, 1e9))
-        self.assertEqual(oke.revive("pm-toy", auto=True), "revived")
-
-    def test_new_report_resets_the_death_count(self):
-        self.job_report("type: waiting\nseq: 2\n---\n")
-        self.set_rec(revives=3, report_mtime=1.0)
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        self.assertEqual(self.rec()["revives"], 1)
-
-    def test_strip_resume(self):
-        self.assertEqual(oke.strip_resume(["-r", "--model", "x", "--resume", "id", "-c", "--resume=z", "a"]),
-                         ["--model", "x", "a"])
-
-    def test_failed_start_counts_and_logs(self):
-        self.revive_scenario(**{"agent start": [E("agent_start_failed")]})
-        self.assertEqual(oke.revive("pm-toy"), "failed")
-        self.assertEqual(self.rec()["revives"], 1)
-        self.assertIn("revive_failed pm-toy", self.events())
-        self.assertTrue(oke.try_lock("revive-pm-toy"))
-
-    def test_failed_start_closes_its_new_pane(self):
-        # live: a timed-out start left the name registered on a dead shell, which a
-        # watcher would read as alive
-        self.revive_scenario(**{"agent start": [E("timeout")]})
-        self.assertEqual(oke.revive("pm-toy"), "failed")
-        self.assertIn(["pane", "close", "w9:p1"], self.calls())
-
-    def test_reset_lets_the_user_resume_after_give_up(self):
-        self.set_rec(revives=3, report_mtime=None, gave_up=True)
-        self.revive_scenario()
-        self.assertEqual(self.cli("revive", "pm-toy", "--reset"), 0)
-        self.assertEqual(self.out.strip(), "revived")
-        self.assertEqual(self.rec()["revives"], 1)
-
-    def test_unknown_agent(self):
-        self.revive_scenario()
-        self.assertEqual(oke.revive("nobody"), "unknown")
-        self.assertEqual(self.calls(), [])
-
-    def test_revive_removes_a_stale_api_retry_file(self):
-        marker = os.path.join(oke.pm_dir(self.pm), "api-retry.json")
-        self.write_file(marker, "{}")
-        self.revive_scenario()
-        oke.revive("pm-toy")
-        self.assertFalse(os.path.exists(marker))
-
-    def test_pm_revives_with_its_launch_args(self):
-        self.revive_scenario(**{"pane get": [PANE_OK("w1:p3")],
-                                "pane list": [J({"panes": []})],
-                                "workspace create": [J({"root_pane": {"pane_id": "w9:p1"}})],
-                                "agent get": [AGENT("working", name="pm-toy", pane="w9:p1", session="s-pm")]})
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-        # its own workspace, labelled with its name, as `oke place` gives it
-        self.assertIn("--label pm-toy", " ".join(self.argv_of("workspace", "create")[-1]))
-        start = started(self.calls())[0]
-        self.assertEqual(start[2], "pm-toy")
-        self.assertEqual(start[start.index("--resume") + 1], "s-pm")
-        self.assertEqual(start[start.index("--model") + 1], "opus")
-        self.assertIn("pms/pm-toy/assignment.md", self.argv_of("agent", "prompt")[0][3])
-        self.assertEqual(oke.load_state()["pms"][self.pm]["pm"]["revives"], 1)
-
-    def test_pm_not_needed_without_open_job(self):
-        self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 0)
-        self.revive_scenario()
-        self.assertEqual(oke.revive("pm-toy"), "not_needed")
-
-    def test_orchestrator_revives_from_its_recorded_argv(self):
-        self.revive_scenario(**{"pane get": [E("pane_not_found")], "pane process-info": [E("pane_not_found")],
-                                "agent get": [AGENT("working", name="oke-orch", pane="w1:p8", session="s-o2")]})
-        self.assertEqual(oke.revive("orchestrator"), "revived")
-        start = started(self.calls())[0]
-        self.assertEqual(start[2], "oke-orch")
-        self.assertEqual(start[start.index("--") + 1:],
-                         ["--plugin-dir", "X", "--model", "opus", "--resume", "s-o"])
-        self.assertIn("w1:p3", self.argv_of("pane", "split")[0])
-        self.assertEqual(self.argv_of("agent", "prompt")[0][3], "/oke:team")
-        orch = oke.load_state()["orchestrator"]
-        self.assertEqual((orch["pane"], orch["revives"]), ("w1:p8", 1))
-
-    def test_orchestrator_without_recorded_argv_is_not_revived(self):
-        s = oke.load_state()
-        del s["orchestrator"]["argv"]
-        oke.save_state(s)
-        self.revive_scenario()
-        self.assertEqual(oke.revive("orchestrator"), "not_needed")
-
-
-class TestWaitRevives(ReviveBase):
-    def setUp(self):
-        ReviveBase.setUp(self)
-        self.revived = []
-        self._revive = oke.revive
-
-    def tearDown(self):
-        oke.revive = self._revive
-        ReviveBase.tearDown(self)
-
-    def stub(self, *results):
-        results = list(results)
-
-        def fake_revive(name, auto=False):
-            self.revived.append(name)
-            return results.pop(0) if len(results) > 1 else results[0]
-        oke.revive = fake_revive
-
+class TestWait(AgentBase):
     def wait(self, polls):
         return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key=self.pm)
 
-    def test_a_gone_pm_ends_the_wait_without_a_revive(self):
-        # the caller decides; OKe revives nobody by itself
-        self.stub("revived")
+    def test_a_gone_pm_ends_the_wait(self):
         self.fake({"agent get": [E("agent_not_found")], "agent list": [J({"agents": []})]})
         self.assertEqual(self.wait(4), "gone")
-        self.assertEqual(self.revived, [])
 
     def test_a_lost_name_with_a_live_session_is_not_gone(self):
         self.fake({"agent get": [E("agent_not_found")],
@@ -410,16 +100,9 @@ class TestWaitRevives(ReviveBase):
         self.assertIsNone(self.wait(4))
 
 
-class TestTick(ReviveBase):
+class TestTick(AgentBase):
     def setUp(self):
-        ReviveBase.setUp(self)
-        self.revived = []
-        self._revive = oke.revive
-        oke.revive = lambda name, auto=False: self.revived.append(name) or "revived"
-
-    def tearDown(self):
-        oke.revive = self._revive
-        ReviveBase.tearDown(self)
+        AgentBase.setUp(self)
 
     def tick(self, pane, agents, *flags):
         self.fake({"agent list": [J({"agents": agents})]})
@@ -429,15 +112,7 @@ class TestTick(ReviveBase):
     def test_unknown_pane_does_nothing(self):
         out = self.tick("w9:p9", [])
         self.assertIsNone(out["role"])
-        self.assertEqual(self.revived, [])
         self.assertEqual(self.calls(), [])
-
-    def test_the_watchers_revive_nobody(self):
-        out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o")])
-        self.assertEqual(out["role"], "orchestrator")
-        out = self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm")])
-        self.assertEqual(out["role"], "pm")
-        self.assertEqual(self.revived, [])
 
     def test_a_pane_with_another_session_is_not_the_orchestrator(self):
         # pane ids come back after a herdr restart: pane alone is not identity
@@ -452,7 +127,6 @@ class TestTick(ReviveBase):
         self.assertIsNone(out["role"])
         out = self.tick("w7:p1", [AG(None, pane="w7:p1", session=None)], "--session", "s-o")
         self.assertEqual(out["role"], "orchestrator")
-        self.assertEqual(self.revived, [])
 
     def test_a_pane_whose_session_herdr_does_not_know_is_not_the_orchestrator(self):
         out = self.tick("w7:p1", [AG(None, pane="w7:p1", session=None)])
@@ -465,7 +139,6 @@ class TestTick(ReviveBase):
                             AG(None, pane="w7:p1", session="s-o")])
         with io.open(oke.state_path(), encoding="utf-8") as f:
             self.assertEqual(f.read(), before)
-        self.assertEqual(self.revived, [])
 
     def test_records_a_pm_session_that_spawn_could_not_see(self):
         self.set_rec(session=None)
@@ -491,7 +164,7 @@ class TestTick(ReviveBase):
         self.assertEqual(info["cwd"].rstrip("/"), os.path.realpath(self.repo).replace("\\", "/").rstrip("/"))
 
     def test_new_events_from_offset(self):
-        oke.log_event("revived pm-toy pane w1:p3")
+        oke.log_event("started pm-toy pane w1:p3")
         # no offset yet: a mod that just started does not replay old events
         first = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("pm-toy", pane="w1:p3")])
         self.assertEqual(first["events"], [])
@@ -559,7 +232,7 @@ class TestTick(ReviveBase):
         self.assertEqual(os.path.normcase(me["folder"]), os.path.normcase(oke.pm_dir(self.pm)))
 
 
-class TestBoundary(ReviveBase):
+class TestBoundary(AgentBase):
     def boundary(self, pane):
         self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm"),
                                                 AG(None, pane="w7:p1", session="s-o")]})]})
@@ -609,7 +282,7 @@ class TestBoundary(ReviveBase):
         self.assertIn("job fix-a is open (", out["next"])  # answered, but it comes back
 
 
-class TestApiRetry(ReviveBase):
+class TestApiRetry(AgentBase):
     def retry(self, pane, *args):
         self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm"),
                                                 AG(None, pane="w7:p1", session="s-o")]})]})
@@ -674,10 +347,10 @@ class TestApiRetry(ReviveBase):
         self.assertEqual(self.retry("w9:p9", "--attempt", "1", "--error", "overloaded")["action"], "none")
 
 
-class TestClaimRecordsLaunch(ReviveBase):
-    def test_claim_records_argv_session_and_cwd(self):
+class TestClaimRecordsSession(AgentBase):
+    def test_claim_records_the_session(self):
         s = oke.load_state()
-        s["orchestrator"] = {"pane": "w7:p1", "revives": 2}
+        s["orchestrator"] = {"pane": "w7:p1"}
         oke.save_state(s)
         os.environ["HERDR_PANE_ID"] = "w7:p1"
         sc = help_ok()
@@ -688,36 +361,11 @@ class TestClaimRecordsLaunch(ReviveBase):
         self.fake(sc)
         self.assertEqual(self.cli("status", "--claim"), 0)
         orch = oke.load_state()["orchestrator"]
-        self.assertEqual(orch["argv"], ["--plugin-dir", "P", "--model", "opus"])
+        self.assertNotIn("argv", orch)
         self.assertEqual(orch["session"], "s-o9")
-        self.assertEqual(orch["cwd"], "C:\\r\\")
-        self.assertEqual(orch["revives"], 0)
 
 
-class TestClaimAfterRevive(ReviveBase):
-    def test_claim_by_a_revived_orchestrator_keeps_the_count(self):
-        s = oke.load_state()
-        s["orchestrator"].update(pane="w7:p9", revives=2, agent="oke-orch")
-        oke.save_state(s)
-        os.environ["HERDR_PANE_ID"] = "w7:p9"
-        sc = help_ok()
-        sc["agent list"] = [J({"agents": [AG("oke-orch", pane="w7:p9", session="s-o")]})]
-        sc["pane process-info"] = [PINFO("claude.exe")]
-        self.fake(sc)
-        self.assertEqual(self.cli("status", "--claim"), 0)
-        self.assertEqual(oke.load_state()["orchestrator"]["revives"], 2)
-
-    def test_a_revived_orchestrator_pane_is_closed_on_the_next_revive(self):
-        s = oke.load_state()
-        s["orchestrator"].update(agent="oke-orch", terminal="term-5", pane="w1:p5")
-        oke.save_state(s)
-        self.revive_scenario(**{"agent get": [AGENT("working", name="oke-orch", pane="w1:p8", session="s-o2")],
-                                "pane get": [J({"pane": {"pane_id": "w1:p5", "terminal_id": "term-5"}})]})
-        self.assertEqual(oke.revive("orchestrator"), "revived")
-        self.assertEqual(self.argv_of("pane", "close"), [["pane", "close", "w1:p5"]])
-
-
-class TestSpawnTerminal(ReviveBase):
+class TestSpawnTerminal(AgentBase):
     def spawn_scenario(self):
         self.fake({"agent list": [J({"agents": []})], "pane split": [J({"pane": {"pane_id": "w1:p9"}})],
                    "agent start": [AGENT()], "agent prompt": [J({"type": "agent_prompted"})],
@@ -749,7 +397,7 @@ class TestSpawnTerminal(ReviveBase):
         self.assertEqual(self.calls(), [])
 
 
-class TestLock(ReviveBase):
+class TestLock(AgentBase):
     def test_a_file_system_without_locks_is_an_error_not_a_held_lock(self):
         import errno
         name = "msvcrt" if os.name == "nt" else "fcntl"
@@ -802,3 +450,23 @@ class TestLock(ReviveBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDeadPmGetsAFreshSession(AgentBase):
+    def test_work_for_a_dead_pm_starts_a_fresh_session_with_its_inbox(self):
+        self.assertEqual(self.cli("send", "pm-toy", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
+        self.scenario()
+        self.assertEqual(oke.pm_running("pm-toy"), "spawned")
+        start = started(self.calls())
+        self.assertEqual(len(start), 1)
+        self.assertIn("w9:p1", start[0])
+        self.assertNotIn("--resume", start[0])
+        prompt = self.argv_of("agent", "prompt")[0][3]
+        self.assertIn("You are OKe PM pm-toy", prompt)
+        self.assertIn("Job fix-a: assignment updated (seq 2)", prompt)
+        self.assertEqual(self.rec()["pane"], "w9:p1")
+
+    def test_a_live_pm_is_left_alone(self):
+        self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})
+        self.assertEqual(oke.pm_running("pm-toy"), "alive")
+        self.assertEqual(started(self.calls()), [])

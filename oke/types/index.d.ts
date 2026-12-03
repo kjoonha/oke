@@ -7,7 +7,6 @@ export type BoardNode = {
   /** The `expect:` of a waiting report whose wait ran past 1.5x it; null otherwise. */
   overdue?: string | null
   board: string
-  revives: number
   /** Minutes a PM with an open job has shown no sign of life, once past `quiet_minutes`. */
   quiet?: number | null
   /** US dollars the agent's session has cost, from its usage.json; null before its first turn. */

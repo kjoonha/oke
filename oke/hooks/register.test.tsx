@@ -9,12 +9,12 @@ const BOARD = [{
     words: 'add a subtract button to the calculator', summary: 'a subtract button', step: 'reviewing',
     steps: ['plan', 'work', 'review'], at: 2, agents: [{
     agent: 'calc-sub-w1', role: 'worker', status: 'working', pane: 'w7:p9', report: null,
-    board: '## Now\nwriting sub', revives: 1, cost: 0.4, todos: [
+    board: '## Now\nwriting sub', cost: 0.4, todos: [
       { content: 'write sub', status: 'completed' }, { content: 'test sub', status: 'in_progress' },
       { content: 'docs', status: 'pending' }] }] },
   { job: 'calc-add', phase: 'done', pending: null, agents: [{
     agent: 'calc-add-w1', role: 'worker', status: 'idle', pane: 'w7:p8', report: 'done',
-    board: '', revives: 0, todos: [] }] }],
+    board: '', todos: [] }] }],
 }]
 
 let tickRole = 'pm'
@@ -274,7 +274,7 @@ test('the board lists an agent and expands its board.md', async ($, on) => {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeFalsy()  // agents show once the job is open
     await ui.press({ key: 'open-job:calc-sub' })
-    expect((await ui.find({ key: 'open-calc-sub-w1' }))?.text).toMatch(/● w1 working .*revived 1x/)
+    expect((await ui.find({ key: 'open-calc-sub-w1' }))?.text).toMatch(/● w1 working/)
     expect(await ui.find({ type: 'Text', text: /## Now/ })).toBeFalsy()
     expect(await ui.find({ key: 'go-calc-sub-w1' })).toBeFalsy()
     await ui.press({ key: 'open-calc-sub-w1' })
@@ -337,7 +337,7 @@ test('a quiet PM shows quiet Nm under its name, folded or not', async ($, on) =>
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
-  tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '', revives: 0,
+  tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '',
     todos: [], quiet: 12 } }]
   engine(on, [], [])
   try {
@@ -755,7 +755,7 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   const job = (name: string) => ({ job: name, phase: 'working', pending: null, agents: [{
-    agent: `${name}-w1`, role: 'worker', status: 'working', pane: null, report: null, board: '', revives: 0, todos: [] }] })
+    agent: `${name}-w1`, role: 'worker', status: 'working', pane: null, report: null, board: '', todos: [] }] })
   // e: a PM's background subagent works on it, with no pane of its own; f: nobody works on it
   const quiet = (name: string, subagent: boolean) => ({ ...job(name), agents: [], subagent })
   tickBoard = [{ name: 'toy', key: 'toy', pm: null,
@@ -957,7 +957,7 @@ test('the board shows to decide, to check and blocked from board.md, not what is
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', jobs: [], pm: {
-    agent: 'pm-toy', role: 'pm', status: 'working', pane: null, report: null, revives: 0, todos: [],
+    agent: 'pm-toy', role: 'pm', status: 'working', pane: null, report: null, todos: [],
     board: 'agent: pm-toy\n---\n## Now\nplanning\n## Decisions        (decided, with why)\n- JWT over sessions: no shared store\n'
       + '## Decision needed\nuser: keep the old endpoint?\n## To check\nnone\n## Blocked\nnone' } }]
   engine(on, [], [])
@@ -1175,17 +1175,17 @@ test('after a reload with a role kept in the who atom, a call before session.sta
   }
 })
 
-test('the first or revive prompt names the role and folder', () => {
+test('the first prompt names the role and folder', () => {
   expect(promptRole('Use the oke:reviewer skill. Your assignment file is C:/oke/jobs/j/j-rv/assignment.md.')).toBeNull()
-  expect(promptRole('You were restarted after a crash. Use the oke:pm skill. Re-read your assignment file '
+  expect(promptRole('Use the oke:pm skill. Re-read your assignment file '
     + '/h/repos/r/pm/assignment.md and your board.md')).toEqual({ role: 'pm', folder: '/h/repos/r/pm' })
   expect(promptRole('Use the oke:pm skill. Your assignment file is C:/Users/A B/.oke/pms/r/assignment.md. Read'))
     .toEqual({ role: 'pm', folder: 'C:/Users/A B/.oke/pms/r' })
   expect(promptRole('Call the Skill tool with the oke:pm skill. Do that first: read or change nothing before it. '
     + 'Your assignment file is C:/h/pms/conv/assignment.md: then read it and follow it as the skill says.'))
     .toEqual({ role: 'pm', folder: 'C:/h/pms/conv' })
-  expect(promptRole('You were restarted after a crash. Call the Skill tool with the oke:worker skill. Do that first, '
-    + 'then re-read your assignment file /h/jobs/j/j-w1/assignment.md and your board.md, and continue.')).toBeNull()
+  expect(promptRole('Call the Skill tool with the oke:worker skill. Do that first, '
+    + 'then read your assignment file /h/jobs/j/j-w1/assignment.md and your board.md, and continue.')).toBeNull()
   expect(promptRole('please use the oke skill')).toBeNull()
   // a PM started with its skill and standing assignment in its system prompt, its first job in the prompt
   expect(promptRole('You are OKe PM calc. Your oke:pm skill and your standing assignment file '

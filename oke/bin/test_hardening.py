@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Review findings 4-11 (timeouts, outages during a revive, phase gates, sender,
+"""Review findings 4-11 (timeouts, phase gates, sender,
 reviewer verdict and permissions, orchestrator conflict)."""
 import json
 import os
@@ -8,7 +8,7 @@ import unittest
 import oke
 import runtime_herdr
 from test_oke import put_pm, AGENT, SpawnBase
-from test_revive import E, ReviveBase
+from test_agents import E, AgentBase
 
 
 class TestHerdrTimeout(SpawnBase):
@@ -27,22 +27,6 @@ class TestHerdrTimeout(SpawnBase):
                 del os.environ["OKE_HERDR"]
             else:
                 os.environ["OKE_HERDR"] = old_argv
-
-
-class TestOutageDuringRevive(ReviveBase):
-    def test_an_outage_does_not_count_as_a_crash(self):
-        real = oke.relaunch
-
-        def down(*a, **k):
-            raise oke.HerdrError("herdr_unavailable", "down")
-        oke.relaunch = down
-        try:
-            self.fake({"agent list": [{"stdout": json.dumps({"result": {"agents": []}})}]})
-            with self.assertRaises(oke.HerdrError):
-                oke.revive("pm-toy")
-            self.assertEqual(oke.load_state()["pms"]["pm-toy"]["pm"].get("revives", 0), 0)
-        finally:
-            oke.relaunch = real
 
 
 class TestPhaseGates(SpawnBase):

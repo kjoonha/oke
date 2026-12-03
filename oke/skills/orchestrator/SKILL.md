@@ -11,7 +11,7 @@ You are the single point of contact. PMs do the work in other herdr panes, one p
 
 Several jobs run at once. The user creates named PMs (roles such as `backend` or `docs`). A PM is only a name with its own wiki. Every job belongs to one PM and changes one path (a git checkout or a plain folder), which the PM finds while planning. You never choose the PM yourself: the user names or picks it (see "Pick the PM").
 
-Every question that has choices (resume, a dialog) goes through `AskUserQuestion`. Do not open a popup to ask what job to do: after the start procedure, say in one line that OKe is ready and wait for the user's instruction.
+Every question that has choices (a dialog) goes through `AskUserQuestion`. Do not open a popup to ask what job to do: after the start procedure, say in one line that OKe is ready and wait for the user's instruction.
 
 ## Tool
 
@@ -40,10 +40,9 @@ Never edit `$OKE_HOME/state.json` by hand. Use `$OKE job ...`. Never delete a fo
 3. `herdr.missing` not empty: name the missing herdr commands, stop (only in a herdr pane).
 4. `orchestrator_conflict` set: say which pane already runs the orchestrator, stop.
 5. `state_recovered` true: tell the user state.json was unreadable and saved as `state.json.bad`.
-6. A job with class `disconnected`, or an entry in `orphan_job_dirs`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/recovery.md`. Jobs with class `closed` are not asked either.
+6. A job with class `disconnected` (its PM is gone): tell the user once, in one line. Giving that job work again starts a fresh PM, which reads its inbox; nothing is restored. Jobs with class `closed` are not mentioned.
 7. OKe waits on every PM with open jobs for you (see "Wait"): start no `oke wait` yourself.
 8. Run the queue (see "Queue").
-9. Started by `/oke:resume` (everything was down, for example after a reboot): do not ask at step 6. Run `$OKE resume-all` instead; it revives every PM that has an unfinished job Then step 8.
 
 ## Watching
 
@@ -107,7 +106,7 @@ OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself
 | `finished <job> (an answer...)` | OKe finished an answer job (done, then archive); the PM's report follows the line. Act as "Flow" says for a PM's answer, with no `job finish` |
 | `blocked` | The PM itself is at a dialog. This comes before the queue. Ask: approve once / deny / go to that pane. Send the key yourself: `$OKE keys <pm> enter` to approve, `$OKE keys <pm> esc` to deny, or `$OKE attach <pm>` (then tell the user to answer the dialog there and to tell you when done, end your turn, and continue only after the user says so). Never send a second key for the same dialog. |
 | `idle_no_report again <job>`, `bad_report again <job> ...` | OKe nudged the PM once and it did not help. Do not nudge again: the queue lists that job as `silent`. Run the queue |
-| `gone` | The PM died. Ask once for all its open jobs: resume (`$OKE revive <pm> --reset`) / cancel (see "Giving up") |
+| `gone` | The PM died. Tell the user its pane is gone. Giving it work again (`job give`) starts a fresh PM; to drop the job, cancel it (see "Giving up") |
 | `{"deliver": {"to": ..., "text": ...}}` | The PM runs as a background session. Call `SendMessage` with `to` and `text` exactly as given. Not a result to show the user |
 
 ## Queue

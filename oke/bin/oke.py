@@ -529,7 +529,7 @@ def header_list(header, field):
 
 def write_lean_settings(folder, plugins=(), dirs=()):
     """Settings for a lean child: only the user's herdr hooks (herdr learns the session
-    id from them, revive needs it), PreToolUse guards, deny rules, env, and the plugins
+    id from them), PreToolUse guards, deny rules, env, and the plugins
     its assignment asks for.
     Returns the file path, or None if unwritable."""
     user = user_json(os.path.join(claude_config_dir(), "settings.json"))
@@ -1460,8 +1460,7 @@ def cmd_spawn(args):
         info = runtime().start(agent, pane, cli_args, prompt, trusted_folder, save_record)
         mark_read(agent, mail)
     except DialogError as e:
-        # The record stays (the user may answer the dialog); a revive closes the old
-        # pane only when it knows this terminal.
+        # The record stays: the user may answer the dialog.
         record["terminal"] = runtime().place_id(pane)
         if not save_record():
             return gone_pm(pane)
@@ -1475,7 +1474,7 @@ def cmd_spawn(args):
             unlock(lock)
     record["pane"] = info.get("pane_id", pane)
     record["session"] = session_of(info)
-    record["terminal"] = runtime().place_id(record["pane"])  # lets a revive close this pane safely
+    record["terminal"] = runtime().place_id(record["pane"])
     if not save_record():
         return gone_pm(record["pane"])
     print(json.dumps({"agent": agent, "pane": record["pane"], "session": record["session"]}))
@@ -1823,7 +1822,7 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
         except (OSError, StateError):
             no_jobs = False  # read again on the next poll, as above
         if no_jobs:
-            # A dead PM without open jobs: nobody revives it, and the next PM of this
+            # A dead PM without open jobs: nothing starts it again, and the next PM of this
             # repository must not get its mail (a cancel notice).
             done = os.path.join(inbox_dir(agent), "read")
             os.makedirs(done, exist_ok=True)
@@ -1887,34 +1886,11 @@ def cmd_wait(args):
     return 0
 
 
-# ---------------------------------------------------------------- revive
+# ---------------------------------------------------------------- agents
 
 DONE_PHASES = ("done", "failed")
 GONE_CONFIRMATIONS = 3  # one failed look (a CLI hiccup) is not a death
 ORCH_NAME = "oke-orch"
-REVIVE_PROMPT = ("You were restarted after a crash. Your oke:{role} skill and your standing assignment file {path} "
-                 "are in your system prompt already: do not load the skill. Re-read your board.md, and continue.")
-
-
-def pm_jobs_note(state, key, dead=False):
-    """The job assignments a restarted or compacted PM has to re-read; `dead` (a restart): its
-    subagents ended with its old session."""
-    paths = [os.path.join(pm_job_dir(j), "assignment.md").replace("\\", "/")
-             for j in sorted(open_jobs(state, key))]
-    paths = [p for p in paths if os.path.exists(p)]
-    note = (" Then re-read the assignment of each open job: %s." % ", ".join(paths)) if paths else ""
-    def lost(info):  # the newest subagent of a type ended with a session: a newer one means the PM went on
-        newest = {}
-        for r in (info.get("subagents") or {}).values():
-            if isinstance(r, dict) and (r.get("at") or 0) >= (newest.get(r.get("type"), {}).get("at") or 0):
-                newest[r.get("type")] = r
-        return any(r.get("gone") for r in newest.values())
-    gone = sorted(j for j, info in state["jobs"].items() if pm_owns(info, key) and info.get("phase")
-                  not in DONE_PHASES and lost(info))
-    if dead and gone:
-        note += (" Your work and review subagents ended with your old session (jobs %s): continue each such "
-                 "job with a new one, as the restart reference says." % ", ".join(gone))
-    return note
 
 
 def pm_owns(job, key):
@@ -2042,13 +2018,6 @@ def agent_folder(role, name, key, record):
     return None
 
 
-def should_be_alive(state, role, key, name, record):
-    """Only agents with work left are revived."""
-    if role == "orchestrator":
-        return record.get("argv") is not None and bool(open_jobs(state))
-    return bool(open_jobs(state, key))
-
-
 def same_agent(record, a):
     """Pane ids come back after a herdr restart and herdr may not know a fresh
     session yet, so only the OKe name or an equal known session identify an agent."""
@@ -2065,20 +2034,6 @@ def live_agent(record, agents):
     return None
 
 
-def strip_resume(argv):
-    out, skip = [], False
-    for a in argv:
-        if skip:
-            skip = False
-            if not a.startswith("-"):
-                continue
-        if a in ("--resume", "-r"):
-            skip = True
-        elif a not in ("--continue", "-c") and not a.startswith("--resume="):
-            out.append(a)
-    return out
-
-
 def update_record(role, key, name, fields):
     with locked():
         if role == "orchestrator":
@@ -2090,173 +2045,6 @@ def update_record(role, key, name, fields):
             if key in state["pms"]:  # a PM removed meanwhile stays removed
                 state["pms"][key].setdefault("pm", {}).update(fields)
             save_state(state)
-
-
-def report_mtime(folder):
-    try:
-        return os.path.getmtime(os.path.join(folder, "report.md"))
-    except OSError:
-        return None
-
-
-def new_pane(state, role, key, cwd):
-    """A pane next to the agent's parent; a new workspace when no parent pane is left."""
-    if role == "orchestrator":
-        parents = [(r.get("pm") or {}).get("pane") for r in state["pms"].values()]
-    elif role == "pm":
-        # its own place, labelled with its name, as `oke place` gives it: never beside the orchestrator
-        return runtime().place_for_repo(cwd, key)
-    else:
-        parents = [((state["pms"].get(key) or {}).get("pm") or {}).get("pane")]
-    return runtime().new_place(parents, cwd)
-
-
-def relaunch(state, role, key, name, record, folder):
-    """Start a dead agent again. It gets the mail queued while it was down with its start,
-    under deliver's lock (a wait delivering at the same time would mail it twice); if a
-    deliver holds the lock, the mail is left to that deliver."""
-    lock = "deliver-" + name
-    held = role != "orchestrator" and try_lock(lock)
-    try:
-        return start_again(state, role, key, name, record, folder, held)
-    finally:
-        if held:
-            unlock(lock)
-
-
-def start_again(state, role, key, name, record, folder, with_mail):
-    mail = []
-    if role == "orchestrator":
-        agent, prompt, cwd = ORCH_NAME, "/oke:team", native_path(record.get("cwd") or oke_home())
-        args = strip_resume(record["argv"])
-    else:
-        path = os.path.join(folder, "assignment.md").replace("\\", "/")
-        cwd = native_path((read_header(path) or {}).get("cwd") or oke_home())
-        agent = name
-        write_pm_assignment(state, key, bump=False)  # a new session: a fresh snapshot of the wikis
-        prompt = REVIVE_PROMPT.format(role=role, path=path) + pm_jobs_note(load_state(), key, dead=True)
-        mail = fit_mail(inbox_messages(name)) if with_mail else []
-        if mail:
-            prompt += "\n\nOKe inbox: " + " | ".join(t for _, t in mail)
-        args = agent_command(role, load_config(), oke_home(), plugin_root(), folder, record.get("session"))
-    if role == "orchestrator" and record.get("session"):
-        args = args + ["--resume", record["session"]]
-    # Never start in the old pane: a force-killed claude leaves terminal modes set, and
-    # the start command herdr types into that shell arrives garbled (seen live).
-    # Close it only while it is still that agent's terminal: after a herdr restart the
-    # same pane id can be a user's shell. The user's own orchestrator pane stays.
-    old = record.get("pane")
-    if old and (role != "orchestrator" or record.get("agent") == ORCH_NAME):
-        if record.get("terminal") and runtime().place_id(old) == record["terminal"]:
-            try:
-                runtime().close(old)
-            except HerdrError as e:
-                if e.code == "herdr_unavailable":
-                    raise  # a worktree group root refuses to close: leave it
-    pane = new_pane(state, role, key, cwd)
-    # The folder was trusted when the agent first started; a trust dialog now is unexpected.
-    try:
-        info = runtime().start(agent, pane, args, prompt, lambda: False)
-    except (HerdrError, DialogError):
-        # herdr keeps the name of a start that failed; with the pane closed it is
-        # gone again, so the next watcher round does not read it as alive.
-        try:
-            runtime().close(pane)
-        except HerdrError:
-            pass
-        raise
-    mark_read(agent, mail)
-    return info
-
-
-def revive(name, auto=False):
-    """Bring a dead OKe agent back in its own session. Returns revived, alive, busy
-    (another process is reviving it), not_needed, failed, unknown, or ask: `auto` (an
-    orchestrator or PM resuming it unasked) after an automatic resume of
-    it that it never reported since. Only a request revives: nothing in OKe restarts
-    a dead agent by itself."""
-    state = load_state()
-    found = find_target(state, name)
-    if found is None:
-        return "unknown"
-    lock = "revive-" + found[1]
-    if not try_lock(lock):
-        return "busy"
-    try:
-        if runtime().inside():
-            forget_gone_tabs(runtime())  # a dead agent: herdr may have restarted
-        return revive_locked(found[1], auto)
-    finally:
-        unlock(lock)
-
-
-def revive_locked(name, auto=False):
-    state = load_state()  # again, under the lock: another watcher may have revived it
-    found = find_target(state, name)
-    if found is None:
-        return "unknown"
-    role, name, key, record = found
-    if not should_be_alive(state, role, key, name, record):
-        return "not_needed"
-    if live_agent(record, list_agents()):
-        return "alive"
-    folder = agent_folder(role, name, key, record)
-    if role == "pm":  # a PM reports per job, in each job's pm folder
-        mtime = max([m for m in (report_mtime(pm_job_dir(j)) for j in open_jobs(state, key))
-                     if m is not None] or [None])
-    else:
-        mtime = None
-    revives = record.get("revives", 0)
-    if folder and mtime != record.get("report_mtime"):
-        revives = 0  # it reported since the last revive (the board shows the count)
-    elif auto and record.get("auto_revived"):
-        return "ask"  # its last automatic resume did not hold: never twice in a row, the user decides
-    if folder:
-        try:
-            os.remove(os.path.join(folder, "api-retry.json"))  # the dead process's retry
-        except OSError:
-            pass
-    # Counted before the start: a watcher killed during a slow start must not leave
-    # the count unchanged and retry forever.
-    update_record(role, key, name, {"revives": revives + 1, "report_mtime": mtime, "gave_up": False,
-                                    "auto_revived": auto})
-    fields = {}
-    if role == "pm":
-        end_subagents(key)
-    try:
-        info = relaunch(state, role, key, name, record, folder)
-    except (HerdrError, DialogError) as e:
-        if isinstance(e, HerdrError) and e.code == "herdr_unavailable":
-            # herdr was down, the agent did not crash again: do not count this try
-            update_record(role, key, name, {"revives": revives, "auto_revived": record.get("auto_revived", False)})
-            raise
-        log_event("revive_failed %s: %s" % (name, (str(e).strip().splitlines() or [""])[0]))
-        return "failed"
-    fields.update(pane=info.get("pane_id"), session=session_of(info) or record.get("session"))
-    fields["terminal"] = runtime().place_id(fields["pane"]) if fields["pane"] else None
-    if role == "orchestrator":
-        fields["agent"] = ORCH_NAME
-    update_record(role, key, name, fields)
-    log_event("revived %s pane %s" % (name, fields["pane"]))
-    return "revived"
-
-
-def cmd_revive(args):
-    if args.reset:  # a fresh start of the restart count the board shows
-        found = find_target(load_state(), args.agent)
-        if found:
-            update_record(found[0], found[2], found[1], {"revives": 0, "gave_up": False})
-    print(revive(args.agent, args.auto))
-    return 0
-
-
-def cmd_resume_all(args):
-    """After a reboot: the orchestrator brings back each PM with work left; each PM
-    continues its jobs when it comes back."""
-    state = load_state()
-    result = dict((name, revive(name)) for role, name, key, rec in records(state) if role == "pm")
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
 
 
 def whoami(state, pane, session=None):
@@ -2450,7 +2238,6 @@ def board_node(role, name, key, record, agents, state=None):
             "pane": (a or {}).get("pane_id") or record.get("pane"),
             "report": (report or {}).get("type"), "board": board,
             "overdue": overdue(os.path.join(folder, "report.md"), report) if report else None,
-            "revives": record.get("revives", 0),
             "quiet": pm_quiet(state or load_state(), key) if role == "pm" else None,
             "cost": cost if isinstance(cost, (int, float)) else None,
             "todos": [{"content": str(t.get("content", "")), "status": str(t.get("status", "pending"))}
@@ -2479,7 +2266,7 @@ def subagent_nodes(job, info, folder=None):
                       "role": "worker" if worker else "reviewer", "id": sid,
                       "status": "off" if ended else "working", "pane": None,
                       "report": (read_header(report) or {}).get("type") if report and ended else None,
-                      "board": "", "overdue": None, "revives": 0, "cost": None, "todos": []})
+                      "board": "", "overdue": None, "cost": None, "todos": []})
     return nodes
 
 
@@ -2697,7 +2484,7 @@ def cmd_board(args):
 
 
 def cmd_tick(args):
-    """One watcher round for a mod: who am I, revive what died, new events, the board."""
+    """One watcher round for a mod: who am I, new events, the board."""
     state = load_state()
     events, offset = read_events(args.events_from)
     out = {"role": None, "agent": None, "events": events,
@@ -2728,7 +2515,6 @@ def cmd_tick(args):
             targets = [r for r in records(state) if r[0] == "orchestrator" and runtime().owns_orchestrator]
         else:
             targets = []
-        # A dead agent is not revived here: the user decides (`oke revive`), as in OMC.
         for t_role, t_name, t_key, t_rec in targets:
             a = live_agent(t_rec, agents)
             if a and not t_rec.get("session") and session_of(a):  # spawn could not see it yet
@@ -2911,7 +2697,7 @@ def cmd_status(args):
 def forget_gone_tabs(rt):
     """Drop the recorded worktree tabs herdr no longer has (it restarted, or the tab closed): herdr
     reuses ids, so a later tab with one of them, maybe the user's, is never taken for OKe's. Run
-    at `oke status` (the orchestrator's start) and when a PM is revived."""
+    at `oke status` (the orchestrator's start)."""
     try:
         jobs = load_state()["jobs"]
     except StateError:
@@ -2943,18 +2729,9 @@ def forget_gone_tabs(rt):
             save_state(state)
 
 
-def own_launch(pane, agents):
-    """How the orchestrator in `pane` was started, so a watcher can start it again."""
+def own_session(pane, agents):
+    """The Claude Code session of the orchestrator in `pane`, as herdr knows it."""
     found = {}
-    # without them the orchestrator just cannot be revived; the claim still stands
-    for p in runtime().processes(pane):
-        if "claude" in (p.get("name") or "").lower() and p.get("argv"):
-            argv = p["argv"][1:]
-            # shortcut: a node-run claude has its script as the next argument; other launchers unhandled
-            if os.path.basename(p["argv"][0]).lower().startswith("node") and argv:
-                argv = argv[1:]
-            found["argv"], found["cwd"] = strip_resume(argv), p.get("cwd")
-            break
     for a in agents:
         if a.get("pane_id") == pane and session_of(a):
             found["session"] = session_of(a)
@@ -2963,14 +2740,10 @@ def own_launch(pane, agents):
 
 def status_locked(args, herdr_info):
     state = load_state(recover=True)
-    home = oke_home()
     result = {"herdr": {"inside": runtime().inside(), "missing": []},
               "state_recovered": bool(state.get("_recovered")),
-              "orchestrator_conflict": None, "pms": {}, "jobs": {}, "orphan_job_dirs": [], "kept_worktrees": []}
+              "orchestrator_conflict": None, "pms": {}, "jobs": {}, "kept_worktrees": []}
     # every key above (and in each job below) is always there: empty, false or null when it has nothing
-    jobs_dir = os.path.join(home, "jobs")
-    if os.path.isdir(jobs_dir):
-        result["orphan_job_dirs"] = sorted(d for d in os.listdir(jobs_dir) if d not in state["jobs"])
 
     result["herdr"]["missing"], agents = herdr_info
     dead = "dead" if agents is not None else "unknown"
@@ -3034,62 +2807,17 @@ def status_locked(args, herdr_info):
             code = fail("another orchestrator is alive in pane %s" % recorded)
         elif here and result["herdr"]["inside"]:
             state["orchestrator"]["pane"] = here
-            state["orchestrator"].update(own_launch(here, agents))
+            state["orchestrator"].update(own_session(here, agents))
             if os.environ.get("CLAUDE_CODE_SESSION_ID"):  # the caller's own session, which herdr may not know yet
                 state["orchestrator"]["session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
             if not any(a.get("pane_id") == here and a.get("name") == ORCH_NAME for a in agents):
-                state["orchestrator"].update(revives=0, gave_up=False, agent=None)
+                state["orchestrator"]["agent"] = None
             changed = True
     if changed or state.get("_recovered"):
         save_state(state)
     result["kept_worktrees"] = kept_worktrees() or []
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return code
-
-
-# ---------------------------------------------------------------- compact hook
-
-def compact_message():
-    pane = runtime().whoami()
-    if not pane:
-        return ""
-    sid = pane[len("session:"):] if pane.startswith("session:") else None
-
-    def mine(rec):
-        # a bg PM's place is its short id; its session id is what whoami knows
-        return rec.get("pane") == pane or bool(sid and rec.get("session") == sid)
-
-    # Read-only on purpose: a hook must not rename or rewrite state files.
-    state = read_json(state_path(), None)
-    if not isinstance(state, dict):
-        return ""
-    if (state.get("orchestrator") or {}).get("pane") == pane:
-        return ("OKe: context was compacted. Re-read %s and run oke status before continuing."
-                % state_path().replace("\\", "/"))
-    folder = None
-    note = ""
-    repos = state.get("pms") or {}
-    keys = set(repos) | set(j.get("pm") for j in (state.get("jobs") or {}).values() if j.get("pm"))
-    for key in sorted(keys):
-        if mine((repos.get(key) or {}).get("pm") or {}):
-            folder = pm_dir(key)
-            note = pm_jobs_note({"jobs": state.get("jobs") or {}}, key)
-            break
-    if not folder:
-        return ""
-    folder = folder.replace("\\", "/")
-    return ("OKe: context was compacted. Re-read %s/assignment.md and %s/board.md before continuing.%s"
-            % (folder, folder, note))
-
-
-def cmd_compact_hook(args):
-    try:
-        message = compact_message()
-    except Exception:  # a hook runs in every session; it must never break one
-        message = ""
-    if message:
-        print(message)
-    return 0
 
 
 # ---------------------------------------------------------------- job
@@ -3249,30 +2977,26 @@ def give_assignment(job, kind, text):
 
 
 def pm_running(pm):
-    """Make sure PM `pm` runs: alive, revived, or started in a new place. Returns how; raises
-    StateError with what to tell the user."""
+    """Make sure PM `pm` runs: alive, or started in a new place with a fresh session (its first prompt
+    and inbox). Returns how; raises StateError with what to tell the user."""
     if pm_alive(load_state(), pm):
         return "alive"
-    how = revive(pm)
-    if how in ("revived", "alive", "busy"):
-        return how
-    if how == "unknown":  # never started: a place for it, then its session
-        if not os.path.isdir(pm_dir(pm)):
-            os.makedirs(pm_dir(pm))
-        place = runtime().place_for_repo(pm_dir(pm), pm)
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code, _ = quietly(cmd_spawn, argparse.Namespace(
-                assignment=os.path.join(pm_dir(pm), "assignment.md"), pane=place, split_from=None, resume=None))
-        if code:
-            raise StateError("PM %s could not be started: %s" % (pm, err.getvalue().strip() or "spawn failed"))
-        return "spawned"
+    if not os.path.isdir(pm_dir(pm)):
+        os.makedirs(pm_dir(pm))
     try:
-        with io.open(events_path(), encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-    except (IOError, OSError):
-        lines = []
-    raise StateError("PM %s could not be revived (%s): %s" % (pm, how, lines[-1] if lines else "no event"))
+        os.remove(os.path.join(pm_dir(pm), "api-retry.json"))  # the dead process's retry
+    except OSError:
+        pass
+    place = runtime().place_for_repo(pm_dir(pm), pm)
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code, _ = quietly(cmd_spawn, argparse.Namespace(
+            assignment=os.path.join(pm_dir(pm), "assignment.md"), pane=place, split_from=None, resume=None))
+    if code:
+        if pm_alive(load_state(), pm):  # another hand-off started it meanwhile
+            return "alive"
+        raise StateError("PM %s could not be started: %s" % (pm, err.getvalue().strip() or "spawn failed"))
+    return "spawned"
 
 
 def give_lock(job):
@@ -5222,15 +4946,6 @@ def build_parser():
     status.add_argument("--claim", action="store_true")
     status.set_defaults(func=cmd_status)
 
-    revive_p = sub.add_parser("revive")
-    revive_p.add_argument("agent")
-    revive_p.add_argument("--reset", action="store_true")
-    revive_p.add_argument("--auto", action="store_true")  # refuses a second one in a row
-    revive_p.set_defaults(func=cmd_revive)
-
-    resume_all = sub.add_parser("resume-all")
-    resume_all.set_defaults(func=cmd_resume_all)
-
     tick = sub.add_parser("tick")
     tick.add_argument("--pane", required=True)
     tick.add_argument("--session", help="the session the mod runs in")
@@ -5331,9 +5046,6 @@ def build_parser():
     send.add_argument("--job")
     send.set_defaults(func=cmd_send)
 
-
-    hook = sub.add_parser("compact-hook")
-    hook.set_defaults(func=cmd_compact_hook)
 
     automate.add_parser(sub, lambda args: automate.cmd(args, oke_home(), native_path))
     basic.add_parser(sub, sys.modules[__name__])
