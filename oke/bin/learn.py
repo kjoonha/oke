@@ -1,6 +1,7 @@
 """Basic mode's learning: `oke learn extract` reads what a session did and asks a small model what
 is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki from it.
 `oke` is the oke module itself (passed in: this file is imported by basic.py)."""
+import argparse
 import calendar
 import difflib
 import io
@@ -13,6 +14,7 @@ import sys
 import time
 
 import basic
+import prov
 
 OPENED_CHARS = 12000  # of the pages the session opened that one extraction shows
 OPENED_TOOLS = ("Read", "Bash", "PowerShell")
@@ -65,6 +67,37 @@ def tool_line(block):
         if args.get(key):
             return "tool: %s %s" % (block.get("name", "?"), first_line(args[key]))
     return "tool: %s" % block.get("name", "?")
+
+
+TOOL_PATHS = ("file_path", "path", "notebook_path")
+META_PATHS = 200  # tool paths one extraction's meta keeps
+
+
+def transcript_meta(raw_lines):
+    """{"cwd", "branch", "paths"} of a transcript: the last working folder and git branch it names, and
+    the paths of the files its tool calls touched (oldest first, each once)."""
+    cwd = branch = None
+    paths = []
+    for raw in raw_lines:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if isinstance(rec.get("cwd"), str) and rec["cwd"]:
+            cwd = rec["cwd"]
+        if isinstance(rec.get("gitBranch"), str) and rec["gitBranch"]:
+            branch = rec["gitBranch"]
+        msg = rec.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for b in content if isinstance(content, list) else []:
+            args = b.get("input") if isinstance(b, dict) and b.get("type") == "tool_use" else None
+            for k in TOOL_PATHS if isinstance(args, dict) else ():
+                v = args.get(k)
+                if isinstance(v, str) and v and v not in paths:
+                    paths.append(v)
+    return {"cwd": cwd, "branch": branch, "paths": paths[-META_PATHS:]}
 
 
 def condense(raw_lines):
@@ -284,6 +317,10 @@ def extract_locked(oke, session):
         note(oke, "extract %s: cannot read the transcript: %s" % (session, e))
         return oke.fail("cannot read the transcript: %s" % e)
     text = cap_newest("\n".join(condense(lines)))
+    meta = transcript_meta(lines)
+    if text.strip() and meta["cwd"]:  # where the session ran: a fact's files are relative to its repository
+        text = "session folder: %s%s\n%s" % (meta["cwd"], " (git branch %s)" % meta["branch"] if meta["branch"] else "",
+                                             text)
     if text.strip():
         try:
             answer = run_model(oke, build_prompt(oke, rec, text), session)
@@ -299,7 +336,7 @@ def extract_locked(oke, session):
             os.makedirs(queue_dir(oke), exist_ok=True)
             name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
             oke.write_json_atomic(os.path.join(queue_dir(oke), name),
-                                  {"session": session, "pm": answer.get("pm"), "items": answer["items"]})
+                                  {"session": session, "pm": answer.get("pm"), "items": answer["items"], "meta": meta})
     basic.touch_session(oke, session, offset=new_offset, failed_at=None)
     return apply_queue(oke)
 
@@ -373,7 +410,7 @@ def slug_page(oke, text):
     return (name if name != "x" else "notes") + ".md"
 
 
-BULLET = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+")
+BULLET = prov.BULLET
 
 
 def _short(text, limit=100):
@@ -445,8 +482,32 @@ MAX_REMOVALS = 3
 UNDO_KEEP = 20  # undo records kept per PM
 
 
+def use_lock(oke):
+    """Let the sidecar's writers take the records lock unless this process holds it."""
+    def lock():
+        return None if oke.lock_path("records") in oke._lock_fds else oke.locked()
+    oke.wiki.LOCK = lock
+    oke.wiki.PROBLEM = lambda text: note(oke, text)
+
+
+def tracked(oke, folder, info, fn, out=None):
+    """`fn()` changes the wiki folder; the provenance records follow the lines it added and removed
+    (`info` None: lines gone lose theirs, new ones get none). `out` gets `_key`: the first line added."""
+    before = prov.texts(folder)
+    try:
+        return fn()
+    finally:
+        got = prov.sync_all(folder, before, prov.texts(folder), info)
+        if out is not None and got["added"]:
+            out["_key"] = got["added"][0]
+
+
 def remove_item(oke, folder, item):
     """Take out the one memory entry, or page line, that `remove` names. Returns the text taken out."""
+    return tracked(oke, folder, None, lambda: _remove_item(oke, folder, item))
+
+
+def _remove_item(oke, folder, item):
     w = oke.wiki
     target, piece = item.get("target"), " ".join(str(item.get("remove") or "").split())
     if not piece:
@@ -495,9 +556,15 @@ def fragment_text(w, folder, target, replaces, text):
     return swap_part(entry, replaces, text)
 
 
-def apply_item(oke, pm, item, out=None):
+def apply_item(oke, pm, item, out=None, info=None):
     """One item into the wiki. Returns the target written, or None when it was said already.
-    `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it."""
+    `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it, and `_key`
+    of the line's record. `info` is what the records say (prov.record)."""
+    folder = oke.shared_wiki() if item.get("target") == "user" else oke.wiki_dir(pm)
+    return tracked(oke, folder, info, lambda: _apply_item(oke, pm, item, out), out)
+
+
+def _apply_item(oke, pm, item, out=None):
     w = oke.wiki
     target = item.get("target")
     text = str(item.get("text") or "").strip()
@@ -548,7 +615,7 @@ def undo_dir(oke):
     return os.path.join(learn_dir(oke), "undo")
 
 
-def save_undo(oke, pm, session, before, after, facts):
+def save_undo(oke, pm, session, before, after, facts, meta=None):
     """One record per extraction that changed a wiki: each file's text before and after, so `oke undo`
     puts it back exactly (or refuses when a file is not as the extraction left it)."""
     files = dict((p, {"before": before.get(p), "after": after.get(p)})
@@ -561,8 +628,10 @@ def save_undo(oke, pm, session, before, after, facts):
             if not os.path.exists(path):
                 break
             stamp += 1
-        oke.write_json_atomic(path, {"time": oke.wiki.stamp(), "pm": pm, "session": session, "files": files,
-                                     "facts": facts})
+        rec = {"time": oke.wiki.stamp(), "pm": pm, "session": session, "files": files, "facts": facts}
+        if meta:  # the sidecar's change by key: undo does not need the sidecar to be as it was left
+            rec["meta"] = meta
+        oke.write_json_atomic(path, rec)
         mine = []
         for n in sorted(os.listdir(undo_dir(oke))):
             try:
@@ -629,12 +698,37 @@ def cost_today(oke):
     return round(total, 4)
 
 
+EVIDENCE = prov.EVIDENCE[:2]  # what an item may claim: the user said it, or the session observed it
+
+
+def item_info(oke, entry, item, repo):
+    """What the records of one item say: the entry's session and meta, and the item's own evidence, files and
+    commands (a value of the wrong type is dropped). A user item gets no files: it is a preference."""
+    meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+    info = {"source": "extract", "session": entry.get("session"), "cwd": meta.get("cwd"), "repo": repo,
+            "paths": meta.get("paths") if isinstance(meta.get("paths"), list) else [],
+            "evidence": item.get("evidence") if item.get("evidence") in EVIDENCE else "unknown",
+            "files": item.get("files") if isinstance(item.get("files"), list) else [],
+            "commands": item.get("commands") if isinstance(item.get("commands"), list) else [],
+            "anchor": item.get("target") != "user"}
+    return info
+
+
+def lines_now(folders):
+    return dict((f, dict(prov.lines(f))) for f in folders)
+
+
 def apply_entry(oke, entry):
+    use_lock(oke)
     with oke.locked():
         state = oke.load_state()
         known = set(state["pms"])
         pm = choose_pm(oke, state, entry)
         before, facts = snapshot(oke, pm), []
+        folders = ([oke.wiki_dir(pm)] if pm else []) + [oke.shared_wiki()]
+        lines_before = lines_now(folders)
+        meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+        repo = prov.git_info(meta["cwd"]) if isinstance(meta.get("cwd"), str) and meta["cwd"] else None
         agent = (basic.read_session(oke, entry.get("session")) or {}).get("agent")
         removals = 0
         for item in entry.get("items") or []:
@@ -667,7 +761,7 @@ def apply_entry(oke, entry):
                     gone = remove_item(oke, folder, item)
                     done = item["target"]
                 else:
-                    done = apply_item(oke, pm, item, extra)
+                    done = apply_item(oke, pm, item, extra, item_info(oke, entry, item, repo))
             except oke.wiki.WikiError as e:
                 note(oke, "dropped for %s: %s: %s" % (who, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
@@ -685,13 +779,25 @@ def apply_entry(oke, entry):
                         row["text"] = extra["_summary"]
                     if extra.get("_line"):  # what `oke forget` matches
                         row["forget"] = extra["_line"]
+                    if extra.get("_key"):  # the line's record in the wiki's .meta.json (`oke why`)
+                        row["key"] = extra["_key"]
                     if removing:  # the text says it, for the band and the sessions that show only text
                         row.update(action="remove", text="removed: " + " ".join(gone.split()))
                     else:
                         facts.append(row["text"])
                     f.write(json.dumps(row, ensure_ascii=False) + u"\n")
         session = entry.get("session")
-        save_undo(oke, pm, session, before, snapshot(oke, pm), facts)
+        undo_meta = {}
+        for folder in folders:
+            try:
+                prov.prune_folder(folder)  # records of lines a person edited or removed by hand
+                added, removed = prov.diff_lines(lines_before[folder], prov.lines(folder))
+            except (IOError, OSError, ValueError) as e:
+                note(oke, "provenance of %s not updated: %s" % (folder, e))
+                continue
+            if added or removed:
+                undo_meta[folder] = {"added": added, "removed": removed}
+        save_undo(oke, pm, session, before, snapshot(oke, pm), facts, undo_meta)
         rec = basic.read_session(oke, session) if session else None
         if rec and pm:  # the band says it once: a new PM, else the session's first fact
             created = pm not in known
@@ -769,9 +875,11 @@ def cmd_export(oke, args):
     if args.name not in oke.load_state()["pms"]:
         return oke.fail("no PM %s" % args.name)
     folder = oke.pm_wiki_path(args.name)
-    bundle = {"format": BUNDLE, "version": 1, "name": args.name, "soul": w.soul_about(folder) or "",
+    bundle = {"format": BUNDLE, "version": 2, "name": args.name, "soul": w.soul_about(folder) or "",
               "memory": [e for _, e in w._rows(w._lines(folder, "memory"))],
               "pages": dict((n, w.read(folder, n)["text"]) for n in w.pages(folder))}
+    if not getattr(args, "no_provenance", False):
+        bundle["provenance"] = bundle_provenance(oke, folder)
     text = json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + NL
     if not args.output:
         sys.stdout.write(text)
@@ -784,6 +892,40 @@ def cmd_export(oke, args):
     print(json.dumps({"name": args.name, "file": args.output, "memory": len(bundle["memory"]),
                       "pages": len(bundle["pages"])}, ensure_ascii=False))
     return 0
+
+
+def bundle_provenance(oke, folder):
+    """[{"target": memory|page, "page"?, "text", ...record}] for the memory entries and page lines of the
+    PM's wiki that have a record (hand-written lines have none)."""
+    have, out = prov.lines(folder), []
+    for rel, text in sorted(prov.texts(folder).items()):
+        if rel == "user.md":
+            continue
+        for k, line in prov.lines_of(rel, text).items():
+            rec = have.get(k)
+            if isinstance(rec, dict):
+                where = {"target": "memory"} if rel == "memory.md" else {"target": "page", "page": rel[6:]}
+                out.append(dict(prov.exported(rec), text=line, **where))
+    return out
+
+
+def bundle_provenance_items(bundle):
+    """[(rel, text, provenance)] a bundle's `provenance` names; whatever is not a well-formed row is dropped."""
+    rows = bundle.get("provenance")
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("text"), str) or not r["text"].strip():
+            continue
+        if r.get("target") == "memory":
+            out.append(("memory.md", r["text"], r))
+        elif r.get("target") == "page" and isinstance(r.get("page"), str):
+            name = r["page"] if r["page"].endswith(".md") else r["page"] + ".md"
+            if W_PAGE.match(name):
+                out.append(("pages/" + name, r["text"], r))
+    return out[:MAX_ENTRIES * 10]
+
+
+W_PAGE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.md$")
 
 
 def read_bundle(path):
@@ -831,11 +973,12 @@ def too_many(items):
     return None
 
 
-def apply_items(oke, pm, items):
+def apply_items(oke, pm, items, info=None):
     """Each item through the curator's own `apply_item` (caps, duplicates, injection scan), the records lock held
     for one item at a time. Returns (written, refused): rows {target, text} and {reason, item}. A line the
     wiki holds already is neither."""
     written, refused = [], []
+    use_lock(oke)
     for item in items:
         if not isinstance(item, dict) or item.get("remove") or item.get("replaces"):
             continue  # an import only adds
@@ -844,7 +987,7 @@ def apply_items(oke, pm, items):
             with oke.locked():
                 if pm and pm not in oke.load_state()["pms"]:
                     raise oke.wiki.WikiError("PM %s was removed meanwhile" % pm)
-                done = apply_item(oke, pm, item, out)
+                done = apply_item(oke, pm, item, out, info)
         except Exception as e:  # one bad item never leaves the rest unreported
             refused.append({"reason": first_line(e), "item": " ".join(str(item.get("text") or "").split())[:100]})
             continue
@@ -900,7 +1043,12 @@ def cmd_import_bundle(oke, args):
         pm, created, problem = pm_for_import(oke, oke.load_state(), name if isinstance(name, str) else "", soul)
     if problem:
         return oke.fail(problem)
-    written, refused = apply_items(oke, pm, items)
+    written, refused = apply_items(oke, pm, items, {"source": "import", "evidence": "unknown", "anchor": False})
+    try:
+        with oke.locked():
+            prov.attach(oke.wiki_dir(pm), bundle_provenance_items(bundle))
+    except (IOError, OSError, ValueError) as e:
+        note(oke, "provenance of the import not attached: %s" % e)
     return report(oke, pm, created, items, written, refused)
 
 
@@ -1007,7 +1155,8 @@ def cmd_import_seed(oke, args):
         return oke.fail(problem)
     if pm is None and any(i.get("target") != "user" for i in items):
         return oke.fail("the model named no PM for these notes: run again with --as <name>")
-    written, refused_now = apply_items(oke, pm, items)
+    info = {"source": "seed", "evidence": "user" if user_source(oke, args.from_path) else "unknown", "anchor": False}
+    written, refused_now = apply_items(oke, pm, items, info)
     return report(oke, pm, created, every, written, refused + refused_now, notes)
 
 
@@ -1206,10 +1355,90 @@ def cmd_undo(oke, args):
                 except OSError:
                     pass
             return oke.fail("cannot undo, nothing changed: %s" % e)
+        use_lock(oke)
+        for folder, d in sorted((rec.get("meta") or {}).items()):  # by key: later changes to the sidecar stay
+            try:
+                prov.revert(folder, d.get("added") or [], d.get("removed") or {})
+            except (IOError, OSError, ValueError, AttributeError) as e:
+                note(oke, "undo: provenance of %s not put back: %s" % (folder, e))
         os.remove(os.path.join(undo_dir(oke), n))
         oke.wiki.log(oke.wiki_dir(pm), "undo", "undid what was learned at %s (%d files)" % (rec["time"], len(rec["files"])))
         log_removed(oke, pm, rec.get("session"), "; ".join(rec.get("facts") or []) or "what was learned at " + rec["time"])
     print(json.dumps({"pm": pm, "undone": rec["time"], "files": len(rec["files"])}))
+    return 0
+
+
+def locate(oke, pm, piece):
+    """((item, folder), None) for the one memory entry or page line of PM `pm` (or the user's) that holds
+    `piece`, else (None, why not)."""
+    w = oke.wiki
+    mine, shared, hits = oke.wiki_dir(pm), oke.shared_wiki(), []
+    for target, folder in (("memory", mine), ("user", shared)):
+        hits += [({"target": target}, folder, " ".join(e.split()) == piece)
+                 for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
+    for folder in (mine, shared):
+        for name in w.pages(folder):
+            lines = (w._read(w.page_path(folder, name)) or "").splitlines()[1:]
+            hits += [({"target": "page", "page": name}, folder, BULLET.sub("", " ".join(l.split())) == piece)
+                     for l in lines if piece in " ".join(l.split())]
+    if len(hits) != 1:  # "Use uv" is also a piece of "Use uv for venvs": the one equal line is the one meant
+        hits = [h for h in hits if h[2]] if len([h for h in hits if h[2]]) == 1 else hits
+    if len(hits) != 1:
+        return None, ("%s holds that text on %d lines: give more of it" % (pm, len(hits)) if hits
+                      else "nothing in PM %s holds that text" % pm)
+    return (hits[0][0], hits[0][1]), None
+
+
+def why_line(oke, pm, piece):
+    """{"pm", "where", "text", "record", "freshness"} for the line `piece` names (see `locate`), or (None, why)."""
+    hit, problem = locate(oke, pm, piece)
+    if problem:
+        return None, problem
+    item, folder = hit
+    rel = "memory.md" if item["target"] == "memory" else "user.md" if item["target"] == "user" \
+        else "pages/" + item["page"]
+    text = (oke.wiki._read(os.path.join(folder, *rel.split("/"))) or "")
+    mine = [l for l in text.splitlines() if piece in " ".join(l.split()) and prov._eligible(rel, l)]
+    line = prov.norm(mine[0]) if len(mine) == 1 else piece
+    k = prov.key(rel, line)
+    rec = prov.lines(folder).get(k)
+    out = {"pm": pm, "where": rel, "wiki": "shared" if folder == oke.shared_wiki() else pm, "text": line,
+           "key": k, "record": rec}
+    out["freshness"] = prov.check(rec, folder) if rec else None
+    return out, None
+
+
+def cmd_why(oke, args):
+    """Where a memory entry or page line came from, and whether the files it names still hold."""
+    pm, piece = pick_pm(oke, args.pm), " ".join(args.text.split())
+    if not pm:
+        return 1
+    if not piece:
+        return oke.fail("why what?")
+    got, problem = why_line(oke, pm, piece)
+    if problem:
+        return oke.fail(problem)
+    if args.json:
+        print(json.dumps(got, ensure_ascii=False))
+        return 0
+    rec, fresh = got["record"], got["freshness"]
+    print(u"%s (%s): %s" % (got["where"], got["wiki"], got["text"]))
+    if not rec:
+        print(u"no record: written by hand, or before OKe kept records")
+        return 0
+    print(u"learned %s from session %s (%s, evidence: %s)" % (rec.get("learned"), rec.get("session") or "?",
+                                                                  rec.get("source"), rec.get("evidence")))
+    repo = rec.get("repo") or {}
+    if repo:
+        print(u"repo %s, branch %s, commit %s" % (repo.get("name"), repo.get("branch") or "-",
+                                                    (repo.get("commit") or "-")[:10]))
+    for f in rec.get("files") or []:
+        print(u"file %s %s" % (f.get("path"), ", ".join(f.get("symbols") or [])))
+    for c in rec.get("commands") or []:
+        print(u"command %s" % c)
+    detail = " (%s%s)" % (fresh["path"], ", " + fresh["symbol"] if fresh.get("symbol") else "") if fresh.get("path") \
+        and fresh["status"] != "fresh" else ""
+    print(u"now: %s%s" % (fresh["status"], detail))
     return 0
 
 
@@ -1221,22 +1450,12 @@ def cmd_forget(oke, args):
     if not piece:
         return oke.fail("forget what?")
     w = oke.wiki
+    use_lock(oke)
     with oke.locked():
-        mine, shared, hits = oke.wiki_dir(pm), oke.shared_wiki(), []
-        for target, folder in (("memory", mine), ("user", shared)):
-            hits += [({"target": target}, folder, " ".join(e.split()) == piece)
-                     for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
-        for folder in (mine, shared):
-            for name in w.pages(folder):
-                lines = (w._read(w.page_path(folder, name)) or "").splitlines()[1:]
-                hits += [({"target": "page", "page": name}, folder, BULLET.sub("", " ".join(l.split())) == piece)
-                         for l in lines if piece in " ".join(l.split())]
-        if len(hits) != 1:  # "Use uv" is also a piece of "Use uv for venvs": the one equal line is the one meant
-            hits = [h for h in hits if h[2]] if len([h for h in hits if h[2]]) == 1 else hits
-        if len(hits) != 1:
-            return oke.fail("%s holds that text on %d lines: give more of it" % (pm, len(hits)) if hits
-                            else "nothing in PM %s holds that text" % pm)
-        item, folder, _ = hits[0]
+        hit, problem = locate(oke, pm, piece)
+        if problem:
+            return oke.fail(problem)
+        item, folder = hit
         item = dict(item, remove=piece)
         try:
             gone = remove_item(oke, folder, item)
@@ -1255,6 +1474,17 @@ def add_parser(sub, oke):
     fg.add_argument("text")
     fg.add_argument("--pm", help="the PM; the only one when there is just one")
     fg.set_defaults(func=lambda args: cmd_forget(oke, args))
+    wy = sub.add_parser("why", help="where a memory entry or page line came from and whether it still holds (basic mode)")
+    wy.add_argument("text")
+    wy.add_argument("--pm", help="the PM; the only one when there is just one")
+    wy.add_argument("--json", action="store_true", help="print the record and its freshness as JSON")
+    wy.set_defaults(func=lambda args: cmd_why(oke, args))
+    use_lock(oke)
+    try:  # `pm export --no-provenance`: the pm parser is oke.py's, so the option is added here
+        exp = sub.choices["pm"]._subparsers._group_actions[0].choices["export"]
+        exp.add_argument("--no-provenance", action="store_true", help="leave out where each line came from")
+    except (KeyError, AttributeError, IndexError, argparse.ArgumentError):
+        pass
     lr = sub.add_parser("learned", help="what sessions learned into the wikis, newest last (basic mode)")
     lr.add_argument("--pm", help="only this PM's")
     lr.add_argument("--session", help="only the PM this session is bound to")

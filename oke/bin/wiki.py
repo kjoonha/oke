@@ -441,21 +441,88 @@ def soul_about(wiki):
 
 # ---------------------------------------------------------------- usage and cleanup
 
-def usage_path(wiki):
+# One sidecar per wiki folder, `.meta.json`: {"version": 1, "pages": {<page>: usage}, "lines": {<key>: record}}.
+# `pages` is what `.usage.json` held (created, used, uses, wrong, wrong_why, pinned); `lines` is prov.py's
+# provenance of memory entries and page lines. Markdown stays the source of truth: deleting the sidecar loses
+# only counts and provenance. Only code that holds the `records` lock writes it (hooks never do).
+META_VERSION = 1
+LOCK = None  # callable -> a context manager that takes the records lock, or None when it is held already
+PROBLEM = None  # callable(text): told when a sidecar cannot be read (learn.py sets it to the curator log)
+
+
+def meta_path(wiki):
+    return os.path.join(wiki, ".meta.json")
+
+
+def usage_path(wiki):  # the file before .meta.json; read while .meta.json is missing, removed by the first save
     return os.path.join(wiki, ".usage.json")
 
 
-def load_usage(wiki):
+def _json_file(path):
+    """(data, readable): the dict in `path`; (None, True) when there is no such file."""
     try:
-        with io.open(usage_path(wiki), encoding="utf-8") as f:
+        with io.open(path, encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (IOError, OSError, ValueError):
-        return {}
+        return (data, True) if isinstance(data, dict) else (None, False)
+    except (IOError, OSError):
+        return None, True
+    except ValueError:
+        return None, False
+
+
+def load_meta(wiki):
+    """The sidecar as {"version", "pages", "lines"}. Missing: built from .usage.json when that is there.
+    Unreadable (a merge conflict, a half-written file): empty, reported, and rewritten at the next write."""
+    data, ok = _json_file(meta_path(wiki))
+    if data is None and ok:
+        legacy, ok = _json_file(usage_path(wiki))
+        data = {"pages": legacy or {}}
+    if not ok and PROBLEM:
+        try:
+            PROBLEM("cannot read %s: it is treated as empty and rewritten at the next change" % meta_path(wiki))
+        except Exception:  # noqa: BLE001 -- a report never breaks a read
+            pass
+    data = data if isinstance(data, dict) else {}
+    out = {"version": META_VERSION, "pages": data.get("pages"), "lines": data.get("lines")}
+    for k in ("pages", "lines"):
+        if not isinstance(out[k], dict):
+            out[k] = {}
+    return out
+
+
+def save_meta(wiki, meta):
+    _write(meta_path(wiki), json.dumps(meta, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+    try:
+        os.remove(usage_path(wiki))
+    except OSError:
+        pass
+
+
+def meta_update(wiki, fn):
+    """Re-read the sidecar, let `fn(meta)` change it, write it back atomically (only when it changed), holding
+    the records lock when LOCK says to. The read comes right before the write: a concurrent writer's change
+    to another part of the sidecar is kept."""
+    cm = LOCK() if LOCK else None
+    if cm is not None:
+        cm.__enter__()
+    try:
+        meta = load_meta(wiki)
+        before = json.dumps(meta, sort_keys=True)
+        fn(meta)
+        if json.dumps(meta, sort_keys=True) != before:
+            save_meta(wiki, meta)
+        return meta
+    finally:
+        if cm is not None:
+            cm.__exit__(None, None, None)
+
+
+def load_usage(wiki):
+    return load_meta(wiki)["pages"]
 
 
 def save_usage(wiki, data):
-    _write(usage_path(wiki), json.dumps(data, indent=1, sort_keys=True))
+    meta_update(wiki, lambda m: m.__setitem__("pages", data))
 
 
 # `- build.md: ok`, also with the page's path: `pages/build.md`, `shared/pages/build.md`, a full path
@@ -563,9 +630,11 @@ def archive(wiki, page, reason, label="oke", now=None):
     if not os.path.isdir(dst_dir):
         os.makedirs(dst_dir)
     shutil.move(src, os.path.join(dst_dir, "%s-%s" % (time.strftime("%Y%m%d-%H%M%S", time.localtime(now)), page)))
-    usage = load_usage(wiki)
-    if usage.pop(page, None) is not None:
-        save_usage(wiki, usage)
+    def forget_page(meta):
+        meta["pages"].pop(page, None)
+        for k in [k for k in meta["lines"] if k.startswith("pages/%s#" % page)]:
+            del meta["lines"][k]
+    meta_update(wiki, forget_page)
     rebuild_index(wiki)
     log(wiki, label, "archived pages/%s: %s" % (page, reason), now)
 
