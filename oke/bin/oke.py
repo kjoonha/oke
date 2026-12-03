@@ -3075,8 +3075,7 @@ def cmd_tick(args):
             # its work and review subagents, and what their rules need: where each job works and its phase
             out["subagents"] = job_subagents(state, key)
             out["job_info"] = dict((n, {"cwd": shown_path(job_cwd(state["jobs"][n])),
-                                        "phase": state["jobs"][n].get("phase"),
-                                        "size": state["jobs"][n].get("size")})
+                                        "phase": state["jobs"][n].get("phase")})
                                    for n in open_jobs(state, key))
             out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
             # jobs whose PM waits on a subagent that ended: the mod wakes the PM once for each

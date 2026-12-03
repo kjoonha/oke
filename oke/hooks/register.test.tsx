@@ -1085,15 +1085,6 @@ test('the orchestrator and the PM itself never commit; a PM\'s work subagent may
   }
   expect(gitDenied('cd r && git add a.py && git commit -m x', 'orchestrator', false, true)).toMatch(/orchestrator never commits/)
   expect(gitDenied('git commit -m x', 'pm')).toMatch(/^OKe blocks `git commit` here: a PM never commits/)
-  // a small job's folder: its PM commits there, and only commits
-  const small = { dirs: ['C:/r/wt'], only: false }
-  expect(gitDenied('git -C C:\\r\\wt commit -m x', 'pm', false, false, small)).toBeNull()
-  expect(gitDenied('git commit -m x', 'pm', false, false, small)).toMatch(/a PM never commits/)
-  expect(gitDenied('git commit -m x', 'pm', false, false, { ...small, only: true })).toBeNull()
-  expect(gitDenied('git commit -m x', 'pm', false, false, { dirs: [], only: true })).toMatch(/a PM never commits/)
-  expect(gitDenied('git -C C:/r/wt reset --hard', 'pm', false, false, small)).toMatch(/^OKe blocks `git reset`/)
-  expect(gitDenied('git -C C:/r/wt switch x', 'pm', false, false, small)).toMatch(/never switches/)
-  expect(gitDenied('git commit -m x', 'orchestrator', false, true, { dirs: ['C:/r/wt'], only: true })).toMatch(/never commits/)
   // the work subagent commits when the user asked, after the review
   expect(gitDenied('git -C r commit -am x', 'pm', true)).toBeNull()
   expect(gitDenied('grep -n "git commit" notes.md', 'orchestrator', false, true)).toBeNull()
@@ -1743,7 +1734,7 @@ test('a PM that spawn recorded only after its first turn began still takes its m
   mailFlag = false
 })
 
-test('a write lands in its home areas and its memory; a work subagent writes anywhere but OKe\'s files and the wikis; a PM itself also in a small job\'s folder', () => {
+test('a write lands in its home areas and its memory; a work subagent writes anywhere but OKe\'s files and the wikis', () => {
   const dirs = { home: 'C:/oke', wiki: 'C:/oke/wiki', areas: ['C:/oke/jobs/j/j-w', 'C:/oke/tmp'],
     memories: ['C:/u/.claude/projects/x/memory', 'C:/u/.claude/projects/C--repo/memory'] }
   for (const f of ['C:\\oke\\jobs\\j\\j-w\\report.md', 'C:/oke/tmp/page.md', 'C:/u/.claude/projects/x/memory/a.md',
@@ -1758,22 +1749,13 @@ test('a write lands in its home areas and its memory; a work subagent writes any
     expect([f, writeDenied(f, dirs, 'pm', true)?.startsWith('OKe: ')]).toEqual([f, true])
   }
   expect(writeDenied('C:/oke/wiki/pm/a.md', dirs, 'pm', true)).toMatch(/\$OKE wiki/)
-  // the PM itself never changes a repository, except in a small job's folder
+  // the PM itself never changes a repository
   expect(writeDenied('C:/repo/a.py', dirs, 'pm')).toMatch(/A PM never changes a repository itself/)
-  expect(writeDenied('C:/repo/a.py', dirs, 'pm', false, ['C:/repo/wt'])).toMatch(/A PM never changes a repository itself/)
-  for (const f of ['C:/repo/wt/a.py', 'C:\\repo\\wt\\src\\a.py']) {
-    expect([f, writeDenied(f, dirs, 'pm', false, ['C:/repo/wt'])]).toEqual([f, null])
-  }
-  for (const f of ['C:/repo/wt2/a.py', 'a.py', 'C:/repo/wt/../a.py', 'C:/oke/state.json', 'C:/oke/wiki/pm/a.md']) {
-    expect([f, writeDenied(f, dirs, 'pm', false, ['C:/repo/wt'])?.startsWith('OKe: ')]).toEqual([f, true])
-  }
   expect(writeDenied('C:/oke/tmp/page.md', dirs, 'pm')).toBeNull()
   // case counts only off Windows
   const posix = { home: '/h/.oke', wiki: '/h/.oke/wiki', areas: ['/h/.oke/tmp'], memories: [] }
   expect(writeDenied('/h/.oke/tmp/a.md', posix, 'pm')).toBeNull()
   expect(writeDenied('/h/.oke/TMP/a.md', posix, 'pm')).toMatch(/OKe's own file/)
-  expect(writeDenied('/h/r/A.py', posix, 'pm', false, ['/h/r'])).toBeNull()
-  expect(writeDenied('/H/r/a.py', posix, 'pm', false, ['/h/r'])).toMatch(/A PM never changes/)
   // in a job's folder: the files only OKe writes are OKe's alone
   const job = { ...dirs, areas: ['C:/oke/jobs/j'] }
   expect(writeDenied('C:/oke/jobs/j/notes.md', job, 'pm')).toBeNull()
@@ -1822,56 +1804,6 @@ test('the write guard: a PM itself is refused a repository write, its working jo
   } finally {
     tickJobs = {}
     tickSubagents = {}
-  }
-})
-
-test('in a small job its PM edits and commits in the job\'s folder itself; nothing else is lifted', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickJobs = { 'fix-typo': { cwd: 'C:/repo/wt', phase: 'working', size: 'small', check: null } }
-  engine(on, [], [])
-  on('agent.list', () => ({ value: [{ id: 'g1', type: 'general-purpose' }] }))
-  on('tool.call', () => ({ result: { success: true } }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const call = (e: any) => $.tool.call(e as any) as Promise<any>
-  const edit = (file_path: string, more: any = {}) => ({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b', ...more })
-  try {
-    for (const ok of [edit('C:/repo/wt/a.py'), { tool: 'Write', file_path: 'C:/repo/wt/src/n.py', content: 'x' },
-      { tool: 'Bash', command: 'sed -i s/a/b/ C:/repo/wt/a.py' },
-      { tool: 'Bash', command: 'git add a.py && git commit -m x' },  // its only open job is small
-      { tool: 'Bash', command: 'git -C C:/repo/wt commit -am x' }]) {
-      expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])
-    }
-    for (const bad of [edit('C:/repo/a.py'), edit('C:/repo/wt2/a.py'), edit('C:/oke/state.json'),
-      { tool: 'Bash', command: 'git switch main' }, { tool: 'Bash', command: 'git checkout -b x' },
-      { tool: 'Bash', command: 'git reset --hard' }, { tool: 'Bash', command: 'git push --force' }]) {
-      expect([bad, (await call(bad)).deny]).toEqual([bad, expect.stringMatching(/^OKe/)])
-    }
-    // a PM's other subagent still reads only
-    expect((await call(edit('C:/repo/wt/a.py', { agentId: 'g1' }))).deny).toMatch(/subagents read only/)
-  } finally {
-    tickJobs = {}
-  }
-})
-
-test('a PM with a small and a normal job commits only in the small job\'s folder; a normal job lifts nothing', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  tickJobs = { 'fix-typo': { cwd: 'C:/repo/wt', phase: 'working', size: 'small', check: null },
-    'big': { cwd: 'C:/repo/big', phase: 'working', size: 'normal', check: null } }
-  engine(on, [], [])
-  on('tool.call', () => ({ result: { success: true } }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const call = (e: any) => $.tool.call(e as any) as Promise<any>
-  try {
-    expect((await call({ tool: 'Bash', command: 'git commit -m x' })).deny).toMatch(/a PM never commits/)
-    expect((await call({ tool: 'Bash', command: 'git -C C:/repo/wt commit -m x' })).deny).toBeUndefined()
-    expect((await call({ tool: 'Bash', command: 'git -C C:/repo/big commit -m x' })).deny).toMatch(/a PM never commits/)
-    expect((await call({ tool: 'Edit', file_path: 'C:/repo/big/a.py', old_string: 'a', new_string: 'b' })).deny)
-      .toMatch(/A PM never changes a repository itself/)
-    expect((await call({ tool: 'Edit', file_path: 'C:/repo/wt/a.py', old_string: 'a', new_string: 'b' })).deny).toBeUndefined()
-  } finally {
-    tickJobs = {}
   }
 })
 

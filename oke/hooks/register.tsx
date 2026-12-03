@@ -82,7 +82,7 @@ const subagentTypes = new Map<string, string>()  // a subagent's id: the type it
 export type JobSubagent = { job: string, type: string, target?: string | null, ended?: boolean }
 const jobSubagents = new Map<string, JobSubagent>()
 // a PM's open jobs (tick): where each works, its phase and the plan's Check command
-export type JobInfo = { cwd: string | null, phase: string, size?: string | null }
+export type JobInfo = { cwd: string | null, phase: string }
 let jobInfo: Record<string, JobInfo> = {}
 // a PM's subagents by id, for the `waiting` report OKe writes when the PM starts or messages one
 const waitOn = new Map<string, { job: string, kind: string }>()
@@ -220,21 +220,20 @@ const GATE_FILE = /^(interview\.json|peers\.(json|md)|intake\.md|children\.json|
 // what an agent does about a write it may not make
 const NEXT_STEP: Record<string, string> = {
   // seen live: a PM refused an Edit rewrote the file with a script and committed it itself
-  pm: 'A PM never changes a repository itself, by any tool (no Bash, script or git commit either) unless the job is '
-    + 'small, and then only in the job\'s folder: while the job plans, write its plan.md and report done; once it is '
-    + 'approved, its work subagent (`oke:worker`) makes the change.',
+  pm: 'A PM never changes a repository itself, by any tool (no Bash, script or git commit either): while the job '
+    + 'plans, write its plan.md and report done; once it is approved, its work subagent (`oke:worker`) makes the change.',
   worker: 'A work subagent writes anywhere except OKe\'s own files and the wikis: if the job needs those, stop and '
     + 'answer with what you found.',
 }
 
 /** The refusal for a PM's Edit or Write of `file`, else null. Under OKe's home only its home areas
  * (never a file only OKe writes); never a wiki; always its memory folders; elsewhere a job's work
- * subagent (`writer`) anywhere; the PM itself only in the folder of a small job (`jobDirs`), never elsewhere in a repository.
+ * subagent (`writer`) anywhere; the PM itself never changes a repository.
  * An absolute path counts only in its plain form (`..`, `//`, a trailing dot or space or an 8.3 name
  * could fool a prefix); a relative one is in the agent's own cwd. Windows is told by the drive letter
  * of OKe's home. */
 export function writeDenied(file: string, dirs: { home: string | null, wiki: string | null, areas: string[],
-  memories: string[] }, role: string | null, writer = false, jobDirs: string[] = []): string | null {
+  memories: string[] }, role: string | null, writer = false): string | null {
   const win = /^[a-z]:/i.test(dirs.home ?? '')
   const target = file.replace(/\\/g, '/').toLowerCase()
   const next = NEXT_STEP[writer ? 'worker' : role ?? ''] ?? ''
@@ -253,9 +252,8 @@ export function writeDenied(file: string, dirs: { home: string | null, wiki: str
     return `OKe: ${file} is OKe's own file, not this agent's to write. It may write in: ${dirs.areas.join(', ')}. ${next}`
   }
   if (absolute && dirs.memories.some(m => underDir(file, m, win))) return null
-  // a work subagent writes anywhere else; a PM itself only in a small job's folder (an absolute path)
+  // a work subagent writes anywhere else
   if (writer) return null
-  if (absolute && jobDirs.some(d => underDir(file, d, win))) return null
   return `OKe: ${file} is not this agent's to change. ${next}`
 }
 
@@ -328,27 +326,22 @@ export function rmDenied(command: string): string | null {
 }
 
 /** The refusal for an Edit or Write `writeDenied` refuses, else null. A Bash write is
- * checked for the files `bashWrites` finds. `writer`: a job's work subagent. `jobDirs`: the folders of the PM's small jobs. */
+ * checked for the files `bashWrites` finds. `writer`: a job's work subagent. */
 export function filesDenied(tool: string, input: any, dirs: { home: string | null, wiki: string | null,
-  areas: string[], memories: string[] }, who: string | null, writer: boolean, jobDirs: string[] = []): string | null {
+  areas: string[], memories: string[] }, who: string | null, writer: boolean): string | null {
   const files = tool === 'Bash' ? bashWrites(String(input.command ?? ''))
     : ['Edit', 'Write', 'NotebookEdit'].includes(tool) ? [String(input.file_path ?? input.notebook_path ?? '')] : []
   const readOnly = who === 'pm' && loopId(input) && !writer
   for (const file of files.filter(Boolean)) {
-    const denied = writeDenied(file, dirs, who, writer, jobDirs)
+    const denied = writeDenied(file, dirs, who, writer)
     if (denied) return readOnly ? `${denied} ${READ_ONLY_SUBAGENT}` : denied
   }
   return null
 }
 
-/** The folders of the open small jobs of this PM (a small job's PM edits and commits there itself). */
-export function smallJobDirs(jobs: Record<string, JobInfo>): string[] {
-  return Object.values(jobs).filter(j => j?.size === 'small' && j.cwd).map(j => j.cwd!.replace(/\\/g, '/'))
-}
-
-function pathDenied(tool: string, input: any, work: { job: string } | null, jobDirs: string[] = []): string | null {
+function pathDenied(tool: string, input: any, work: { job: string } | null): string | null {
   if (!pane) return null
-  if (!work) return filesDenied(tool, input, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, false, jobDirs)
+  if (!work) return filesDenied(tool, input, { home, wiki, areas: homeAreas, memories: memoryDirs }, role, false)
   // a work subagent: under OKe's home only its job's -w folder and tmp/; anywhere else it may write
   const areas = home ? [`${home}/jobs/${work.job}/${work.job}-w`, `${home}/tmp`].map(d => d.replace(/\\/g, '/')) : []
   return filesDenied(tool, input, { home, wiki, areas, memories: [] }, role, true)
@@ -1413,20 +1406,11 @@ const REVIEW_PROMPT = 'OKe: an oke:reviewer subagent works from a review assignm
   + 'with `Review job <job>.`, then `Files: <file> <file>` (the files the job changed, new ones too; not in the '
   + 'job\'s own worktree) and, from round 2, `Earlier findings:` with each earlier finding and the work subagent\'s answer.'
 
-/** Whether a PM's commit is in a small job's folder: the command names that folder, or the PM's only
- * open job is small (then its shell works there). */
-export function commitInSmallJob(command: string, small?: { dirs: string[], only: boolean }): boolean {
-  if (!small?.dirs.length) return false
-  const text = command.replace(/\\/g, '/').toLowerCase()
-  return small.only || small.dirs.some(d => text.includes(d.toLowerCase()))
-}
-
 /** The refusal for a git command an agent must not run, else null. Destructive git (GIT_DENIED, PUSH_DENIED)
  * is refused to the orchestrator and a PM themselves; a subagent is refused none of it. `noCommit`: the
- * orchestrator (no commit, revert, merge or rebase). A PM itself never commits but may rebase, except in a
- * small job's folder (`smallJobs`); its subagents commit when the user asked for it. A PM itself never switches a branch. */
-export function gitDenied(command: string, role?: string | null, subagent?: boolean, noCommit?: boolean,
-  smallJobs?: { dirs: string[], only: boolean }): string | null {
+ * orchestrator (no commit, revert, merge or rebase). A PM itself never commits but may rebase;
+ * its subagents commit when the user asked for it. A PM itself never switches a branch. */
+export function gitDenied(command: string, role?: string | null, subagent?: boolean, noCommit?: boolean): string | null {
   if (!role) return null  // a session with no team-mode role is never refused: the user owns its safety net
   const text = unquoted(command)
   // destructive git is refused to the orchestrator and a PM themselves (and a team session with no role yet),
@@ -1436,7 +1420,7 @@ export function gitDenied(command: string, role?: string | null, subagent?: bool
   // a PM never commits a job's work itself (seen live: one committed a job the orchestrator had
   // cancelled straight onto the user's main); it may still rebase a worktree
   const c = m ? null : noCommit ? COMMIT_DENIED.exec(text)
-    : role === 'pm' && !subagent && !commitInSmallJob(command, smallJobs) ? PM_COMMIT_DENIED.exec(text) : null
+    : role === 'pm' && !subagent ? PM_COMMIT_DENIED.exec(text) : null
   const b = !m && !c && role === 'pm' && !subagent ? PM_BRANCH_DENIED.exec(text) : null
   if (b) {
     return `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. `
@@ -1446,8 +1430,8 @@ export function gitDenied(command: string, role?: string | null, subagent?: bool
     return `OKe blocks \`git ${c[1]}\` here: `
       + (role === 'orchestrator' ? 'the orchestrator never commits. When the user asked for a commit, the job\'s PM has '
         + 'it made after the review passed; the user commits their own work themselves.'
-        : 'a PM never commits (except in a small job\'s folder). When the user asked for a commit, the job\'s work '
-          + 'subagent commits after the review passed, when you tell it to.')
+        : 'a PM never commits. When the user asked for a commit, the job\'s work subagent commits after the review '
+          + 'passed, when you tell it to.')
   }
   return m ? `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work, in the checkout or on the remote. `
     + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
@@ -2378,8 +2362,8 @@ export const register: Register = on => {
       if ((e.tool === 'Bash' || e.tool === 'PowerShell') && (role === 'orchestrator' || role === 'pm' || team)) {
         // an orchestrator never commits: seen live, one committed the user's uncommitted files onto main
         const noCommit = role === 'orchestrator'
-        const denied = gitDenied(String(e.command ?? ''), role ?? 'team', sub !== undefined, noCommit,
-          { dirs: smallJobDirs(jobInfo), only: Object.keys(jobInfo).length === 1 })
+        const denied = gitDenied(String(e.command ?? ''), role ?? 'team',
+          sub !== undefined, noCommit)
           ?? jobActionDenied(String(e.command ?? ''), role)
         if (denied) return { deny: denied }
       }
@@ -2389,7 +2373,7 @@ export const register: Register = on => {
         if (denied) return { deny: denied }
       }
       if (role === 'pm') {
-        const denied = pathDenied(e.tool, e, work, sub === undefined ? smallJobDirs(jobInfo) : [])
+        const denied = pathDenied(e.tool, e, work)
         if (denied) return { deny: denied }
       }
       if (role === 'pm') {
