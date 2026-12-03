@@ -751,7 +751,7 @@ def cmd_rt(args):
                 return fail("job %s changes a folder outside git: no worktree" % args.job)
             if is_answer(info):
                 return fail("job %s is an answer: it changes nothing, so it gets no worktree" % args.job)
-            if info.get("phase") in SPLIT_PHASES and not (info.get("approved") or info.get("worked")):
+            if info.get("phase") in ("intake", "planning") and not (info.get("approved") or info.get("worked")):
                 return fail("job %s is %s and has no plan yet: its worktree comes with the work, after "
                             "`job planned`" % (args.job, info.get("phase")))
             if not (info.get("worktree") or {}).get("path") \
@@ -968,7 +968,6 @@ def long_path(p):
     return os.path.join(head, *tail) if tail else head
 
 
-SPLIT_PHASES = ("intake", "planning")  # a job splits only before it works
 
 
 def pm_job_dir(job):
@@ -1106,12 +1105,12 @@ def agent_cwd(me):
 
 def home_areas(state, me):
     """The folders under $OKE_HOME agent `me` may Edit or Write: its own folder, a PM's
-    open jobs' folders (not held ones), and tmp/. Never state.json, config.json, another PM's folder,
+    open jobs' folders and tmp/. Never state.json, config.json, another PM's folder,
     automations/ or the wikis."""
     role, name, pm, record = me
     out = [agent_folder(role, name, pm, record), os.path.join(oke_home(), "tmp")]
     if role == "pm":
-        out += [os.path.join(oke_home(), "jobs", n) for n in open_jobs(state, pm)]  # not held ones
+        out += [os.path.join(oke_home(), "jobs", n) for n in open_jobs(state, pm)]
     return [real_dir(d) for d in out if d]
 
 
@@ -1235,7 +1234,7 @@ def move_folders(pairs):
 
 
 def pm_jobs(state, name):
-    """Open and held jobs of PM `name`."""
+    """Open jobs of PM `name`."""
     return sorted(n for n, j in state["jobs"].items() if pm_owns(j, name) and j.get("phase") not in DONE_PHASES)
 
 
@@ -1253,7 +1252,7 @@ def cmd_pm(args):
             places = state["pms"][name].get("places") or []
             entry = {"name": name, "about": wiki.soul_about(pm_wiki_path(name)),
                      "places": places, "alive": pm_alive(state, name),
-                     "open_jobs": sorted(open_jobs(state, name)), "held_jobs": held_jobs(state, name),
+                     "open_jobs": sorted(open_jobs(state, name)),
                      "pm_dir": pm_dir(name).replace("\\", "/"),
                      "memory_lines": len(wiki._rows(wiki._lines(pm_wiki_path(name), "memory"))),
                      "learned": learned.get(name, [])}
@@ -1318,7 +1317,7 @@ def cmd_pm(args):
                 return fail("PM %s exists already" % args.new)
             busy = pm_jobs(state, args.name)  # only team-mode jobs hold a rename; a basic-mode PM has none
             if busy:
-                return fail("PM %s has open or held jobs: %s. Rename it when they are done or cancelled"
+                return fail("PM %s has open jobs: %s. Rename it when they are done or cancelled"
                             % (args.name, ", ".join(busy)))
             old_wiki, new_wiki = pm_wiki_path(args.name), pm_wiki_path(args.new)
             if os.path.exists(new_wiki) and os.path.exists(old_wiki) and os.listdir(new_wiki):
@@ -1364,7 +1363,7 @@ def cmd_pm(args):
             return fail("unknown action")
         busy = pm_jobs(state, args.name)
         if busy and not args.cancel:
-            return fail("PM %s has open or held jobs: %s. Ask the user; with their yes, run this again "
+            return fail("PM %s has open jobs: %s. Ask the user; with their yes, run this again "
                         "with --cancel (cancels them)" % (args.name, ", ".join(busy)))
         # all or nothing: a job that cannot be cancelled stops the remove before any cancel
         refused = [p for p in (cancel_problem(state, j) for j in busy) if p]
@@ -1380,7 +1379,7 @@ def cmd_pm(args):
     with locked():
         state = load_state()
         new = sorted(set(pm_jobs(state, args.name)) - set(busy))
-        if new:  # the PM made them while its jobs were cancelled (a split)
+        if new:  # the PM made them while its jobs were cancelled
             return fail("PM %s got new jobs meanwhile: %s. Nothing was removed; jobs cancelled so far stay "
                         "cancelled. Ask the user again, then run this again" % (args.name, ", ".join(new)))
         left = stop_pm(state, args.name)
@@ -1487,10 +1486,6 @@ def cmd_spawn(args):
     with_mail = try_lock(lock)  # else a delivery runs: the mail is its
     try:
         prompt = FIRST_PROMPT.format(agent=agent, role=role, path=path)
-        held = held_jobs(state, key)
-        if held:  # a fresh PM never saw the hold notices of an earlier one
-            prompt += (" The user put these jobs on hold: %s. Do not work on them until a message "
-                       "says one is back." % ", ".join(held))
         mail = fit_mail(inbox_messages(agent)) if with_mail else []
         if mail:  # its first job (queued before it started): this turn works on it
             prompt += " OKe inbox: " + " | ".join(t for _, t in mail)
@@ -1799,8 +1794,6 @@ def check_pm_once(agent, key):
             if answered:
                 current["jobs"][name]["answer"] = True
             save_state(current)
-            if header["type"] in ("done", "failed"):
-                end_peer_talk(name)  # the plan (or the job) is settled: nobody waits for answers now
         if answered or (header["type"] == "done" and is_answer(state["jobs"][name])
                          and state["jobs"][name].get("phase") not in ("done", "failed")):
             done, text = finish_by_code(name)
@@ -1831,14 +1824,12 @@ def check_pm_once(agent, key):
             continue  # the user was told twice; `pending` keeps it in view
         spend_warnings(name, state["jobs"][name], seq, header, mtime)
         if header.get("seq") == seq and header.get("type") == "question":
-            # a question out of form goes back to the PM even while peers still owe answers:
+            # a question out of form goes back to the PM:
             # it never reaches the user as it is
             problem = pm_question_problem(name)
             if problem:
                 word, why = problem.split(" ", 1)
                 return "?%s %s %s" % (word, name, why)
-        if peers_hold(state, name):
-            continue  # it waits for other PMs' answers (oke peer ask): not stopped short
         stalled = stalled_on(name, state["jobs"][name]) if header.get("type") == "waiting" else None
         if stalled and stalled["ended_ago"] >= STALL_NUDGE:
             return "?stalled %s %s" % (name, stalled["id"])
@@ -1849,10 +1840,6 @@ def check_pm_once(agent, key):
                 word, why = problem.split(" ", 1)
                 return "?%s %s %s" % (word, name, why)
             return "?idle_no_report %s" % name
-    owed = owed_answers(state, agent)
-    if owed:
-        # idle with an empty inbox: the question went in, and no answer came
-        return "?peer_idle %s" % owed[0][0]
     return None
 
 
@@ -2001,17 +1988,6 @@ def wait_body(agent, token, report, seq, poll, max_polls, after_blocked, jobs_ke
         elif result.startswith("?"):
             idle += 1
             if idle >= IDLE_CONFIRMATIONS:
-                if result.startswith("?peer_idle "):
-                    if superseded(agent, token):
-                        return "superseded"
-                    job = result.split(" ", 1)[1]
-                    nudged = peer_nudge(agent, job)
-                    if nudged is not False:
-                        idle = 0  # reminded: the next look delivers it. None: nothing owed now
-                        if poll:
-                            time.sleep(poll)
-                        continue
-                    return "peer_no_answer %s %s" % (job, agent)
                 if result != "?deliver":
                     if superseded(agent, token):
                         return "superseded"
@@ -2099,10 +2075,6 @@ def pm_jobs_note(state, key, dead=False):
              for j in sorted(open_jobs(state, key))]
     paths = [p for p in paths if os.path.exists(p)]
     note = (" Then re-read the assignment of each open job: %s." % ", ".join(paths)) if paths else ""
-    held = held_jobs(state, key)
-    if held:
-        note += (" The user put these jobs on hold: %s. Do not work on them or start their agents "
-                 "until a message says one is back." % ", ".join(held))
     def lost(info):  # the newest subagent of a type ended with a session: a newer one means the PM went on
         newest = {}
         for r in (info.get("subagents") or {}).values():
@@ -2123,10 +2095,9 @@ def pm_owns(job, key):
 
 
 def open_jobs(state, key=None):
-    """Jobs with work left. A job the user put on hold (`job hold`) is not one: nothing
-    revives or watches agents for it until `job unhold`."""
+    """Jobs with work left."""
     return [n for n, j in state["jobs"].items()
-            if j.get("phase") not in DONE_PHASES and not j.get("held") and (key is None or pm_owns(j, key))]
+            if j.get("phase") not in DONE_PHASES and (key is None or pm_owns(j, key))]
 
 
 SUBAGENT_TYPES = ("oke:worker", "oke:reviewer")
@@ -2164,7 +2135,7 @@ def stalled_on(job, info, now=None):
     subagent the mod started itself ended, its answer reached no one, and the PM waited ten minutes."""
     folder = pm_job_dir(job)
     header = read_header(os.path.join(folder, "report.md")) or {}
-    if header.get("type") != "waiting" or info.get("phase") in DONE_PHASES or info.get("held"):
+    if header.get("type") != "waiting" or info.get("phase") in DONE_PHASES:
         return None
     on = wait_target(header)
     m = re.search(r"subagent\s+`?([A-Za-z0-9_-]+)", on)
@@ -2254,11 +2225,6 @@ def record_subagent(args):
             os.makedirs(folder)
     print(json.dumps({"job": args.slug, "id": args.id, "ended": bool(args.ended)}))
     return 0
-
-
-def held_jobs(state, key=None):
-    return sorted(n for n, j in state["jobs"].items()
-                  if j.get("held") and j.get("phase") not in DONE_PHASES and (key is None or pm_owns(j, key)))
 
 
 def all_keys(state):
@@ -2816,16 +2782,15 @@ def board_tree(state, agents, only_key=None):
                          "result": job_result(os.path.join(oke_home(), "jobs", job))
                          if info.get("phase") == "done" else "",
                          "size": info.get("size"), "direct": bool(info.get("direct")),
-                         "held": bool(info.get("held")), "subagent": subagent,
+                         "subagent": subagent,
                          "pending": waiting["kind"] if waiting else None,
                          "oke_rule": bool(waiting and waiting.get("oke_rule")),
                          # where it works: its worktree, or the path itself
                          "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
-                         if info.get("path") else "path?",
-                         "peer_wait": sorted(peer_waiting(state, job))})
+                         if info.get("path") else "path?"})
         jobs.extend(board_done_jobs(key, set(state["jobs"]), done))
         if node and node["status"] == "dead" and not open_jobs(state, key):
-            node["status"] = "off"  # nothing for it to do (its jobs are done or on hold): not stuck
+            node["status"] = "off"  # nothing for it to do (its jobs are done): not stuck
         tree.append({"name": key, "key": key, "jobs": jobs, "pm": node})
     return tree
 
@@ -2856,8 +2821,8 @@ def board_done_jobs(key, live, done):
                     "words": users_words(folder), "step": "done", "summary": job_summary(folder),
                     "now": "", "result": job_result(folder),
                     "steps": steps, "at": at, "size": info.get("size"), "direct": bool(info.get("direct")),
-                    "held": False, "subagent": False, "pending": None,
-                    "oke_rule": False, "archived": True, "peer_wait": [],
+                    "subagent": False, "pending": None,
+                    "oke_rule": False, "archived": True,
                     "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
                     if info.get("path") else "path?", "_at": os.path.basename(folder)[-15:]})
     out.sort(key=lambda j: j["_at"], reverse=True)
@@ -2881,10 +2846,10 @@ def dismiss_job(job):
 TODO_MARKS = {"completed": "v", "in_progress": ">", "pending": "o"}
 
 
-QUESTION_KINDS = ("question", "blocked", "failed", "peer", "silent")
+QUESTION_KINDS = ("question", "blocked", "failed", "silent")
 WAITING_WORDS = {"question": "your answer to a question",
                  "blocked": "your answer to a permission prompt", "failed": "your decision on a failure",
-                 "peer": "your decision: another PM did not answer", "silent": "your decision: the PM is silent"}
+                 "silent": "your decision: the PM is silent"}
 WORDS_SHORT = 100  # characters of the user's words a folded job shows
 
 
@@ -2951,14 +2916,10 @@ def board_lines(tree, full=False, learned=None):
             now = job.get("step") or job["phase"]
             if job.get("since") and job["phase"] != "done":
                 now += u" · %s" % step_elapsed(time.time() - job["since"])
-            if job.get("held"):
-                now += ", on hold"
             if job.get("pending") == "blocked" and job.get("oke_rule"):
                 now += ", blocked by an OKe rule"  # not a dialog: the orchestrator reports it
             elif job.get("pending") in WAITING_WORDS:
                 now += ", waiting for %s" % WAITING_WORDS[job["pending"]]
-            if job.get("peer_wait"):
-                now += ", waiting for PM %s" % ", ".join(job["peer_wait"])
             out.append((1, "job %s: %s" % (job["job"], now)))
             if job.get("summary"):
                 out.append((2, job["summary"]))
@@ -3112,7 +3073,7 @@ def cmd_boundary(args):
             if seq is not None:
                 out["answered"].append("%s:%s" % (job, seq))
             info = state["jobs"].get(job, {})
-            if info.get("phase") not in (None, "done", "failed") and not info.get("held"):
+            if info.get("phase") not in (None, "done", "failed"):
                 # answered and still open: the next step of that job comes back to the PM
                 open_jobs.append((job, info["phase"], folder))
         if role == "pm":
@@ -3311,8 +3272,6 @@ def status_locked(args, herdr_info):
         key = job.get("pm")
         if job.get("phase") in DONE_PHASES and (not key or key not in state["pms"]):
             cls = "closed"  # nothing to resume: its PM is gone (or it is an old OKe's job)
-        elif job.get("held") and job.get("phase") not in DONE_PHASES:
-            cls = "held"
         elif result["pms"].get(key, {}).get("pm") == "alive":
             cls = "alive"
         else:
@@ -3322,8 +3281,7 @@ def status_locked(args, herdr_info):
                                 "pm_seq": pm_job_report(name)[0],
                                 "pm_job_dir": pm_job_dir(name).replace("\\", "/"),
                                 "size": job.get("size"), "direct": bool(job.get("direct")),
-                                "held": job.get("held"), "base": job.get("base"),
-                                "split_from": job.get("split_from"),
+                                "base": job.get("base"),
                                 # its own worktree, once the PM made one
                                 "worktree": (job.get("worktree") or {}).get("path"),
                                 # its work and review subagents: id, type, live or ended
@@ -3498,21 +3456,13 @@ def cmd_job(args):
         if code:
             return code
         return drop_mail_out(args.slug, load_state()["jobs"][args.slug].get("pm"))
-    if args.action == "hold":
-        with locked():
-            code = job_locked(args)
-        if code:
-            return code
-        info = load_state()["jobs"][args.slug]
-        # drops its queued mail but not the hold notice job_locked queued
-        return drop_mail_out(args.slug, info.get("pm"))
     return move_job(args)
 
 
 def move_job(args):
     """The rest of `oke job` (code that finishes a job calls it itself)."""
     key = None
-    if args.action in ("archive", "unhold"):
+    if args.action == "archive":
         key = (load_state()["jobs"].get(args.slug) or {}).get("pm")
     if args.action == "archive":
         open_phase = archive_refusal(args.slug, load_state())
@@ -3524,8 +3474,6 @@ def move_job(args):
         return clean_job(args.slug, args.force)
     with locked():
         code = job_locked(args)
-    if code == 0 and key and args.action == "unhold":
-        drop_job_mail(args.slug, key, HOLD_NOTICE.split(":")[0] % args.slug)  # if the PM has not read it
     return code
 
 
@@ -3775,10 +3723,10 @@ def cmd_waiting(args):
     info = state["jobs"].get(args.slug)
     me, _ = whoami(state, args.pane, args.session)
     if info is not None and (me is None or me[0] != "pm" or not pm_owns(info, me[2])):
-        # a subagent another PM started (a peer answer naming the asking job) leaves this job's report alone
+        # a subagent another PM started leaves this job's report alone
         return fail("job %s is not this PM's: its report stays" % args.slug)
     seq, header, _ = pm_job_report(args.slug)
-    if info is None or info.get("phase") in DONE_PHASES or info.get("held") or not isinstance(seq, int) \
+    if info is None or info.get("phase") in DONE_PHASES or not isinstance(seq, int) \
             or header.get("seq") == seq and header.get("type") in FINAL_TYPES:
         # nothing to wait for, or the PM has answered this assignment: its report stays
         print(json.dumps({"job": args.slug, "written": False}))
@@ -4440,7 +4388,7 @@ def code_done_refusal(job, state):
     """Why OKe leaves a job whose review (a small job: whose work subagent) just answered to its PM, or None:
     then OKe reports it done itself."""
     info = state["jobs"].get(job)
-    if info is None or info.get("phase") not in ("working", "reviewing") or info.get("held"):
+    if info is None or info.get("phase") not in ("working", "reviewing"):
         return "job %s is not working" % job
     if info.get("direct"):
         return "a direct job: its PM finishes it"
@@ -4451,8 +4399,6 @@ def code_done_refusal(job, state):
         return "its PM's report does not wait on the %s" % ("work subagent" if small else "review")
     if commit_asked(job, info):
         return "the user asked for a commit or a push: the PM has it made"
-    if peers_hold(state, job):
-        return "other PMs still owe answers about it"
     work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
     if (read_header(work) or {}).get("type") != "done":
         return "its work subagent's last answer is not done"
@@ -4475,7 +4421,7 @@ def no_change_answer(work):
 
 def cmd_reviewed(args):
     """`job reviewed`: the PM's mod, once a review subagent's answer is saved. A passing review of a job with
-    nothing else to do (no commit asked, changes made, no peer answers owed): OKe writes the PM's `done`
+    nothing else to do (no commit asked, changes made): OKe writes the PM's `done`
     report itself, so the PM need not wake for it. Prints {"done": true|false, "why"}."""
     state = load_state()
     why = code_done_refusal(args.slug, state)
@@ -4534,7 +4480,7 @@ def auto_review_refusal(job, state):
     has a Check command), and its last review did not pass (a work answer after a passing review is the
     answer to a commit)."""
     info = state["jobs"].get(job)
-    if info is None or info.get("phase") not in ("working", "reviewing") or info.get("held"):
+    if info is None or info.get("phase") not in ("working", "reviewing"):
         return "job %s is not working" % job
     if info.get("direct"):
         return "a direct job: its PM names the files to review"
@@ -5355,15 +5301,8 @@ def job_locked(args):
             if is_answer(info):
                 return fail("job %s is an answer and has its path %s: it keeps its path; report a "
                             "question" % (args.slug, info.get("path")))
-            if info.get("phase") in SPLIT_PHASES:
-                return fail("job %s has worked in %s (or was approved): its path stays. For work in %s split a "
-                            "new job: `$OKE job split %s <new job> --path %s`"
-                            % (args.slug, info.get("path"), folder, args.slug, args.path))
-            return fail("job %s has worked in %s and is past planning: its path stays, and it is too late to "
-                        "split. Report a question: the user decides on work in %s"
+            return fail("job %s has worked in %s: its path stays. Report a question: the user decides on work in %s"
                         % (args.slug, info.get("path"), folder))
-        if info.get("held"):
-            return fail("job %s is on hold: leave it until a message says it is back" % args.slug)
         if not info.get("pm") or info["pm"] not in state["pms"]:
             return fail("job %s has no PM" % args.slug)
         try:
@@ -5376,52 +5315,7 @@ def job_locked(args):
         print(json.dumps({"job": args.slug, "path": info["path"], "direct": bool(info.get("direct"))},
                          ensure_ascii=False))
         return 0
-    if args.action == "split":
-        info = state["jobs"][args.slug]
-        if is_answer(info):
-            return fail("job %s is an answer: it is not split (it changes nothing)" % args.slug)
-        new = args.new
-        if new != slug(new):
-            return fail("bad job name %r: use %r" % (new, slug(new)))
-        new_dir = os.path.join(home, "jobs", new)
-        if new in state["jobs"] or os.path.exists(new_dir) or any(
-                re.match(re.escape(new) + r"-\d{8}-\d{6}$", os.path.basename(d))
-                for d in glob.glob(os.path.join(home, "archive", glob.escape(new) + "-*"))):
-            return fail("job %s exists already (or was archived): pick another name" % new)
-        if info.get("phase") not in SPLIT_PHASES or info.get("held"):
-            return fail("job %s is past planning (%s): split it only while planning" % (args.slug, info.get("phase")))
-        try:
-            folder = path_facts(args.path)[1]
-        except ValueError as e:
-            return fail(str(e))
-        twins = sorted(n for n, j in state["jobs"].items() if j.get("split_from") == args.slug
-                       and j.get("path") == folder and j.get("phase") not in DONE_PHASES)
-        if twins:  # a revived or re-planning PM splits again: reuse the job it made
-            print(json.dumps({"existing": twins[0], "path": folder}, ensure_ascii=False))
-            return fail("job %s already split %s off as job %s: use that job" % (args.slug, folder, twins[0]))
-        state["jobs"][new] = {"pm": info.get("pm"), "path": None, "phase": "intake", "worktree": None,
-                              "phase_at": time.time(), "created": time.time(), "base": None,
-                              "split_from": args.slug}
-        try:
-            set_job_path(state, new, args.path)
-        except ValueError as e:
-            return fail(str(e))
-        os.makedirs(new_dir)
-        src = os.path.join(home, "jobs", args.slug, "intake.md")
-        intake = io.open(src, encoding="utf-8").read() if os.path.exists(src) else u""
-        intake += u"\n## Split\nSplit from job %s by its PM: this job changes only %s.\n" % (
-            args.slug, state["jobs"][new]["path"])
-        with io.open(os.path.join(new_dir, "intake.md"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(intake)
-        save_state(state)
-        out = {"job": new, "split_from": args.slug, "path": state["jobs"][new]["path"],
-               "direct": bool(state["jobs"][new].get("direct"))}
-        out.update(pm_fields(info.get("pm"), new))
-        print(json.dumps(out, ensure_ascii=False))
-        return 0
     if args.action == "phase":
-        if state["jobs"][args.slug].get("held"):
-            return fail("job %s is on hold: leave it until a message says it is back" % args.slug)
         if args.phase not in PHASES:
             return fail("bad phase %r: one of %s" % (args.phase, ", ".join(PHASES)))
         now = state["jobs"][args.slug].get("phase")
@@ -5477,52 +5371,6 @@ def job_locked(args):
         return 0
     if args.action == "answer":
         return answer_job(state, args.slug, undo=args.undo)
-    if args.action == "hold":
-        info = state["jobs"][args.slug]
-        if info.get("held"):
-            return 0  # held already: cmd_job only retries the closes; no second notice, same held_at
-        if info.get("phase") in DONE_PHASES:
-            return fail("job %s is %s: only an open job can go on hold" % (args.slug, info.get("phase")))
-        early = is_answer(info) or (
-            info.get("phase") in ("intake", "planning") and not info.get("worked"))
-        if info.get("direct") and not early:
-            return fail("job %s changes its folder in place (no git): cancel it, or let it finish, not hold it"
-                        % args.slug)
-        main = native_path(os.path.dirname(info.get("git_key") or ""))
-        # a job in its own worktree: main's changes are the user's, not this job's
-        uses_worktree = bool((info.get("worktree") or {}).get("path"))
-        if not early and not uses_worktree and info.get("git_key") \
-                and git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + job_branch(args.slug, info))[0] != 0:
-            # no branch: its edits (a worker's or the PM's own) sit uncommitted in the main
-            # checkout, in every other job's way. Not judged by main's state: a PM subagent the
-            # hold cannot close may still write there after it
-            return fail("job %s works in the main checkout (no branch oke/%s): cancel it, or let it "
-                        "finish, not hold it" % (args.slug, args.slug))
-        pm = (state["pms"].get(info.get("pm")) or {}).get("pm") or {}
-        if pm.get("agent"):
-            # queued before held is saved: a PM wait that sees the job gone sees this mail
-            # and does not end with no_jobs. Not "Job X:", so the mail drop keeps it.
-            queue_mail(pm["agent"], "oke", HOLD_NOTICE % args.slug)
-        info.update(held=args.reason or "the user", held_at=time.time())
-        save_state(state)
-        return 0
-    if args.action == "unhold":
-        info = state["jobs"][args.slug]
-        if not info.get("held"):
-            return fail("job %s is not on hold" % args.slug)
-        seq, header, mtime = pm_job_report(args.slug)
-        if mtime and mtime > info.get("held_at", 0) and header.get("type") in ("question", "blocked", "failed"):
-            # written while held (a subagent the hold stopped failed): stale,
-            # so neither a PM wait nor `pending` asks the user about it after the unhold
-            report = os.path.join(pm_job_dir(args.slug), "report.md")
-            replace_file(report, os.path.join(pm_job_dir(args.slug), "report-while-held.md"))
-        info.pop("held", None)
-        info.pop("held_at", None)
-        save_state(state)
-        pm = (state["pms"].get(info.get("pm")) or {}).get("pm") or {}
-        print(json.dumps({"job": args.slug, "pm": pm.get("agent"),
-                          "pm_job_dir": pm_job_dir(args.slug).replace("\\", "/")}))
-        return 0
     if args.action == "cancel":
         info = state["jobs"][args.slug]
         if cancel_problem(state, args.slug):
@@ -5579,14 +5427,10 @@ def job_locked(args):
 
 
 def drop_mail_out(job, key):
-    """After `job cancel` or `job hold` closed the job: drop its queued mail, outside the state lock
+    """After `job cancel` closed the job: drop its queued mail, outside the state lock
     (the delivery lock can be slow)."""
     print(json.dumps({"job": job, "dropped_messages": drop_job_mail(job, key) if key else 0}))
     return 0
-
-
-HOLD_NOTICE = ("Job %s is on hold: the user put it on hold. Stop working on it, start none of its "
-               "agents, leave its worktree, and write no report for it until a message says it is back.")
 
 
 def drop_job_mail(job, key, also=None, only=None):
@@ -5743,8 +5587,6 @@ def answer_job(state, job, undo=False):
     if is_answer(info):
         print(json.dumps({"job": job, "answer": True, "unchanged": True}))
         return 0
-    if info.get("held"):
-        return fail("job %s is on hold: leave it until a message says it is back" % job)
     if info.get("phase") != "planning":
         return fail("job %s is %s: a job is answered only while its PM investigates it (phase planning)"
                     % (job, info.get("phase")))
@@ -5760,7 +5602,7 @@ def answer_job(state, job, undo=False):
 def answered_by_report(info, job):
     """True when a PM's done report for `job` can only be an answer: the job plans and never
     worked, is no answer yet, and its plan.md changes nothing (no plan.md: a plan report still to come)."""
-    if is_answer(info) or info.get("phase") != "planning" or info.get("held") \
+    if is_answer(info) or info.get("phase") != "planning" \
             or info.get("worked") or info.get("worktree") or info.get("approved"):
         return False
     plans = [p for p in (os.path.join(oke_home(), "jobs", job, "plan.md"),
@@ -6035,146 +5877,6 @@ def cmd_send(args):
     return 0
 
 
-# ---------------------------------------------------------------- peers
-
-ANSWER_HINT = "oke peer answer %s <no impact | impact: ...>"
-
-
-def peers_path(job):
-    return os.path.join(oke_home(), "jobs", job, "peers.json")
-
-
-def read_peers(job):
-    data = read_json(peers_path(job), {})
-    return data if isinstance(data, dict) else {}
-
-
-def peer_waiting(state, job):
-    """The PMs that still owe `job` an answer. Left out: a PM that has no open
-    job left (done, archived, cancelled or held: nothing revives or watches it), and one
-    the user was asked about already (nudged 2: its late answer still counts)."""
-    waiting = read_peers(job).get("waiting") or {}
-    return dict((pm, e) for pm, e in waiting.items()
-                if isinstance(e, dict) and e.get("nudged", 0) < 2 and not e.get("closed")
-                and open_jobs(state, e.get("pm")))
-
-
-def peer_ruling(state, job):
-    """The asked PMs the user must rule on for `job`: they never answered, and the job's PM
-    has had no new assignment since (ruled at its current seq). `pending` lists them."""
-    seq = state["jobs"].get(job, {}).get("sent_seq")
-    return sorted(pm for pm, e in (read_peers(job).get("waiting") or {}).items()
-                  if isinstance(e, dict) and not e.get("closed") and "ruled_seq" in e and e["ruled_seq"] == seq
-                  and open_jobs(state, e.get("pm")))
-
-
-def peers_hold(state, job):
-    """The asking PM is waiting, not stopped short: an answer is still owed, or the user is
-    being asked about a missing one."""
-    return bool(peer_waiting(state, job) or peer_ruling(state, job))
-
-
-def end_peer_talk(job):
-    """Nobody waits for these answers any more; a late one is still logged and mailed."""
-    data = read_peers(job)
-    if data.get("waiting"):
-        for e in data["waiting"].values():
-            if isinstance(e, dict):
-                e["closed"] = True
-        write_json_atomic(peers_path(job), data)
-
-
-def owed_answers(state, agent):
-    """[(job, round)] of every open job that waits on an answer from `agent`."""
-    return [(job, read_peers(job).get("round", 1)) for job in sorted(open_jobs(state))
-            if agent in peer_waiting(state, job)]
-
-
-def peer_nudge(agent, job):
-    """True: `agent` was reminded of the answer it owes `job` (first time). False: it was
-    reminded already, so the user is asked (once: nudged 2 takes it off `owed_answers`).
-    None: nothing is owed any more (it answered, or a new round replaced the list)."""
-    with locked():
-        data = read_peers(job)
-        entry = (data.get("waiting") or {}).get(agent)
-        if not isinstance(entry, dict) or entry.get("nudged", 0) >= 2:
-            return None
-        first = not entry.get("nudged")
-        entry["nudged"] = 1 if first else 2
-        if not first:
-            entry["ruled_seq"] = (load_state()["jobs"].get(job) or {}).get("sent_seq")
-        write_json_atomic(peers_path(job), data)
-        if first:
-            queue_mail(agent, "oke", "Answer the peer ask of job %s (round %d): %s"
-                       % (job, data.get("round", 1), ANSWER_HINT % job))
-    return first
-
-
-def peer_log(job, line):
-    with io.open(os.path.join(oke_home(), "jobs", job, "peers.md"), "a", encoding="utf-8", newline="\n") as f:
-        f.write(line + u"\n")
-
-
-def cmd_peer(args):
-    text = " ".join(" ".join(args.text).split())
-    if not text and args.action != "status":
-        return fail("empty message")
-    if text.startswith("/"):
-        return fail("a message must not start with '/': Git Bash rewrites it into a Windows path")
-    state = load_state()
-    info = state["jobs"].get(args.job)
-    if info is None:
-        return fail("unknown job: %s" % args.job)
-    if args.action == "status":
-        raw = read_peers(args.job).get("waiting") or {}
-        waiting = peer_waiting(state, args.job)
-        ruling = set(peer_ruling(state, args.job))  # the user has not decided yet
-        ruled = set(pm for pm, e in raw.items()
-                    if isinstance(e, dict) and (e.get("nudged", 0) >= 2 or e.get("closed"))) - ruling
-        print(json.dumps({"round": read_peers(args.job).get("round", 0), "waiting": sorted(waiting),
-                          "ruling": sorted(ruling), "dropped": sorted(set(raw) - set(waiting) - ruled - ruling),
-                          "no_answer": sorted(ruled)}))
-        return 0
-    if info.get("phase") in DONE_PHASES:
-        return fail("job %s is closed (%s): nothing to ask or answer" % (args.job, info.get("phase")))
-    pane = runtime().whoami()
-    me = whoami(state, pane)[0] if pane else None
-    if not me or me[0] != "pm":
-        return fail("only a PM can use oke peer")
-    name = me[1]
-    with locked():
-        state = load_state()
-        if args.action == "ask":
-            if me[2] != info.get("pm"):
-                return fail("job %s belongs to another PM" % args.job)
-            n = read_peers(args.job).get("round", 0) + 1
-            waiting = {}
-            for key in all_keys(state):
-                pm = (state["pms"].get(key) or {}).get("pm") or {}
-                if key != me[2] and pm.get("agent") and open_jobs(state, key):
-                    waiting[pm["agent"]] = {"pm": key, "nudged": 0}
-            write_json_atomic(peers_path(args.job), {"round": n, "asker": name, "waiting": waiting})
-            peer_log(args.job, u"## round %d (%s)" % (n, time.strftime("%Y-%m-%d %H:%M")))
-            peer_log(args.job, u"- ask (%s): %s" % (name, text))
-            for pm in sorted(waiting):
-                queue_mail(pm, name, "peer ask (job %s, round %d): %s. Answer with: %s"
-                           % (args.job, n, text, ANSWER_HINT % args.job))
-            print(json.dumps({"round": n, "asked": sorted(waiting)}))
-            return 0
-        if not isinstance((read_peers(args.job).get("waiting") or {}).get(name), dict):
-            return fail("%s was not asked about job %s (or answered already)" % (name, args.job))
-        data = read_peers(args.job)
-        data["waiting"].pop(name, None)
-        write_json_atomic(peers_path(args.job), data)
-        peer_log(args.job, u"- answer (%s): %s" % (name, text))
-        asker = data.get("asker") or ((state["pms"].get(info.get("pm")) or {}).get("pm") or {}).get("agent")
-        if asker:
-            queue_mail(asker, name, "Job %s: peer answer from %s (round %d): %s"
-                       % (args.job, name, data.get("round", 1), text))
-        print(json.dumps({"waiting": sorted(peer_waiting(state, args.job))}))
-        return 0
-
-
 def deliver(agent):
     """Type the queued messages into `agent`, which the caller saw idle. They leave the
     inbox only after herdr took them, so a failed prompt loses nothing. A runtime that
@@ -6326,9 +6028,9 @@ def cmd_take_mail(args):
 
 # an assignment written (an answer acted on) but not sent yet comes before anything else:
 # the user's answer is never pushed back by other jobs' reports
-PENDING_RANKS = {"unsent": -1, "split": 0, "report_done": 0, "answer": 0, "stalled": 0,
+PENDING_RANKS = {"unsent": -1, "report_done": 0, "answer": 0, "stalled": 0,
                  "silent": 1,
-                 "question": 1, "blocked": 1, "failed": 1, "peer": 1}
+                 "question": 1, "blocked": 1, "failed": 1}
 ASKING_PHASES = ("planning", "working", "reviewing")
 
 
@@ -6362,28 +6064,22 @@ def pending_item(name, job):
     """What job `name` waits on the user (or the orchestrator) for, or None. The key
     names this very item."""
     phase = job.get("phase")
-    if phase in DONE_PHASES or job.get("held"):
-        return None  # a held job asks nothing until `job unhold`
+    if phase in DONE_PHASES:
+        return None
     seq, report, mtime = pm_job_report(name)
     rtype = report.get("type") if seq is not None and report.get("seq") == seq else None
-    ruling = peer_ruling(load_state(), name) if os.path.exists(peers_path(name)) else []
-    if seq is None and phase == "intake" and job.get("split_from"):
-        kind, since, mark = "split", job.get("phase_at"), job.get("split_from")  # a PM split it off
-    elif seq is not None and job.get("sent_seq") != seq:
+    if seq is not None and job.get("sent_seq") != seq:
         kind, since, mark = "unsent", job.get("phase_at"), seq  # written, never sent
-    elif rtype == "question" and pm_question_problem(name) and not is_silent(name, job, seq) and not ruling:
+    elif rtype == "question" and pm_question_problem(name) and not is_silent(name, job, seq):
         return None  # the PM's wait sends it back to the PM to ask in the required form
     elif rtype in ("question", "blocked", "failed") and not (rtype == "question" and pm_question_problem(name)):
         kind, since, mark = rtype, mtime, seq
     elif rtype == "waiting" and (stalled_on(name, job) or {}).get("ended_ago", -1) >= STALL_PENDING:
         # its PM waits on a subagent that ended: the mod and the wait told it, and it still waits
         kind, since, mark = "stalled", mtime, "%s:%s" % (seq, stalled_on(name, job)["id"])
-    elif rtype not in FINAL_TYPES and is_silent(name, job, seq) or rtype == "question" and not ruling:
+    elif rtype not in FINAL_TYPES and is_silent(name, job, seq) or rtype == "question":
         # no report, a bad one, or a wait the PM was told twice will not end
         kind, since, mark = "silent", mtime, seq
-    elif ruling:
-        # the PMs are in the mark: a later missing answer is a new item
-        kind, since, mark = "peer", os.path.getmtime(peers_path(name)), "%s:%s" % (job.get("sent_seq"), ",".join(ruling))
     elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake" and (
             is_answer(job) or os.path.isfile(os.path.join(oke_home(), "jobs", name, "plan.md")))):
         # an older research job may report done still in intake: it is an answer too
@@ -6394,8 +6090,6 @@ def pending_item(name, job):
         return None
     key = "%s:%r" % (kind, mark)
     item = {"job": name, "kind": kind, "rank": PENDING_RANKS[kind], "since": since or 0, "key": key}
-    if ruling and kind in ("peer", "question", "blocked", "failed"):
-        item["peers"] = ruling  # the answer that settles this item must settle these too
     if kind == "blocked" and report.get("rule"):
         item["oke_rule"] = report["rule"]  # an OKe rule stops the work, not a dialog: a bug for OKe's maintainer
     if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job) and review_block(name):
@@ -6411,10 +6105,6 @@ def pending_item(name, job):
     if kind == "answer":
         item["text"] = ("job %s is answered: nothing changes. Tell the user the report's Summary, then "
                         "`job finish %s`" % (name, name))
-    if kind == "split":
-        item["text"] = "PM %s split job %s: new job %s (%s)" % (job.get("pm"), job["split_from"], name,
-                                                                job.get("path"))
-        item.update(pm_fields(job.get("pm"), name))  # for the new job's PM assignment header
     return item
 
 
@@ -6460,10 +6150,6 @@ def build_parser():
     jp = job_sub.add_parser("path", help="the PM sets the job's one path while planning")
     jp.add_argument("slug")
     jp.add_argument("path")
-    sp = job_sub.add_parser("split", help="the PM splits work on another path into a new job")
-    sp.add_argument("slug")
-    sp.add_argument("new")
-    sp.add_argument("--path", required=True)
     phase = job_sub.add_parser("phase")
     phase.add_argument("slug")
     phase.add_argument("phase")
@@ -6475,10 +6161,6 @@ def build_parser():
     jsub.add_argument("--target", help="a reviewer's assignment.md")
     jsub.add_argument("--ended", action="store_true")
     job_sub.add_parser("cancel", help="the user gave the job up: close it and drop its mail").add_argument("slug")
-    hold = job_sub.add_parser("hold", help="the user sets the job aside: its agents close, nothing revives them")
-    hold.add_argument("slug")
-    hold.add_argument("--reason")
-    job_sub.add_parser("unhold", help="bring a held job back").add_argument("slug")
     archive = job_sub.add_parser("archive")
     archive.add_argument("slug")
     rounds = job_sub.add_parser("rounds", help="show a job's review round and limit, or set the limit")
@@ -6674,7 +6356,7 @@ def build_parser():
     p.add_argument("--dry-run", action="store_true", help="with --from: print what the model kept, write nothing")
     p = pm_sub.add_parser("remove")
     p.add_argument("name")
-    p.add_argument("--cancel", action="store_true", help="the user agreed: cancel its open and held jobs")
+    p.add_argument("--cancel", action="store_true", help="the user agreed: cancel its open jobs")
     pm.set_defaults(func=cmd_pm)
 
 
@@ -6688,11 +6370,6 @@ def build_parser():
     send.add_argument("--job")
     send.set_defaults(func=cmd_send)
 
-    peer = sub.add_parser("peer", help="PMs ask each other about the impact of a change")
-    peer.add_argument("action", choices=["ask", "answer", "status"])
-    peer.add_argument("job")
-    peer.add_argument("text", nargs="*")
-    peer.set_defaults(func=cmd_peer)
 
     hook = sub.add_parser("compact-hook")
     hook.set_defaults(func=cmd_compact_hook)

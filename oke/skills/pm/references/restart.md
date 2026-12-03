@@ -1,6 +1,6 @@
 # PM: after a restart or compaction
 
-Your folder may already hold `board.md` from before. Read it, and every job assignment your prompt names, before you act. A job on hold stays as **On hold** in SKILL.md says.
+Your folder may already hold `board.md` from before. Read it, and every job assignment your prompt names, before you act.
 
 For each open job whose assignment `seq` is higher than the `seq` of its `pm/report.md`: you had not acted on that instruction yet. Act on it now. For each job whose report is `waiting` on another job that is no longer open: start it now.
 

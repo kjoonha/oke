@@ -41,15 +41,11 @@ export type BoardJob = {
   at?: number
   /** What the job waits on the user for (`oke pending` kind), null when nothing or deferred. */
   pending: string | null
-  /** The user put it on hold (`oke job hold`): nothing runs for it until it is back. */
-  held?: boolean
   /** A done job OKe archived: its card stays until the user clears it (`oke job dismiss`). */
   archived?: boolean
   subagent?: boolean  // the PM waits on a background subagent for it (no pane of its own)
   /** The folder name of the job's path, or `path?` while its PM has not set it. */
   path?: string
-  /** PMs that still owe this job an answer (`oke peer ask`). */
-  peer_wait?: string[]
   /** When its current step began (epoch seconds): the board shows how long it runs. */
   since?: number | null
   /** The user said not to ask again for this job (`oke job auto`). */

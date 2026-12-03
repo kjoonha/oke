@@ -139,14 +139,6 @@ class TestRevive(ReviveBase):
         self.assertEqual(oke.revive("pm-toy"), "revived")
         self.assertEqual(self.argv_of("pane", "close"), [])
 
-    def test_a_pm_whose_jobs_are_held_revives_after_unhold(self):
-        self.git(self.repo, "branch", "oke/fix-a")
-        self.revive_scenario()
-        self.assertEqual(self.cli("job", "hold", "fix-a"), 0, self.err)
-        self.assertEqual(oke.revive("pm-toy"), "not_needed")
-        self.assertEqual(self.cli("job", "unhold", "fix-a"), 0, self.err)
-        self.assertEqual(oke.revive("pm-toy"), "revived")
-
     def test_revive_records_the_new_terminal(self):
         self.revive_scenario(**{"pane get": [J({"pane": {"pane_id": "w9:p1", "terminal_id": "term-9"}})]})
         oke.revive("pm-toy")
@@ -615,10 +607,6 @@ class TestBoundary(ReviveBase):
         self.assertIn("job fix-b is open (", out["next"])
         self.assertIn("fix-b goal", out["next"])
         self.assertIn("job fix-a is open (", out["next"])  # answered, but it comes back
-        state = oke.load_state()
-        state["jobs"]["fix-b"]["held"] = True
-        oke.save_state(state)
-        self.assertNotIn("fix-b", self.boundary("w1:p3")["next"])
 
 
 class TestApiRetry(ReviveBase):

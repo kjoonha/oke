@@ -293,6 +293,19 @@ class TestPlanned(S3Base):
         self.assertNotIn("awaiting_approval", oke.PHASES)
         self.assertEqual(oke.OLD_PHASES["awaiting_approval"], "planning")
 
+    def test_peer_hold_unhold_and_split_are_unknown(self):
+        self.job("fix-a", "working")
+        self.assertNotEqual(self.cli("peer", "ask", "fix-a", "x"), 0)
+        for action in ("hold", "unhold"):
+            self.assertNotEqual(self.cli("job", action, "fix-a"), 0, action)
+        self.assertNotEqual(self.cli("job", "split", "fix-a", "fix-b", "--path", self.repo), 0)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
+
+    def test_the_orchestrator_cancels_a_working_job(self):
+        self.job("fix-a", "working")
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
+
 
 class TestReviewRound1(S3Base):
     def plan(self, job, check):

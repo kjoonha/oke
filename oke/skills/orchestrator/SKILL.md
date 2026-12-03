@@ -40,10 +40,10 @@ Never edit `$OKE_HOME/state.json` by hand. Use `$OKE job ...`. Never delete a fo
 3. `herdr.missing` not empty: name the missing herdr commands, stop (only in a herdr pane).
 4. `orchestrator_conflict` set: say which pane already runs the orchestrator, stop.
 5. `state_recovered` true: tell the user state.json was unreadable and saved as `state.json.bad`.
-6. A job with class `disconnected`, or an entry in `orphan_job_dirs`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/recovery.md`. Jobs with class `closed` are not asked either. Jobs with class `held` are not asked: name them in one line ("On hold: <jobs>. Say so to continue or drop one.").
+6. A job with class `disconnected`, or an entry in `orphan_job_dirs`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/recovery.md`. Jobs with class `closed` are not asked either.
 7. OKe waits on every PM with open jobs for you (see "Wait"): start no `oke wait` yourself.
 8. Run the queue (see "Queue").
-9. Started by `/oke:resume` (everything was down, for example after a reboot): do not ask at step 6. Run `$OKE resume-all` instead; it revives every PM that has an unfinished job (a held job does not count). Name the held jobs as step 6 does. Then step 8.
+9. Started by `/oke:resume` (everything was down, for example after a reboot): do not ask at step 6. Run `$OKE resume-all` instead; it revives every PM that has an unfinished job Then step 8.
 
 ## Watching
 
@@ -109,8 +109,7 @@ OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself
 | `blocked` | The PM itself is at a dialog. This comes before the queue. Ask: approve once / deny / go to that pane. Send the key yourself: `$OKE keys <pm> enter` to approve, `$OKE keys <pm> esc` to deny, or `$OKE attach <pm>` (then tell the user to answer the dialog there and to tell you when done, end your turn, and continue only after the user says so). Never send a second key for the same dialog. |
 | `idle_no_report again <job>`, `bad_report again <job> ...` | OKe nudged the PM once and it did not help. Do not nudge again: the queue lists that job as `silent`. Run the queue |
 | `stalled again <job> <id>` | The PM waits on subagent `<id>` of the job, which has ended; OKe told the PM and it still waits. The queue lists the job as `stalled` a few minutes after it ended. Run the queue. No choices in chat: a decision the user must make goes in an `AskUserQuestion` popup |
-| `peer_no_answer <job> <pm>` | PM `<pm>` did not answer a peer ask of job `<job>`, even after a reminder. It is also the `peer` item of the queue: handle it there |
-| `gone` | The PM died. Ask once for all its open jobs: resume (`$OKE revive <pm> --reset`) / cancel (see "Giving up") / hold (`$OKE job hold <job>` for each of them, see "On hold") |
+| `gone` | The PM died. Ask once for all its open jobs: resume (`$OKE revive <pm> --reset`) / cancel (see "Giving up") |
 | `{"deliver": {"to": ..., "text": ...}}` | The PM runs as a background session. Call `SendMessage` with `to` and `text` exactly as given. Not a result to show the user |
 | `deliver_failed` | Messages for the PM could not be typed in three times in a row. Tell the user and offer to go to the PM pane (`$OKE attach <pm>`); the messages stay in `$OKE_HOME/inbox/<pm>/` |
 
@@ -126,11 +125,10 @@ Run the queue after every wait result, after the start procedure, and after each
    - `report_done`: no question. Act on its `report` as in "Flow" (`<pm_job_dir>/report.md` when the item has none).
    - `answer`: no question. Act as the "PM answers" row in "Flow" says.
    - `question`: its `report`'s Questions section holds one block per question (`job:`, `decide:`, `options:` with `- <option>: <what happens>` lines). Ask them one at a time, in order, each in its own `AskUserQuestion`, with the PM's words: the question text starts with the job's words (the PM's `job:` line, shortened only when long, never dropped), then the `decide:` sentence; the options are the PM's options, each label the option and its description what happens if the user picks it; add nothing and leave nothing out. A question block with an `asks:` line (`review_cap`) names what is asked. Collect the answers, then give them to the PM together. An item with `peers` (also `blocked` or `failed`): those PMs never answered a peer ask of this job; after its questions, ask about them as for `peer`, in a popup of its own, and put that line into the same `kind: answer`. Never write two assignments for one job before the PM has reported on the first.
-   - `blocked` with `oke_rule`: an OKe rule stops the work, not a choice of the user. Tell the user plainly what the job cannot do and why (the rule), and that this is a bug to report to OKe's maintainer. Then ask: hold the job / cancel it / tell the PM what to do instead (their words go to the PM as `kind: answer`).
+   - `blocked` with `oke_rule`: an OKe rule stops the work, not a choice of the user. Tell the user plainly what the job cannot do and why (the rule), and that this is a bug to report to OKe's maintainer. Then ask: cancel it / tell the PM what to do instead (their words go to the PM as `kind: answer`).
    - `blocked`: tell the user what stands in the way (the report's `rule:` line or Summary), and ask what to do: give the PM `kind: answer` with their choice, or give the job up (see "Giving up").
    - `failed`: show the summary (an "API error" summary means automatic retries ran out). Ask: retry (give the PM the same step again) / give up (see "Giving up") / later.
-   - `split`: no question. Tell the user its `text` ("PM <pm> split job <job>: new job <new job> (<path>)"), then `$OKE job give <new job> plan`. 
-   - `unsent`, `silent`, `stalled` or `peer`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
+   - `unsent`, `silent` or `stalled`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/queue-kinds.md`.
 4. Repeat until no item is left.
 
 "Give the PM" always means `$OKE job give` (see "Give the job to the PM").
@@ -147,10 +145,6 @@ The user may ask to create, rename or remove a PM at any time.
 
 When the user gives a job up: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/giving-up.md`.
 
-## On hold
-
-When the user sets a job aside, or wants a held job back: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/hold.md`.
-
 ## Flow
 
 | Step | You do | Phase to set |
@@ -159,7 +153,6 @@ When the user sets a job aside, or wants a held job back: read and follow `${CLA
 | PM answers (`answer`: the `done` report of a job its PM ended with `job answer`) | Nothing changed. OKe finishes the job itself (done, then archive): the wait says `finished <job> (an answer...)` followed by the report. Tell the user the report's Summary in plain words. A wait that says `report done <job> (an answer...: run `$OKE job finish <job>` now...)` instead: OKe could not, so run it yourself first | `done` |
 | PM reports a job done (`report_done`, phase `working` or `reviewing`) | OKe finishes a job whose review passed itself (done, then archive): the wait says `finished <job> (its review passed...)` followed by the PM's report; when it comes while your turn runs, a note with the report comes once your turn ended (with the user's prompt when they are typing). Run no `job finish` for it; give the done report (below). Any other done (`report done <job>`, or OKe could not finish it): `$OKE job finish <job>` (done, then archive; refused because the job's last review did not pass: `$OKE job give <job> answer --text -` with the message). Then the done report (below) | |
 
-PMs ask each other about the impact of a change themselves (`oke peer ask` and `oke peer answer`). When the user asks what the PMs discussed, read `$OKE_HOME/jobs/<job>/peers.md` (an archived job: under `$OKE_HOME/archive/`).
 
 Done report of a code job: summary, and where the changes are (from the PM's done report): the folder (the job's path or its worktree), the branch if any (`oke/<job>` in a worktree, with its `base`), the files changed, and whether they are uncommitted or committed (the commits, and pushed or not). OKe never merges into the user's branch: the user does. A job in a worktree: give the command that takes its work, `git -C <main repo> merge oke/<job>` once it is committed (`<main repo>`: the user's own checkout, the job's `path`, never the worktree folder: merged from the worktree, the branch would be merged into itself; the job is archived by then). A job that continues another (its plan's `## Workspace` says `from oke/<A>`): its branch also holds <A>'s work, so taking it brings both.
 

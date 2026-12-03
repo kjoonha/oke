@@ -308,7 +308,6 @@ test('a job or PM spins only while someone works on it now', () => {
   expect(jobActive({ job: 'j', phase: 'planning', agents: [] } as any, pm)).toBe(true)
   expect(jobActive({ job: 'j', phase: 'working', agents: w('idle') } as any, pm)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'working', pending: 'question', agents: w('working') } as any, pm)).toBe(false)
-  expect(jobActive({ job: 'j', phase: 'working', held: true, agents: w('working') } as any, pm)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'done', agents: w('working') } as any, pm)).toBe(false)
   expect(pmActive({ name: 'toy', key: 'toy', pm, jobs: [] } as any)).toBe(true)
   expect(pmActive({ name: 'toy', key: 'toy', pm: idle, jobs: [{ job: 'j', phase: 'working', agents: w('working') }] } as any)).toBe(true)
@@ -435,23 +434,6 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
   tickRole = 'pm'
 })
 
-test('the step line names the PMs a job waits on', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-sub', phase: 'planning', pending: null, peer_wait: ['api'], agents: [] }] }]
-  engine(on, [], [])
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^calc-sub$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /^ \(wait PM api\)$/ })).toBeTruthy()
-  await ui.unmount()
-  tickBoard = BOARD
-  tickRole = 'pm'
-})
-
 test('the step line says how long the step runs', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
@@ -464,26 +446,6 @@ test('the step line says how long the step runs', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /^ · 1[23]m$/ })).toBeTruthy()
-  await ui.unmount()
-  tickBoard = BOARD
-  tickRole = 'pm'
-})
-
-test('a held job shows its closed agents as off, like an idle PM, not as dead', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ name: 'toy', key: 'toy', pm: { agent: 'pm-toy', role: 'pm', status: 'off', board: '', todos: [] },
-    jobs: [{ job: 'calc-sub', phase: 'working', pending: null, held: true, agents: [{
-      agent: 'calc-sub-w1', role: 'worker', status: 'off', pane: null, report: null, board: '', revives: 0, todos: [] }] }] }]
-  engine(on, [], [])
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /on hold/ })).toBeTruthy()
-  await ui.press({ key: 'open-job:calc-sub' })
-  expect((await ui.find({ key: 'open-calc-sub-w1' }))?.text).toMatch(/– w1 off/)
-  expect(await ui.find({ type: 'Text', text: /✗|dead/ })).toBeFalsy()
   await ui.unmount()
   tickBoard = BOARD
   tickRole = 'pm'
@@ -1678,7 +1640,7 @@ test('a write lands in its home areas and its memory; a work subagent writes any
   // in a job's folder: the files only OKe writes are OKe's alone
   const job = { ...dirs, areas: ['C:/oke/jobs/j'] }
   expect(writeDenied('C:/oke/jobs/j/notes.md', job, 'pm')).toBeNull()
-  for (const f of ['C:/oke/jobs/j/interview.json', 'C:/oke/jobs/j/intake.md', 'C:/oke/jobs/j/peers.json']) {
+  for (const f of ['C:/oke/jobs/j/interview.json', 'C:/oke/jobs/j/intake.md']) {
     expect([f, writeDenied(f, job, 'pm')]).toEqual([f, expect.stringMatching(/written only by OKe/)])
   }
 })
@@ -1923,7 +1885,7 @@ test('a PM\'s reviewer call must name a review assignment that exists', async ($
   }
   tickJobs = { 'fix-a': { cwd: 'C:/r', phase: 'planning', check: null } }
   expect((await $.tool.call({ tool: 'Agent', subagent_type: 'Explore', prompt: 'Job fix-a: look around' } as any) as any).deny).toBeUndefined()
-  // a peer answer's search belongs to no job of this PM's: in the foreground it needs no job line, and it
+  // a helper's search belongs to no job of this PM's: in the foreground it needs no job line, and it
   // may not name the asking PM's job (its mod would write that job's report)
   const explore = (prompt: string, run_in_background?: boolean) => $.tool.call(
     { tool: 'Agent', subagent_type: 'Explore', prompt, run_in_background } as any) as Promise<any>

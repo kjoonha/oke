@@ -501,10 +501,6 @@ class TestState(Base):
         oke.save_state(st)
         self.assertEqual(self.cli("job", "answer", "fix"), 1)
         self.assertIn("report done saying so", self.err)
-        st["jobs"]["fix"].update(approved=False, held=True)
-        oke.save_state(st)
-        self.assertEqual(self.cli("job", "answer", "fix"), 1)
-        self.assertIn("on hold", self.err)
         self.assertEqual(self.cli("job", "phase", "fix", "done"), 1)  # a plan that is no answer: no shortcut
 
     def test_an_older_research_job_still_closes_without_a_plan(self):

@@ -1,4 +1,4 @@
-"""Role PMs: `oke pm`, `job new --pm`, `job path`, `job split`, the migration."""
+"""Role PMs: `oke pm`, `job new --pm`, `job path`, the migration."""
 import io
 import json
 import re
@@ -254,7 +254,7 @@ class TestPmCommands(PmBase):
         real = oke.cancel_for_pm
 
         def cancel(name, jobs):
-            self.assertEqual(self.new("fix-b", "a"), 0, self.err)  # a split while it cancels
+            self.assertEqual(self.new("fix-b", "a"), 0, self.err)  # a new job while it cancels
             return real(name, jobs)
         oke.cancel_for_pm = cancel
         try:
@@ -394,7 +394,7 @@ class TestJobPath(PmBase):
         self.assertEqual(self.cli("job", "path", "fix-a", self.repo), 0, self.err)
         self.advance("fix-a", "working")
         self.assertEqual(self.cli("job", "path", "fix-a", self.folder("elsewhere")), 1)
-        self.assertIn("too late to split. Report a question", self.err)  # job split refuses a working job too
+        self.assertIn("its path stays. Report a question", self.err)
 
     def test_one_open_direct_job_per_folder(self):
         notes = self.folder("notes")
@@ -416,7 +416,6 @@ class TestJobPath(PmBase):
         self.assertEqual(oke.load_state()["jobs"]["look"]["path"], self.norm(self.repo))
         self.assertEqual(self.cli("job", "path", "look", self.folder("other")), 1)  # set once it works
         self.assertIn("it keeps its path; report a question", self.err)
-        self.assertNotIn("split", self.err)
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
         self.advance("fix-a", "working")
         self.assertEqual(self.cli("job", "path", "fix-a", self.folder("again")), 1)  # only research
@@ -470,7 +469,7 @@ class TestJobPath(PmBase):
         oke.save_state(st)
         before = dict(oke.load_state()["jobs"]["fix-a"])
         self.assertEqual(self.cli("job", "path", "fix-a", self.git_repo("api")), 1)
-        self.assertIn("split a new job", self.err)
+        self.assertIn("its path stays. Report a question", self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"], before)  # path, git key, worktree untouched
 
     def test_each_mark_of_a_started_job_alone_keeps_its_path(self):
@@ -489,7 +488,7 @@ class TestJobPath(PmBase):
             want = 1 if mark else 0  # with none of them the plan may still move the job
             self.assertEqual(self.cli("job", "path", name, other), want, (mark, self.err))
             if mark:
-                self.assertIn("split a new job", self.err)
+                self.assertIn("its path stays. Report a question", self.err)
             else:
                 self.assertEqual(oke.load_state()["jobs"][name]["path"], self.norm(other))
             self.assertEqual(self.cli("job", "cancel", name), 0, self.err)
@@ -581,72 +580,6 @@ class TestJobPath(PmBase):
         self.assertIn("no path", self.err)
         self.assertEqual(self.cli("worktree", "fix-a"), 1)
         self.assertIn("no path", self.err)
-
-
-class TestJobSplit(PmBase):
-    def setUp(self):
-        PmBase.setUp(self)
-        self.pmc("add", "a")
-        self.assertEqual(self.new("fix-a", "a"), 0, self.err)
-        self.write("home/jobs/fix-a/intake.md", "job: fix-a\n---\n## Desired result\nboth\n")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "planning"), 0, self.err)
-
-    def test_split_makes_a_job_of_the_same_pm_with_the_intake_and_tells_the_orchestrator(self):
-        api = self.git_repo("api")
-        self.assertEqual(self.cli("job", "split", "fix-a", "fix-a-api", "--path", api), 0, self.err)
-        st = oke.load_state()
-        new = st["jobs"]["fix-a-api"]
-        self.assertEqual((new["pm"], new["path"], new["phase"], new["split_from"]),
-                         ("a", self.norm(api), "intake", "fix-a"))
-        with io.open(os.path.join(self.home, "jobs", "fix-a-api", "intake.md"), encoding="utf-8") as f:
-            intake = f.read()
-        self.assertIn("both", intake)
-        self.assertIn("Split from job fix-a", intake)
-        self.assertNotIn("after", new)
-        out = json.loads(self.out)
-        item = oke.pending_item("fix-a-api", new)
-        self.assertEqual(item["kind"], "split")
-        for got in (out, item):  # what the new job's PM assignment header needs
-            self.assertEqual((got["pm_agent"], got["wiki"], got["shared_wiki"], got["pm_job_dir"]),
-                             ("a", oke.wiki_dir("a").replace("\\", "/"), oke.shared_wiki().replace("\\", "/"),
-                              oke.pm_job_dir("fix-a-api").replace("\\", "/")))
-        self.assertEqual(item["text"], "PM a split job fix-a: new job fix-a-api (%s)" % self.norm(api))
-        self.assertEqual(self.cli("job", "phase", "fix-a-api", "planning"), 0, self.err)
-
-    def test_a_second_split_of_the_same_path_names_the_first(self):
-        api = self.git_repo("api")
-        self.assertEqual(self.cli("job", "split", "fix-a", "fix-a-api", "--path", api), 0, self.err)
-        self.assertEqual(self.cli("job", "split", "fix-a", "fix-a-api2", "--path", api), 1)  # a revived PM
-        self.assertIn("fix-a-api", self.err)
-        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["existing"], "fix-a-api")
-        self.assertNotIn("fix-a-api2", oke.load_state()["jobs"])
-        self.assertEqual(self.cli("job", "split", "fix-a", "fix-a-b", "--path", self.folder("b")), 0, self.err)
-
-    def test_split_refuses_a_taken_name_and_a_job_past_planning(self):
-        self.assertEqual(self.cli("job", "split", "fix-a", "fix-a", "--path", self.repo), 1)
-        self.assertEqual(self.cli("job", "split", "fix-a", "x-b", "--path", self.path("missing")), 1)
-        self.assertNotIn("x-b", oke.load_state()["jobs"])
-        self.assertFalse(os.path.exists(os.path.join(self.home, "jobs", "x-b")))
-        self.assertEqual(self.cli("job", "path", "fix-a", self.repo), 0, self.err)
-        self.advance("fix-a", "working")
-        self.assertEqual(self.cli("job", "split", "fix-a", "x-c", "--path", self.repo), 1)
-
-
-class TestPeersBetweenPms(PmBase):
-    def test_a_peer_ask_goes_to_every_other_pm_with_an_open_job(self):
-        api = self.git_repo("api")
-        for name, rec in (("a", ("w1:p3", "s-a")), ("b", ("w2:p3", "s-b")), ("c", ("w3:p3", "s-c"))):
-            self.pmc("add", name)
-            st = oke.load_state()
-            st["pms"][name]["pm"] = {"agent": name, "pane": rec[0], "session": rec[1]}
-            oke.save_state(st)
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.assertEqual(self.new("fix-b", "b", "--path", api), 0, self.err)
-        self.advance("fix-a", "planning")
-        os.environ["HERDR_PANE_ID"] = "w1:p3"
-        self.fake({"agent list": [J({"agents": [AG("a", pane="w1:p3", session="s-a")]})]})
-        self.assertEqual(self.cli("peer", "ask", "fix-a", "x changes"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["asked"], ["b"])  # c has no open job
 
 
 class TestTickAreas(PmBase):
@@ -782,10 +715,6 @@ class TestBoardAndStatus(PmBase):
         st = json.loads(self.out)
         self.assertEqual(st["pms"]["a"]["places"], [self.norm(self.repo)])
         self.assertEqual((st["jobs"]["fix-a"]["path"], st["jobs"]["fix-b"]["path"]), (self.norm(self.repo), None))
-        self.assertIsNone(st["jobs"]["fix-a"]["split_from"])
-        self.assertEqual(self.cli("job", "split", "fix-a", "fix-a-x", "--path", self.folder("x")), 0, self.err)
-        self.assertEqual(self.cli("status"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["jobs"]["fix-a-x"]["split_from"], "fix-a")  # the PM looks it up
 
 
 class TestPendingStart(PmBase):
@@ -830,12 +759,6 @@ class TestPendingStart(PmBase):
         self.assertEqual(self.cli("job", "phase", "look", "working"), 0, self.err)
         self.write("home/jobs/look/pm/report.md", "type: done\nseq: 2\n---\nfindings\n")
         self.assertEqual(self.kinds()["look"]["kind"], "answer")  # not unassigned
-
-    def test_answered_jobs_are_not_split(self):
-        self.answered("look", "a")
-        self.assertEqual(self.cli("job", "split", "look", "look-b", "--path", self.folder("b")), 1)
-        self.assertIn("is an answer: it is not split", self.err)
-
 
 class TestCost(PmBase):
     def test_old_pms_usage_is_its_own_place(self):

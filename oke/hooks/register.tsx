@@ -206,7 +206,7 @@ export function underDir(file: string, dir: string | null | undefined, win = fal
 }
 
 // files only OKe writes, also in a folder the agent may write (oke.py's GATE_FILE)
-const GATE_FILE = /^(interview\.json|peers\.(json|md)|intake\.md|children\.json|(lean-|bg-)?settings\.json|mcp\.json)$/i
+const GATE_FILE = /^(interview\.json|intake\.md|children\.json|(lean-|bg-)?settings\.json|mcp\.json)$/i
 
 // what an agent does about a write it may not make
 const NEXT_STEP: Record<string, string> = {
@@ -427,12 +427,12 @@ export function subagentJob(type: string, prompt: string): { job: string, kind: 
 
 export const JOB_FORM = 'OKe: every subagent of yours works for one job, and its prompt says which, so OKe '
   + 'writes the job\'s `waiting` report for you: start the prompt with `Plan job <job>.` (planning), '
-  + '`Job <job>:` (work, research, explore), or, for oke:reviewer, `Review job <job>.`. A subagent for no job of yours (a peer answer\'s search) runs '
+  + '`Job <job>:` (work, research, explore), or, for oke:reviewer, `Review job <job>.`. A subagent for no job of yours (a search or helper) runs '
   + 'in the foreground (`run_in_background: false`) with no such line.'
 
 /** The refusal of a subagent whose prompt names a job that is not one of this PM's open jobs. */
 export const NOT_MY_JOB = (job: string) => `OKe: job ${job} is no open job of yours, so this subagent cannot work `
-  + 'for it. For a peer answer (another PM\'s job), call it in the foreground (`run_in_background: false`) '
+  + 'for it. For a helper, call it in the foreground (`run_in_background: false`) '
   + 'with no `Job <job>:` line.'
 
 /** Whether a PM's Agent call may go without naming a job: a foreground search or helper (the PM waits in its
@@ -1213,7 +1213,6 @@ const STATUS: Record<string, [string, string, string | undefined]> = {
 /** `oke pending` kinds, as the person reads them. */
 const PENDING: Record<string, string> = {
   question: 'PM asks',
-  peer: 'a PM did not answer',
   blocked: 'PM is blocked',
   failed: 'PM reports a failure',
   silent: 'PM is silent',
@@ -1221,7 +1220,6 @@ const PENDING: Record<string, string> = {
   report_done: 'read the PM report',
   answer: 'read the answer',
   unsent: 'assignment not sent',
-  split: 'a PM split a job',
 }
 
 
@@ -1234,7 +1232,7 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 /** Pending kinds that wait on the person (the rest the orchestrator handles itself). */
 const ASKS_USER = ['question', 'blocked', 'failed']
 /** The board's "To do for you" count: every decision the person makes. */
-const QUESTIONS = ['question', 'blocked', 'failed', 'peer', 'silent']
+const QUESTIONS = ['question', 'blocked', 'failed', 'silent']
 /** Characters of the user's words a folded job shows. */
 const WORDS_SHORT = 100
 
@@ -1649,9 +1647,9 @@ function statusParts(role: string, tree: BoardPm[], self: Self): Part[] {
 const isOpen = (j: BoardJob) => j.phase !== 'done' && j.phase !== 'failed'
 
 /** A job someone works on now: its work or review subagent runs, or its PM runs while the job is in its
- * PM's hands (intake, planning). Not while it waits on the user, nor on hold. */
+ * PM's hands (intake, planning). Not while it waits on the user. */
 export function jobActive(j: BoardJob, pm: BoardNode | null): boolean {
-  if (!isOpen(j) || j.held || (j.pending && QUESTIONS.includes(j.pending))) return false
+  if (!isOpen(j) || (j.pending && QUESTIONS.includes(j.pending))) return false
   if (j.subagent || j.agents.some(n => n.status === 'working')) return true
   return pm?.status === 'working' && ['intake', 'planning'].includes(j.phase)
 }
@@ -2152,8 +2150,7 @@ function moodOf(tree: BoardPm[], working: boolean): Mood {
   const jobs = tree.flatMap(r => r.jobs)
   if (jobs.some(j => j.pending)) return 'wave'
   const all = nodes(tree)
-  // a held job's dead agents and PM are expected: they are not stuck
-  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed' && !j.held)
+  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed')
   if (open.some(j => j.agents.some(n => n.status === 'dead')) || tree.some(r => r.pm?.status === 'dead' && r.jobs.some(j => open.includes(j)))) {
     return 'stop'
   }
@@ -2471,9 +2468,7 @@ export const register: Register = on => {
         <Text wrap="truncate-end">
           <Text dimColor>{role === 'orchestrator' ? (r.last ? '└ ' : '├ ') : '• '}</Text>
           {job.job}
-          {job.held
-            ? <Text dimColor>{' on hold'}</Text>
-            : <Text color={job.pending ? 'yellow' : 'cyan'}>{` ${job.pending ? 'waiting' : job.step ?? STEPS[step(job)] ?? 'done'}`}</Text>}
+          <Text color={job.pending ? 'yellow' : 'cyan'}>{` ${job.pending ? 'waiting' : job.step ?? STEPS[step(job)] ?? 'done'}`}</Text>
           {cost ? <Text dimColor>{` ${usd(cost)}`}</Text> : ''}
           {agentDots(job)}
         </Text>
@@ -2884,9 +2879,8 @@ export const register: Register = on => {
         const isOpenSaid = open.includes(saidKey)
         const steps = job.steps ?? STEPS
         const at = job.at ?? step(job)
-        const peers = job.peer_wait ?? []
         const done = job.phase === 'done'
-        const hurt = !done && !job.held && job.agents.some(n => n.status === 'dead')
+        const hurt = !done && job.agents.some(n => n.status === 'dead')
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
         cards.push(
           <Box flexDirection="column" borderStyle="round" borderColor={job.pending ? INK.yellow : hurt ? INK.red : done ? INK.green : INK.lavender} paddingX={1} marginTop={1}>
@@ -2898,8 +2892,6 @@ export const register: Register = on => {
                   {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
                   {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
                   {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
-                  {peers.length ? <Text color={INK.yellow} dimColor>{` (wait PM ${peers.join(', ')})`}</Text> : ''}
-                  {job.held ? <Text color={INK.dim}>{'  ⏸ on hold'}</Text> : ''}
                   {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
                   <Text dimColor>{isOpenJob ? '  ▾' : '  ▸'}</Text>
                 </Button>

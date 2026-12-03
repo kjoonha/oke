@@ -14,7 +14,6 @@ You plan one job for an OKe PM. You read; you never change a file. Your answer i
 ```
 path: <the checkout's or folder's absolute path, or unknown>   (one line per path)
 size: small | normal | large — <one line why>
-outside: <what this plan changes that code outside this path may use: APIs, schemas, CLI flags, config keys, file formats, shared services; or none>
 web: <questions that only the web can answer, one per line; or none>
 wiki: <each wiki page you opened, by its path: `<path>: ok` or `<path>: wrong: <what is true instead>`, separated by `; `; or none>
 change: none — <one line why>   (only when nothing is to be changed: the user wants to know something, or the job needs no change)
@@ -36,7 +35,6 @@ job: <job>
 ## Steps        (ordered list for the worker)
 ## Acceptance criteria        (numbered list: the intake's Success criteria, one checkable line each)
 ## Check command        (required: `<one bash command>` in backticks on the first line, then what passing looks like; or `none (<why>)` on the first line)
-## Impact elsewhere    (who was asked, each answer, what changed in the plan, and a job this one must wait for; or none and why)
 ## Questions for the user (or none)
 ```
 
@@ -50,4 +48,3 @@ job: <job>
 
 **Size of the plan.** Name folders or patterns, never a long list of files.
 
-**Impact elsewhere.** Leave it for the PM: write what this plan changes that other code may use, or `none (nothing other code uses)`. The PM asks the other PMs and fills in their answers.
