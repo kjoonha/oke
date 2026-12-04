@@ -3623,6 +3623,11 @@ def cmd_note(args):
 JOB_COMMANDS.update(note=cmd_note)
 
 
+# a file's mtime comes from the kernel's coarse clock (Linux: a few ms behind time.time(), seen in CI): a report
+# written right after a note may read as older than it. A report within this many seconds before a note counts as after
+FS_CLOCK_SLACK = 0.05
+
+
 def latest_report(job_dir, pattern):
     """(mtime, path) of the newest report.md in the job's folders matching pattern."""
     found = []
@@ -3639,7 +3644,7 @@ def note_block(job, info=None):
     info = info if info is not None else load_state()["jobs"].get(job) or {}
     at = info.get("note_at")
     mtime = pm_job_report(job)[2]
-    if not at or mtime is None or mtime >= at:
+    if not at or mtime is None or mtime >= at - FS_CLOCK_SLACK:
         return None
     return ("the user added words to job %s after its PM's report (they are in its intake.md): the PM must "
             "write a new report that covers them: `$OKE send %s --job %s \"Read the user's words in intake.md, then "
@@ -3659,7 +3664,7 @@ def review_block(job):
                 "(the PM calls oke:reviewer with `Review job %s.`)" % (job, job_dir.replace("\\", "/"), job, job))
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
-    if info.get("note_at") and review[0] < info["note_at"]:
+    if info.get("note_at") and review[0] < info["note_at"] - FS_CLOCK_SLACK:
         return ("the user added words to job %s after its last review passed: the PM must have it reviewed "
                 "again" % job)
     return None
