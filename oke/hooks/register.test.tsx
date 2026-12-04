@@ -365,17 +365,25 @@ test('the board puts what waits on the user first, then a card per job', async (
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   const long = 'make the calculator round every result to two decimals, also for division and the square root, and show it'
-  tickBoard = [{ ...BOARD[0], jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'planning',
+  tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'idle', pane: 'w7:p2', report: null, board: '' },
+    jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'planning',
     pending: 'question', words: long, summary: 'results rounded to two decimals', step: 'planning',
-    steps: ['plan', 'work', 'review'], at: 0, agents: [] }] }]
-  engine(on, [], [])
+    steps: ['plan', 'work', 'review'], at: 0, agents: [] }] }] as any
+  const runs: Run[] = []
+  engine(on, runs, [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const all = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
   let texts = await all()
   const at = (re: RegExp) => texts.findIndex((t: string) => re.test(t))
-  expect(at(/2 questions for you$/)).toBe(0)
+  // the org chart first: the orchestrator, then each PM with its open jobs, each a node that goes to its pane
+  expect(texts[0]).toBe(' ◆ orchestrator ')
+  expect(texts.indexOf(' calc-round ')).toBeGreaterThan(texts.findIndex((t: string) => / toy $/.test(t)))
+  expect(at(/2 questions for you$/)).toBeGreaterThan(texts.indexOf(' calc-round '))
+  const goes = runs.length
+  await ui.press({ key: 'goto-job-calc-round' })
+  expect(runs.slice(goes).some(r => r.argv.slice(2).join(' ') === 'attach pm-toy')).toBe(true)
   expect(await ui.find({ type: 'Text', text: /▸ calc-sub: PM asks/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^▍toy$/ })).toBeTruthy()
   // a folded card: its name with the step it is on, then the one line that matters now

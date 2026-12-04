@@ -780,6 +780,10 @@ const DISCO_INK: Ink = {
   red: '#ff6b6b', magenta: '#e58bff', white: '#f4f1ff', dim: '#6b6880', ink: '#1a1626',
 }
 const INK: Ink = { ...DISCO_INK }
+/** A board node under the pointer: a lift of the board's own dark ground. */
+const INK_HOVER = '#3a3152'
+/** The orchestrator's agent name (oke.py ORCH_NAME). */
+const ORCH_AGENT = 'oke-orch'
 let tinted: string | null = null  // the theme INK was last made for
 
 /** herdr agent status: mark, word, color. */
@@ -2350,7 +2354,39 @@ export const register: Register = on => {
       )
     }
 
-    const cards = []
+    // the org chart on top: the orchestrator, each PM, each PM's open jobs. A node goes to its pane; the
+    // pointer on any node of a PM lights that PM's whole branch (one hover scope per PM)
+    const orgNode = (key: string, label: string, color: string, go: () => void, scope?: string) => (
+      <Box key={`org-${key}`} hover={{ backgroundColor: INK_HOVER, ...(scope ? { scope } : {}) }}>
+        <Button key={`goto-${key}`} plain onPress={go}><Text bold color={color}>{` ${label} `}</Text></Button>
+      </Box>
+    )
+    const org = (
+      <Box flexDirection="column" borderStyle="round" borderColor={INK.dim} paddingX={1}>
+        <Box flexDirection="row">
+          {role === 'orchestrator'
+            ? orgNode('orch', '◆ orchestrator', INK.lavender, () => void focus(ORCH_AGENT))
+            : <Text bold color={INK.lavender}>{' ◆ you '}</Text>}
+        </Box>
+        {tree.map((repo, i) => {
+          const scope = `oke-org-${repo.name}`
+          const own = pmInk(tree, repo.name)
+          const [mark] = STATUS[repo.pm?.status ?? 'off'] ?? ['·']
+          const goPm = () => void (repo.pm ? focus(repo.pm.agent) : $.ui.status(`OKe: PM ${repo.name} has no session`))
+          const live = repo.jobs.filter(isOpen)
+          return (
+            <Box flexDirection="row" flexWrap="wrap">
+              <Text color={INK.dim}>{i === tree.length - 1 ? ' └' : ' ├'}</Text>
+              {orgNode(`pm-${repo.name}`, `${mark} ${repo.name}`, own, goPm, scope)}
+              {live.length ? <Text color={INK.dim}>─</Text> : ''}
+              {live.map(j => orgNode(`job-${j.job}`, j.job, INK.white, goPm, scope))}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+
+    const cards = [org]
     const openJobs = tree.flatMap(repo => repo.jobs.filter(isOpen))
     // only what the person decides: the orchestrator handles the other queue items itself
     const asks = (j: BoardJob) => !!j.pending && QUESTIONS.includes(j.pending)
@@ -2358,7 +2394,7 @@ export const register: Register = on => {
     // only while something waits on the person: an empty count is noise
     if (waiting.length) {
       cards.push(
-        <Box flexDirection="column" borderStyle="round" borderColor={INK.yellow} paddingX={1}>
+        <Box flexDirection="column" borderStyle="round" borderColor={INK.yellow} paddingX={1} marginTop={1}>
           <Text bold color={INK.yellow}>{`✦ ${todoLine(openJobs)}`}</Text>
           {waiting.map(j => <Text color={INK.white} wrap="truncate-end">{`▸ ${j.job}: ${j.now || pendingWords(j)}`}</Text>)}
         </Box>,

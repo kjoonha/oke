@@ -574,12 +574,14 @@ def write_lean_settings(folder, plugins=(), dirs=()):
     return path
 
 
-# Built-in tools a lean child gets; an assignment's `tools:` adds more. Measured: the
-# full built-in set is about 28k tokens of a 41k start, this set about 3k.
+# Built-in tools a lean child gets; an assignment's `tools:` adds more. Measured 2026-12-04 (sonnet,
+# /context): a lean PM starts at 21.8k tokens, 14.2k of them these tools; a full launch at 41.4k.
 ROLE_TOOLS = {
-    # SendMessage: the PM continues a subagent of its own
+    # SendMessage: the PM continues a subagent of its own. PowerShell on Windows: a Windows job's
+    # commands, which Git Bash mangles (the work subagent's own list names it too)
     "pm": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "TaskStop",
-           "TaskCreate", "TaskUpdate", "TaskList", "WebFetch", "WebSearch", "SendMessage"],
+           "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "WebFetch", "WebSearch", "SendMessage"]
+          + (["PowerShell"] if os.name == "nt" else []),
 }
 # Always on, whatever the PM writes: built-in tools only (user's choice). MCP servers
 # and plugins come only from the assignment header.

@@ -895,7 +895,8 @@ class TestSpawn(SpawnBase):
         self.assertNotIn("--setting-sources", plain)
         self.assertEqual(plain.count("--add-dir"), 2)
         w = oke.launch_args("pm", c, self.home, "/p")
-        self.assertTrue({"Agent", "WebFetch", "WebSearch"} <= set(w[w.index("--tools") + 1].split(",")))
+        self.assertTrue({"Agent", "WebFetch", "WebSearch", "TaskGet"} <= set(w[w.index("--tools") + 1].split(",")))
+        self.assertEqual("PowerShell" in w[w.index("--tools") + 1].split(","), os.name == "nt")
         # a lean child does not see the user's bypass acceptance: no warning dialog
         self.assertNotIn("bypassPermissions", w)
         self.assertEqual(w[w.index("--permission-mode") + 1], "dontAsk")
