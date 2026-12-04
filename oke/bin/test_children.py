@@ -1,0 +1,189 @@
+"""A job's worker and reviewer as sessions of their own: `job work`, `job review`, `job verdict`, `job worked`."""
+import io
+import json
+import os
+
+from test_slice3 import InboxBase
+import basic
+import oke
+
+
+class FakeRuntime(object):
+    name = "bg"
+
+    def __init__(self):
+        self.live = []
+        self.started = []
+        self.closed = []
+
+    def agents(self):
+        return [{"name": n, "pane_id": n + "-id", "agent_status": "idle", "agent_session": {"value": s}}
+                for n, s in self.live]
+
+    def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
+        sid = argv[argv.index("--session-id") + 1] if "--session-id" in argv else "s-resumed"
+        self.started.append((name, place, argv, prompt))
+        self.live.append((name, sid))
+        registered()
+        return {"name": name, "pane_id": name + "-id", "agent_session": {"value": sid}}
+
+    def close(self, place):
+        self.closed.append(place)
+        self.live = [(n, s) for n, s in self.live if n + "-id" != place]
+
+    def new_tab(self, cwd, label, near=None):
+        return cwd
+
+
+class ChildBase(InboxBase):
+    def setUp(self):
+        InboxBase.setUp(self)
+        self.rt = FakeRuntime()
+        was_places, was_named = oke.places, oke.runtime_named
+        self.addCleanup(setattr, oke, "places", was_places)
+        self.addCleanup(setattr, oke, "runtime_named", was_named)
+        oke.places = lambda: self.rt
+        oke.runtime_named = lambda name: self.rt if name == "bg" else was_named(name)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["path"] = self.repo
+        oke.save_state(s)
+
+    def run_cli(self, *args, **kw):
+        stdin = kw.get("stdin")
+        was = oke.stdin_text
+        if stdin is not None:
+            oke.stdin_text = lambda: stdin
+        try:
+            code = self.cli(*args)
+        finally:
+            oke.stdin_text = was
+        return code, (json.loads(self.out) if self.out.strip() else None)
+
+
+class TestWork(ChildBase):
+    def test_the_worker_starts_once_bound_to_its_pm(self):
+        code, out = self.run_cli("job", "work", "fix-a")
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual(out["worker"], "fix-a")
+        name, place, argv, prompt = self.rt.started[0]
+        self.assertIn("worker for job fix-a (PM pm-toy)", prompt)
+        sid = argv[argv.index("--session-id") + 1]
+        self.assertEqual((basic.read_session(oke, sid) or {}).get("pm"), "pm-toy")
+        settings = argv[argv.index("--settings") + 1]
+        with io.open(settings, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["env"]["OKE_TEAM"], "")  # over the PM's: basic mode gives it the PM's memory
+        self.assertNotIn("Agent", argv[argv.index("--tools") + 1].split(","))
+        rec = oke.load_state()["jobs"]["fix-a"]["worker"]
+        self.assertEqual((rec["agent"], rec["session"]), ("fix-a", sid))
+        code, out = self.run_cli("job", "work", "fix-a")  # it runs: the PM messages it
+        self.assertEqual((code, out.get("alive"), len(self.rt.started)), (0, True, 1))
+
+    def test_a_worker_in_a_herdr_tab_gets_its_session_name(self):
+        self.rt.name = "herdr"
+        self.run_cli("job", "work", "fix-a")
+        argv = self.rt.started[0][2]
+        self.assertEqual(argv[argv.index("--name") + 1], "fix-a")  # the reviewer messages it by name
+
+    def test_a_dead_worker_resumes_its_conversation(self):
+        self.run_cli("job", "work", "fix-a")
+        sid = oke.load_state()["jobs"]["fix-a"]["worker"]["session"]
+        self.rt.live = []
+        self.run_cli("job", "work", "fix-a")
+        argv = self.rt.started[1][2]
+        self.assertEqual(argv[argv.index("--resume") + 1], sid)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["worker"]["session"], "s-resumed")
+
+    def test_a_worker_whose_resume_fails_starts_fresh(self):
+        self.run_cli("job", "work", "fix-a")
+        self.rt.live = []
+        start = self.rt.start
+
+        def no_resume(name, place, argv, prompt, trusted, registered=lambda: None):
+            if "--resume" in argv:
+                raise oke.HerdrError("agent_not_ready", "no conversation")
+            return start(name, place, argv, prompt, trusted, registered)
+        self.rt.start = no_resume
+        code, out = self.run_cli("job", "work", "fix-a")
+        self.assertEqual(code, 0, self.err)
+        self.assertIn("--session-id", self.rt.started[-1][2])
+        self.assertIn("dead", [e["kind"] for e in oke.read_feedback()])
+
+    def test_its_assignment_tells_it_how_to_get_a_review_and_report(self):
+        self.run_cli("job", "work", "fix-a", "--mcp", "codegraph")
+        path = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w", "assignment.md")
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("mcp: codegraph", text)
+        self.assertIn("job review fix-a --files", text)  # in place: it names its files
+        self.assertIn("job worked fix-a", text)
+        self.assertIn("`[fix-a w] done`", text)
+
+
+class TestReview(ChildBase):
+    def change(self, text):
+        with io.open(os.path.join(self.repo, "README.md"), "a", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_a_pass_holds_only_for_the_change_it_saw(self):
+        self.change(u"one more line\n")
+        code, out = self.run_cli("job", "review", "fix-a", "--files", "README.md")
+        self.assertEqual(code, 0, self.err)
+        self.assertEqual((out["reviewer"], out["round"]), ("fix-a-rv", 1))
+        prompt = self.rt.started[0][3]
+        self.assertIn("reviewer for job fix-a (PM pm-toy, worker fix-a)", prompt)
+        argv = self.rt.started[0][2]
+        tools = argv[argv.index("--tools") + 1].split(",")
+        self.assertNotIn("Edit", tools)
+        self.assertNotIn("Write", tools)
+        with io.open(os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
+            self.assertIn("Review critically", f.read())
+        code, out = self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"no findings")
+        self.assertEqual(code, 0, self.err)
+        self.assertIsNone(oke.review_block("fix-a"))
+        self.change(u"a change after the pass\n")
+        self.assertIn("changed after its review passed", oke.review_block("fix-a"))
+
+    def test_rounds_of_changes_end_with_the_pm(self):
+        self.change(u"x\n")
+        self.run_cli("job", "review", "fix-a", "--files", "README.md")
+        for n in range(oke.REVIEW_ROUNDS):
+            code, out = self.run_cli("job", "verdict", "fix-a", "changes", stdin=u"1. README.md:1 wrong")
+        self.assertIn("escalate", out)
+        self.assertIn("did not pass", oke.review_block("fix-a"))
+        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
+        self.assertNotIn("review_changes", oke.load_state()["jobs"]["fix-a"])  # a new cycle counts from 0
+
+    def test_the_users_own_edit_keeps_an_in_place_pass(self):
+        self.change(u"x\n")
+        self.run_cli("job", "review", "fix-a", "--files", "README.md")
+        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
+        with io.open(os.path.join(self.repo, "notes.txt"), "w", encoding="utf-8") as f:
+            f.write(u"the user's own file")
+        self.assertIsNone(oke.review_block("fix-a"))
+
+
+class TestWorked(ChildBase):
+    def test_a_report_needs_its_type_and_rule(self):
+        self.assertEqual(self.run_cli("job", "worked", "fix-a", stdin=u"all good")[0], 1)
+        code, out = self.run_cli("job", "worked", "fix-a", stdin=u"type: done\n---\n## Summary\nfixed\n")
+        self.assertEqual(code, 0, self.err)
+        with io.open(out["report"], encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("type: done"))
+
+    def test_a_pm_flushes_its_untold_lines_by_its_session(self):
+        s = oke.load_state()
+        s["pms"]["pm-toy"]["pm"]["session"] = "s-pm"
+        s["jobs"]["fix-a"]["told"] = {"seq": 2, "text": "[fix-a #2] report done fix-a", "pm": "pm-toy"}
+        oke.save_state(s)
+        code, out = self.run_cli("job", "tell", "--flush", "--session", "s-pm")
+        self.assertEqual((code, out), (0, {"mailed": 1}), self.err)
+
+    def test_the_sessions_close_with_the_job(self):
+        self.run_cli("job", "work", "fix-a")
+        oke.stop_children("fix-a")
+        self.assertEqual(self.rt.closed, ["fix-a-id"])
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

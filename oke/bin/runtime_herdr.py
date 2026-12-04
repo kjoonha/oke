@@ -613,6 +613,29 @@ class HerdrRuntime(object):
             wid = made["workspace"]["workspace_id"]
         return {"id": wid, "path": path, "place": made["root_pane"]["pane_id"]}
 
+    def new_tab(self, cwd, label, near=None):
+        """A new tab named `label` in folder `cwd`: in the workspace of pane `near`, else of a pane in the
+        same repository, else a new workspace. Returns its first pane."""
+        ws = None
+        if near:
+            try:
+                ws = herdr("pane", "get", near).get("pane", {}).get("workspace_id")
+            except HerdrError as e:
+                if e.code == "herdr_unavailable":
+                    raise
+        if not ws:
+            try:
+                want = norm_path(toplevel(cwd))
+            except Exception:  # noqa: BLE001 - not in git: its own folder
+                want = norm_path(cwd)
+            inside = [p for p in herdr("pane", "list").get("panes", [])
+                      if p.get("workspace_id") and path_inside(p.get("cwd"), want)]
+            ws = inside[0]["workspace_id"] if inside else None
+        if ws:
+            return herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label,
+                         "--no-focus")["root_pane"]["pane_id"]
+        return herdr("workspace", "create", "--cwd", cwd, "--label", label, "--no-focus")["root_pane"]["pane_id"]
+
     def tab_ids(self):
         """The ids of the tabs open now (those with a pane)."""
         return set(p["tab_id"] for p in herdr("pane", "list").get("panes", []) if p.get("tab_id"))

@@ -89,7 +89,7 @@ export function sentTags(text: string): Array<[string, number]> {
 /** A PM's turn ended: OKe mails the orchestrator each `job tell` line the PM never sent itself (it keeps
  * them in state.json until a SendMessage carries them, so a reload or a death loses none). */
 async function flushTold($: any) {
-  await okeCall($, ['job', 'tell', '--flush'])
+  if (sessionId) await okeCall($, ['job', 'tell', '--flush', '--session', sessionId])
 }
 
 /** Submit `text` as the PM's prompt. Whether the prompt went in. */

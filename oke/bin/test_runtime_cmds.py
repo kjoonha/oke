@@ -120,7 +120,7 @@ class TestRuntimeCommands(SpawnBase):
         self.assertEqual(create[create.index("--cwd") + 1], wt)
         self.assertEqual(create[create.index("--label") + 1], "fix-a")
         self.assertIn("--no-focus", create)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["worktree"], {"id": "w1:t4", "path": wt, "tabs": ["w1:t4"]})
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["worktree"], {"id": "w1:t4", "path": wt, "tabs": ["w1:t4"], "place": "w1:p9"})
         # the tab OKe opened is closed (its id recorded, its panes in the checkout); a tab the user
         # opened there (w1:t6) stays
         self.fake({"pane list": [self.panes(("w1:t4", wt), ("w1:t6", wt))], "tab close": [J({"type": "ok"})]})

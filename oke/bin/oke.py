@@ -8,6 +8,7 @@ import contextlib
 import glob
 import errno
 import hashlib
+import uuid
 import io
 import json
 import os
@@ -543,7 +544,7 @@ def header_list(header, field):
     return [x.strip() for x in str((header or {}).get(field) or "").split(",") if x.strip()]
 
 
-def write_lean_settings(folder, plugins=(), dirs=()):
+def write_lean_settings(folder, plugins=(), dirs=(), team=True):
     """Settings for a lean child: only the user's herdr hooks (herdr learns the session
     id from them), PreToolUse guards, deny rules, env, and the plugins
     its assignment asks for.
@@ -557,7 +558,9 @@ def write_lean_settings(folder, plugins=(), dirs=()):
             hooks[event] = kept
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)  # the user's own mods would load in every child
-    env["OKE_TEAM"] = "1"  # basic mode's hooks skip a team agent
+    # basic mode's hooks skip a team agent; a worker and a reviewer get their PM's memory: empty, over the
+    # OKE_TEAM=1 of the PM whose command starts them
+    env["OKE_TEAM"] = "1" if team else ""
     env["OKE_HOME"] = oke_home()  # the skills say $OKE_HOME; a herdr pane does not inherit it
     settings = {"hooks": hooks, "env": env}
     # the user's compaction setting holds in children too; effort does not (a user's max
@@ -610,6 +613,12 @@ ROLE_TOOLS = {
            "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "WebFetch", "WebSearch", "SendMessage"]
           + (["PowerShell"] if os.name == "nt" else []),
 }
+# a job's worker and reviewer, each its own session (`job work`, `job review`): the PM's extras come on top
+ROLE_TOOLS["worker"] = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "SendMessage",
+                        "TaskCreate", "TaskUpdate", "TaskList"] + (["PowerShell"] if os.name == "nt" else [])
+# read-only: no Edit or Write; its commands run the job's checks
+ROLE_TOOLS["reviewer"] = ["Bash", "Read", "Glob", "Grep", "SendMessage"] + (["PowerShell"] if os.name == "nt" else [])
+CHILD_ROLES = ("worker", "reviewer")
 # Always on, whatever the PM writes: built-in tools only (user's choice). MCP servers
 # and plugins come only from the assignment header.
 
@@ -915,7 +924,8 @@ def cmd_rt(args):
                     for t in ((before.get("tabs") or []) + [before.get("id")] if same else []) + [out["id"]]:
                         if t and t not in tabs:
                             tabs.append(t)
-                    mine["worktree"] = {"id": out["id"], "path": out["path"], "tabs": tabs}
+                    mine["worktree"] = {"id": out["id"], "path": out["path"], "tabs": tabs,
+                                        "place": out.get("place")}
                     if start:  # the job's own work begins there: its reviews diff from it
                         mine["worktree"]["start"] = start
                     save_state(state)
@@ -943,7 +953,8 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     effort = (config.get("effort") or {}).get(role)
     if effort in EFFORTS:
         args += ["--effort", effort]  # config.json `effort`; a role left out keeps the user's setting
-    settings = config.get("lean_launch", True) and write_lean_settings(folder, header_list(header, "plugins"), dirs)
+    settings = config.get("lean_launch", True) and write_lean_settings(folder, header_list(header, "plugins"), dirs,
+                                                                      team=role not in CHILD_ROLES)
     if not settings:
         # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
         # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
@@ -2171,6 +2182,361 @@ def cmd_job_tell(args):
     return 0
 
 
+WORKER_PROMPT = ("You are OKe's worker for job {job} (PM {pm}). Your assignment is {path}: read it now and do "
+                 "what it says.")
+REVIEWER_PROMPT = ("You are OKe's reviewer for job {job} (PM {pm}, worker {worker}). Your review assignment is "
+                   "{path}: read it now and review as it says.")
+REVIEW_ROUNDS = 3  # rounds of changes before the reviewer hands the job to the PM
+
+
+def child_name(job, role):
+    return job[:29] + ("-rv" if role == "reviewer" else "")
+
+
+def child_alive(rec):
+    """The runtime's agent for a worker or reviewer record, or None."""
+    if not isinstance(rec, dict) or not rec.get("agent"):
+        return None
+    try:
+        return live_agent(rec, runtime_named(rec.get("runtime") or "bg").agents())
+    except (HerdrError, StateError):
+        return None
+
+
+def child_place(rt, info, role, label, cwd):
+    """Where a job's worker or reviewer starts. herdr: the worker in its worktree's first pane (when no agent
+    runs there), else a new tab named `label` next to the worker's (the reviewer) or in the workspace of a
+    pane in the job's folder; a background session: the folder."""
+    if rt.name != "herdr":
+        return cwd
+    wt = info.get("worktree") or {}
+    if role == "worker" and wt.get("place") and rt.place_exists(wt["place"]) \
+            and not any(a.get("pane_id") == wt["place"] for a in rt.agents()):
+        return wt["place"]
+    near = (info.get("worker") or {}).get("pane") if role == "reviewer" else wt.get("place")
+    return rt.new_tab(cwd, label, near)
+
+
+def start_child(job, role, assignment, label):
+    """Start job `job`'s worker or reviewer session (or resume its last one), with its PM's soul and memory.
+    Returns its record, with "alive": True when it already runs. One start at a time per child."""
+    with locked("child-%s-%s" % (job, role), timeout=120):
+        rec = (load_state()["jobs"].get(job) or {}).get(role) or {}
+        if child_alive(rec):
+            return dict(rec, alive=True)
+        if rec.get("session"):
+            try:
+                return start_child_once(job, role, assignment, label, rec["session"])
+            except StateError as e:
+                # its conversation is gone (it never had a turn: stopped at a dialog): a fresh session
+                log_feedback("dead", "the %s of job %s could not be resumed (%s): started fresh" % (role, job, e),
+                             role, job)
+        return start_child_once(job, role, assignment, label, None)
+
+
+def start_child_once(job, role, assignment, label, resume):
+    state = load_state()
+    info = state["jobs"][job]
+    pm = info.get("pm")
+    cwd = native_path(job_cwd(info))
+    rt = places()
+    name = child_name(job, role)
+    if not AGENT_NAME.match(name):
+        raise StateError("job name %s does not make an agent name" % job)
+    if any(a.get("name") == name for a in rt.agents()):
+        raise StateError("agent name in use: %s" % name)
+    folder = os.path.dirname(assignment)
+    header = read_header(assignment) or {}
+    config = load_config()
+    args = launch_args(role, config, oke_home(), plugin_root(), resume, folder, header, [cwd])
+    sid = None
+    if not resume:
+        sid = str(uuid.uuid4())  # bound to its PM before it starts: basic mode gives it the PM's memory
+        args = ["--session-id", sid] + args
+        basic.touch_session(sys.modules[__name__], sid, pm=pm)
+    prompt = (WORKER_PROMPT if role == "worker" else REVIEWER_PROMPT).format(
+        job=job, pm=pm, worker=child_name(job, "worker"), path=assignment.replace("\\", "/"))
+    place = child_place(rt, info, role, label, cwd)
+    made = place not in (cwd, (info.get("worktree") or {}).get("place"))  # a tab of its own
+    if rt.name != "bg":
+        args = ["--name", name] + args  # the name the PM, the worker and the reviewer SendMessage to (bg adds it)
+    record = {"agent": name, "pane": place, "session": sid or resume, "runtime": rt.name, "role": role}
+
+    def save_record():
+        with locked():
+            current = load_state()
+            if job in current["jobs"]:
+                current["jobs"][job][role] = record
+                save_state(current)
+
+    try:
+        got = rt.start(name, place, args, prompt, lambda: True, save_record)
+    except DialogError as e:
+        save_record()  # the user may answer it
+        raise StateError("the %s of job %s is stopped at a dialog in %s:\n%s" % (role, job, place, e))
+    except HerdrError as e:
+        if made:
+            try:
+                rt.close(place)
+            except HerdrError:
+                pass
+        raise StateError("the %s of job %s did not start: %s" % (role, job, e))
+    record["pane"] = got.get("pane_id", place)
+    session = session_of(got)
+    if session and session != record["session"]:
+        basic.touch_session(sys.modules[__name__], session, pm=pm)  # a resume runs under a new id
+        record["session"] = session
+    save_record()
+    return record
+
+
+def stop_children(job):
+    """Close job `job`'s worker and reviewer sessions (best effort)."""
+    info = load_state()["jobs"].get(job) or {}
+    for role in CHILD_ROLES:
+        rec = info.get(role) or {}
+        if child_alive(rec):
+            try:
+                runtime_named(rec.get("runtime") or "bg").close(rec["pane"])
+            except (HerdrError, StateError):
+                pass
+
+
+def worker_assignment(job, info, extras):
+    """The worker's assignment file: who it is, where it works, what to do, how it reports."""
+    folder = os.path.join(oke_home(), "jobs", job, job + "-w")
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    cmd = basic.oke_command(sys.modules[__name__])
+    jdir = os.path.join(oke_home(), "jobs", job).replace("\\", "/")
+    pm = info.get("pm")
+    worker = child_name(job, "worker")
+    reviewer = child_name(job, "reviewer")
+    in_place = not (info.get("worktree") or {}).get("path") and not info.get("direct")
+    head = [u"agent: %s" % worker, u"role: worker", u"job: %s" % job, u"pm: %s" % pm,
+            u"cwd: %s" % shown_path(job_cwd(info))]
+    for k in ("tools", "mcp", "plugins"):
+        if extras.get(k):
+            head.append(u"%s: %s" % (k, extras[k]))
+    lines = head + [
+        u"---",
+        u"## The job",
+        u"- The user's words and the result wanted: %s/intake.md" % jdir,
+        u"- The plan (its Steps and its Check command): %s/plan.md" % jdir,
+        u"- Work in `%s` only. Change nothing outside the job." % shown_path(job_cwd(info)),
+        u"## How you work",
+        u"1. Do the plan's steps, then run its Check command until it passes.",
+        u"2. Ask for a review: `%s job review %s%s`. It starts your reviewer `%s`, or says it already runs: "
+        u"then tell it with SendMessage `[%s rN] ready: <what you changed>` (N: the round it printed)."
+        % (cmd, job, u" --files <each file you changed>" if in_place else u"", reviewer, job),
+        u"3. The reviewer sends you its findings. Fix each one you agree with, run the Check again, and tell "
+        u"the reviewer what you changed and why you left any finding as it is. Repeat from step 2.",
+        u"4. When the reviewer says the review passed, write your report: `%s job worked %s` with the report "
+        u"on stdin (`--text -`): `type: done`, `---`, then `## Summary` (what changed, the files, the check's "
+        u"result). Then SendMessage your PM `%s`: `[%s w] done`." % (cmd, job, pm, job),
+        u"5. Only the user can decide something: write the report as `type: question` (the question and 2 to 4 "
+        u"options under `## Question`) the same way, SendMessage `%s` `[%s w] question`, and wait for its "
+        u"answer. Cannot go on at all: `type: failed`, the same way." % (pm, job),
+        u"- Your PM may message you (new words from the user, a change of plan): read them and go on.",
+        u"- Commit only when your PM tells you to. Never push.",
+        feedback_line(cmd)]
+    path = os.path.join(folder, "assignment.md")
+    with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write(u"\n".join(lines) + u"\n")
+    replace_file(path + ".tmp", path)
+    return path
+
+
+def feedback_line(cmd):
+    return (u"- OKe itself got in your way (a command that failed, a tool you needed and lacked)? Log it in one "
+            u"line with `%s feedback --from <your role> --job <job> \"<what happened>\"` and go on." % cmd)
+
+
+def cmd_job_work(args):
+    """`job work <job>` (the PM): start the job's worker session (or resume it), which works, gets its own
+    reviewer and reports back to the PM with SendMessage."""
+    state = load_state()
+    info = state["jobs"].get(args.slug)
+    if not info:
+        return fail("unknown job %s" % args.slug)
+    if not job_cwd(info):
+        return fail("job %s has no path yet: plan it first" % args.slug)
+    extras = {"tools": args.tools, "mcp": args.mcp, "plugins": args.plugins}
+    path = worker_assignment(args.slug, info, extras)
+    try:
+        rec = start_child(args.slug, "worker", path, args.slug)
+    except StateError as e:
+        return fail(str(e))
+    with locked():
+        state = load_state()
+        if args.slug in state["jobs"] and state["jobs"][args.slug].get("phase") in ("intake", "planning"):
+            state["jobs"][args.slug]["phase"] = "working"
+            save_state(state)
+    out = {"worker": rec["agent"], "where": rec.get("pane"), "runtime": rec.get("runtime")}
+    if rec.get("alive"):
+        out["alive"] = True
+        out["tell"] = "it runs already: SendMessage %s what changed" % rec["agent"]
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_job_review(args):
+    """`job review <job>` (the worker): write the next review round's assignment and start the reviewer
+    session (or say it runs, for the worker to message)."""
+    state = load_state()
+    info = state["jobs"].get(args.slug)
+    if not info:
+        return fail("unknown job %s" % args.slug)
+    code, out = quietly(cmd_reviewer, argparse.Namespace(slug=args.slug, files=args.files, earlier=None,
+                                                         prompt=None))
+    if code:
+        return code
+    made = json.loads(out)
+    path = native_path(made["assignment"])
+    if args.files:
+        with locked():
+            state = load_state()
+            if args.slug in state["jobs"]:
+                state["jobs"][args.slug]["review_files"] = [f.replace("\\", "/") for f in args.files]
+                save_state(state)
+            info = state["jobs"].get(args.slug) or info
+    rounds = review_rounds_failed(args.slug)
+    with io.open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(review_how(args.slug, info, rounds))
+    try:
+        rec = start_child(args.slug, "reviewer", path, args.slug + "-review")
+    except StateError as e:
+        return fail(str(e))
+    with locked():
+        state = load_state()
+        if args.slug in state["jobs"]:
+            state["jobs"][args.slug]["phase"] = "reviewing"
+            save_state(state)
+    res = {"reviewer": rec["agent"], "round": made["seq"], "assignment": made["assignment"]}
+    if rec.get("alive"):
+        res["alive"] = True
+        res["tell"] = "SendMessage %s `[%s r%s] ready: <what changed>`" % (rec["agent"], args.slug, made["seq"])
+    print(json.dumps(res, ensure_ascii=False))
+    return 0
+
+
+def review_rounds_failed(job):
+    return int((load_state()["jobs"].get(job) or {}).get("review_changes") or 0)
+
+
+def review_how(job, info, failed):
+    cmd = basic.oke_command(sys.modules[__name__])
+    worker = child_name(job, "worker")
+    pm = info.get("pm")
+    return u"\n".join([
+        u"", u"## How you review (OKe)",
+        u"- Review critically: look for what is wrong, missing or unproven, not for reasons to pass. Check the "
+        u"change against the user's words and the plan (%s). Run the checks you need." % (
+            os.path.join(oke_home(), "jobs", job).replace("\\", "/") + "/intake.md and plan.md"),
+        u"- Read only: change no file, commit nothing.",
+        u"- Record each round's verdict: `%s job verdict %s pass` or `%s job verdict %s changes`, with your "
+        u"findings on stdin (`--text -`: numbered, each with file:line and why)." % (cmd, job, cmd, job),
+        u"- Then SendMessage the worker `%s`: `[%s rN] changes: <findings>`, or `[%s rN] pass`. On pass, also "
+        u"SendMessage the PM `%s`: `[%s rN] review pass`." % (worker, job, job, pm, job),
+        u"- The worker answers with what it changed: review the new diff (run `%s job review %s` is the "
+        u"worker's; you get its message) and record the next round." % (cmd, job),
+        u"- %d rounds of changes and no pass: SendMessage the PM `%s` `[%s] review stuck: <what is left>` and "
+        u"stop. Rounds of changes so far: %d." % (REVIEW_ROUNDS, pm, job, failed),
+        feedback_line(cmd), u""])
+
+
+def job_diff_hash(info):
+    """A fingerprint of the job's change as it is now (its diff and its new files), or None."""
+    cwd = native_path(job_cwd(info) or "")
+    if not cwd or info.get("direct") or not os.path.isdir(cwd):
+        return None
+    if not (info.get("worktree") or {}).get("path"):
+        # in place: only the files the job named are its change (the user's own edits and a commit are not)
+        files = info.get("review_files") or []
+        if not files:
+            return None
+        h = hashlib.sha1()
+        for name in sorted(files):
+            h.update(b"\n--file--\n" + name.encode("utf-8", "replace") + b"\n")
+            try:
+                with open(os.path.join(cwd, native_path(name)), "rb") as f:
+                    h.update(f.read(8 * 1024 * 1024))
+            except (IOError, OSError):
+                h.update(b"(missing)")
+        return h.hexdigest()
+    base = (info.get("worktree") or {}).get("start") or info.get("base") or "HEAD"
+    code, diff = git_out(cwd, "diff", base)
+    if code != 0:
+        return None
+    h = hashlib.sha1(diff.encode("utf-8", "replace"))
+    code2, new = git_out(cwd, "ls-files", "--others", "--exclude-standard")
+    for name in sorted((new or "").splitlines()) if code2 == 0 else []:
+        h.update(b"\n--new--\n" + name.encode("utf-8", "replace") + b"\n")
+        try:
+            with open(os.path.join(cwd, name), "rb") as f:
+                h.update(f.read(8 * 1024 * 1024))  # a new file's text is part of the change
+        except (IOError, OSError):
+            pass
+    return h.hexdigest()
+
+
+def cmd_job_verdict(args):
+    """`job verdict <job> pass|changes` (the reviewer): the round's review report, and the change's
+    fingerprint: a pass holds only while the change stays as it was reviewed."""
+    state = load_state()
+    info = state["jobs"].get(args.slug)
+    if not info:
+        return fail("unknown job %s" % args.slug)
+    folder = os.path.join(oke_home(), "jobs", args.slug, args.slug + "-rv")
+    round_ = (read_header(os.path.join(folder, "assignment.md")) or {}).get("seq")
+    if not round_:
+        return fail("job %s has no review assignment: the worker runs `job review %s` first" % (args.slug, args.slug))
+    text = (stdin_text() if args.text == "-" else args.text or "").strip() or u"(no findings)"
+    report = u"agent: %s\nrole: reviewer\njob: %s\nseq: %s\ntype: done\n---\nverdict: %s\n%s\n" % (
+        child_name(args.slug, "reviewer"), args.slug, round_, args.verdict, text)
+    path = os.path.join(folder, "report.md")
+    with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write(report)
+    replace_file(path + ".tmp", path)
+    stamp = job_diff_hash(info)
+    with locked():
+        state = load_state()
+        j = state["jobs"].get(args.slug)
+        if j is not None:
+            j["reviewed"] = {"round": round_, "verdict": args.verdict, "hash": stamp}
+            if args.verdict == "changes":
+                j["review_changes"] = int(j.get("review_changes") or 0) + 1
+            failed = int(j.get("review_changes") or 0)
+            if args.verdict == "pass":
+                j.pop("review_changes", None)  # the next review cycle counts from 0
+            save_state(state)
+    out = {"job": args.slug, "round": round_, "verdict": args.verdict, "report": path.replace("\\", "/")}
+    if args.verdict == "changes" and failed >= REVIEW_ROUNDS:
+        out["escalate"] = "%d rounds of changes: SendMessage the PM %s that the review is stuck" % (
+            failed, info.get("pm"))
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_job_worked(args):
+    """`job worked <job>` (the worker): its report, to `<job>-w/report.md`."""
+    state = load_state()
+    if args.slug not in state["jobs"]:
+        return fail("unknown job %s" % args.slug)
+    text = (stdin_text() if args.text == "-" else args.text or "").strip()
+    if not re.match(r"^type:\s*(done|question|failed)\b", text) or not re.search(r"^---\s*$", text, re.M):
+        return fail("a work report starts `type: done` (or question, failed), then a `---` line, then the body")
+    folder = os.path.join(oke_home(), "jobs", args.slug, args.slug + "-w")
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
+    path = os.path.join(folder, "report.md")
+    with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write(text + u"\n")
+    replace_file(path + ".tmp", path)
+    print(json.dumps({"job": args.slug, "report": path.replace("\\", "/")}))
+    return 0
+
+
 def flush_told(pm, why):
     """Mail the orchestrator every line PM `pm` got from `job tell` and never sent (`why`: its turn ended, or
     it died), and log each as OKe feedback. Returns how many."""
@@ -2193,7 +2559,11 @@ def flush_told(pm, why):
 
 def cmd_job_flush(args):
     """`job tell --flush`: the calling PM's turn ended; mail what it was told to send and did not."""
-    me = calling_agent(load_state())
+    state = load_state()
+    sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    me = [r for r in records(state) if sid and r[0] == "pm"
+          and (r[3].get("session") == sid or r[3].get("pane") == "session:" + sid)]
+    me = me[0] if me else calling_agent(state)
     if not me or me[0] != "pm":
         return fail("only a PM's session flushes its lines")
     print(json.dumps({"mailed": flush_told(me[2], "its turn ended")}))
@@ -3374,6 +3744,9 @@ def cmd_job(args):
         return JOB_COMMANDS[args.action](args)
     if args.action == "tell":
         return cmd_job_flush(args) if args.flush else cmd_job_tell(args)
+    if args.action in ("work", "review", "verdict", "worked"):
+        return {"work": cmd_job_work, "review": cmd_job_review, "verdict": cmd_job_verdict,
+                "worked": cmd_job_worked}[args.action](args)
     if args.action == "dismiss":  # the user's click on the board's X
         return dismiss_job(args.slug)
     if args.action == "subagent":
@@ -3407,6 +3780,9 @@ def move_job(args):
             return fail(open_phase)
     if args.action == "archive" and key:
         drop_job_mail(args.slug, key)  # before the folder moves, outside the state lock
+    if args.action == "archive" or (args.action == "clean" and (
+            load_state()["jobs"].get(args.slug) or {}).get("phase") in DONE_PHASES):
+        stop_children(args.slug)
     if args.action == "clean":  # runtime and git, and only a finished job: no state lock
         return clean_job(args.slug, args.force)
     with locked():
@@ -4095,6 +4471,11 @@ def review_block(job):
                 "(the PM calls oke:reviewer with `Review job %s.`)" % (job, job_dir.replace("\\", "/"), job, job))
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
+    reviewed = info.get("reviewed") or {}
+    newest = str((read_header(review[1]) or {}).get("seq"))
+    seen = reviewed.get("hash") if reviewed.get("verdict") == "pass" and str(reviewed.get("round")) == newest else None
+    if seen and job_diff_hash(info) not in (None, seen):
+        return ("job %s changed after its review passed: the worker runs `job review %s` again" % (job, job))
     if info.get("note_at") and review[0] < info["note_at"] - FS_CLOCK_SLACK:
         return ("the user added words to job %s after its last review passed: the PM must have it reviewed "
                 "again" % job)
@@ -5486,10 +5867,26 @@ def build_parser():
     jsub.add_argument("--target", help="a reviewer's assignment.md")
     jsub.add_argument("--ended", action="store_true")
     jt = job_sub.add_parser("tell", help="a PM's final report as the line it sends the orchestrator (SendMessage)")
+    jw = job_sub.add_parser("work", help="the PM: start the job's worker session")
+    jw.add_argument("slug")
+    jw.add_argument("--tools", help="extra built-in tools for the worker (comma separated)")
+    jw.add_argument("--mcp", help="MCP servers for the worker, from `oke extras` (comma separated)")
+    jw.add_argument("--plugins", help="plugins for the worker, from `oke extras` (comma separated)")
+    jrv = job_sub.add_parser("review", help="the worker: the next review round, with a reviewer session")
+    jrv.add_argument("slug")
+    jrv.add_argument("--files", nargs="*", help="a job in place: the files it changed")
+    jv = job_sub.add_parser("verdict", help="the reviewer: the round's verdict, findings on stdin")
+    jv.add_argument("slug")
+    jv.add_argument("verdict", choices=("pass", "changes"))
+    jv.add_argument("--text", default="-", help="the findings (`-`: stdin)")
+    jwd = job_sub.add_parser("worked", help="the worker: its report, on stdin")
+    jwd.add_argument("slug")
+    jwd.add_argument("--text", default="-", help="the report (`-`: stdin)")
     jt.add_argument("slug", nargs="?")
     jt.add_argument("--mail", action="store_true", help="post it to the orchestrator's mail instead")
     jt.add_argument("--sent", type=int, help="the PM's mod: its SendMessage sent this seq's line")
     jt.add_argument("--flush", action="store_true", help="the PM's mod: mail its lines it did not send")
+    jt.add_argument("--session", help="the PM's mod: its Claude Code session id")
     jt.add_argument("--mail-text", help="post this text (`-`: stdin) to the orchestrator's mail")
     jn = job_sub.add_parser("note", help="the user spoke to a PM or a subagent directly: record their words")
     jn.add_argument("slug")
