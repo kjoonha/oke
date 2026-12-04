@@ -139,7 +139,8 @@ class TestPlanned(FewerTurnsBase):
         self.job("fix-b", "planning")
         self.pm_job("fix-b", 1)
 
-    def test_a_good_plan_records_path_and_size_and_starts_the_work(self):
+    def test_a_good_plan_records_path_and_size_and_starts_the_work_on_auto(self):
+        self.assertEqual(self.cli("job", "auto", "fix-b"), 0, self.err)
         self.plan("fix-b")
         self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
@@ -148,6 +149,43 @@ class TestPlanned(FewerTurnsBase):
         self.assertEqual((info["phase"], info["size"]), ("working", "small"))
         self.assertTrue(info["worked"])
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "report.md")))  # no PM report
+
+    def test_a_plan_waits_for_the_users_approval_then_goes_to_work(self):
+        self.plan("fix-b")
+        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual((out["phase"], out["waits"]), ("planning", "approval"))
+        info = oke.load_state()["jobs"]["fix-b"]
+        self.assertEqual(info["phase"], "planning")
+        self.assertNotEqual((oke.pending_item("fix-b", info) or {}).get("kind"), "plan")  # not before the PM's report
+        self.assertEqual(self.cli("job", "work", "fix-b"), 1)  # no worker before the approval
+        self.assertIn("approval", self.err)
+        self.put(os.path.join(oke.pm_job_dir("fix-b"), "report.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-b\nseq: 1\ntype: done\n---\n## Summary\nthe plan\n")
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-b"]["sent_seq"] = 1
+            oke.save_state(st)
+        item = oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"])
+        self.assertEqual(item["kind"], "plan")
+        self.assertEqual(self.cli("job", "approve", "fix-b", "--later"), 0, self.err)
+        self.assertIsNone(oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"]))  # asked when brought up
+        given = []
+        was = oke.give_job
+        self.addCleanup(setattr, oke, "give_job", was)
+        oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
+        self.assertEqual(self.cli("job", "approve", "fix-b", "--auto", "--text", "keep it short"), 0, self.err)
+        info = oke.load_state()["jobs"]["fix-b"]
+        self.assertEqual((info["phase"], info.get("plan_waits"), info["auto"]), ("working", None, True))
+        self.assertEqual(given[0][:2], ("fix-b", "answer"))
+        self.assertIn("approved the plan", given[0][2])
+        self.assertIn("keep it short", given[0][2])
+        self.assertNotEqual((oke.pending_item("fix-b", info) or {}).get("kind"), "plan")
+        self.assertEqual(self.cli("job", "approve", "fix-b"), 1)  # nothing waits any more
+
+    def test_what_the_orchestrator_chose_on_auto_shows_with_the_jobs_notes(self):
+        self.assertEqual(self.cli("job", "decided", "fix-b", "--text", "tabs or spaces? → spaces"), 0, self.err)
+        self.assertEqual(oke.job_flow("fix-b", "working")[1], [["decided", u"tabs or spaces? → spaces", "orchestrator"]])
 
     def test_open_questions_are_reported_by_the_pm(self):
         self.plan("fix-b", questions=u"- tabs or spaces?")

@@ -313,9 +313,10 @@ class TestBoardWords(S3Base):
 
 
 class TestPlanned(S3Base):
-    def test_planned_moves_planning_to_working_and_writes_no_report(self):
+    def test_planned_on_auto_moves_planning_to_working_and_writes_no_report(self):
         self.job("fix-a", "planning")
         self.pm_job("fix-a", 1)
+        self.assertEqual(self.cli("job", "auto", "fix-a"), 0, self.err)
         lines = [u"path: " + self.repo.replace("\\", "/"), "---", "## Approach", "size: normal - one change",
                  "## Check command", "`true`", "## Acceptance criteria", "1. it works",
                  "## Questions for the user", "none", ""]

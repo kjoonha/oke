@@ -1156,6 +1156,7 @@ test('the board reads a rule block plainly and counts what waits for the user', 
   expect(pendingWords({ pending: 'blocked', oke_rule: true })).toBe('blocked by an OKe rule')
 
   expect(pendingWords({ pending: 'blocked' })).toBe('PM is blocked')
+  expect(pendingWords({ pending: 'plan' })).toBe('your plan approval')
   expect(pendingWords({ pending: 'note' })).toBe('user note')
   expect(todoLine([{ pending: 'report_done', phase: 'working' }, { pending: 'question', phase: 'working' },
     { pending: 'blocked', phase: 'working' }, { pending: 'question', phase: 'done' }]))
@@ -2013,6 +2014,30 @@ test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` c
     expect(files['C:/oke/jobs/j/w1/usage.csv']!.trim().split('\n').length).toBe(2)
   } finally {
     tickJobs = {}
+  }
+})
+
+test('a plan approval popup shows the plan beside its approve option', async ($, on) => {
+  let asked: any = null
+  tickBoard = [{ ...(BOARD as any)[0], jobs: [{ ...(BOARD as any)[0].jobs[0], job: 'add-mod', pending: 'plan' }] }]
+  const s = await mailSession($, on, 'orchestrator', () => {
+    on('tool.call', (_: any, e: any) => {
+      if (e.tool === 'AskUserQuestion') asked = e
+      return { result: { stdout: '' } }
+    })
+    on('fs.read', (_: any, e: any) => (String(e.path).split('\\').join('/').endsWith('jobs/add-mod/plan.md')
+      ? { value: '## Approach\nsize: small - one line' } : { deny: 'missing' }))
+  })
+  try {
+    await $.prompt.submit({ text: 'add mod' } as any)
+    await s.clock.advance(10_000)
+    await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'C:/r: approve the plan of job add-mod?',
+      header: 'Plan', options: [{ label: 'Approve' }, { label: 'Later' }], multiSelect: false }] } as any)
+    expect(asked.questions[0].options[0].preview).toContain('size: small')
+    expect(asked.questions[0].options[1].preview).toBeUndefined()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
   }
 })
 

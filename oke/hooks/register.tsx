@@ -832,6 +832,7 @@ const PENDING: Record<string, string> = {
   unsent: 'assignment not sent',
   note: 'user note',
   handover: 'your handover choice',
+  plan: 'your plan approval',
 }
 
 
@@ -850,7 +851,7 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 /** Pending kinds that wait on the person (the rest the orchestrator handles itself). */
 const ASKS_USER = ['question', 'blocked', 'failed']
 /** The board's "To do for you" count: every decision the person makes. */
-const QUESTIONS = ['question', 'blocked', 'failed', 'silent', 'handover']
+const QUESTIONS = ['question', 'blocked', 'failed', 'silent', 'handover', 'plan']
 /** Characters of the user's words a folded job shows. */
 const WORDS_SHORT = 100
 
@@ -1180,6 +1181,31 @@ export type StatusBits = {
   waits?: number, working?: number, jobs?: number, pms?: { name: string, on: boolean }[],
 }
 type Bit = Part & { color?: string }
+
+/** A plan approval popup shows the plan itself: its first option's preview, for a question that names a job whose
+ * plan waits for approval. The orchestrator need not paste it (seen live: it did not). */
+async function withPlanPreview($: any, e: any): Promise<any> {
+  const waiting = (await read($, board)).flatMap(r => r.jobs).filter(j => j.pending === 'plan').map(j => j.job)
+  if (!waiting.length || !home || !Array.isArray(e.questions)) return e
+  let changed = false
+  const questions = await Promise.all(e.questions.map(async (q: any) => {
+    const job = waiting.find(j => new RegExp(`(^|[^\\w-])${j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`)
+      .test(String(q?.question ?? '')))
+    const first = Array.isArray(q?.options) ? q.options[0] : null
+    if (!job || !first || first.preview || q.multiSelect) return q
+    try {
+      const plan = String(await $.fs.read(`${home}/jobs/${job}/plan.md`.replace(/\\/g, '/'))).trim()
+      if (!plan) return q
+      changed = true
+      return { ...q, options: [{ ...first, preview: plan.length > PLAN_PREVIEW ? `${plan.slice(0, PLAN_PREVIEW)}\n…` : plan },
+        ...q.options.slice(1)] }
+    } catch {
+      return q
+    }
+  }))
+  return changed ? { ...e, questions } : e
+}
+const PLAN_PREVIEW = 6000  // characters of a plan its popup shows
 
 /** The status line's icons per config `icons`: emoji; nerd, a Nerd Font's Font Awesome glyphs (the same code points in
  * every Nerd Font version); plain, characters any font has. */
@@ -1991,6 +2017,7 @@ export const register: Register = on => {
           e = { ...e, prompt: `${r.out.prompt}\n\n${e.prompt}` }
         }
       }
+      if (role === 'orchestrator' && e.tool === 'AskUserQuestion' && !sub) e = await withPlanPreview($, e)
       if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:worker' && !e.resume) {
         const named = subagentJob('oke:worker', String(e.prompt ?? ''))
         const ok = named ? await oke($, ['job', 'subagent-ok', named.job]) : null
@@ -2387,7 +2414,8 @@ export const register: Register = on => {
       return <Text color={tc} dimColor={t.status === 'completed'} bold={t.status === 'in_progress'}>{`${tm} ${t.content}`}</Text>
     })
     const noteRows = (notes: [string, string, string][], wrap: 'wrap' | 'truncate-end', max: number) => notes.slice(0, max).map(([kind, text]) => {
-      const [, mark, label, noteColor] = NOTES.find(n => n[2] === kind) ?? ['', '!', kind, INK.magenta]
+      const [, mark, label, noteColor] = NOTES.find(n => n[2] === kind)
+        ?? (kind === 'decided' ? ['', '✓', 'decided', INK.cyan] : ['', '!', kind, INK.magenta])
       return <Text wrap={wrap}>{noteChip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${text}`}</Text></Text>
     })
 
@@ -2578,6 +2606,7 @@ export const register: Register = on => {
                   <Text color={INK.ink} backgroundColor={chipColor} bold>{chip}</Text>
                   {job.since && !done ? <Text color={INK.dim}>{` ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
                   {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
+                  {job.auto && !done ? <Text color={INK.dim}>{'  auto'}</Text> : ''}
                   <Text color={INK.dim}>{isOpenJob ? '  ▾' : '  ▸'}</Text>
                 </Button>
                 {cheers ? [<Text> </Text>, <Raster key={`spark-${job.job}`} columns={3} rows={1} cells={sparkCells(spinAt)} />] : []}

@@ -2092,6 +2092,9 @@ def pass_on_report(state, name, header):
                 "its report)\n%s" % (name, text)
         return "report done %s (an answer: OKe recorded it as one; run `$OKE job finish %s` now, " \
             "then tell the user the answer)" % (name, name)
+    if header["type"] == "done" and (state["jobs"][name].get("plan_waits") and
+                                     state["jobs"][name].get("phase") == "planning"):
+        return "report plan %s (its plan waits for the user's approval: run the queue)" % name
     return "report %s %s" % (header["type"], name)
 
 
@@ -2427,6 +2430,9 @@ def cmd_job_work(args):
         return fail("unknown job %s" % args.slug)
     if not job_cwd(info):
         return fail("job %s has no path yet: plan it first" % args.slug)
+    if info.get("plan_waits"):
+        return fail("job %s's plan waits for the user's approval: start no work until the orchestrator sends it "
+                    "(report done with the plan and `job tell`, if you have not)" % args.slug)
     extras = {"tools": args.tools, "mcp": args.mcp, "plugins": args.plugins}
     path = worker_assignment(args.slug, info, extras)
     try:
@@ -3074,6 +3080,14 @@ def job_flow(job, step):
             flows[role] = {"by": role, "tasks": todos, "at": at}
     flow = (flows.get("reviewer") if step == "reviewing" else None) or flows.get("worker") or flows.get("reviewer")
     notes = []
+    try:
+        with io.open(decided_path(job), encoding="utf-8") as f:
+            for line in f.read().splitlines():
+                line = LIST_MARK.sub("", line).strip()
+                if line and not any(n[1] == line for n in notes):
+                    notes.append(["decided", line, "orchestrator"])
+    except (IOError, OSError):
+        pass
     for role in CHILD_ROLES:
         path = os.path.join(child_folder(job, role), "board.md" if role == "worker" else "report.md")
         if not fresh(path, role):
@@ -3295,6 +3309,7 @@ def board_tree(state, agents, only_key=None):
                          "result": job_result(os.path.join(oke_home(), "jobs", job))
                          if info.get("phase") == "done" else "",
                          "size": info.get("size"), "direct": bool(info.get("direct")),
+                         "auto": bool(info.get("auto")),
                          "subagent": subagent,
                          "sessions": child_nodes(info, live),
                          "handover": info.get("handover") if info.get("phase") == "done" else None,
@@ -4173,6 +4188,12 @@ def give_job_locked(job, kind, text):
             code = job_locked(argparse.Namespace(action="phase", slug=job, phase=phase))
         if code:
             return code  # refused (the reason is on stderr): nothing written
+    if info.get("plan_waits") or info.get("plan_later"):  # a new step: the plan waits no more
+        with locked():
+            current = load_state()
+            current["jobs"][job].pop("plan_waits", None)
+            current["jobs"][job].pop("plan_later", None)
+            save_state(current)
     seq, path = give_assignment(job, kind, text)
     shown = path.replace("\\", "/")
     message = hand_off_message(job, seq, shown, kind, text)
@@ -4482,8 +4503,8 @@ def plan_problems(job, state):
 
 def cmd_planned(args):
     """`job planned`: the PM wrote plan.md. OKe records its path (the header's `path:`) and size (Approach's
-    first line), checks that the plan names a path, and moves the job to working: the PM goes on with the
-    work in the same turn."""
+    first line), checks that the plan names a path, and either keeps the job waiting for the user's approval
+    (`plan_waits`) or, on auto, moves it to working: the PM goes on with the work in the same turn."""
     info = load_state()["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
@@ -4527,18 +4548,100 @@ def cmd_planned(args):
                           "note": "its Questions for the user are not none: report `question` with them"},
                          ensure_ascii=False))
         return 0
+    auto = bool(state["jobs"][args.slug].get("auto"))
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         with locked():
             code = 0
             if (load_state()["jobs"].get(args.slug) or {}).get("phase") == "intake":
                 code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="planning"))
-            if code == 0:
+            if code == 0 and auto:
                 code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="working"))
+            elif code == 0:
+                current = load_state()
+                current["jobs"][args.slug]["plan_waits"] = time.time()  # the user approves it first
+                current["jobs"][args.slug].pop("plan_later", None)
+                save_state(current)
     if code:
         sys.stderr.write(err.getvalue())
         return code
+    if not auto:
+        print(json.dumps({"job": args.slug, "phase": "planning", "size": size, "waits": "approval",
+                          "next": "the user approves the plan first: report done (`## Summary`: the plan in one or two "
+                                  "lines), tell the orchestrator (`job tell`) and start no work. The orchestrator "
+                                  "sends you the approval, or the user's changes as a new `kind: plan`"},
+                         ensure_ascii=False))
+        return 0
     print(json.dumps({"job": args.slug, "phase": "working", "size": size}, ensure_ascii=False))
+    return 0
+
+
+def cmd_job_auto(args):
+    """`job auto <job> [--off]`: the user said not to ask for this job. Its plan goes to work unapproved and the
+    orchestrator answers its questions itself (the recommended option), noting each with `job decided`."""
+    with locked():
+        state = load_state()
+        info = state["jobs"].get(args.slug)
+        if info is None:
+            return fail("unknown job %s" % args.slug)
+        info["auto"] = not args.off
+        save_state(state)
+    out = {"job": args.slug, "auto": not args.off}
+    if not args.off and info.get("plan_waits") and info.get("phase") == "planning":
+        out["note"] = "its plan waits for approval already: `job approve %s`" % args.slug
+    print(json.dumps(out))
+    return 0
+
+
+def cmd_job_approve(args):
+    """`job approve <job> [--auto] [--later]`: the user approved the job's plan (`--auto`: and not to be asked
+    again for this job). The job goes to work and its PM gets the word. `--later`: the user decides later."""
+    state = load_state()
+    info = state["jobs"].get(args.slug)
+    if info is None:
+        return fail("unknown job %s" % args.slug)
+    if not (info.get("phase") == "planning" and info.get("plan_waits")):
+        return fail("job %s has no plan waiting for approval (phase %s)" % (args.slug, info.get("phase")))
+    if args.later:
+        with locked():
+            state = load_state()
+            state["jobs"][args.slug]["plan_later"] = time.time()
+            save_state(state)
+        print(json.dumps({"job": args.slug, "later": True}))
+        return 0
+    with locked():
+        code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="working"))
+        if code:
+            return code
+        state = load_state()
+        j = state["jobs"][args.slug]
+        j.pop("plan_waits", None)
+        j.pop("plan_later", None)
+        j["approved"] = True
+        if args.auto:
+            j["auto"] = True
+        save_state(state)
+    note = ((stdin_text() if args.text == "-" else args.text) or "").strip() if args.text else ""
+    return give_job(args.slug, "answer", "The user approved the plan%s. Start the work now (**Doing the work**).%s"
+                    % (" and said not to ask again for this job" if args.auto else "",
+                       "\n\nThe user's note with the approval:\n%s" % note if note else ""))
+
+
+def decided_path(job):
+    return os.path.join(oke_home(), "jobs", job, "decided.md")
+
+
+def cmd_job_decided(args):
+    """`job decided <job> --text -`: what the orchestrator chose for the user on a job on auto (a question it
+    answered itself). The job's card and its handover question show each line."""
+    text = " ".join((stdin_text() if args.text == "-" else args.text or "").split())
+    if not text:
+        return fail("give what was decided: --text (or --text - with it on stdin)")
+    if args.slug not in load_state()["jobs"]:
+        return fail("unknown job %s" % args.slug)
+    with io.open(decided_path(args.slug), "a", encoding="utf-8", newline="\n") as f:
+        f.write(u"- %s\n" % text)
+    print(json.dumps({"job": args.slug, "decided": text}, ensure_ascii=False))
     return 0
 
 
@@ -4800,7 +4903,8 @@ def cmd_reviewer(args):
     return 0
 
 
-JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reviewer=cmd_reviewer)
+JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reviewer=cmd_reviewer,
+                    auto=cmd_job_auto, approve=cmd_job_approve, decided=cmd_job_decided)
 
 
 NOTE_CAP = 300  # characters of a user's note that become an acceptance criterion
@@ -6209,6 +6313,14 @@ def pending_item(name, job):
     if phase in DONE_PHASES:
         return None
     seq, report, mtime = pm_job_report(name)
+    if phase == "planning" and job.get("plan_waits") and seq is not None and report.get("seq") == seq \
+            and report.get("type") == "done" and job.get("sent_seq") == seq:
+        if job.get("plan_later"):
+            return None  # the user decides later: asked again only when they bring it up
+        return {"job": name, "kind": "plan", "rank": PENDING_RANKS["question"], "since": job["plan_waits"],
+                "key": "plan:%s:%r" % (name, job["plan_waits"]),
+                "plan": os.path.join(oke_home(), "jobs", name, "plan.md").replace("\\", "/"),
+                "text": "job %s's plan waits for the user's approval: ask (Plan approval)" % name}
     rtype = report.get("type") if seq is not None and report.get("seq") == seq else None
     if rtype == "done" and note_block(name, job):
         rtype = None  # the user spoke after it: that report is not the PM's answer to their words
@@ -6390,8 +6502,20 @@ def build_parser():
     jg.add_argument("--text", help="the instruction's details (an answer's text); - reads them from stdin")
     job_sub.add_parser("finish", help="a finished job: phase done, then its archive").add_argument("slug")
     jpl = job_sub.add_parser("planned", help="the PM wrote plan.md: its path and size are recorded, it is "
-                             "checked, and the job moves to working")
+                             "checked, and the job waits for the user's approval (on auto: moves to working)")
     jpl.add_argument("slug")
+    jau = job_sub.add_parser("auto", help="the user said not to ask for this job: its plan needs no approval and "
+                             "the orchestrator answers its questions itself")
+    jau.add_argument("slug")
+    jau.add_argument("--off", action="store_true", help="ask again")
+    jap = job_sub.add_parser("approve", help="the user approved the job's plan: it goes to work")
+    jap.add_argument("slug")
+    jap.add_argument("--auto", action="store_true", help="and not to ask again for this job")
+    jap.add_argument("--later", action="store_true", help="the user decides later: not asked again unasked")
+    jap.add_argument("--text", help="the user's note with the approval, for the PM; - reads stdin")
+    jde = job_sub.add_parser("decided", help="what the orchestrator chose for the user on a job on auto")
+    jde.add_argument("slug")
+    jde.add_argument("--text", required=True, help="the question and the choice; - reads stdin")
     jrv = job_sub.add_parser("reviewer", help="the PM's next review round: OKe writes its review assignment")
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="+", help="the files the job changed or made (required in place)")
