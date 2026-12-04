@@ -79,7 +79,7 @@ def stop_session():
 
 
 def bench_worktree_dirs(run_dir):
-    """~/.herdr/worktrees/<repo>-<hash> folders whose checkouts are worktrees of a bench repo."""
+    """~/.herdr/worktrees/<repo> (or <parent>_<repo>) folders whose checkouts are worktrees of a bench repo."""
     root = os.path.join(os.path.expanduser("~"), ".herdr", "worktrees")
     out = []
     try:
@@ -87,7 +87,7 @@ def bench_worktree_dirs(run_dir):
     except OSError:
         return out
     for name in names:
-        if not any(name.startswith(r + "-") for r in REPOS):
+        if not any(name == r or name.endswith("_" + r) or name.startswith(r + "-") for r in REPOS):
             continue
         group = os.path.join(root, name)
         owned, foreign = 0, 0

@@ -1317,6 +1317,19 @@ def same_local_day(stamp, day):
     return time.strftime("%Y-%m-%d", time.localtime(t)) == day
 
 
+def memory_use(oke, pm):
+    """PM `pm`'s memory.md: its characters and its cap (the status line shows how full it is)."""
+    text = oke.wiki._read(oke.wiki.memory_path(oke.pm_wiki_path(pm), "memory")) or ""
+    return {"chars": len(text), "cap": oke.wiki.MEMORY_CHARS}
+
+
+def learned_today(oke, pm):
+    """How many facts PM `pm` learned today (local day), removals left out."""
+    today = time.strftime("%Y-%m-%d")
+    return len([r for r in read_learned(oke)[0] if r.get("pm") == pm and r.get("action") != "remove"
+                and same_local_day(r.get("time"), today)])
+
+
 def cmd_learned(oke, args):
     pm = args.pm
     unbound = False
@@ -1333,7 +1346,10 @@ def cmd_learned(oke, args):
     if args.limit:
         lines = lines[-args.limit:]
     if args.json:
-        out = {"pm": pm or None, "today": count, "cost": cost_today(oke), "lines": lines}
+        config = oke.load_config()
+        out = {"pm": pm or None, "today": count, "cost": cost_today(oke), "lines": lines,
+               "memory": memory_use(oke, pm) if pm else None,
+               "statusline": config.get("statusline") is not False, "theme": config.get("theme")}
         notice = take_notice(oke, args.session) if args.session else ""
         if notice:  # shown once: the next call finds it gone
             out["notice"] = notice

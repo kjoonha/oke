@@ -289,12 +289,56 @@ def path_inside(cwd, want):
     return cwd is not None and (cwd == want or cwd.startswith(want + "/"))
 
 
+GROUP_MARK = ".oke-repo"  # in a repository's folder under WORKTREES_ROOT: the repository's path
+
+
+def group_owner(group):
+    """The repository (a norm_path) whose worktrees folder `group` is: its GROUP_MARK, else the repository a
+    checkout in it is a worktree of. None: no such folder, or an empty one; "?" when it holds something else."""
+    if not os.path.isdir(group):
+        return None
+    try:
+        with io.open(os.path.join(group, GROUP_MARK), encoding="utf-8") as f:
+            return norm_path(f.read().strip())
+    except (IOError, OSError, UnicodeDecodeError):
+        pass
+    subs = [s for s in os.listdir(group) if s != GROUP_MARK]
+    for sub in subs:
+        try:
+            with io.open(os.path.join(group, sub, ".git"), encoding="utf-8") as f:
+                line = f.read().strip()
+        except (IOError, OSError, UnicodeDecodeError):
+            continue
+        gitdir = line[len("gitdir:"):].strip().replace("\\", "/") if line.startswith("gitdir:") else ""
+        if "/.git/worktrees/" in gitdir:
+            return norm_path(gitdir.split("/.git/worktrees/")[0])
+    return "?" if subs else None
+
+
+def worktree_group(repo):
+    """~/.herdr/worktrees/<repository folder name>: the repository's own folder name, or, when another
+    repository of that name has it, the folder names above it joined by "_" (`b_oke`, then `a_b_oke`)."""
+    want = norm_path(repo)
+    parts = [p for p in os.path.normpath(os.path.abspath(repo)).replace("\\", "/").split("/") if p and not p.endswith(":")]
+    names = ["_".join(parts[-k:]) for k in range(1, len(parts) + 1)] or ["root"]  # a drive root has no name
+    for name in names:
+        group = os.path.join(WORKTREES_ROOT, name)
+        if group_owner(group) in (None, want):
+            return group
+    return os.path.join(WORKTREES_ROOT, "%s_%s" % (names[-1], hashlib.sha1(want.encode("utf-8")).hexdigest()[:8]))
+
+
 def worktree_folder(repo, branch):
-    """~/.herdr/worktrees/<repository folder name>-<hash of its path>/<branch, "/" as "-">:
-    two repositories of one name never share a folder."""
-    name = os.path.basename(os.path.normpath(os.path.abspath(repo))) or "root"  # a drive root has no name
-    tag = hashlib.sha1(norm_path(repo).encode("utf-8")).hexdigest()[:8]
-    return os.path.join(WORKTREES_ROOT, "%s-%s" % (name, tag), branch.replace("/", "-"))
+    """<worktree_group>/<branch, "/" as "-">: two repositories of one name never share a folder."""
+    return os.path.join(worktree_group(repo), branch.replace("/", "-"))
+
+
+def mark_group(group, repo):
+    """Write `group`'s GROUP_MARK, once: later repositories of the same name see it is taken."""
+    path = os.path.join(group, GROUP_MARK)
+    if os.path.isdir(group) and not os.path.exists(path):
+        with io.open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(norm_path(repo) + u"\n")
 
 
 def registered(repo, path):
@@ -549,6 +593,7 @@ class HerdrRuntime(object):
         if path is None:
             path = worktree_folder(toplevel(repo), branch)
             git_worktree_add(repo, path, branch, start)
+            mark_group(os.path.dirname(path), toplevel(repo))
         want = norm_path(toplevel(repo))
         inside = [p for p in herdr("pane", "list").get("panes", [])
                   if p.get("workspace_id") and path_inside(p.get("cwd"), want)]

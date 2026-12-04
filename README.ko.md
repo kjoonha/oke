@@ -87,7 +87,7 @@ GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴�
 - **세션이 PM 을 고른다.** 세션이 시작되면 PM 목록 (이름과 soul) 이 보인다. 세션은 폴더만이 아니라 요청의 성격을 보고 어느 PM 이 맞는지 판단해 그 PM 에 스스로 묶이고 (`oke be <pm>`), 그 soul 과 memory 로 일하며, 어느 PM 으로 일하는지 한 줄로 알려 준다. 맞는 PM 이 없으면 그냥 일한다. 특정 PM 으로 일하라고 하면 그 PM 에 묶인다. `oke be --none --session <id>` 로 묶음을 푼다.
 - **memory 는 agent 가 아니라 hook 이 키운다.** Stop hook (대화 기록이 `learn.every_kb` KB 늘 때마다), PreCompact, SessionEnd 가 백그라운드에서 추출기를 띄운다: `learn.model` 로 `claude -p` 를 도구 없이 돌려, 요약한 대화 기록을 읽게 한다. 추출기는 그 PM 의 다음 세션이 알아야 할 것을 제안한다: 빌드와 테스트 명령, 관례, 함정, 사용자의 정정, 되풀이할 작업의 절차. 일회성 작업은 담지 않는다. 그 PM 의 memory 와 모든 page 를 통째로 본다 (24,000자까지, 넘으면 세션에 가장 맞는 page 줄 40개). 그래서 세션이 열지 않은 page 의 줄도 고칠 수 있다. 쓰는 것은 curator 뿐이다: 중복, 상한을 넘는 글, 프롬프트 인젝션처럼 읽히는 글은 거절하고, 세션이 틀렸다고 보여 준 항목은 지운다 (추출 한 번에 최대 3개). hook 은 바로 돌아오며 턴을 막지 않는다.
 - **PM 은 재사용된다.** 무언가를 배운 첫 세션에서 첫 PM 이 자동으로 만들어진다. 그 뒤에는 제안된 새 PM 을 soul 이 가까운 기존 PM 에 맞추고, 없을 때만 새로 만든다.
-- **어디서 보나.** 프롬프트 위의 띠 (`✦ <pm> · learned N today`, 오늘 추출에 든 비용이 0 보다 크면 함께 표시. 누르면 최근 사실이 펼쳐진다), `/oke:board` (셸에서는 `oke board`), `oke learned` (`--pm`, `--since`, `--limit`, `--json`). `oke pm list --json` 은 PM 별 soul, memory 크기, 최근 사실을 준다.
+- **어디서 보나.** 프롬프트 위의 띠 (`✦ <pm> · learned N today`, 오늘 추출에 든 비용이 0 보다 크면 함께 표시. 누르면 최근 사실이 펼쳐진다), statusline 의 한 줄 (사용자의 `statusLine` 명령 출력 아래, `👤 <pm>  💬 <context 사용>%  🧠 <memory.md 사용>%  ✨ <오늘 배운 사실 수>`), `/oke:board` (셸에서는 `oke board`), `oke learned` (`--pm`, `--since`, `--limit`, `--json`). `oke pm list --json` 은 PM 별 soul, memory 크기, 최근 사실을 준다.
 - **되돌리기와 잊기.** `oke undo [--pm <pm>]` 은 가장 최근 추출이 쓴 것을 되돌린다 (그 뒤 파일이 바뀌었으면 거절한다). `oke forget "<글>" [--pm <pm>]` 은 그 글을 담은 memory 항목이나 page 한 줄을 지운다. 펼친 띠에서 사실 옆의 ✕ 는 `oke forget` 과 같다.
 - **사실의 출처.** wiki 폴더마다 markdown 옆에 `.meta.json` 이 있다: page 별 사용 횟수, 그리고 curator 가 쓴 줄마다 언제 어느 세션에서 배웠는지, 사용자가 말한 것인지 세션이 본 것인지, 어느 repo 와 파일에 관한 것인지. 진실의 원천은 markdown 이고, `.meta.json` 을 지우면 횟수와 출처만 사라진다. `oke why "<글>" [--pm <pm>] [--json]` 은 그 기록과 파일이 아직 맞는지 보여 준다. 세션이 시작될 때 OKe 가 배운 뒤 파일이 바뀌었거나 없어졌거나 symbol 이 사라진 줄은 snapshot 에서 `[verify first: ...]` 가 붙는다 (page 줄은 짧은 `Verify first` 블록에). 검사는 파일을 읽기만 하며, 기록이 없는 줄과 import 한 줄은 표시하지 않는다. `oke pm export --no-provenance` 는 묶음에서 출처 기록을 뺀다.
 - **`/oke:hire <역할>`.** 역할에 맞는 PM 을 찾는다: 그대로 쓰거나, 이름을 바꾸거나 (soul 도 고친다), 새로 만든다 (`oke pm add <name> --about "<soul>"`). 그리고 이 세션이 그 PM 으로 일할지 묻는다.
@@ -113,13 +113,15 @@ GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴�
 {
   "wiki_path": "~/.oke/wiki",
   "theme": "disco",
+  "statusline": true,
   "learn": {"model": "sonnet", "every_kb": 200}
 }
 ```
 
 - `learn.model`: 세션을 읽고 사실을 제안하는 모델 (기본 `sonnet`. `opus`, `sonnet`, `haiku` 또는 전체 모델 id). `learn.every_kb`: Stop hook 이 세션 도중에 추출하기까지 대화 기록이 늘어야 하는 KB (기본 `200`). PreCompact 와 SessionEnd 는 항상 추출한다.
 - `wiki_path`: wiki 를 두는 곳.
-- `theme`: 프롬프트 위 띠의 캐릭터: `disco` (기본), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, 여러 동물과 색 구성 (`tokyo-night`, `dracula`, `nord`, ...). 모르는 이름은 `disco` 가 된다.
+- `theme`: 프롬프트 위 띠의 캐릭터: `disco` (기본), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, 여러 동물과 색 구성 (`tokyo-night`, `dracula`, `nord`, ...). 모르는 이름은 `disco` 가 된다. 색 구성 theme 은 보드 색도 바꾼다.
+- `statusline`: `false` 면 statusline 에 OKe 줄을 넣지 않는다 (터미널에서만 그려진다). 그 줄은 사용자의 `statusLine` 명령 출력 아래에 붙고, 남는 줄이 없으면 마지막 줄 뒤에 붙으며, 폭이 모자라면 덜 중요한 항목부터 뺀다.
 
 팀 모드 키 (`models`, `lean_launch` 등) 는 [docs/team-mode.md](docs/team-mode.md) 에 있다.
 

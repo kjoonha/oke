@@ -236,7 +236,10 @@ class TestRuntimeCommands(SpawnBase):
 
     def test_a_folder_in_the_way_fails_and_leaves_no_branch(self):
         self.job("fix-b", "working")
-        self.write(os.path.relpath(os.path.join(self.wt_path("fix-b"), "x.txt"), self.tmp), "x")  # not a worktree
+        wt = self.wt_path("fix-b")
+        os.makedirs(os.path.dirname(wt))
+        runtime_herdr.mark_group(os.path.dirname(wt), self.repo)  # the repository's own folder
+        self.write(os.path.relpath(os.path.join(wt, "x.txt"), self.tmp), "x")  # not a worktree
         self.fake({"workspace create": [J({})]})
         self.assertEqual(self.cli("worktree", "fix-b"), 1)
         self.assertIn("worktree_failed", self.err)
@@ -253,7 +256,7 @@ class TestRuntimeCommands(SpawnBase):
 
     def test_a_worktree_an_older_oke_made_elsewhere_is_reused(self):
         self.job("fix-a", "working")
-        old = os.path.join(runtime_herdr.WORKTREES_ROOT, "toy", "oke-fix-a")  # before the folders had a hash
+        old = os.path.join(runtime_herdr.WORKTREES_ROOT, "toy-1a2b3c4d", "oke-fix-a")  # as an older OKe named it
         self.git(self.repo, "worktree", "add", "-q", old, "-b", "oke/fix-a")
         self.fake({"workspace create": [J({"workspace": {"workspace_id": "w5"}, "root_pane": {"pane_id": "w5:p1"}})],
                    "pane list": [J({"panes": []})]})
@@ -272,13 +275,31 @@ class TestRuntimeCommands(SpawnBase):
     def test_worktree_folders_are_named_per_repository(self):
         root = runtime_herdr.worktree_folder(os.path.abspath(os.sep), "oke/x")  # a drive root has no name
         self.assertEqual(os.path.dirname(os.path.dirname(root)), runtime_herdr.WORKTREES_ROOT)
-        self.assertTrue(os.path.basename(os.path.dirname(root)).startswith("root-"))
+        self.assertEqual(os.path.basename(os.path.dirname(root)), "root")
         self.assertEqual(os.path.basename(root), "oke-x")
         self.assertEqual(runtime_herdr.worktree_folder(self.repo + os.sep, "oke/x"), self.wt_path("x"))
-        self.assertTrue(os.path.basename(os.path.dirname(self.wt_path("x"))).startswith("toy-"))
-        # another repository named toy never shares the folder
+        self.assertEqual(os.path.basename(os.path.dirname(self.wt_path("x"))), "toy")  # the repository's name
+        # once toy's folder is taken, another repository named toy gets its parent's name before its own
+        group = os.path.dirname(self.wt_path("x"))
+        os.makedirs(group)
+        runtime_herdr.mark_group(group, self.repo)
         twin = self.git_repo(os.path.join("elsewhere", "toy"))
-        self.assertNotEqual(runtime_herdr.worktree_folder(twin, "oke/x"), self.wt_path("x"))
+        self.assertEqual(os.path.basename(os.path.dirname(runtime_herdr.worktree_folder(twin, "oke/x"))), "elsewhere_toy")
+        self.assertEqual(self.wt_path("x"), os.path.join(group, "oke-x"))  # toy keeps its own
+        # a folder from before the mark: a checkout in it names its repository
+        os.remove(os.path.join(group, runtime_herdr.GROUP_MARK))
+        self.git(self.repo, "worktree", "add", "-q", os.path.join(group, "oke-y"), "-b", "oke/y")
+        self.assertEqual(os.path.basename(os.path.dirname(runtime_herdr.worktree_folder(twin, "oke/x"))), "elsewhere_toy")
+        self.assertEqual(self.wt_path("x"), os.path.join(group, "oke-x"))
+
+    def test_a_new_worktree_marks_its_repositorys_folder(self):
+        self.job("fix-a", "working")
+        self.fake({"workspace create": [J({"workspace": {"workspace_id": "w5"}, "root_pane": {"pane_id": "w5:p1"}})],
+                   "pane list": [J({"panes": []})]})
+        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
+        group = os.path.dirname(self.wt_path("fix-a"))
+        self.assertEqual(os.path.basename(group), "toy")
+        self.assertEqual(runtime_herdr.group_owner(group), runtime_herdr.norm_path(self.repo))
 
     def test_worktree_places_never_names_a_tab_with_a_pane_elsewhere(self):
         self.job("fix-a", "working")

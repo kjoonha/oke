@@ -575,6 +575,14 @@ class TestTickAreas(PmBase):
         out = json.loads(self.out.strip().splitlines()[-1])
         self.assertEqual(out["subagents"], {})  # none started: no subagent of the PM writes
         self.assertEqual(out["reviewer_model"], "opus")  # the mod gives every review subagent this model
+        # the status line's row: this PM's memory.md against its cap and what it learned today
+        self.assertEqual(out["self"]["memory"]["cap"], 2200)
+        self.assertEqual(out["self"]["today"], 0)
+        self.assertIs(out["statusline"], True)
+        with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
+            f.write(u'{"statusline": false}')
+        self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
+        self.assertIs(json.loads(self.out.strip().splitlines()[-1])["statusline"], False)
 
     def test_tick_names_the_pms_jobs_and_its_live_subagents(self):
         st = oke.load_state()

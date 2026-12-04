@@ -113,6 +113,7 @@ def load_config():
         # effortLevel per role ("low" .. "max"); a lean child of a role left out uses the default
         "effort": {},
         "theme": "disco",  # the band's characters: disco (default), slime, mushroom, cute-dog, cute-cat, ... (README lists all)
+        "statusline": True,  # OKe's row on the status line, under the user's own statusLine command
         # a PM, worker or reviewer compacts at a task boundary only from this much context used
         "compact_min_percent": 30,
         # the board says `quiet Nm` for a PM with open work and no sign of life for this many minutes
@@ -2563,6 +2564,7 @@ def cmd_tick(args):
         out["home"] = oke_home()
         config = load_config()
         out["wiki"], out["theme"] = config["wiki_path"], config["theme"]
+        out["statusline"] = config.get("statusline") is not False
         # a folder reached through a symbolic link has a second name (seen live: ~/.oke a link to
         # another disk): the mod reads a path under either as the one above
         out["aliases"] = path_aliases([out["home"], out["wiki"]])
@@ -2573,6 +2575,12 @@ def cmd_tick(args):
                                         "phase": state["jobs"][n].get("phase")})
                                    for n in open_jobs(state, key))
             out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
+            try:  # the status line's memory and learned-today of this PM; the tick goes on without them
+                import learn  # imports basic: not at the top
+                out["self"] = {"memory": learn.memory_use(sys.modules[__name__], name),
+                               "today": learn.learned_today(sys.modules[__name__], name)}
+            except Exception:
+                out["self"] = None
         if role == "orchestrator":
             out["watch"] = watched_pms(state)  # the PMs its mod waits on
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/

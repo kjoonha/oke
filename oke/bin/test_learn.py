@@ -1385,9 +1385,15 @@ class TestSharedLearning(LearnBase):
         self.bind(pm="backend")
         self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0, self.err)
         out = json.loads(self.out)
-        self.assertEqual(sorted(out), ["cost", "lines", "pm", "today"])
+        self.assertEqual(sorted(out), ["cost", "lines", "memory", "pm", "statusline", "theme", "today"])
         self.assertEqual(out["pm"], "backend")
         self.assertEqual(out["today"], 2)
+        # the status line's: how full the PM's memory.md is, and whether OKe's row shows
+        self.assertEqual(out["memory"]["cap"], 2200)
+        self.assertEqual(out["memory"]["chars"], len(oke.wiki._read(oke.wiki.memory_path(
+            oke.pm_wiki_path("backend"), "memory")) or ""))
+        self.assertIs(out["statusline"], True)
+        self.assertEqual(learn.learned_today(oke, "backend"), 2)
         self.assertEqual([r["text"] for r in out["lines"]], ["old", "one", "two"])
         self.assertEqual(self.cli("learned", "--pm", "backend", "--since", "2021-01-01", "--limit", "1", "--json"), 0)
         self.assertEqual([r["text"] for r in json.loads(self.out)["lines"]], ["two"])
@@ -1395,7 +1401,8 @@ class TestSharedLearning(LearnBase):
         self.assertEqual(len(self.out.strip().splitlines()), 4)
         self.bind("s2", pm=None)
         self.assertEqual(self.cli("learned", "--session", "s2", "--json"), 0)
-        self.assertEqual(json.loads(self.out), {"pm": None, "today": 0, "cost": 0, "lines": []})
+        self.assertEqual(json.loads(self.out), {"pm": None, "today": 0, "cost": 0, "lines": [], "memory": None,
+                                                "statusline": True, "theme": "disco"})
 
     def test_the_board_shows_each_pms_newest_three_facts_and_is_unchanged_without(self):
         self.add_pm("backend", "the API")
