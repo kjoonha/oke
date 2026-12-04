@@ -106,6 +106,8 @@ class TestFinish(FewerTurnsBase):
 
     def test_a_chosen_commit_opens_the_job_for_its_pm_then_finish_archives(self):
         self.verified("fix-a")
+        with io.open(os.path.join(self.repo, "change.txt"), "w", encoding="utf-8") as f:
+            f.write(u"the job's change")
         self.as_orchestrator(["job", "finish", "fix-a"])
         given = []
         was = oke.give_job

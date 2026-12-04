@@ -475,14 +475,15 @@ if __name__ == "__main__":
 
 
 class TestDeadPmGetsAFreshSession(AgentBase):
-    def test_work_for_a_dead_pm_starts_a_fresh_session_with_its_inbox(self):
+    def test_work_for_a_dead_pm_resumes_its_conversation_with_its_inbox(self):
         self.assertEqual(self.cli("send", "pm-toy", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
         self.scenario()
-        self.assertEqual(oke.pm_running("pm-toy"), "spawned")
+        self.assertEqual(oke.pm_running("pm-toy"), "resumed")  # an open job: its conversation goes on
         start = started(self.calls())
         self.assertEqual(len(start), 1)
         self.assertIn("w9:p1", start[0])
-        self.assertNotIn("--resume", start[0])
+        self.assertIn("--resume", start[0])
+        self.assertIn("pm-toy", start[0][start[0].index("--name"):][:30])  # its session's name: SendMessage reaches it
         prompt = self.argv_of("agent", "prompt")[0][3]
         self.assertIn("You are OKe PM pm-toy", prompt)
         self.assertIn("Job fix-a: assignment updated (seq 2)", prompt)

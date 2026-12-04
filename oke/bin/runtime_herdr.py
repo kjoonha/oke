@@ -573,6 +573,22 @@ class HerdrRuntime(object):
         """Show the agent to the user: herdr focuses its pane."""
         herdr("agent", "focus", name)
 
+    def place_for_pm(self, folder, label, near=None):
+        """A place for a new PM: a tab named `label` in the orchestrator's workspace (pane `near`, else the
+        caller's own pane), beside the orchestrator's tab; outside any workspace, as for a repository."""
+        near = near or os.environ.get("HERDR_PANE_ID")
+        ws = None
+        if near:
+            try:
+                ws = herdr("pane", "get", near).get("pane", {}).get("workspace_id")
+            except HerdrError as e:
+                if e.code == "herdr_unavailable":
+                    raise
+        if not ws:
+            return self.place_for_repo(folder, label)
+        made = herdr("tab", "create", "--workspace", ws, "--cwd", folder, "--label", label, "--no-focus")
+        return made["root_pane"]["pane_id"]
+
     def place_for_repo(self, repo, label):
         """A place for a new PM: next to a pane already in `repo`, else a new workspace."""
         want = os.path.normcase(os.path.abspath(repo))

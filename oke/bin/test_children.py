@@ -186,7 +186,7 @@ class TestWorked(ChildBase):
     def test_the_board_shows_the_sessions_and_attach_finds_their_runtime(self):
         self.run_cli("job", "work", "fix-a")
         state = oke.load_state()
-        job = [j for repo in oke.board_tree(state, []) for j in repo["jobs"] if j["job"] == "fix-a"][0]
+        job = [j for repo in oke.board_tree(state, self.rt.agents()) for j in repo["jobs"] if j["job"] == "fix-a"][0]
         self.assertEqual(job["sessions"], [{"role": "worker", "agent": "fix-a", "runtime": "bg", "alive": True}])
         attached = []
         self.rt.attach = lambda agent: attached.append(agent)
@@ -266,6 +266,50 @@ class TestHandover(ChildBase):
         s["jobs"]["fix-a"]["phase"] = "done"
         oke.save_state(s)
         self.assertEqual(self.run_cli("job", "review", "fix-a")[0], 1)
+
+
+    def test_only_an_offered_choice_is_taken(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"].update(phase="done", handover="waiting")
+        oke.save_state(s)
+        code, _ = self.run_cli("job", "handover", "fix-a", "pr")  # in place: no branch to open a PR from
+        self.assertEqual(code, 1)
+        self.assertIn("offers", self.err)
+
+
+class TestWorkSubagent(ChildBase):
+    def test_a_work_subagent_only_after_job_work_failed(self):
+        self.assertEqual(self.run_cli("job", "subagent-ok", "fix-a")[1]["ok"], False)
+
+        def broken(*a, **kw):
+            raise oke.HerdrError("agent_not_ready", "no session")
+        self.rt.start = broken
+        self.assertEqual(self.run_cli("job", "work", "fix-a")[0], 1)
+        self.assertEqual(self.run_cli("job", "subagent-ok", "fix-a")[1]["ok"], True)
+
+
+class TestMovedPm(ChildBase):
+    def test_a_pm_from_another_runtime_is_a_move_not_a_death(self):
+        self.assertEqual(oke.record_runtime({"pane": "22113347"}), "bg")
+        self.assertEqual(oke.record_runtime({"pane": "session:abc"}), "bg")
+        self.assertEqual(oke.record_runtime({"pane": "w2c:p1"}), "herdr")
+        self.assertIsNone(oke.record_runtime({"pane": None}))
+        self.rt.name = "herdr"
+        self.assertTrue(oke.other_era({"pane": "22113347"}))
+        self.assertFalse(oke.other_era({"pane": "w1:p3"}))
+
+    def test_a_wait_moves_a_pm_from_the_other_runtime_instead_of_calling_it_dead(self):
+        self.rt.name = "herdr"
+        s = oke.load_state()
+        s["pms"]["pm-toy"]["pm"]["pane"] = "22113347"  # a background session from before
+        oke.save_state(s)
+        moved = []
+        was = oke.pm_running
+        self.addCleanup(setattr, oke, "pm_running", was)
+        oke.pm_running = lambda key: moved.append(key) or "resumed"
+        self.assertIsNone(oke.check_pm_once("pm-toy", "pm-toy"))
+        self.assertEqual(moved, ["pm-toy"])
+        self.assertNotIn("dead", [e["kind"] for e in oke.read_feedback()])
 
 
 if __name__ == "__main__":

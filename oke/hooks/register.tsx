@@ -1009,6 +1009,8 @@ export function gitDenied(command: string, role?: string | null, readOnly?: bool
     + "OKe makes a job's branch and worktree when its plan is recorded." : null
 }
 
+export const WORKER_IS_A_SESSION = (job: string) => `OKe: a job's worker is a session of its own: run \`$OKE job work ${job}\` `
+  + `(its output names the worker). A work subagent is only for a job whose \`job work\` failed.`
 export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
   + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
 
@@ -1970,6 +1972,14 @@ export const register: Register = on => {
           e = { ...e, prompt: `${r.out.prompt}\n\n${e.prompt}` }
         }
       }
+      if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:worker' && !e.resume) {
+        const named = subagentJob('oke:worker', String(e.prompt ?? ''))
+        const ok = named ? await oke($, ['job', 'subagent-ok', named.job]) : null
+        if (named && ok && ok.ok === false) {
+          logFeedback($, 'deny', `PM started a work subagent for ${named.job} without job work`, agentName ?? undefined)
+          return { deny: WORKER_IS_A_SESSION(named.job) }
+        }
+      }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
         if (String(e.subagent_type ?? '') === 'oke:reviewer') e = withReviewerModel(e, reviewerModel)
         const named = subagentJob(String(e.subagent_type ?? 'general-purpose'), String(e.prompt ?? ''))
@@ -2356,7 +2366,7 @@ export const register: Register = on => {
     // herdr focuses the pane; a background session can only be attached by the user
     const focus = async (agent: string) => {
       const out = await oke($, ['attach', agent])
-      if (out?.hint) $.ui.status(`OKe: ${out.hint}`)
+      if (out?.hint) $.ui.toast(`OKe: ${out.hint}`)
     }
 
     // One row per agent, the row itself toggles it open: a second row of buttons per

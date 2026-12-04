@@ -286,6 +286,9 @@ class BgRuntime(object):
                 raise  # already stopped: rm still applies
         run_claude(["rm", place])
 
+    def place_for_pm(self, folder, label, near=None):
+        return self.place_for_repo(folder, label)
+
     def worktree_create(self, repo, branch, label, start=None, near=None):
         """A worktree inside the repository: a folder in a trusted folder is trusted,
         so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD).

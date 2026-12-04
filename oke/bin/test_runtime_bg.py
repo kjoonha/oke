@@ -243,12 +243,24 @@ class TestSpawnInBg(BgBase):
         st["pms"]["pm-toy"]["pm"]["pane"] = "w1:p3"
         oke.save_state(st)
         closed = []
-        was = oke.close_herdr_pm
-        self.addCleanup(setattr, oke, "close_herdr_pm", was)
-        oke.close_herdr_pm = lambda record, pm: closed.append(record["pane"])
+        was = oke.close_other_pm
+        self.addCleanup(setattr, oke, "close_other_pm", was)
+        oke.close_other_pm = lambda record, pm: closed.append(record["pane"]) or True
         self.assertEqual(oke.pm_running("pm-toy"), "resumed")
         self.assertEqual((closed, seen), (["w1:p3"], ["s-old"]))
         self.assertIsNone(oke.load_state()["pms"]["pm-toy"]["pm"]["pane"])
+
+    def test_a_pm_that_could_not_be_stopped_there_is_not_started_twice(self):
+        self.start_dead_pm([0])
+        st = oke.load_state()
+        st["pms"]["pm-toy"]["pm"]["pane"] = "w1:p3"
+        oke.save_state(st)
+        was = oke.close_other_pm
+        self.addCleanup(setattr, oke, "close_other_pm", was)
+        oke.close_other_pm = lambda record, pm: False
+        with self.assertRaises(oke.StateError):
+            oke.pm_running("pm-toy")
+        self.assertEqual(oke.load_state()["pms"]["pm-toy"]["pm"]["pane"], "w1:p3")  # kept: it may still run
 
     def test_an_orchestrator_in_a_herdr_pane_is_known_by_its_session(self):
         st = oke.load_state()
@@ -265,12 +277,12 @@ class TestSpawnInBg(BgBase):
         self.assertEqual(oke.pm_running("pm-toy"), "spawned")
         self.assertEqual(seen, [None])
 
-    def test_pms_run_in_the_background_even_inside_herdr(self):
+    def test_pms_run_in_herdr_tabs_inside_herdr(self):
         del os.environ["OKE_RUNTIME"]
         self.assertEqual(oke.runtime().name, "bg")
         os.environ["HERDR_ENV"] = "1"
-        self.assertEqual(oke.runtime().name, "bg")
-        self.assertEqual(oke.places().name, "herdr")  # a job's worktree tabs still open in herdr
+        self.assertEqual(oke.runtime().name, "herdr")  # tabs beside the orchestrator's
+        self.assertEqual(oke.places().name, "herdr")
 
     def test_places_named_in_state(self):
         del os.environ["OKE_RUNTIME"]
@@ -278,7 +290,7 @@ class TestSpawnInBg(BgBase):
         st["runtime"] = "herdr"
         oke.save_state(st)
         self.assertEqual(oke.places().name, "herdr")
-        self.assertEqual(oke.runtime().name, "bg")
+        self.assertEqual(oke.runtime().name, "herdr")
         os.environ["OKE_PLACES"] = "bg"
         self.assertEqual(oke.places().name, "bg")
         del os.environ["OKE_PLACES"]

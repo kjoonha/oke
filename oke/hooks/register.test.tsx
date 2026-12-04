@@ -46,6 +46,7 @@ let gateHit = false  // a tick hangs on the gate
 let tickReviewerModel = 'opus'  // oke tick reviewer_model: config models.reviewer
 let tickToken = false  // oke tick token: oke.py holds the orchestrator mod's token
 let answeredExit = 0  // oke answered: its exit code (1: refused, as without the mod's token)
+let workSubagentOk: boolean | undefined  // oke job subagent-ok: did job work fail for the job
 let reviewerErr = ''  // oke job reviewer: its refusal (exit 1), else it writes the assignment
 let learnedOut: any = { pm: null, today: 0, lines: [] }  // oke learned --session <id> --json
 let learnedGate: Promise<void> | null = null  // while set, an oke learned answers (as it was asked) only once it resolves
@@ -54,6 +55,7 @@ let lastOpen: any = null  // what the board's ui.open asked for
 let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
 
 function answer(args: readonly string[]) {
+  if (args[0] === 'job' && args[1] === 'subagent-ok') return { job: args[2], ok: workSubagentOk }
   if (args[0] === 'tick') {
     if (failTick) return undefined
     // as oke.py's tick: the orchestrator has no folder of its own; it learns whether its
@@ -1652,6 +1654,25 @@ test('a PM\'s work and review subagents are recorded with their job as they star
     expect(runs.some(r => r.argv.includes('g1'))).toBe(false)  // not a work or review subagent
   } finally {
     tickJobs = {}
+  }
+})
+
+test('a PM starts its worker with job work: a work subagent only after that failed', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  const runs: Run[] = []
+  engine(on, runs, [])
+  on('tool.call', () => ({ result: { success: true } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  try {
+    workSubagentOk = false
+    const call = { tool: 'Agent', subagent_type: 'oke:worker', prompt: 'Job fix-typo: fix the typo', run_in_background: true } as any
+    const refused = await $.tool.call(call) as any
+    expect(refused.deny).toContain('job work fix-typo')
+    workSubagentOk = true
+    expect((await $.tool.call(call) as any).deny).toBeUndefined()
+  } finally {
+    workSubagentOk = undefined
   }
 })
 
