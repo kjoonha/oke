@@ -1125,6 +1125,29 @@ class TestStatus(SpawnBase):
         st = self.status([AG(name=None, pane="w8:p1", session="s-orch")])
         self.assertEqual(st["orchestrator_conflict"], "w8:p1")
 
+    def test_the_orchestrator_in_its_own_herdr_pane_is_no_conflict(self):
+        # seen live: after an update the record held the herdr pane the orchestrator runs in, with the
+        # session it had before; /oke:team there said another orchestrator was alive in that very pane
+        s = oke.load_state()
+        s["orchestrator"] = {"pane": "w2c:p1", "session": "s-before"}
+        oke.save_state(s)
+        was = (os.environ.get("HERDR_PANE_ID"), os.environ.get("CLAUDE_CODE_SESSION_ID"), oke.session_live)
+        def restore():
+            for k, v in (("HERDR_PANE_ID", was[0]), ("CLAUDE_CODE_SESSION_ID", was[1])):
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            oke.session_live = was[2]
+        self.addCleanup(restore)
+        os.environ["HERDR_PANE_ID"] = "w2c:p1"
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-now"
+        oke.session_live = lambda sid: True
+        st = self.status([AG(name=None, pane="w2c:p1", session="s-before")], "--claim")
+        self.assertEqual(self.code, 0, self.err)
+        self.assertIsNone(st["orchestrator_conflict"])
+        self.assertEqual(oke.load_state()["orchestrator"]["session"], "s-now")
+
     def test_claim_takes_over_dead_orchestrator(self):
         s = oke.load_state()
         s["orchestrator"] = {"pane": "w8:p1"}

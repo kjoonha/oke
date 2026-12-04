@@ -3674,9 +3674,13 @@ def status_locked(args, herdr_info):
     orch = state["orchestrator"]
     theirs = orch.get("session") or (recorded[len("session:"):] if (recorded or "").startswith("session:") else None)
     mine = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if theirs and mine and theirs != mine and session_live(theirs):
+    # this session's own places: its runtime place, its session, and the herdr pane it runs in (a record
+    # from before PMs ran in the background holds that pane; its session id may differ after /clear or a
+    # resume). An orchestrator recorded at one of them is this one, never another.
+    own = set(p for p in (here, "session:" + mine if mine else None, os.environ.get("HERDR_PANE_ID")) if p)
+    if theirs and mine and theirs != mine and recorded not in own and session_live(theirs):
         result["orchestrator_conflict"] = recorded
-    there = [a for a in agents if a.get("pane_id") == recorded]
+    there = [a for a in agents if a.get("pane_id") == recorded and recorded not in own]
     # herdr pane ids come back after a herdr restart: with a known name or session, the
     # agent now in that pane must be the recorded orchestrator to count as a conflict
     # (herdr may not know a fresh session yet: an agent without one there still counts)
