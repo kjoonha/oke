@@ -191,6 +191,15 @@ class TestTick(AgentBase):
         out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o")], "--board")
         self.assertTrue(out["board"][0]["jobs"][0]["subagent"])  # it works without a pane
 
+    def test_a_plain_sessions_board_is_every_pms_jobs(self):
+        # basic mode: no role, the board only when the mod asks for it
+        out = self.tick("w9:p9", [AG("pm-toy", pane="w1:p3", status="working")])
+        self.assertIsNone(out["board"])
+        out = self.tick("w9:p9", [AG("pm-toy", pane="w1:p3", status="working")], "--board")
+        self.assertIsNone(out["role"])
+        self.assertEqual((out["board"][0]["pm"]["agent"], out["board"][0]["pm"]["status"]), ("pm-toy", "working"))
+        self.assertEqual(out["board"][0]["jobs"][0]["job"], "fix-a")
+
     def test_the_job_card_shows_its_subagents(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["subagents"] = {

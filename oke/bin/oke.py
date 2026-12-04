@@ -2595,6 +2595,10 @@ def cmd_tick(args):
                 update_record(t_role, t_key, t_name, {"session": session_of(a)})
         if args.board and role in ("orchestrator", "pm"):
             out["board"] = board_tree(state, agents, key if role == "pm" else None)
+    elif args.board:
+        # a plain session's board: every PM's jobs. whoami lists no agents for a pane it has no record of,
+        # and without them every PM would read dead
+        out["board"] = board_tree(state, agents or list_agents())
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

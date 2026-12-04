@@ -58,7 +58,7 @@ function answer(args: readonly string[]) {
     // as oke.py's tick: the orchestrator has no folder of its own; it learns whether its
     // token is the one recorded
     const orch = tickRole === 'orchestrator'
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', job: 'calc-sub', seq: 2, events: [], events_offset: 0, token: orch ? tickToken : undefined, aliases: tickAliases, board: tickRole === 'worker' ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, watch: orch ? tickWatch : undefined, reviewer_model: tickReviewerModel }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', job: 'calc-sub', seq: 2, events: [], events_offset: 0, token: orch ? tickToken : undefined, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, watch: orch ? tickWatch : undefined, reviewer_model: tickReviewerModel }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -380,7 +380,7 @@ test('the board puts what waits on the user first, then a card per job', async (
   // a folded card: its name with the step it is on, then the one line that matters now
   const name = at(/^calc-sub$/)
   expect(name).toBeGreaterThan(0)
-  expect(await ui.find({ type: 'Text', text: ' review 3/3 ' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: ' review\u00a03/3 ' })).toBeTruthy()
   expect(texts.slice(name).find((t: string) => t === '? PM asks')).toBeTruthy()
   // goal, the user's words, every step, size, cost, PM and agents only once a job is open
   expect(texts.includes('a subtract button')).toBe(false)
@@ -411,6 +411,34 @@ test('the board puts what waits on the user first, then a card per job', async (
   tickRole = 'pm'
 })
 
+test('a plain session opens the board with every PM and its jobs', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  const runs: Run[] = []
+  engine(on, runs, [])
+  on('command.run', () => ({ text: '' }))
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    // not asked for until the person opens it
+    expect(runs.some(r => r.argv[2] === 'tick' && r.argv.includes('--board'))).toBe(false)
+    const out: any = await $.command.run({ command: 'oke:board' } as any)
+    expect(out.text).toBe('OKe board opened.')
+    expect(runs.some(r => r.argv[2] === 'tick' && r.argv.includes('--board'))).toBe(true)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /^▍toy$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /^calc-sub$/ })).toBeTruthy()
+    // it then looks every tick, not once a minute
+    const ticks = () => runs.filter(r => r.argv[2] === 'tick').length
+    const before = ticks()
+    await clock.advance(10_000)
+    expect(ticks()).toBe(before + 1)
+    await ui.unmount()
+  } finally {
+    tickRole = 'pm'
+  }
+})
+
 test('a done card stays until the user clears it with its X', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
@@ -423,7 +451,7 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /✓ done/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /✓\u00a0done/ })).toBeTruthy()
   await ui.press({ key: 'open-job:calc-old' })
   expect(await ui.find({ type: 'Text', text: /^plan › work › review ›\s+done\s*$/ })).toBeTruthy()
   await ui.press({ key: 'clear-job:calc-old' })
@@ -2166,7 +2194,7 @@ test('a job that finishes shows sparks on its card for a moment', async ($, on) 
     expect(await ui.find({ key: 'spark-calc-sub' })).toBeTruthy()
     await clock.advance(4_000)
     expect(await ui.find({ key: 'spark-calc-sub' })).toBeFalsy()
-    expect(await ui.find({ type: 'Text', text: /✓ done/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /✓\u00a0done/ })).toBeTruthy()
     await ui.unmount()
   } finally {
     tickBoard = BOARD
