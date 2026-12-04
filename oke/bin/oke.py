@@ -787,6 +787,11 @@ def cmd_rt(args):
         rt.keys(args.agent, args.keys)
         out = {"agent": args.agent, "sent": args.keys}
     elif args.rt == "attach":
+        for info in load_state()["jobs"].values():  # a job's worker or reviewer: in its own runtime
+            for role in ("worker", "reviewer"):
+                rec = info.get(role)
+                if isinstance(rec, dict) and rec.get("agent") == args.agent:
+                    rt = runtime_named(rec.get("runtime") or "bg")
         hint = rt.attach(args.agent)
         # herdr shows the pane itself; a bg session needs the user to run the hint
         out = {"agent": args.agent, "attached": hint is None, "hint": hint}
@@ -3095,9 +3100,29 @@ def subagent_nodes(job, info, folder=None):
     return nodes
 
 
+def child_nodes(info, live):
+    """The board's nodes for a job's worker and reviewer sessions: [{role, agent, alive, runtime}].
+    `live`: {runtime name: its agents}, filled as needed (one agents call per runtime)."""
+    out = []
+    for role in ("worker", "reviewer"):
+        rec = info.get(role)
+        if not isinstance(rec, dict) or not rec.get("agent"):
+            continue
+        name = rec.get("runtime") or "bg"
+        if name not in live:
+            try:
+                live[name] = runtime_named(name).agents()
+            except (HerdrError, StateError):
+                live[name] = []
+        out.append({"role": role, "agent": rec["agent"], "runtime": name,
+                    "alive": live_agent(rec, live[name]) is not None})
+    return out
+
+
 def board_tree(state, agents, only_key=None):
     tree = []
     done = board_done()
+    live = {runtime().name: agents}  # the list in hand: no second call for the same runtime
     for key in all_keys(state):
         if only_key and key != only_key:
             continue
@@ -3131,6 +3156,8 @@ def board_tree(state, agents, only_key=None):
                          if info.get("phase") == "done" else "",
                          "size": info.get("size"), "direct": bool(info.get("direct")),
                          "subagent": subagent,
+                         "sessions": child_nodes(info, live),
+                         "handover": info.get("handover") if info.get("phase") == "done" else None,
                          "pending": waiting["kind"] if waiting else None,
                          "note": info.get("note_at"),
                          "oke_rule": bool(waiting and waiting.get("oke_rule")),

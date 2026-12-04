@@ -49,6 +49,10 @@ export type BoardJob = {
   since?: number | null
   /** Its PM is blocked by an OKe rule (`rule:` in its report), not by a dialog. */
   oke_rule?: boolean
+  /** Its worker and reviewer sessions: a node each in the org chart, which goes to it. */
+  sessions?: { role: string; agent: string; runtime: string; alive: boolean }[]
+  /** A done job's handover: waiting (the user is asked), later (they decide later), or the choice in progress. */
+  handover?: string | null
   /** When the user last spoke to its PM or a subagent directly (`oke job note`), epoch seconds. */
   note?: number
 }

@@ -360,6 +360,34 @@ test('a quiet PM shows quiet Nm under its name, folded or not', async ($, on) =>
   }
 })
 
+test('the org chart shows the worker and reviewer, and a done job waiting for its handover', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'idle', pane: 'w7:p2', report: null, board: '' },
+    jobs: [{ job: 'calc-neg', phase: 'reviewing', pending: null, agents: [],
+      sessions: [{ role: 'worker', agent: 'calc-neg', runtime: 'herdr', alive: true },
+        { role: 'reviewer', agent: 'calc-neg-rv', runtime: 'herdr', alive: true }] },
+    { job: 'calc-pow', phase: 'done', pending: 'handover', handover: 'waiting', agents: [], sessions: [] }] }] as any
+  const runs: Run[] = []
+  engine(on, runs, [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: ' w ' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: ' ⇢ calc-pow ' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /your handover choice/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /1 question for you/ })).toBeTruthy()
+    const goes = runs.length
+    await ui.press({ key: 'goto-s-calc-neg-rv' })
+    expect(runs.slice(goes).some(r => r.argv.slice(2).join(' ') === 'attach calc-neg-rv')).toBe(true)
+    await ui.unmount()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
+  }
+})
+
 test('the board puts what waits on the user first, then a card per job', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })

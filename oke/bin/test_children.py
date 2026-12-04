@@ -183,6 +183,16 @@ class TestWorked(ChildBase):
         oke.stop_children("fix-a")
         self.assertEqual(self.rt.closed, ["fix-a-id"])
 
+    def test_the_board_shows_the_sessions_and_attach_finds_their_runtime(self):
+        self.run_cli("job", "work", "fix-a")
+        state = oke.load_state()
+        job = [j for repo in oke.board_tree(state, []) for j in repo["jobs"] if j["job"] == "fix-a"][0]
+        self.assertEqual(job["sessions"], [{"role": "worker", "agent": "fix-a", "runtime": "bg", "alive": True}])
+        attached = []
+        self.rt.attach = lambda agent: attached.append(agent)
+        self.assertEqual(self.cli("attach", "fix-a"), 0, self.err)
+        self.assertEqual(attached, ["fix-a"])
+
 
 class TestHandover(ChildBase):
     def worktree(self):

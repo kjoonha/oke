@@ -826,6 +826,7 @@ const PENDING: Record<string, string> = {
   answer: 'read the answer',
   unsent: 'assignment not sent',
   note: 'user note',
+  handover: 'your handover choice',
 }
 
 
@@ -844,7 +845,7 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 /** Pending kinds that wait on the person (the rest the orchestrator handles itself). */
 const ASKS_USER = ['question', 'blocked', 'failed']
 /** The board's "To do for you" count: every decision the person makes. */
-const QUESTIONS = ['question', 'blocked', 'failed', 'silent']
+const QUESTIONS = ['question', 'blocked', 'failed', 'silent', 'handover']
 /** Characters of the user's words a folded job shows. */
 const WORDS_SHORT = 100
 
@@ -858,8 +859,9 @@ export function jobWords(job: { job: string, words?: string }, full = false): st
 export const SAID = 'You said: '
 
 /** "N questions for you" from the board's jobs. */
-export function todoLine(jobs: { pending: string | null, phase: string }[]): string {
-  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed')
+export function todoLine(jobs: { pending: string | null, phase: string, handover?: string | null }[]): string {
+  // a done job waiting for its handover choice waits on the person too
+  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed' || j.handover === 'waiting')
   const k = open.filter(j => j.pending && QUESTIONS.includes(j.pending)).length
   return `${k} question${k === 1 ? '' : 's'} for you`
 }
@@ -1826,9 +1828,10 @@ async function statusOf($: any): Promise<StatusBits | null> {
   }
   if (role !== 'orchestrator') return null
   const open = tree.flatMap(r => r.jobs.filter(isOpen).map(j => ({ j, pm: r.pm })))
+  const handovers = tree.flatMap(r => r.jobs).filter(j => j.handover === 'waiting').length
   return {
     who: 'OKe', orchestrator: true, ctx: at(ctx),
-    waits: open.filter(({ j }) => j.pending && QUESTIONS.includes(j.pending)).length,
+    waits: open.filter(({ j }) => j.pending && QUESTIONS.includes(j.pending)).length + handovers,
     working: open.filter(({ j, pm }) => jobActive(j, pm)).length,
     pms: tree.filter(r => r.pm).map(r => ({ name: r.name, on: pmActive(r) })),
     cost: me.cost,
@@ -2417,13 +2420,21 @@ export const register: Register = on => {
           const own = pmInk(tree, repo.name)
           const [mark] = STATUS[repo.pm?.status ?? 'off'] ?? ['·']
           const goPm = () => void (repo.pm ? focus(repo.pm.agent) : $.ui.status(`OKe: PM ${repo.name} has no session`))
-          const live = repo.jobs.filter(isOpen)
+          // open jobs, and done ones still waiting for (or delivering) the user's handover choice
+          const live = repo.jobs.filter(j => isOpen(j) || (!!j.handover && !j.archived))
           return (
             <Box flexDirection="row" flexWrap="wrap">
               <Text color={INK.dim}>{i === tree.length - 1 ? ' └' : ' ├'}</Text>
               {orgNode(`pm-${repo.name}`, `${mark} ${repo.name}`, own, goPm, scope)}
               {live.length ? <Text color={INK.dim}>─</Text> : ''}
-              {live.map(j => orgNode(`job-${j.job}`, j.job, INK.white, goPm, scope))}
+              {live.map(j => [
+                orgNode(`job-${j.job}`, `${j.handover === 'waiting' || j.handover === 'later' ? '⇢ ' : ''}${j.job}`,
+                  j.handover === 'waiting' ? INK.yellow : INK.white, goPm, scope),
+                // its worker and reviewer sessions: each goes to its tab (herdr) or says how to attach (bg)
+                ...(j.sessions ?? []).map(s => orgNode(`s-${s.agent}`, s.role === 'reviewer' ? 'rv' : 'w',
+                  s.alive ? (s.role === 'reviewer' ? INK.lavender : INK.green) : INK.dim,
+                  () => void focus(s.agent), scope)),
+              ])}
             </Box>
           )
         })}
@@ -2431,7 +2442,8 @@ export const register: Register = on => {
     )
 
     const cards = [org]
-    const openJobs = tree.flatMap(repo => repo.jobs.filter(isOpen))
+    // a done job waiting for its handover choice is open for the person: it waits on them
+    const openJobs = tree.flatMap(repo => repo.jobs.filter(j => isOpen(j) || j.handover === 'waiting'))
     // only what the person decides: the orchestrator handles the other queue items itself
     const asks = (j: BoardJob) => !!j.pending && QUESTIONS.includes(j.pending)
     const waiting = openJobs.filter(asks)
@@ -2462,7 +2474,7 @@ export const register: Register = on => {
       const own = pmInk(tree, repo.name)
       const isShut = shut.includes(repo.name)
       const busy = running.filter(j => jobActive(j, pm)).length
-      const waits = running.filter(asks).length
+      const waits = running.filter(asks).length + repo.jobs.filter(j => j.handover === 'waiting').length
       const pmDown = pm && ['dead', 'blocked'].includes(pm.status) ? STATUS[pm.status] : null
       cards.push(
         <Box flexDirection="column" marginTop={1}>
