@@ -2450,33 +2450,29 @@ def job_diff_hash(info):
     cwd = native_path(job_cwd(info) or "")
     if not cwd or info.get("direct") or not os.path.isdir(cwd):
         return None
-    if not (info.get("worktree") or {}).get("path"):
-        # in place: only the files the job named are its change (the user's own edits and a commit are not)
-        files = info.get("review_files") or []
-        if not files:
+    wt = (info.get("worktree") or {}).get("path")
+    if wt:
+        # its own worktree: every file changed since its start, tracked or new (a commit changes none of them)
+        base = (info.get("worktree") or {}).get("start") or info.get("base") or "HEAD"
+        code, names = git_out(cwd, "diff", "--name-only", base)
+        if code != 0:
             return None
-        h = hashlib.sha1()
-        for name in sorted(files):
-            h.update(b"\n--file--\n" + name.encode("utf-8", "replace") + b"\n")
-            try:
-                with open(os.path.join(cwd, native_path(name)), "rb") as f:
-                    h.update(f.read(8 * 1024 * 1024))
-            except (IOError, OSError):
-                h.update(b"(missing)")
-        return h.hexdigest()
-    base = (info.get("worktree") or {}).get("start") or info.get("base") or "HEAD"
-    code, diff = git_out(cwd, "diff", base)
-    if code != 0:
+        code2, new = git_out(cwd, "ls-files", "--others", "--exclude-standard")
+        files = set(names.splitlines()) | set(new.splitlines() if code2 == 0 else [])
+    else:
+        # in place: only the files the job named are its change (the user's own edits are not)
+        files = set(info.get("review_files") or [])
+    files = sorted(f for f in files if f.strip())
+    if not files:
         return None
-    h = hashlib.sha1(diff.encode("utf-8", "replace"))
-    code2, new = git_out(cwd, "ls-files", "--others", "--exclude-standard")
-    for name in sorted((new or "").splitlines()) if code2 == 0 else []:
-        h.update(b"\n--new--\n" + name.encode("utf-8", "replace") + b"\n")
+    h = hashlib.sha1()
+    for name in files:
+        h.update(b"\n--file--\n" + name.encode("utf-8", "replace") + b"\n")
         try:
-            with open(os.path.join(cwd, name), "rb") as f:
-                h.update(f.read(8 * 1024 * 1024))  # a new file's text is part of the change
+            with open(os.path.join(cwd, native_path(name)), "rb") as f:
+                h.update(f.read(8 * 1024 * 1024))
         except (IOError, OSError):
-            pass
+            h.update(b"(missing)")
     return h.hexdigest()
 
 
@@ -3744,6 +3740,8 @@ def cmd_job(args):
         return JOB_COMMANDS[args.action](args)
     if args.action == "tell":
         return cmd_job_flush(args) if args.flush else cmd_job_tell(args)
+    if args.action == "handover":
+        return cmd_job_handover(args)
     if args.action in ("work", "review", "verdict", "worked"):
         return {"work": cmd_job_work, "review": cmd_job_review, "verdict": cmd_job_verdict,
                 "worked": cmd_job_worked}[args.action](args)
@@ -4014,11 +4012,229 @@ def cmd_give(args):
 
 
 def cmd_finish(args):
-    """`job finish`: a finished job's phase done, then its archive (only once done took)."""
+    """`job finish`: a finished job's phase done, then its archive (only once done took). A job that changed
+    code in git waits for the user's handover choice instead (`job handover`); once the change it was given
+    back for is delivered (a PR, a merge, a commit), it is archived."""
+    info = load_state()["jobs"].get(args.slug) or {}
     code = cmd_job(argparse.Namespace(action="phase", slug=args.slug, phase="done"))
     if code:
         return code
-    return cmd_job(argparse.Namespace(action="archive", slug=args.slug))
+    kind = info.get("handover")
+    if hands_over(info) and kind in (None, "waiting", "later", "revise"):
+        with locked():
+            state = load_state()
+            if args.slug in state["jobs"]:
+                state["jobs"][args.slug]["handover"] = "waiting"
+                save_state(state)
+        out = handover_choices(args.slug, load_state()["jobs"][args.slug])
+        print(json.dumps({"job": args.slug, "phase": "done", "handover": out}, ensure_ascii=False))
+        return 0
+    st = branch_state(args.slug, info) if kind in ("merge", "merge-reviewed") else None
+    code = cmd_job(argparse.Namespace(action="archive", slug=args.slug))
+    if code == 0 and st and st.get("branch"):
+        # merged: its worktree and branch go. A squash merge leaves the branch unmerged in git's eyes: it is
+        # deleted when main holds every file the branch changed as the branch has it
+        force = squash_merged(native_path(info.get("path") or ""), st["main"], st["branch"])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            done, _ = quietly(lambda job: clean_job(job, force), args.slug)
+        print(json.dumps({"job": args.slug, "cleaned": done == 0,
+                          "why": err.getvalue().strip() or None}, ensure_ascii=False))
+    return code
+
+
+def squash_merged(cwd, main, branch):
+    """Does `main` hold every file `branch` changed, as the branch has it?"""
+    if not cwd or not main or not branch:
+        return False
+    code, base = git_out(cwd, "merge-base", main, branch)
+    if code != 0 or not base.strip():
+        return False
+    code, names = git_out(cwd, "diff", "--name-only", base.strip(), branch)
+    if code != 0 or not names.strip():
+        return False
+    return git_out(cwd, "diff", "--quiet", main, branch, "--", *names.split())[0] == 0
+
+
+def hands_over(info):
+    """Does a finished job wait for the user's handover choice: it changed code in git (not an answer, not a
+    folder outside git)?"""
+    return bool(info.get("git_key")) and not info.get("direct") and not is_answer(info)
+
+
+HANDOVER_KEYS = ("revise", "pr", "merge", "merge-reviewed", "commit", "commit-push", "pr-view", "pr-merge",
+                 "clean", "later")
+HANDOVER_LABELS = {
+    "revise": "Ask for changes (same job and worker, reviewed again)",
+    "pr": "Commit, push and open a pull request (the worktree stays until it merges)",
+    "merge": "Commit and merge into main now (then push, and clean the worktree)",
+    "merge-reviewed": "Merge main into the job first, review again, then merge into main",
+    "commit": "Commit the job's files here",
+    "commit-push": "Commit the job's files here and push",
+    "pr-view": "Show the pull request",
+    "pr-merge": "Merge the pull request",
+    "clean": "Clean up (worktree, branch, sessions)",
+    "later": "Decide later (the job stays waiting; nothing is asked again)",
+}
+HANDOVER_TEXT = {
+    "revise": "The user wants changes to the finished job: {text}\nSend them to the job's worker (it still runs, or "
+              "`$OKE job work {job}` resumes it). It works and gets its review as before. Report done again.",
+    "pr": "The user chose: open a pull request. Have the job's worker commit the job's changes (only the job's files; "
+          "the author is the repository's git identity, and with none report `question` asking the user for one), "
+          "push branch oke/{job} (never force), and open a pull request with `gh pr create` (title and body from the "
+          "job's done report). Keep the worktree. Report done with the pull request's URL.",
+    "merge": "The user chose: merge into main now. Have the job's worker commit the job's changes (only the job's "
+             "files; the author is the repository's git identity, none: report `question`), then squash-merge "
+             "oke/{job} into the main branch without disturbing the user's checkout: when the checkout is on the main "
+             "branch and clean, merge there; else update the remote's main only and say so in the report. Push the "
+             "main branch (never force). On a conflict stop and report `question` with the options: merge main into "
+             "the job first and review again / open a pull request instead. Report done with the merge commit.",
+    "merge-reviewed": "The user chose: bring main into the job, review, then merge. Have the job's worker commit the "
+                      "job's changes, merge the main branch into oke/{job} and resolve any conflict, then run "
+                      "`$OKE job review {job}` again (the reviewer decides whether to run the tests again). After "
+                      "the pass, merge into main as for a plain merge (squash, never disturbing the user's checkout, "
+                      "push main, never force). Report done with the merge commit.",
+    "commit": "The user chose: commit the job's changes here. Have the job's worker commit only the job's files (the "
+              "author is the repository's git identity, none: report `question`). Report done with the commit.",
+    "commit-push": "The user chose: commit and push. Have the job's worker commit only the job's files (the author is "
+                   "the repository's git identity, none: report `question`), then push the current branch (never "
+                   "force). Report done with the commit.",
+    "pr-merge": "The user chose: merge the pull request {pr}. Merge it with `gh pr merge --squash` (never with an "
+                "admin override). Report done with the result.",
+}
+
+
+def default_branch(cwd):
+    code, ref = git_out(cwd, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+    if code == 0 and ref.strip():
+        return ref.strip().split("/", 1)[-1]
+    for name in ("main", "master"):
+        if git_out(cwd, "rev-parse", "-q", "--verify", "refs/heads/" + name)[0] == 0:
+            return name
+    return "main"
+
+
+def branch_state(job, info):
+    """What the finished job's change is now: {in_place, branch, main, uncommitted, ahead, pushed, pr, merged}."""
+    cwd = native_path(job_cwd(info) or "")
+    wt = (info.get("worktree") or {}).get("path")
+    out = {"in_place": not wt, "branch": None, "main": None, "uncommitted": False, "ahead": 0, "pushed": False,
+           "pr": None, "merged": False}
+    if not cwd or not os.path.isdir(cwd):
+        return out
+    files = [] if wt else (info.get("review_files") or [])
+    code, st = git_out(cwd, "status", "--porcelain", "--", *files) if files else git_out(cwd, "status", "--porcelain")
+    out["uncommitted"] = code == 0 and bool(st.strip())
+    if not wt:
+        return out
+    branch = "oke/%s" % job
+    main = default_branch(cwd)
+    out.update(branch=branch, main=main)
+    code, n = git_out(cwd, "rev-list", "--count", "%s..%s" % (main, branch))
+    out["ahead"] = int(n.strip()) if code == 0 and n.strip().isdigit() else None  # None: main unknown
+    out["pushed"] = git_out(cwd, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch)[0] == 0
+    out["merged"] = out["ahead"] == 0 and not out["uncommitted"] and bool(info.get("worked") or info.get("reviewed"))
+    if out["pushed"] and shutil.which("gh"):
+        try:
+            got = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url",
+                                  "--limit", "1"], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 timeout=30)
+            rows = json.loads(got.stdout.decode("utf-8", "replace") or "[]")
+            out["pr"] = rows[0]["url"] if rows else None
+        except (OSError, ValueError, subprocess.SubprocessError, KeyError, IndexError):
+            pass
+    return out
+
+
+def handover_line(st):
+    if st["in_place"]:
+        return "in place: %s" % ("uncommitted changes" if st["uncommitted"] else "nothing left to commit")
+    if st["pr"]:
+        return "branch %s: pull request open (%s)" % (st["branch"], st["pr"])
+    if st["merged"]:
+        return "branch %s: already in %s" % (st["branch"], st["main"])
+    bits = ["%d commit%s ahead of %s" % (st["ahead"], "" if st["ahead"] == 1 else "s", st["main"])
+            if st["ahead"] is not None else "no branch %s to compare with" % st["main"]]
+    if st["uncommitted"]:
+        bits.append("uncommitted changes")
+    bits.append("pushed" if st["pushed"] else "not pushed")
+    return "branch %s: %s" % (st["branch"], ", ".join(bits))
+
+
+def handover_choices(job, info):
+    """The handover question for a finished job: one line of where its change is, and the choices (always the
+    same list; only an open pull request, an already merged branch, or a job in place changes it)."""
+    st = branch_state(job, info)
+    if st["in_place"]:
+        keys = ["revise", "commit", "commit-push", "later"] if st["uncommitted"] else ["revise", "clean", "later"]
+    elif st["pr"]:
+        keys = ["revise", "pr-view", "pr-merge", "later"]
+    elif st["merged"]:
+        keys = ["clean", "later"]
+    else:
+        keys = ["revise", "pr", "merge", "merge-reviewed", "later"]
+    return {"state": handover_line(st), "pr": st["pr"],
+            "choices": [{"key": k, "label": HANDOVER_LABELS[k]} for k in keys]}
+
+
+def cmd_job_handover(args):
+    """`job handover <job>`: the handover question; `job handover <job> <choice> [--text -]`: the user's choice.
+    Delivering a change (commit, push, PR, merge) is the job's PM's and worker's: the job opens again for it."""
+    state = load_state()
+    info = state["jobs"].get(args.slug)
+    if not info:
+        return fail("unknown job %s (an archived job is handed over already)" % args.slug)
+    if info.get("phase") != "done" or not info.get("handover"):
+        return fail("job %s does not wait for a handover (phase %s)" % (args.slug, info.get("phase")))
+    if not args.choice:
+        print(json.dumps(dict(handover_choices(args.slug, info), job=args.slug), ensure_ascii=False))
+        return 0
+    if args.choice not in HANDOVER_KEYS:
+        return fail("choice is one of %s" % ", ".join(HANDOVER_KEYS))
+    if args.choice == "later":
+        with locked():
+            state = load_state()
+            state["jobs"][args.slug]["handover"] = "later"
+            save_state(state)
+        stop_children(args.slug)  # nothing to do for days: `job work` resumes the worker when asked
+        print(json.dumps({"job": args.slug, "handover": "later"}))
+        return 0
+    if args.choice == "pr-view":
+        print(json.dumps({"job": args.slug, "pr": handover_choices(args.slug, info)["pr"]}))
+        return 0
+    if args.choice == "clean":
+        code = cmd_job(argparse.Namespace(action="archive", slug=args.slug))
+        if code or not (info.get("worktree") or {}).get("path"):
+            return code  # in place: nothing more to remove
+        return cmd_job(argparse.Namespace(action="clean", slug=args.slug, force=False))
+    text = (stdin_text() if args.text == "-" else args.text or "").strip()
+    if args.choice == "revise" and not text:
+        return fail("revise needs the user's words (--text, or --text - with them on stdin)")
+    message = HANDOVER_TEXT[args.choice].format(job=args.slug, text=text,
+                                                pr=handover_choices(args.slug, info)["pr"] or "")
+    if args.choice != "revise" and text:
+        message += "\nThe user's words: %s" % text
+    pm = info.get("pm")
+    if not pm or pm not in state["pms"]:
+        return fail("job %s has no PM to deliver it: add one (`pm add`) and give it the job, or choose clean"
+                    % args.slug)
+    with locked():
+        state = load_state()
+        j = state["jobs"][args.slug]
+        before = j.get("handover")
+        j["phase"] = "working"  # open again for the change the user chose
+        j["handover"] = args.choice
+        save_state(state)
+    code = give_job(args.slug, "answer", message)
+    if code:
+        with locked():  # nothing was written for the PM: the job waits again, as it was
+            state = load_state()
+            j = state["jobs"].get(args.slug)
+            if j is not None and j.get("sent_seq") == info.get("sent_seq"):
+                j["phase"] = "done"
+                j["handover"] = before
+                save_state(state)
+    return code
 
 
 def finish_by_code(job):
@@ -4329,6 +4545,11 @@ def cmd_reviewer(args):
         new = []
     elif wt.get("path"):
         diff_args = [wt.get("start") or base]
+        if info.get("handover") == "merge-reviewed":
+            # main was merged into the job: its own change is what the branch adds over main now
+            mb = git_out(native_path(cwd), "merge-base", default_branch(native_path(cwd)), "HEAD")
+            if mb[0] == 0 and mb[1].strip():
+                diff_args = [mb[1].strip()]
         what = ["Review `git -C %s diff %s` (the job's own worktree, uncommitted work included): its output is "
                 "under `## Diff`." % (shlex.quote(cwd), diff_args[0])]
         new = untracked_files(native_path(cwd))
@@ -5715,7 +5936,7 @@ def cmd_take_mail(args):
 
 # an assignment written (an answer acted on) but not sent yet comes before anything else:
 # the user's answer is never pushed back by other jobs' reports
-PENDING_RANKS = {"unsent": -1, "report_done": 0, "answer": 0,
+PENDING_RANKS = {"unsent": -1, "report_done": 0, "answer": 0, "handover": 1,
                  "silent": 1, "note": 1,
                  "question": 1, "blocked": 1, "failed": 1}
 ASKING_PHASES = ("planning", "working", "reviewing")
@@ -5769,6 +5990,11 @@ def pending_item(name, job):
     """What job `name` waits on the user (or the orchestrator) for, or None (the user's note aside:
     pending_items). The key names this very item."""
     phase = job.get("phase")
+    if phase == "done" and job.get("handover") == "waiting":
+        return {"job": name, "kind": "handover", "rank": PENDING_RANKS["handover"], "since": job.get("phase_at") or 0,
+                "key": "handover:%s" % name,
+                "text": "job %s is done and waits for the user's handover choice: `$OKE job handover %s` gives the "
+                        "question, then ask it (Handover)" % (name, name)}
     if phase in DONE_PHASES:
         return None
     seq, report, mtime = pm_job_report(name)
@@ -5867,6 +6093,10 @@ def build_parser():
     jsub.add_argument("--target", help="a reviewer's assignment.md")
     jsub.add_argument("--ended", action="store_true")
     jt = job_sub.add_parser("tell", help="a PM's final report as the line it sends the orchestrator (SendMessage)")
+    jh = job_sub.add_parser("handover", help="a finished job: the handover question, or the user's choice")
+    jh.add_argument("slug")
+    jh.add_argument("choice", nargs="?")
+    jh.add_argument("--text", help="the user's words (`-`: stdin)")
     jw = job_sub.add_parser("work", help="the PM: start the job's worker session")
     jw.add_argument("slug")
     jw.add_argument("--tools", help="extra built-in tools for the worker (comma separated)")

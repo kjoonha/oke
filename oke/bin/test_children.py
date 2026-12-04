@@ -184,6 +184,57 @@ class TestWorked(ChildBase):
         self.assertEqual(self.rt.closed, ["fix-a-id"])
 
 
+class TestHandover(ChildBase):
+    def worktree(self):
+        import subprocess
+        wt = os.path.join(self.home, "wt-fix-a")
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.check_call(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "oke/fix-a", wt])
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worktree"] = {"path": wt}
+        s["jobs"]["fix-a"]["worked"] = True
+        oke.save_state(s)
+        return wt, g
+
+    def keys(self):
+        info = oke.load_state()["jobs"]["fix-a"]
+        return [c["key"] for c in oke.handover_choices("fix-a", info)["choices"]],             oke.handover_choices("fix-a", info)["state"]
+
+    def test_a_worktree_job_gets_the_five_choices_then_clean_once_merged(self):
+        import subprocess
+        wt, g = self.worktree()
+        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
+            f.write(u"x")
+        subprocess.check_call(["git", "-C", wt, "add", "new.txt"])
+        subprocess.check_call(g + ["-C", wt, "commit", "-qm", "x"])
+        keys, line = self.keys()
+        self.assertEqual(keys, ["revise", "pr", "merge", "merge-reviewed", "later"])
+        self.assertIn("1 commit ahead", line)
+        self.assertIn("not pushed", line)
+        main = oke.default_branch(self.repo)
+        subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "oke/fix-a"])
+        keys, line = self.keys()
+        self.assertEqual(keys, ["clean", "later"])
+        self.assertIn("already in %s" % main, line)
+
+
+    def test_a_commit_keeps_a_worktree_jobs_pass(self):
+        import subprocess
+        wt, g = self.worktree()
+        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
+            f.write(u"x")
+        self.run_cli("job", "review", "fix-a")
+        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
+        self.assertIsNone(oke.review_block("fix-a"))
+        subprocess.check_call(["git", "-C", wt, "add", "new.txt"])
+        subprocess.check_call(g + ["-C", wt, "commit", "-qm", "x"])
+        self.assertIsNone(oke.review_block("fix-a"))
+        main = oke.default_branch(self.repo)
+        subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "--squash", "oke/fix-a"])
+        subprocess.check_call(g + ["-C", self.repo, "commit", "-qm", "squash"])
+        self.assertTrue(oke.squash_merged(self.repo, main, "oke/fix-a"))
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

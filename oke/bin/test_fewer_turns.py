@@ -83,7 +83,45 @@ class TestGive(FewerTurnsBase):
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md")))
 
 class TestFinish(FewerTurnsBase):
-    def test_finish_sets_done_and_archives(self):
+    def test_finish_of_a_code_job_waits_for_the_handover(self):
+        self.verified("fix-a")
+        with io.open(os.path.join(self.repo, "change.txt"), "w", encoding="utf-8") as f:
+            f.write(u"the job's change, not committed")
+        self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
+        info = oke.load_state()["jobs"]["fix-a"]
+        self.assertEqual((info["phase"], info["handover"]), ("done", "waiting"))
+        out = json.loads(self.out.strip().splitlines()[-1])
+        keys = [c["key"] for c in out["handover"]["choices"]]
+        self.assertEqual(keys, ["revise", "commit", "commit-push", "later"])  # in place
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "later"]), 0, self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["handover"], "later")
+
+    def test_a_waiting_handover_stays_in_the_queue(self):
+        self.verified("fix-a")
+        self.as_orchestrator(["job", "finish", "fix-a"])
+        item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
+        self.assertEqual(item["kind"], "handover")
+        self.as_orchestrator(["job", "handover", "fix-a", "later"])
+        self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
+
+    def test_a_chosen_commit_opens_the_job_for_its_pm_then_finish_archives(self):
+        self.verified("fix-a")
+        self.as_orchestrator(["job", "finish", "fix-a"])
+        given = []
+        was = oke.give_job
+        self.addCleanup(setattr, oke, "give_job", was)
+        oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "commit"]), 0, self.err)
+        self.assertEqual((given[0][0], given[0][1]), ("fix-a", "answer"))
+        self.assertIn("commit only the job's files", given[0][2])
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
+        self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])  # delivered: archived
+
+    def test_a_job_outside_git_is_archived_at_once(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["git_key"] = None
+        oke.save_state(s)
         self.verified("fix-a")
         self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
         self.assertNotIn("fix-a", oke.load_state()["jobs"])
