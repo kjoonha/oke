@@ -11,6 +11,8 @@ import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
 const PANE = 'oke-board'
 const TICK_MS = 10_000
 const UNKNOWN_EVERY = 6 // ticks: a session that is not (yet) an OKe agent is checked every 60 s
+// a plain session opened the board: it looks every tick and asks for every PM's jobs
+let boardShown = false
 const board = atom({ plugin: 'oke', key: 'board' } as const, [] as BoardPm[], { shape: 'board-3' })
 // open rows of the board: an agent by its name, a job as `job:<name>`
 const expanded = atom({ plugin: 'oke', key: 'expanded' } as const, [] as string[], { shape: 'expanded-1' })
@@ -356,7 +358,8 @@ async function tick($: any, fresh = false) {
   ticking = new Promise<void>(resolve => { finished = resolve })
   try {
     if (role === null && !(await okeRunning($))) return
-    const args = ['tick', ...here(), '--board']
+    // a plain session asks for the board only while it has opened one
+    const args = ['tick', ...here(), ...(role !== null || boardShown ? ['--board'] : [])]
     if (eventsOffset !== null) args.push('--events-from', String(eventsOffset))
     const call = await okeCall($, args)
     const out = call.ok ? call.out : null
@@ -1782,7 +1785,8 @@ async function statusOf($: any): Promise<StatusBits | null> {
 
 async function openBoard($: any) {
   // the board's own dark ground: its neon colors read the same on a light terminal
-  return $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: INK.ink })
+  // wide enough for a card's name, step and go on one row (seen live: the default share was 23 columns)
+  return $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: INK.ink, columns: 44 })
 }
 
 export const register: Register = on => {
@@ -1826,7 +1830,7 @@ export const register: Register = on => {
     let skipped = 0
     let early = UNKNOWN_EVERY
     $.clock.every(TICK_MS, () => {
-      if (role === null && --early < 0 && ++skipped < UNKNOWN_EVERY) return
+      if (role === null && !boardShown && --early < 0 && ++skipped < UNKNOWN_EVERY) return
       skipped = 0
       if (role !== 'orchestrator') return tick($)
       return tick($).then(() => watchPms($)).then(() => flushWaits($))
@@ -2044,10 +2048,17 @@ export const register: Register = on => {
 
   // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
   on('command.run', { command: 'oke:board' }, async $ => {
-    await tick($)
+    boardShown = true  // a plain session too: every PM's jobs
+    await tick($, true)
     const opened = await openBoard($)
     if (opened.isPlaced) $.ui.status(undefined)
-    return { text: role ? 'OKe board opened.' : 'This session is not an OKe orchestrator or PM.' }
+    return { text: 'OKe board opened.' }
+  })
+
+  // a closed board: a plain session goes back to looking once a minute, without the board
+  on('ui.close', async ($, e: any, next) => {
+    if (e.id === PANE) boardShown = false
+    return next(e)
   })
 
   // what each subagent was spawned as: a PM's work subagent writes, its review subagent reviews, the
@@ -2217,6 +2228,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
     boardId = e.requestId
+    boardShown = true  // drawn, so open: also after a reload cleared the flag
     retint(theme)
     const spins: string[] = []
     const spinner = (key: string) => {
@@ -2323,10 +2335,11 @@ export const register: Register = on => {
     // only what the person decides: the orchestrator handles the other queue items itself
     const asks = (j: BoardJob) => !!j.pending && QUESTIONS.includes(j.pending)
     const waiting = openJobs.filter(asks)
-    if (openJobs.length || waiting.length) {
+    // only while something waits on the person: an empty count is noise
+    if (waiting.length) {
       cards.push(
-        <Box flexDirection="column" borderStyle="round" borderColor={waiting.length ? INK.yellow : INK.dim} paddingX={1}>
-          <Text bold={!!waiting.length} color={waiting.length ? INK.yellow : INK.dim}>{`✦ ${todoLine(openJobs)}`}</Text>
+        <Box flexDirection="column" borderStyle="round" borderColor={INK.yellow} paddingX={1}>
+          <Text bold color={INK.yellow}>{`✦ ${todoLine(openJobs)}`}</Text>
           {waiting.map(j => <Text color={INK.white} wrap="truncate-end">{`▸ ${j.job}: ${j.now || pendingWords(j)}`}</Text>)}
         </Box>,
       )
@@ -2360,7 +2373,7 @@ export const register: Register = on => {
               <Text bold color={own}>{`▍${repo.name}`}</Text>
               {pmDown ? <Text color={pmDown[2]}>{` PM${pmDown[0]}`}</Text> : ''}
             </Button>
-            <Text>
+            <Text wrap="truncate-end">
               <Text color={INK.dim}>{`  ${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${busy} working`}</Text>
               {waits ? <Text color={INK.yellow}>{` · ${waits} wait${waits === 1 ? 's' : ''} for you`}</Text> : ''}
             </Text>
@@ -2386,7 +2399,8 @@ export const register: Register = on => {
         const cheers = done && (cheering[job.job] ?? 0) > clockNow
         if (cheers) spins.push(`spark-${job.job}`)
         // the one step it is on, with where that is among its steps
-        const chip = done ? ' ✓ done ' : ` ${steps[at] ?? job.phase} ${Math.min(at + 1, steps.length)}/${steps.length} `
+        // no-break spaces: a narrow card wraps around the chip, never through it
+        const chip = done ? ' ✓\u00a0done ' : ` ${steps[at] ?? job.phase}\u00a0${Math.min(at + 1, steps.length)}/${steps.length} `
         const chipColor = asks(job) ? INK.yellow : done ? INK.green : INK.cyan
         const wrap = isOpenJob ? 'wrap' : 'truncate-end'
         // the one line that matters now: what it asks, what it does, or what it came to
