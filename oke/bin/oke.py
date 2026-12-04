@@ -1748,53 +1748,30 @@ def seen_mark(header):
     return "%s:%s" % (header.get("type"), header.get("seq"))
 
 
-def check_pm_once(agent, key):
+def check_pm_once(agent, key, with_reports=True):
     """One look at a PM and every open job of its repository (read fresh each time,
     so a job added later counts). A final report is returned once: `seen` remembers it."""
     state = load_state()
     if not open_jobs(state, key) and not inbox_messages(agent):
         return "no_jobs"  # nothing left to watch or deliver (a cancel goes in first)
-    def reports():
-        jobs = []
-        for name in sorted(open_jobs(state, key)):
-            seq, header, mtime = pm_job_report(name)
-            if seq is not None:
-                jobs.append((name, seq, header, mtime))
-        # a question the user could not read goes back to the PM first (below), never to the user
-        return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
-                      and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
-                      and not (j[2].get("type") == "done" and note_block(j[0], state["jobs"][j[0]]))
-                      and not (j[2].get("type") == "question" and pm_question_problem(j[0]))]
-    jobs, fresh = reports()
+    jobs, fresh = fresh_reports(state, key)
+    unsent = fresh
+    if not with_reports:
+        # the PM's own session sends them (report_out) as its turn ends: the wait passes on only one it could
+        # not send (its mod not running), once it is old enough
+        fresh = [j for j in fresh if time.time() - (j[3] or 0) > REPORT_SEND_GRACE]
     look = None
     if not fresh:
         look = look_at(agent, pm_dir(key))
-        if look and look.startswith("blocked"):
+        if look and look.startswith("blocked") and with_reports:
             # a report written while we looked beats the blocked read before it: read the
             # reports again
-            jobs, fresh = reports()
+            jobs, fresh = fresh_reports(state, key)
+    if not fresh and unsent and look == "gone":
+        fresh = unsent  # a PM that died right after its report: OKe says it, the death comes next
     if fresh:
         name, seq, header, _ = min(fresh, key=lambda j: j[3] or 0)
-        with locked():
-            current = load_state()
-            if name not in current["jobs"] or current["jobs"][name].get("seen") == seen_mark(header):
-                return None  # another wait returned it a moment ago
-            current["jobs"][name]["seen"] = seen_mark(header)
-            # seen live, again and again: a PM answered a question with a done report (its plan, if any,
-            # changes nothing) and never ran `job answer`; the orchestrator could then end it no way
-            answered = header["type"] == "done" and answered_by_report(current["jobs"][name], name)
-            if answered:
-                current["jobs"][name]["answer"] = True
-            save_state(current)
-        if answered or (header["type"] == "done" and is_answer(state["jobs"][name])
-                         and state["jobs"][name].get("phase") not in ("done", "failed")):
-            done, text = finish_by_code(name)
-            if done:
-                return "finished %s (an answer: OKe set it done and archived it; tell the user the answer from " \
-                    "its report)\n%s" % (name, text)
-            return "report done %s (an answer: OKe recorded it as one; run `$OKE job finish %s` now, " \
-                "then tell the user the answer)" % (name, name)
-        return "report %s %s" % (header["type"], name)
+        return pass_on_report(state, name, header)
     if look != "idle":
         return look
     for name, seq, header, mtime in jobs:
@@ -1820,6 +1797,110 @@ def check_pm_once(agent, key):
     return None
 
 
+REPORT_SEND_GRACE = 120  # seconds a PM's own session has to send its report before OKe's wait does
+
+
+def fresh_reports(state, key):
+    """([(job, seq, header, mtime)] of PM `key`'s open jobs with a report, [those whose final report was not
+    passed on yet])."""
+    jobs = []
+    for name in sorted(open_jobs(state, key)):
+        seq, header, mtime = pm_job_report(name)
+        if seq is not None:
+            jobs.append((name, seq, header, mtime))
+    # a question the user could not read goes back to the PM first, never to the user
+    return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
+                  and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
+                  and not (j[2].get("type") == "done" and note_block(j[0], state["jobs"][j[0]]))
+                  and not (j[2].get("type") == "question" and pm_question_problem(j[0]))]
+
+
+def pass_on_report(state, name, header):
+    """The line for the orchestrator about job `name`'s final report, once: `seen` remembers it. None when
+    another look passed it on a moment ago."""
+    with locked():
+        current = load_state()
+        if name not in current["jobs"] or current["jobs"][name].get("seen") == seen_mark(header):
+            return None
+        current["jobs"][name]["seen"] = seen_mark(header)
+        # seen live, again and again: a PM answered a question with a done report (its plan, if any,
+        # changes nothing) and never ran `job answer`; the orchestrator could then end it no way
+        answered = header["type"] == "done" and answered_by_report(current["jobs"][name], name)
+        if answered:
+            current["jobs"][name]["answer"] = True
+        save_state(current)
+    if answered or (header["type"] == "done" and is_answer(state["jobs"][name])
+                     and state["jobs"][name].get("phase") not in ("done", "failed")):
+        done, text = finish_by_code(name)
+        if done:
+            return "finished %s (an answer: OKe set it done and archived it; tell the user the answer from " \
+                "its report)\n%s" % (name, text)
+        return "report done %s (an answer: OKe recorded it as one; run `$OKE job finish %s` now, " \
+            "then tell the user the answer)" % (name, name)
+    return "report %s %s" % (header["type"], name)
+
+
+# ---------------------------------------------------------------- PM to orchestrator
+
+def orch_mail_dir():
+    return os.path.join(oke_home(), "orch-mail")
+
+
+def post_orch_mail(sender, text):
+    """A message from PM `sender` for the orchestrator; its mod takes it at its next tick."""
+    folder = orch_mail_dir()
+    os.makedirs(folder, exist_ok=True)
+    name = "%.6f-%s.json" % (time.time(), re.sub(r"[^A-Za-z0-9_-]", "_", sender))
+    tmp = os.path.join(folder, "." + name)
+    with io.open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"from": sender, "text": text}, ensure_ascii=False))
+    os.replace(tmp, os.path.join(folder, name))
+
+
+def take_orch_mail():
+    """[{name, from, text}] the PMs sent the orchestrator, oldest first, moved to read/ as they are handed out
+    (a mod reload never gets one twice; the queue, `oke pending`, still lists what a lost one was about)."""
+    folder = orch_mail_dir()
+    done = os.path.join(folder, "read")
+    out = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        path = os.path.join(folder, name)
+        msg = read_json(path, None)
+        try:
+            os.makedirs(done, exist_ok=True)
+            os.replace(path, os.path.join(done, name))
+        except OSError:
+            continue  # held a moment (Windows): the next tick takes it
+        if isinstance(msg, dict) and msg.get("text"):
+            out.append({"name": name, "from": msg.get("from") or "?", "text": msg["text"]})
+    return out
+
+
+def report_out(agent, key):
+    """PM `agent` tells the orchestrator itself: each final report not passed on yet goes to the
+    orchestrator's mail, oldest first. The lines sent."""
+    state = load_state()
+    _, fresh = fresh_reports(state, key)
+    sent = []
+    for name, _, header, _ in sorted(fresh, key=lambda j: j[3] or 0):
+        text = pass_on_report(state, name, header)
+        if not text:
+            continue
+        try:
+            post_orch_mail(agent, text)
+        except (IOError, OSError):
+            with locked():  # not sent: the next turn's end sends it again
+                current = load_state()
+                if current["jobs"].get(name, {}).get("seen") == seen_mark(header):
+                    current["jobs"][name].pop("seen", None)
+                    save_state(current)
+            raise
+        sent.append(text)
+    return sent
+
+
 def watched_pms(state):
     """The PM agents with an open job or queued mail: the orchestrator's mod waits on each."""
     out = []
@@ -1843,7 +1924,8 @@ def retry_pending(marker):
     return age < delay + RETRY_MARKER_GRACE
 
 
-def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, jobs_key=None, max_seconds=None):
+def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, jobs_key=None, max_seconds=None,
+              with_reports=True):
     """No time limit: a five hour simulation is a normal wait. A herdr state read
     right after input can be stale and a report can be mid-write, so an idle
     verdict needs IDLE_CONFIRMATIONS consecutive polls."""
@@ -1861,7 +1943,7 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
         if max_seconds is not None and time.time() - started > max_seconds:
             return "still"  # nothing yet: the caller waits again
         try:
-            result = check_pm_once(agent, jobs_key)
+            result = check_pm_once(agent, jobs_key, with_reports)
             outage = 0
         except HerdrError as e:
             outage += 1
@@ -1948,7 +2030,7 @@ def cmd_wait(args):
     if not keys:
         return fail(never_started(state, args.agent) or "--jobs needs a PM agent: %s is not one" % args.agent)
     print(wait_loop(args.agent, None, None, poll=args.poll, after_blocked=args.after_blocked, jobs_key=keys[0],
-                    max_seconds=args.max_seconds))
+                    max_seconds=args.max_seconds, with_reports=not args.no_reports))
     return 0
 
 
@@ -2581,7 +2663,14 @@ def cmd_tick(args):
                                "today": learn.learned_today(sys.modules[__name__], name)}
             except Exception:
                 out["self"] = None
+        if role == "pm" and args.report_out:
+            # the PM's own session tells the orchestrator (its turn ended)
+            try:
+                out["sent"] = report_out(name, key)
+            except (OSError, StateError):
+                out["sent"] = []  # the next turn's end sends it
         if role == "orchestrator":
+            out["mail"] = take_orch_mail()  # what the PMs sent
             out["watch"] = watched_pms(state)  # the PMs its mod waits on
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
@@ -5136,6 +5225,8 @@ def build_parser():
     wait.add_argument("--after-blocked", action="store_true")
     wait.add_argument("--for", dest="max_seconds", type=float, default=None,
                       help="give up after this many seconds with `still` (the mod's own waits)")
+    wait.add_argument("--no-reports", action="store_true",
+                      help="only what the PM cannot say itself (its session sends its reports)")
     wait.set_defaults(func=cmd_wait)
 
     status = sub.add_parser("status")
@@ -5146,6 +5237,7 @@ def build_parser():
     tick.add_argument("--pane", required=True)
     tick.add_argument("--session", help="the session the mod runs in")
     tick.add_argument("--board", action="store_true")
+    tick.add_argument("--report-out", action="store_true", help="a PM whose turn ended sends its new reports")
     tick.add_argument("--events-from", type=int)
     tick.set_defaults(func=cmd_tick)
 

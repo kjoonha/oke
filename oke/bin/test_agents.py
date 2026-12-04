@@ -200,6 +200,19 @@ class TestTick(AgentBase):
         self.assertEqual((out["board"][0]["pm"]["agent"], out["board"][0]["pm"]["status"]), ("pm-toy", "working"))
         self.assertEqual(out["board"][0]["jobs"][0]["job"], "fix-a")
 
+    def test_a_pm_whose_turn_ended_sends_its_report_and_the_orchestrators_tick_takes_it(self):
+        self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"),
+                        "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n")
+        self.job_report("type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        pm = [AG("pm-toy", pane="w1:p3", session="s-pm", status="idle")]
+        out = self.tick("w1:p3", pm, "--session", "s-pm")
+        self.assertEqual(out["role"], "pm")
+        self.assertNotIn("sent", out)  # mid-turn: nothing goes out
+        out = self.tick("w1:p3", pm, "--session", "s-pm", "--report-out")
+        self.assertEqual(out["sent"], ["report done fix-a"])
+        out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o")])
+        self.assertEqual([(m["from"], m["text"]) for m in out["mail"]], [("pm-toy", "report done fix-a")])
+
     def test_the_job_card_shows_its_subagents(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["subagents"] = {

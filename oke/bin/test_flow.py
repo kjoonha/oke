@@ -63,6 +63,51 @@ class TestWaitingOn(FlowWait):
         self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "report done fix-a")  # `job finish` refuses it and says why
 
+    def test_the_pm_sends_its_own_report_and_the_orchestrators_wait_leaves_it(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        self.fake({"agent get": [AGENT("idle")] * 5})
+        # the orchestrator's own wait looks only for what the PM cannot say
+        self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy",
+                                        with_reports=False))
+        self.assertNotIn("seen", oke.load_state()["jobs"]["fix-a"])
+        # the PM's session sends it, once
+        self.assertEqual(oke.report_out("pm-toy", "pm-toy"), ["report done fix-a"])
+        self.assertEqual(oke.report_out("pm-toy", "pm-toy"), [])
+        mail = oke.take_orch_mail()
+        self.assertEqual([(m["from"], m["text"]) for m in mail], [("pm-toy", "report done fix-a")])
+        self.assertEqual(oke.take_orch_mail(), [])  # handed out once
+        self.assertIsNone(self.wait())  # and nobody hears it twice
+
+    def no_reports_wait(self):
+        return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy", with_reports=False)
+
+    def test_a_report_the_pm_could_not_send_goes_on_from_okes_wait(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        self.fake({"agent get": [AGENT("idle")] * 5})
+        self.assertIsNone(self.no_reports_wait())  # its own session has a moment to send it
+        old = time.time() - oke.REPORT_SEND_GRACE - 5
+        os.utime(report, (old, old))
+        self.assertEqual(self.no_reports_wait(), "report done fix-a")
+
+    def test_a_pm_that_died_right_after_its_report_has_it_passed_on(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        look = oke.look_at
+        oke.look_at = lambda agent, folder: "gone"
+        try:
+            self.assertEqual(self.no_reports_wait(), "report done fix-a")
+        finally:
+            oke.look_at = look
+
     def test_the_board_shows_a_jobs_subagents_running_and_the_newest_one_ended(self):
         # seen live: a crash-killed worker kept its job red on the board while a newer one worked
         self.subagent("old111111", ended=True, at=1)

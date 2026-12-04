@@ -38,6 +38,7 @@ let tickJobs: Record<string, any> = {}  // oke tick job_info: a PM's open jobs
 let tickSubagents: Record<string, any> = {}  // oke tick subagents: a PM's work and review subagents
 let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
 let waitOut = 'report done add-mod\n'  // what an oke wait prints
+let tickMail: any[] = []  // oke tick mail: what the PMs sent the orchestrator
 let contexts: (readonly string[] | undefined)[] = []  // the context each prompt carried
 let tickGate: Promise<void> | null = null  // while set, an oke tick hangs until it resolves
 let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
@@ -58,7 +59,7 @@ function answer(args: readonly string[]) {
     // as oke.py's tick: the orchestrator has no folder of its own; it learns whether its
     // token is the one recorded
     const orch = tickRole === 'orchestrator'
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', job: 'calc-sub', seq: 2, events: [], events_offset: 0, token: orch ? tickToken : undefined, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, watch: orch ? tickWatch : undefined, reviewer_model: tickReviewerModel }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', job: 'calc-sub', seq: 2, events: [], events_offset: 0, token: orch ? tickToken : undefined, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, watch: orch ? tickWatch : undefined, mail: orch ? tickMail : undefined, reviewer_model: tickReviewerModel }
   }
   if (args[0] === 'take-mail') {
     if (args.includes('--give-back')) return { text: null, given_back: 1 }
@@ -1289,9 +1290,12 @@ async function mailSession($: any, on: any, as: string, setup?: () => void) {
   const runs: Run[] = []
   const prompts: string[] = []
   engine(on, runs, prompts)
+  const rows = mock.session(on)
   setup?.()
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  return { clock, runs, prompts, takes: () => runs.filter(r => r.argv.includes('take-mail')) }
+  // the whole message the mod put beside its last prompt, for the model alone
+  const told = () => ((rows.appended().at(-1)?.message as any)?.content ?? []).map((b: any) => b.text).join('\n')
+  return { clock, runs, prompts, told, takes: () => runs.filter(r => r.argv.includes('take-mail')) }
 }
 
 test('a PM takes its mail as soon as its turn ends, though a background subagent still runs', async ($, on) => {
@@ -1391,11 +1395,12 @@ test('the orchestrator waits on each PM tick lists to watch, and gets its report
   await $.prompt.submit({ text: 'add mod' } as any)
   tickWatch = ['calc']
   await s.clock.advance(10_000)
-  expect(s.runs.find(r => r.argv[2] === 'wait')?.argv.slice(3)).toEqual(['calc', '--jobs', '--for', '540'])
+  expect(s.runs.find(r => r.argv[2] === 'wait')?.argv.slice(3)).toEqual(['calc', '--jobs', '--for', '540', '--no-reports'])
   expect(s.prompts.some(p => p.includes('report done add-mod'))).toBe(false)  // its turn still runs
   await $.turn.complete({ ...TURN, reason: 'answer' } as any)
   await s.clock.advance(1)
-  expect(s.prompts.at(-1)).toContain('$OKE wait calc --jobs returned: report done add-mod')
+  expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: report done add-mod')
+  expect(s.told()).toContain('$OKE wait calc --jobs returned: report done add-mod')
   tickWatch = []
   tickRole = 'pm'
 })
@@ -1411,7 +1416,8 @@ test('mail the mod-run wait took for a background PM goes to the orchestrator to
     await s.clock.advance(10_000)
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toContain(`$OKE wait calc --jobs returned: ${deliver}`)
+    expect(s.prompts.at(-1)).toContain('🛟 OKe ▸ PM calc: mail to pass on (SendMessage)')
+    expect(s.told()).toContain(`$OKE wait calc --jobs returned: ${deliver}`)
   } finally {
     waitOut = 'report done add-mod\n'
     tickWatch = []
@@ -1426,7 +1432,8 @@ test('an item still pending when the orchestrator ends its turn gets it a prompt
   pendingItems = [{ job: 'add-mod', kind: 'report_done', key: 'k1', text: 'still in phase intake' }]
   await $.turn.complete({ ...TURN, reason: 'answer' } as any)
   await s.clock.advance(1)
-  const p = s.prompts.at(-1)!
+  expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ 1 item still wait for the user')
+  const p = s.told()
   expect(p).toContain('job add-mod, read the PM report: still in phase intake')
   expect(p).toContain('AskUserQuestion')
   const n = s.prompts.length
@@ -1801,7 +1808,8 @@ test('the orchestrator\'s prompt from a wait carries the queue, and a dialog hol
     await s.clock.advance(10_000)  // the end check's nudge goes in first, then the wait returns
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    const p = s.prompts.at(-1)!
+    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: stuck at a dialog')
+    const p = s.told()
     expect(p).toContain('$OKE wait calc --jobs returned: blocked')
     expect(p).toContain('start no `oke wait` yourself')
     expect(p).toContain('"job": "add-mod"')
@@ -1812,7 +1820,7 @@ test('the orchestrator\'s prompt from a wait carries the queue, and a dialog hol
     expect(waits()).toBe(n)  // the dialog is the orchestrator's to settle first
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(10_000)
-    expect(s.runs.filter(r => r.argv[2] === 'wait').at(-1)?.argv.slice(3)).toEqual(['calc', '--jobs', '--for', '540', '--after-blocked'])
+    expect(s.runs.filter(r => r.argv[2] === 'wait').at(-1)?.argv.slice(3)).toEqual(['calc', '--jobs', '--for', '540', '--no-reports', '--after-blocked'])
   } finally {
     waitOut = 'report done add-mod\n'
     tickWatch = []
@@ -1861,16 +1869,16 @@ test('after an Esc the orchestrator gets the waits\' results once the prompt box
     tickWatch = []
     await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true } as any)
     await s.clock.advance(1)
-    expect(s.prompts.some(p => p.includes('$OKE wait calc --jobs returned'))).toBe(false)  // not right away
+    expect(s.prompts.some(p => p.includes('PM calc'))).toBe(false)  // not right away
     await s.clock.advance(15_000)
-    expect(s.prompts.at(-1)).toContain('$OKE wait calc --jobs returned: report done add-mod')
+    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: report done add-mod')
   } finally {
     tickWatch = []
     tickRole = 'pm'
   }
 })
 
-test('after an Esc a draft in the prompt box holds the waits\' results', async ($, on) => {
+test('after an Esc the prompt box is not read: the waits\' results go in once the quiet time passed', async ($, on) => {
   const s = await mailSession($, on, 'orchestrator')
   try {
     await $.prompt.submit({ text: 'add mod' } as any)
@@ -1880,7 +1888,7 @@ test('after an Esc a draft in the prompt box holds the waits\' results', async (
     await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true } as any)
     draft = 'actually, let me'
     await s.clock.advance(30_000)
-    expect(s.prompts.some(p => p.includes('$OKE wait calc --jobs returned'))).toBe(false)
+    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: report done add-mod')
   } finally {
     draft = ''
     tickWatch = []
@@ -1949,78 +1957,59 @@ test('a popup the user dismissed is not "no popup asked": no nudge for what it w
   }
 })
 
-test('a job OKe finished mid-turn is told once the orchestrator\'s turn ended, not in the middle of it', async ($, on) => {
-  // seen in review: the note waited for a prompt the user might never type, so nobody heard the job was done
-  waitOut = 'finished add-mod (its review passed: OKe set it done and archived it; tell the user from its report)\n'
-    + '## Summary\nthe mod adds two numbers\n'
+test('what a PM sent comes to the orchestrator after its turn: one short line from that PM, the whole beside it', async ($, on) => {
+  tickMail = [{ name: '1.0-calc.json', from: 'calc', text: 'finished add-mod (an answer: OKe set it done and '
+    + 'archived it; tell the user the answer from its report)\n## Summary\nthe mod adds two numbers' }]
   try {
     const s = await mailSession($, on, 'orchestrator')
     await $.prompt.submit({ text: 'add mod' } as any)
     const n = s.prompts.length
-    tickWatch = ['calc']
     await s.clock.advance(10_000)
     expect(s.prompts.length).toBe(n)  // its turn still runs
-    tickWatch = []
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.length).toBe(n + 1)
-    const told = `${s.prompts.at(-1)}\n${contexts.at(-1)?.join('\n') ?? ''}`
-    expect(told).toContain('OKe finished job add-mod')
-    expect(told).toContain('the mod adds two numbers')
+    expect(s.prompts.at(-1)).toBe('📨 PM calc ▸ finished add-mod')
+    const whole = s.told()
+    expect(whole).toContain('Your PMs sent you')
+    expect(whole).toContain('calc: finished add-mod')
+    expect(whole).toContain('the mod adds two numbers')
+    // the same message listed again before oke moved it: not twice
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await s.clock.advance(10_000)
+    expect(s.prompts.filter(p => p.startsWith('📨')).length).toBe(1)
   } finally {
-    waitOut = 'report done add-mod\n'
-    tickWatch = []
+    tickMail = []
     tickRole = 'pm'
   }
 })
 
-test('a job OKe finished while the person types rides with their prompt', async ($, on) => {
-  waitOut = 'finished add-mod (its review passed: OKe set it done and archived it; tell the user from its report)\n'
-    + '## Summary\nthe mod adds two numbers\n'
+test('what a PM sent starts an idle orchestrator\'s turn, a draft in its prompt box or not', async ($, on) => {
   try {
     const s = await mailSession($, on, 'orchestrator')
     await $.prompt.submit({ text: 'add mod' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     draft = 'and then'
-    const n = s.prompts.length
-    tickWatch = ['calc']
+    tickMail = [{ name: '2.0-calc.json', from: 'calc', text: 'report question add-mod' }]
     await s.clock.advance(10_000)
-    tickWatch = []
-    await s.clock.advance(10_000)
-    expect(s.prompts.length).toBe(n)
-    draft = ''
-    contexts = []
-    await $.prompt.submit({ text: 'and then?', origin: { kind: 'composer' } } as any)
-    const note = contexts.at(-1)?.join('\n') ?? ''
-    expect(note).toContain('OKe finished job add-mod')
-    expect(note).toContain('the mod adds two numbers')
+    await s.clock.advance(1)
+    expect(s.prompts.at(-1)).toBe('📨 PM calc ▸ report question add-mod')
   } finally {
-    waitOut = 'report done add-mod\n'
-    tickWatch = []
     draft = ''
+    tickMail = []
     tickRole = 'pm'
   }
 })
 
-test('a job OKe finished while the orchestrator is idle starts its turn to tell the user', async ($, on) => {
-  waitOut = 'finished add-mod (its review passed: OKe set it done and archived it; tell the user from its report)\n'
-    + '## Summary\nthe mod adds two numbers\n'
-  try {
-    const s = await mailSession($, on, 'orchestrator')
-    await $.prompt.submit({ text: 'add mod' } as any)
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    const n = s.prompts.length
-    tickWatch = ['calc']
-    await s.clock.advance(10_000)
-    await s.clock.advance(1)
-    expect(s.prompts.length).toBe(n + 1)
-    expect(s.prompts.at(-1)).toContain('finished add-mod')
-    expect(s.prompts.at(-1)).toContain('the mod adds two numbers')
-  } finally {
-    waitOut = 'report done add-mod\n'
-    tickWatch = []
-    tickRole = 'pm'
-  }
+test('a PM sends its report as its turn ends, never mid-turn', async ($, on) => {
+  const s = await mailSession($, on, 'pm')
+  await $.prompt.submit({ text: 'Use the oke:pm skill.' } as any)
+  await s.clock.advance(10_000)
+  const sends = () => s.runs.filter(r => r.argv[2] === 'tick' && r.argv.includes('--report-out')).length
+  expect(sends()).toBe(0)
+  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+  await s.clock.advance(1)
+  expect(sends()).toBe(1)
+  tickRole = 'pm'
 })
 
 // the e2e's real reviewer answer (div-valueerror)

@@ -98,7 +98,7 @@ $OKE job give <job> <plan|answer|curate> [--text "<details>"]
 
 ## Wait
 
-OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself. The wait also types queued messages into the PM when it is idle, and the PM's own mod types them in as its turn ends, even while its subagents run: `oke send` printing `queued` is not a failure. A PM that shows `quiet <n>m` on the board (an open job and no sign of life for that long) is not stopped: look at its pane (`$OKE attach <pm>`) when the user asks. The user may type into a PM pane; you do not. What a wait returns comes to you as a prompt once your turn has ended: `OKe waits on your PMs for you ... These waits returned:`, one line per wait (`$OKE wait <pm> --jobs returned: <output>`), then the queue as it is now (see "Queue"). If the user speaks first, answer them; the waits keep running.
+OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself. The wait also types queued messages into the PM when it is idle, and the PM's own mod types them in as its turn ends, even while its subagents run: `oke send` printing `queued` is not a failure. A PM that shows `quiet <n>m` on the board (an open job and no sign of life for that long) is not stopped: look at its pane (`$OKE attach <pm>`) when the user asks. The user may type into a PM pane; you do not. Each PM tells you its own reports, and OKe's waits tell you what a PM cannot say itself (it died, it sits at a dialog, it stopped without a report, or a report it could not send). Both come to you as one prompt once your turn has ended: short lines for the user (`📨 PM <pm> ▸ ...`, `🛟 OKe ▸ ...`), and with them, for you, `Your PMs sent you` (one line per message, `<pm>: <message>`), `These waits returned:` (one line per wait, `$OKE wait <pm> --jobs returned: <output>`), then the queue as it is now (see "Queue"). A PM's message is read the same as a wait's output. If the user speaks first, answer them; the waits keep running.
 
 | First line | Do |
 |---|---|
@@ -115,7 +115,7 @@ The queue (`$OKE pending`) lists what waits for you and the user, in the order t
 
 Run the queue after every wait result, after the start procedure, and after each answer. Act on an answer the moment it comes (`$OKE job give`), before you look at the queue again.
 
-1. A prompt from OKe with wait results holds the queue as `$OKE pending --full` prints it (each item with the PM's `report`). Use it; do not run it again for that prompt. Otherwise run `$OKE pending --full`.
+1. A prompt from OKe with PM messages or wait results holds the queue as `$OKE pending --full` prints it (each item with the PM's `report`). Use it; do not run it again for that prompt. Otherwise run `$OKE pending --full`.
 2. Take the first item. Every `AskUserQuestion` popup holds one question, everywhere: one question of a PM, one line about PMs that did not answer. An item with several questions asks them one after another, each in its own popup. Never put several jobs into one question. Before you ask the user, say in one line how many other items wait.
 3. Handle it by `kind`:
    - `report_done`: no question. Act on its `report` as in "Flow" (`<pm_job_dir>/report.md` when the item has none).

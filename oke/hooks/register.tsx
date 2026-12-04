@@ -360,6 +360,8 @@ async function tick($: any, fresh = false) {
     if (role === null && !(await okeRunning($))) return
     // a plain session asks for the board only while it has opened one
     const args = ['tick', ...here(), ...(role !== null || boardShown ? ['--board'] : [])]
+    // a PM between turns tells the orchestrator itself what it reported
+    if (role === 'pm' && inTurn === false) args.push('--report-out')
     if (eventsOffset !== null) args.push('--events-from', String(eventsOffset))
     const call = await okeCall($, args)
     const out = call.ok ? call.out : null
@@ -397,6 +399,11 @@ async function tick($: any, fresh = false) {
     eventsOffset = out.events_offset
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
+      for (const m of (Array.isArray(out.mail) ? out.mail : []) as PmMail[]) {
+        if (!m?.name || mailSeen.has(m.name)) continue
+        mailSeen.add(m.name)
+        pmMail.push({ name: String(m.name), from: String(m.from ?? '?'), text: String(m.text ?? '') })
+      }
     }
     if (out.board) {
       const now = Date.now()
@@ -511,13 +518,18 @@ async function checkPending($: any) {
 const paused = new Map<string, 'waiting' | 'sent'>()
 const afterBlocked = new Set<string>()  // its next wait leaves the dialog just answered alone
 const PAUSE = /^(blocked|gone)\b/
-// jobs OKe finished: the orchestrator's next prompt says so
-const finishedNotes: string[] = []
-const FINISHED_NOTE = 'OKe finished job'
-const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no wait result goes in sooner
+const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no message goes in sooner
 let quietUntil = 0
-/** The orchestrator's PMs are all watched by the mod: one wait per PM with open jobs, started again on
- * the next tick after one ends. Its results come to the orchestrator as a prompt, with the queue. */
+// what the PMs' own sessions sent the orchestrator (oke tick's `mail`), not yet submitted
+type PmMail = { name: string, from: string, text: string }
+const pmMail: PmMail[] = []
+const mailSeen = new Set<string>()
+const FROM_PM = '📨 PM'
+const FROM_OKE = '🛟 OKe'
+
+/** The orchestrator's PMs are all watched by the mod, for what a PM cannot say itself: its session died,
+ * it sits at a dialog, it stopped without a report. Its own reports its session sends (pmMail). One wait
+ * per PM with open jobs, started again on the next tick after one ends. */
 async function watchPms($: any) {
   if (role !== 'orchestrator' || !python) return
   for (const pm of watchList) {
@@ -528,7 +540,7 @@ async function watchPms($: any) {
       try {
         // a run lasts ten minutes at most: the wait ends before, and the next tick starts another
         const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
-        const args = ['wait', pm, '--jobs', '--for', '540']
+        const args = ['wait', pm, '--jobs', '--for', '540', '--no-reports']
         if (afterBlocked.delete(pm)) args.push('--after-blocked')
         const r = await $.process.run([python as string, script, ...args], { timeoutMs: 600_000 })
         text = r.exitCode === 0 ? r.stdout.trim() : ''
@@ -541,15 +553,6 @@ async function watchPms($: any) {
       // mail already marked read: only the orchestrator's SendMessage sends it
       if (text === 'no_jobs') return
       if (text && text !== 'still') {
-        const finished = /^finished (\S+)/.exec(text)
-        if (finished && (inTurn !== false || (await $.prompt.read()).text.trim())) {
-          // OKe finished a done job for the orchestrator: mid-conversation, a note with the report waits for the
-          // turn's end, and goes with the person's prompt when they are typing (flushWaits)
-          finishedNotes.push(`${FINISHED_NOTE} ${finished[1]} (its PM reported it done; run no \`job finish\`). `
-            + `Act as the oke:orchestrator skill's Flow says for it (the shared wiki, then tell the user it is done), `
-            + `from its report:\n${text.split('\n').slice(1).join('\n')}`)
-          return void await flushWaits($)
-        }
         if (PAUSE.test(text)) {
           paused.set(pm, 'waiting')
           if (text.startsWith('blocked')) afterBlocked.add(pm)
@@ -561,28 +564,50 @@ async function watchPms($: any) {
   }
 }
 
-/** Whether a prompt of its own is due: wait results, nudges, or a job OKe finished (the user is told). Another
- * note alone starts no turn: it goes with the next prompt, the user's own included. */
+/** Whether a prompt of its own is due: a PM's message, a wait result or a nudge. */
 function promptDue(): boolean {
-  return !!(waitResults.length || nudges.length || finishedNotes.some(n => n.startsWith(FINISHED_NOTE)))
+  return !!(pmMail.length || waitResults.length || nudges.length)
 }
 
-/** Wait results, nudges and finished jobs as one orchestrator prompt once its turn ended; not while the
- * person types. */
+/** The short line the person sees for one wait result: who sent it, and what. */
+export function okeLine(result: string): string {
+  const m = /^\$OKE wait (\S+) --jobs returned: ([^\n]*)/.exec(result)
+  if (!m) return `${FROM_OKE} ▸ ${result.split('\n')[0]}`
+  const [, pm, first] = m
+  const what = first!.startsWith('{"deliver"') ? 'mail to pass on (SendMessage)'
+    : first!.startsWith('gone') ? 'its session is gone'
+      : first!.startsWith('blocked') ? 'stuck at a dialog'
+        : first!.replace(/^(idle_no_report|bad_report) again (\S+).*/, 'job $2: stopped with no report')
+  return `${FROM_OKE} ▸ PM ${pm}: ${what}`
+}
+
+/** The short line the person sees for a PM's own message. */
+export function pmLine(mail: { from: string, text: string }): string {
+  return `${FROM_PM} ${mail.from} ▸ ${mail.text.split('\n')[0]!.replace(/ \(.*$/, '')}`
+}
+
+/** PM messages, wait results and nudges as one orchestrator prompt once its turn ended: the person sees
+ * one short line for each, who sent it first; the model gets the whole of it beside them. */
 async function flushWaits($: any) {
   if (!promptDue() || inTurn !== false || pending || taking) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
-  if ((await $.prompt.read()).text.trim()) return  // the person is typing here
   // what the orchestrator would look up next: the queue, with each item's report
-  const queue = waitResults.length || finishedNotes.length ? await oke($, ['pending', '--full']) : null
+  const queue = pmMail.length || waitResults.length ? await oke($, ['pending', '--full']) : null
   if (inTurn !== false || !promptDue()) return
+  const lines: string[] = []
   const parts: string[] = []
-  if (finishedNotes.length) parts.push(finishedNotes.join('\n'))
+  if (pmMail.length) {
+    lines.push(...pmMail.map(pmLine))
+    parts.push('Your PMs sent you (each line `<PM>: <message>`):\n'
+      + pmMail.map(m => `${m.from}: ${m.text}`).join('\n'))
+  }
   if (waitResults.length) {
-    parts.push('OKe waits on your PMs for you (start no `oke wait` yourself). These waits returned:\n'
-      + waitResults.join('\n'))
+    lines.push(...waitResults.map(okeLine))
+    parts.push('OKe watches your PMs for what they cannot say themselves (start no `oke wait` yourself). '
+      + 'These waits returned:\n' + waitResults.join('\n'))
   }
   if (nudges.length) {
+    lines.push(`${FROM_OKE} ▸ ${nudges.length} item${nudges.length === 1 ? '' : 's'} still wait for the user`)
     parts.push('Your turn ended with these still in `$OKE pending`, so no popup asked the user:\n'
       + nudges.join('\n') + '\nAsk the user a decision only with AskUserQuestion (a popup), never in chat.')
   }
@@ -593,23 +618,25 @@ async function flushWaits($: any) {
         + JSON.stringify(items, null, 1)
       : 'The queue is empty: nothing waits for you or the user.')
   }
-  const text = parts.join('\n\n') + '\nAct on each as the oke:orchestrator skill says.'
-  const sent = waitResults.splice(0)
-  const sentNudges = nudges.splice(0)
-  const sentNotes = finishedNotes.splice(0)
+  const text = lines.join('\n')
+  pmMail.splice(0)
+  waitResults.splice(0)
+  nudges.splice(0)
   inTurn = true
   try {
+    // the whole message as a row the model reads with this prompt's turn; the person sees the short lines
+    await $.session.append({ message: { type: 'user', content: [{ type: 'text',
+      text: parts.join('\n\n') + '\nAct on each as the oke:orchestrator skill says.' }] } })
     if ((await $.prompt.submit({ text }))?.drop === undefined) {
       for (const [pm, how] of paused) if (how === 'waiting') paused.set(pm, 'sent')
       return
     }
   } catch {
-    // goes back below
+    // below
   }
+  // refused: the row already waits and goes to the model with the next turn, whoever starts it; nothing is
+  // put back, so nothing reaches it twice
   inTurn = false
-  waitResults.unshift(...sent)
-  nudges.unshift(...sentNudges)
-  finishedNotes.unshift(...sentNotes)
 }
 
 /** jobSubagents into the session's state, when it changed: a reload knows them before its first tick. */
@@ -2112,14 +2139,6 @@ export const register: Register = on => {
       named = true
       await update($, who, () => ({ role: said.role, folder: said.folder, named: true }))
     }
-    if (role === 'orchestrator' && pane && ['composer', 'bridge'].includes((e as any).origin?.kind)) {
-      // the user's own prompt (typed, or from their phone)
-      if (finishedNotes.length) {
-        // what OKe noted since the orchestrator's last prompt goes with this one
-        const notes = finishedNotes.splice(0)
-        e = { ...e, context: [...((e as any).context ?? []), notes.join('\n')] } as any
-      }
-    }
     if (role === 'orchestrator' && pane) {
       const text = String((e as any).text ?? '')
       const pms = /PM/i.test(text) ? await oke($, ['pm', 'list']) : null
@@ -2202,7 +2221,8 @@ export const register: Register = on => {
         escaped = false
         for (const [pm, how] of paused) if (how === 'sent') paused.delete(pm)
         // after this turn has settled
-        $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($)) : takeMail($)))
+        $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($))
+          : role === 'pm' ? void tick($, true).then(() => takeMail($)) : takeMail($)))
       }
       return r
     }
