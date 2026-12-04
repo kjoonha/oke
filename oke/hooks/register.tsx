@@ -19,8 +19,13 @@ const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { sha
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
 // what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
-type Learned = { pm: string, today: number, cost: number, notice: string, lines: { text: string, forget: string, removed: boolean }[] }
+type Learned = { pm: string, today: number, cost: number, notice: string, lines: { text: string, forget: string, removed: boolean }[],
+  memory?: Memory | null }
+/** A PM's memory.md: its characters and its cap. */
+type Memory = { chars: number, cap: number }
 const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
+// done jobs whose sparks fly on the board, by when they stop ($.clock ms): set as a tick sees a job finish
+const cheer = atom({ plugin: 'oke', key: 'cheer' } as const, {} as Record<string, number>, { shape: 'cheer-1' })
 const learnedOpen = atom({ plugin: 'oke', key: 'learnedOpen' } as const, false as boolean, { shape: 'learned-open-1' })
 // the PM's learned lines the open band lists
 const LEARNED_SHOWN = 5
@@ -44,6 +49,10 @@ let home: string | null = null
 // [real path, the path OKe names] of OKe's folders a symbolic link leads elsewhere (tick)
 let aliases: [string, string][] = []
 let theme: string | null = null  // config.json `theme`: the band's characters
+let statusOn = true  // config.json `statusline`: OKe's row on the status line
+// a PM's own memory.md and what it learned today (tick), for the status line
+let pmStats: { memory?: Memory | null, today?: number } | null = null
+let statusDrawn = false  // the status line carries OKe's row: the band leaves its own status line out
 let bandId: string | null = null
 let mood: Mood = 'rest'
 let frame = 0
@@ -291,8 +300,11 @@ async function refreshLearnedOnce($: any): Promise<void> {
     if (await sessionBound($)) {
       const out = await oke($, ['learned', '--session', sessionId, '--json', '--limit', String(LEARNED_SHOWN)])
       if (out && typeof out.pm === 'string' && out.pm) {
+        if (typeof out.statusline === 'boolean') statusOn = out.statusline
+        if (typeof out.theme === 'string') retint(theme = out.theme)
         next = {
           pm: out.pm, today: Number(out.today) || 0, cost: Number(out.cost) || 0, notice: String(out.notice ?? ''),
+          memory: memoryOf(out.memory),
           lines: Array.isArray(out.lines) ? out.lines.map((l: any) => ({ text: String(l?.text ?? ''), forget: String(l?.forget ?? l?.text ?? ''), removed: l?.action === 'remove' })) : [],
         }
       }
@@ -302,6 +314,11 @@ async function refreshLearnedOnce($: any): Promise<void> {
   } catch {
     // a failing call or write leaves the line as it was
   }
+}
+
+/** A memory size as oke.py prints it ({chars, cap}), else null. */
+function memoryOf(m: any): Memory | null {
+  return m && Number(m.cap) > 0 ? { chars: Number(m.chars) || 0, cap: Number(m.cap) } : null
 }
 
 /** Whether this session's record in OKe's home names a PM: read directly, so an unbound session runs no python. */
@@ -354,6 +371,9 @@ async function tick($: any, fresh = false) {
     home = out.home ?? home
     aliases = out.aliases ?? aliases
     theme = out.theme ?? theme
+    retint(theme)
+    statusOn = out.statusline ?? statusOn
+    pmStats = out.self && typeof out.self === 'object' ? out.self : null
     job = out.job ?? null
     seq = out.seq ?? null
     agentName = out.agent ?? null
@@ -385,6 +405,19 @@ async function tick($: any, fresh = false) {
         }
         return next
       })
+      // a job that finished since the last look: its card shows sparks for a moment
+      const before = new Map((await read($, board)).flatMap(r => r.jobs).map(j => [j.job, j.phase]))
+      const finished = (out.board as BoardPm[]).flatMap(r => r.jobs)
+        .filter(j => j.phase === 'done' && before.has(j.job) && before.get(j.job) !== 'done').map(j => j.job)
+      if (finished.length) {
+        const until = (await $.clock.now()) + CHEER_MS
+        await update($, cheer, old => ({ ...old, ...Object.fromEntries(finished.map(j => [j, until])) }))
+        // then the card is drawn again without them
+        $.clock.after(CHEER_MS, async () => {
+          const at = await $.clock.now()
+          await update($, cheer, old => Object.fromEntries(Object.entries(old).filter(([, t]) => t > at)))
+        })
+      }
       await update($, board, () => out.board)
       if (role === 'orchestrator') await notifyAsks($, out.board)
     }
@@ -708,16 +741,21 @@ async function clearRetry($: any) {
   if ((await oke($, ['api-retry', ...here(), '--clear'])) !== null) attempt = 0
 }
 
-/** The board's colors: the mascot's neon pastels, bright enough on a dark terminal. */
-const INK = {
+/** The board's colors: the mascot's neon pastels, bright enough on a dark terminal. A theme with a color
+ * scheme of its own (tokyo-night, dracula, ...) swaps them for its own (`retint`). */
+type Ink = { pink: string, lavender: string, cyan: string, green: string, yellow: string, red: string,
+  magenta: string, white: string, dim: string, ink: string }
+const DISCO_INK: Ink = {
   pink: '#ff7ad9', lavender: '#b9a6ff', cyan: '#5fe3ea', green: '#7ee8a6', yellow: '#ffd866',
   red: '#ff6b6b', magenta: '#e58bff', white: '#f4f1ff', dim: '#6b6880', ink: '#1a1626',
 }
+const INK: Ink = { ...DISCO_INK }
+let tinted: string | null = null  // the theme INK was last made for
 
 /** herdr agent status: mark, word, color. */
 const STATUS: Record<string, [string, string, string | undefined]> = {
   working: ['●', 'working', INK.green],
-  idle: ['○', 'idle', undefined],
+  idle: ['○', 'idle', INK.dim],
   blocked: ['!', 'blocked', INK.yellow],
   dead: ['✗', 'dead', INK.red],
   off: ['–', 'off', INK.dim],
@@ -764,11 +802,11 @@ export function jobWords(job: { job: string, words?: string }, full = false): st
 /** The frame's label for the user's own words (none before intake: the job's name is not theirs). */
 export const SAID = 'You said: '
 
-/** "To do for you: N questions" from the board's jobs. */
+/** "N questions for you" from the board's jobs. */
 export function todoLine(jobs: { pending: string | null, phase: string }[]): string {
   const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed')
   const k = open.filter(j => j.pending && QUESTIONS.includes(j.pending)).length
-  return `To do for you: ${k} question${k === 1 ? '' : 's'}`
+  return `${k} question${k === 1 ? '' : 's'} for you`
 }
 
 /** Git commands no OKe agent runs, the orchestrator included: they lose work, here or on the
@@ -978,7 +1016,7 @@ function elapsed(ms: number): string {
 const TODO: Record<string, [string, string | undefined]> = {
   completed: ['✓', INK.green],
   in_progress: ['▸', INK.pink],
-  pending: ['○', undefined],
+  pending: ['○', INK.white],
 }
 
 const TODO_ORDER = ['in_progress', 'pending', 'completed']
@@ -1032,7 +1070,7 @@ function cellWidth(s: string): number {
   for (const ch of s) {
     const c = ch.codePointAt(0) ?? 0
     n += (c >= 0x1100 && c <= 0x115f) || (c >= 0x3130 && c <= 0x318f) || (c >= 0x4e00 && c <= 0x9fff)
-      || (c >= 0xac00 && c <= 0xd7a3) ? 2 : 1
+      || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0x1f300 && c <= 0x1faff) || c === 0x2728 || c === 0x26aa || c === 0x26ab ? 2 : 1
   }
   return n
 }
@@ -1071,6 +1109,60 @@ function statusParts(role: string, tree: BoardPm[], self: Self): Part[] {
 
 const isOpen = (j: BoardJob) => j.phase !== 'done' && j.phase !== 'failed'
 
+/** What OKe's status line row shows: who works (a PM, or the orchestrator), the context and memory used,
+ * facts learned today and, for the orchestrator, who waits on the person and what runs. */
+export type StatusBits = {
+  who: string, orchestrator?: boolean, ctx?: number, memory?: Memory | null, today?: number, cost?: number,
+  waits?: number, working?: number, jobs?: number, pms?: { name: string, on: boolean }[],
+}
+type Bit = Part & { color?: string }
+
+/** A percentage's color: green while there is room, yellow when it gets full, red near the top. */
+const level = (p: number) => (p < 60 ? INK.green : p < 85 ? INK.yellow : INK.red)
+
+/** The row's parts, in emoji and numbers; a higher `drop` goes first when the row is too narrow. */
+export function statusBits(b: StatusBits): Bit[] {
+  const mem = b.memory ? Math.round(100 * b.memory.chars / b.memory.cap) : null
+  const bits: (Bit | null)[] = [
+    { text: b.orchestrator ? '🎼 OKe' : `👤 ${b.who}`, drop: 0, color: INK.lavender },
+    b.waits ? { text: `🙋 ${b.waits}`, drop: 1, color: INK.yellow } : null,
+    b.ctx !== undefined ? { text: `💬 ${b.ctx}%`, drop: 2, color: level(b.ctx) } : null,
+    mem !== null ? { text: `🧠 ${mem}%`, drop: 3, color: level(mem) } : null,
+    b.today ? { text: `✨ ${b.today}`, drop: 4, color: INK.magenta } : null,
+    b.working ? { text: `🏃 ${b.working}`, drop: 5, color: INK.cyan } : null,
+    b.jobs ? { text: `📦 ${b.jobs}`, drop: 5, color: INK.cyan } : null,
+    b.pms?.length ? { text: b.pms.map(p => `${p.name}${p.on ? '🟢' : '⚪'}`).join(' '), drop: 6, color: INK.white } : null,
+    b.cost ? { text: `💲${b.cost.toFixed(2)}`, drop: 7, color: INK.dim } : null,
+  ]
+  return bits.filter((p): p is Bit => p !== null)
+}
+
+const ROW_SEP = '  '
+
+/** The row as the status line draws it: the parts that fit `width`, each in its color (SGR). */
+export function statusRow(bits: Bit[], width?: number): string {
+  let kept = bits
+  const len = (list: Bit[]) => cellWidth(list.map(p => p.text).join(ROW_SEP))
+  while (width && kept.length > 1 && len(kept) > width) {
+    const worst = Math.max(...kept.map(p => p.drop))
+    const at = kept.map(p => p.drop).lastIndexOf(worst)
+    kept = kept.filter((_, i) => i !== at)
+  }
+  const sgr = (color: string) => {
+    const n = parseInt(color.slice(1), 16)
+    return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`
+  }
+  return kept.map(p => (p.color ? `${sgr(p.color)}${p.text}\x1b[39m` : p.text)).join(ROW_SEP)
+}
+
+/** The status line's text with OKe's row under the command's own (or after its last row, when the line
+ * has no row to spare). */
+export function withOkeRow(theirs: string | null, row: string, maxRows: number): string {
+  const rows = theirs ? theirs.replace(/\n+$/, '').split('\n') : []
+  if (rows.length < maxRows) return [...rows, row].join('\n')
+  return [...rows.slice(0, maxRows - 1), `${rows[maxRows - 1]}${ROW_SEP}${row}`].join('\n')
+}
+
 /** A job someone works on now: its work or review subagent runs, or its PM runs while the job is in its
  * PM's hands (intake, planning). Not while it waits on the user. */
 export function jobActive(j: BoardJob, pm: BoardNode | null): boolean {
@@ -1091,8 +1183,15 @@ let spinKeys: string[] = []
 let spinAt = 0
 let spinTimer: { cancel: () => void } | null = null
 
-/** The board's spinners turn on a timer that runs only while a render drew some: stopped when the next
- * render draws none, or when the board is gone (a blit refused). */
+// the neon strip's width (the pane's body), and the done jobs whose sparks still fly, by when they stop
+let neonWidth = 1
+let cheering: Record<string, number> = {}
+/** How long a job that just finished shows its sparks. */
+const CHEER_MS = 3000
+
+/** The board's moving parts (spinners, the neon strip, a finished job's sparks) move on a timer that runs
+ * only while a render drew some: stopped when the next render draws none, or when the board is gone (a
+ * blit refused). */
 function spinTo($: any, keys: string[]) {
   spinKeys = keys
   if (!keys.length) {
@@ -1105,15 +1204,37 @@ function spinTo($: any, keys: string[]) {
     if (!boardId || !spinKeys.length) return spinTo($, [])
     spinAt += 1
     for (const key of spinKeys) {
-      void $.ui.blit({ requestId: boardId, key, cells: spinCells(spinAt) })
+      const cells = key === 'neon' ? neonCells(spinAt, neonWidth) : key.startsWith('spark-') ? sparkCells(spinAt) : spinCells(spinAt)
+      void $.ui.blit({ requestId: boardId, key, cells })
         .then((r: any) => { if (r?.deny) spinTo($, []) }, () => spinTo($, []))
     }
   })
 }
 
+const rgb = (color: string) => parseInt(color.slice(1), 16)
+const toCells = (words: number[]) => (new Uint8Array(Uint32Array.from(words).buffer) as any).toBase64()
+
 function spinCells(i: number): string {
-  const words = new Uint32Array([SPIN.codePointAt(i % SPIN.length)!, parseInt(INK.green.slice(1), 16), DEFAULT])
-  return (new Uint8Array(words.buffer) as any).toBase64()
+  return toCells([SPIN.codePointAt(i % SPIN.length)!, rgb(INK.green), DEFAULT])
+}
+
+/** The neon strip at frame `i`: a thin line of half blocks, pink to lavender to cyan and back, flowing left. */
+export function neonCells(i: number, width: number): string {
+  const stops = [INK.pink, INK.lavender, INK.cyan, INK.lavender, INK.pink].map(rgb)
+  const words: number[] = []
+  for (let x = 0; x < width; x++) {
+    const t = (((x / Math.max(width, 24)) + i / 90) % 1) * (stops.length - 1)
+    const at = Math.floor(t)
+    words.push(0x2580, mix(stops[at]!, stops[Math.min(at + 1, stops.length - 1)]!, t - at), rgb(INK.ink))
+  }
+  return toCells(words)
+}
+
+const SPARK = ['✦', '✧', '+', '✧']
+/** A finished job's three sparks at frame `i`, twinkling in turn. */
+export function sparkCells(i: number): string {
+  const colors = [INK.yellow, INK.pink, INK.cyan].map(rgb)
+  return toCells([0, 1, 2].flatMap(k => [SPARK[(i + k) % SPARK.length]!.codePointAt(0)!, colors[(i + k) % 3]!, DEFAULT]))
 }
 /** More open jobs than this fold under one row the person clicks open. */
 const FOLD_AT = 3
@@ -1317,8 +1438,15 @@ function moods(s: Sprite): Record<Mood, string[][]> {
     stop: [stuck(a)],
   }
 }
+/** Each theme's four role coats: the board gives its PMs these in turn. */
+const COATS_OF: Record<string, number[]> = {}
+/** A famous color scheme's background (k), foreground (w), pink or red (a) and yellow (i): the board takes them. */
+const SCHEME_OF: Record<string, { k: number, w: number, a: number, i: number }> = {}
 /** Registers theme `name`: sprite `s` once per role in that role's coat (with a light and a shade). */
 function cast(name: string, s: Sprite, coats = COATS, extra: Record<string, number> = {}) {
+  COATS_OF[name] = coats
+  const { k, w, a, i } = extra
+  if (k !== undefined && w !== undefined && a !== undefined && i !== undefined) SCHEME_OF[name] = { k, w, a, i }
   const m = moods(s)
   const pal: Record<string, number> = { ...PALETTE, ...extra }
   THEMES[name] = Object.fromEntries(ROLES.map((role, i) => {
@@ -1549,6 +1677,51 @@ export function framesOf(name: string | null, who: string | null): Record<Mood, 
 export function paletteOf(name: string | null): Record<string, number> {
   return PAL[known(name)] ?? PALETTE
 }
+Object.assign(COATS_OF, {
+  disco: COATS,
+  slime: [PALETTE.s!, PALETTE.b!, PALETTE.a!, PALETTE.i!],
+  mushroom: [PALETTE.P!, PALETTE.b!, PALETTE.o!, PALETTE.G!],
+})
+
+const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`
+
+/** The board's colors for theme `name`: a color scheme theme's own, else the disco neon. */
+export function inkOf(name: string | null): Ink {
+  const k = known(name)
+  const s = SCHEME_OF[k]
+  const coats = COATS_OF[k] ?? COATS
+  if (!s) return { ...DISCO_INK }
+  return {
+    pink: hex(s.a), lavender: hex(coats[0]!), cyan: hex(coats[1]!), green: hex(coats[2]!), yellow: hex(s.i),
+    red: DISCO_INK.red, magenta: hex(mix(s.a, coats[0]!, 0.5)), white: hex(s.w), dim: hex(mix(s.w, s.k, 0.55)), ink: hex(s.k),
+  }
+}
+
+/** The colors of theme `name`'s PMs on the board, the first PM the first: its role coats in turn. */
+export function pmInks(name: string | null): string[] {
+  return (COATS_OF[known(name)] ?? COATS).map(hex)
+}
+
+/** The board's colors for theme `name`, where the board and its marks read them. */
+function retint(name: string | null) {
+  if (tinted === known(name)) return
+  tinted = known(name)
+  Object.assign(INK, inkOf(name))
+  Object.assign(STATUS, {
+    working: ['●', 'working', INK.green], idle: ['○', 'idle', INK.dim], blocked: ['!', 'blocked', INK.yellow],
+    dead: ['✗', 'dead', INK.red], off: ['–', 'off', INK.dim],
+  })
+  Object.assign(TODO, { completed: ['✓', INK.green], in_progress: ['▸', INK.pink], pending: ['○', INK.white] })
+  NOTES.splice(0, NOTES.length, ['Decision needed', '?', 'decide', INK.yellow], ['Blocked', '✗', 'blocked', INK.red],
+    ['To check', '!', 'check', INK.magenta])
+}
+
+/** A PM's color on the board: its place among the board's PMs picks a coat. */
+function pmInk(tree: BoardPm[], name: string): string {
+  const inks = pmInks(theme)
+  const at = Math.max(0, tree.findIndex(r => r.name === name))
+  return inks[at % inks.length]!
+}
 
 function cells(pixels: string[], pal: Record<string, number>): string {
   const words = new Uint32Array(W * 4 * 3)
@@ -1582,8 +1755,34 @@ function moodOf(tree: BoardPm[], working: boolean): Mood {
   return working || all.some(n => n.status === 'working') ? 'conduct' : 'rest'
 }
 
+/** What OKe's status line row shows for this session, or null: a session that is no OKe PM or orchestrator. */
+async function statusOf($: any): Promise<StatusBits | null> {
+  // a session that is no OKe agent and bound to no PM asks nothing more: every session draws the status line
+  const got = role === null ? await read($, learned) : null
+  if (role === null && !got) return null
+  const me = await selfUsage($)
+  const ctx = me.percent
+  const at = (n: number | undefined) => (typeof n === 'number' ? Math.round(n) : undefined)
+  if (got) return { who: got.pm, ctx: at(ctx), memory: got.memory ?? null, today: got.today, cost: got.cost }
+  const tree = await read($, board)
+  if (role === 'pm' && agentName) {
+    const jobs = tree.flatMap(r => r.jobs).filter(isOpen).length
+    return { who: agentName, ctx: at(ctx), memory: pmStats?.memory ?? null, today: pmStats?.today, jobs }
+  }
+  if (role !== 'orchestrator') return null
+  const open = tree.flatMap(r => r.jobs.filter(isOpen).map(j => ({ j, pm: r.pm })))
+  return {
+    who: 'OKe', orchestrator: true, ctx: at(ctx),
+    waits: open.filter(({ j }) => j.pending && QUESTIONS.includes(j.pending)).length,
+    working: open.filter(({ j, pm }) => jobActive(j, pm)).length,
+    pms: tree.filter(r => r.pm).map(r => ({ name: r.name, on: pmActive(r) })),
+    cost: me.cost,
+  }
+}
+
 async function openBoard($: any) {
-  return $.ui.open({ id: PANE, title: 'OKe board' })
+  // the board's own dark ground: its neon colors read the same on a light terminal
+  return $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: INK.ink })
 }
 
 export const register: Register = on => {
@@ -1789,7 +1988,7 @@ export const register: Register = on => {
         const [mark, , color] = pm ? STATUS[pm.status] ?? ['·', pm.status, undefined] : ['', '', undefined]
         return (
           <Text wrap="truncate-end">
-            <Text bold>{r.repo.name}</Text>
+            <Text bold color={pmInk(tree, r.repo.name)}>{r.repo.name}</Text>
             {pm ? <Text color={color} dimColor={pm.status === 'idle'}>{` PM${mark}`}</Text> : ''}
           </Text>
         )
@@ -1820,12 +2019,27 @@ export const register: Register = on => {
         <Raster key="conductor" columns={W} rows={4} cells={frameCells(mood, frame)} />
         <Box flexDirection="column" marginLeft={1}>
           <Text bold color={color}>{word}</Text>
-          <Text dimColor>{line}</Text>
+          {statusDrawn ? '' : <Text dimColor>{line}</Text>}
           {chart}
           {toggle}
         </Box>
       </Box>
     )
+  })
+
+  // OKe's row on the status line, under the person's own statusLine command (terminal only): a plain session's
+  // PM, a PM, or the orchestrator's team, in emoji and numbers. config.json `statusline: false` leaves it out.
+  on('ui.render', { component: 'StatusLine' }, async ($, e: any, next) => {
+    const bits = statusOn && e.props.maxRows > 0 ? await statusOf($) : null
+    statusDrawn = !!bits
+    if (!bits) return next(e)
+    // after the command's last row when no row is spare: only what that row leaves of the width
+    const rows = e.props.text ? String(e.props.text).replace(/\n+$/, '').split('\n') : []
+    const last = rows.length >= e.props.maxRows ? rows[e.props.maxRows - 1] ?? '' : null
+    const width = last === null ? e.props.columns
+      : Math.max(1, e.props.columns - cellWidth(last.replace(/\x1b\[[0-9;]*m/g, '')) - ROW_SEP.length)
+    const row = statusRow(statusBits(bits), width)
+    return next({ ...e, props: { ...e.props, text: withOkeRow(e.props.text, row, e.props.maxRows) } })
   })
 
   // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
@@ -2003,6 +2217,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
     boardId = e.requestId
+    retint(theme)
     const spins: string[] = []
     const spinner = (key: string) => {
       spins.push(key)
@@ -2012,13 +2227,20 @@ export const register: Register = on => {
     const open = await read($, expanded)
     const shut = await read($, folded)
     const times = await read($, since)
+    cheering = await read($, cheer)
+    // an entry whose timer was lost (a reload within its moment) is past its time all the same
+    const clockNow = await $.clock.now()
     // the orchestrator's own task list: the person watches this session most of the time
     const mine = role === 'orchestrator' ? await read($, todos) : []
     const now = Date.now()
     if (tree.length === 0 && mine.length === 0) {
       spinTo($, [])
-      return <Text dimColor>No OKe work yet.</Text>
+      return <Text color={INK.dim}>No OKe work yet.</Text>
     }
+    // the neon strip across the top: it flows while someone works, and stands still otherwise
+    neonWidth = Math.max(1, Math.min(512, e.props.bodyColumns || 1))
+    if (tree.some(pmActive)) spins.push('neon')
+    const neon = <Raster key="neon" columns={neonWidth} rows={1} cells={neonCells(spinAt, neonWidth)} />
 
     // in progress first, each with how it goes (board.md's Now), then planned, then done
     const todoRows = (list: Todo[], now: string[] = []) => TODO_ORDER.flatMap(status =>
@@ -2058,21 +2280,21 @@ export const register: Register = on => {
     // agent doubled the height, and buttons beside text squeezed it away (seen live).
     const agentBlock = (n: BoardNode, name: string) => {
       const t = times[n.agent]
-      const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, undefined]
+      const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, INK.dim]
       const extra = [n.report ? `report ${n.report}` : '', n.overdue ? `over expected ${n.overdue}` : ''].filter(Boolean)
       const isOpen = open.includes(n.agent)
       const notes = NOTES.flatMap(([title, mark, label, noteColor]) =>
         section(n.board, title, 5).map(line => (
-          <Text>{chip(`${mark} ${label}`, noteColor)}<Text>{` ${line}`}</Text></Text>
+          <Text>{chip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${line}`}</Text></Text>
         )))
       return (
         <Box flexDirection="column" marginTop={1}>
           <Button key={`open-${n.agent}`} plain onPress={() => toggle(n.agent)}>
-            <Text color={color} dimColor={n.status === 'idle'}>{`${mark} `}</Text>
+            <Text color={color}>{`${mark} `}</Text>
             <Text bold color={INK.white}>{name}</Text>
-            <Text color={color} dimColor={n.status === 'idle'}>{` ${word}`}</Text>
-            <Text dimColor>{`${t ? ` ${elapsed(now - t.at)}` : ''}${extra.length ? ` · ${extra.join(', ')}` : ''}`}</Text>
-            <Text dimColor>{isOpen ? '  ▾' : '  ▸'}</Text>
+            <Text color={color}>{` ${word}`}</Text>
+            <Text color={INK.dim}>{`${t ? ` ${elapsed(now - t.at)}` : ''}${extra.length ? ` · ${extra.join(', ')}` : ''}`}</Text>
+            <Text color={INK.dim}>{isOpen ? '  ▾' : '  ▸'}</Text>
           </Button>
           <Box flexDirection="column" paddingLeft={2}>
             {todoRows(n.todos ?? [], section(n.board, 'Now', 3))}
@@ -2084,7 +2306,7 @@ export const register: Register = on => {
                   </Box>,
                   <Box flexDirection="column" borderStyle="single" borderColor={INK.dim} paddingX={1}>
                     {(n.board || '(no board.md)').split('\n').map(line => (
-                      <Text dimColor={!line.startsWith('##')} color={line.startsWith('##') ? INK.lavender : undefined} bold={line.startsWith('##')}>
+                      <Text color={line.startsWith('##') ? INK.lavender : INK.dim} bold={line.startsWith('##')}>
                         {line || ' '}
                       </Text>
                     ))}
@@ -2099,12 +2321,13 @@ export const register: Register = on => {
     const cards = []
     const openJobs = tree.flatMap(repo => repo.jobs.filter(isOpen))
     // only what the person decides: the orchestrator handles the other queue items itself
-    const waiting = openJobs.filter(j => j.pending && QUESTIONS.includes(j.pending))
+    const asks = (j: BoardJob) => !!j.pending && QUESTIONS.includes(j.pending)
+    const waiting = openJobs.filter(asks)
     if (openJobs.length || waiting.length) {
       cards.push(
         <Box flexDirection="column" borderStyle="round" borderColor={waiting.length ? INK.yellow : INK.dim} paddingX={1}>
-          <Text bold color={waiting.length ? INK.yellow : undefined} dimColor={!waiting.length}>{`✦ ${todoLine(openJobs)}`}</Text>
-          {waiting.map(j => <Text wrap="truncate-end">{`▸ ${jobWords(j)}: ${pendingWords(j)}`}</Text>)}
+          <Text bold={!!waiting.length} color={waiting.length ? INK.yellow : INK.dim}>{`✦ ${todoLine(openJobs)}`}</Text>
+          {waiting.map(j => <Text color={INK.white} wrap="truncate-end">{`▸ ${j.job}: ${j.now || pendingWords(j)}`}</Text>)}
         </Box>,
       )
     }
@@ -2120,29 +2343,28 @@ export const register: Register = on => {
     const short = (n: BoardNode, job: BoardJob) => (n.agent.startsWith(`${job.job}-`) ? n.agent.slice(job.job.length + 1) : n.agent)
     for (const repo of tree) {
       const running = repo.jobs.filter(isOpen)
-      // a done job keeps its card until the user clears it
-      const jobs = [...running, ...repo.jobs.filter(j => j.phase === 'done')]
+      // what waits on the person first, then the rest; a done job keeps its card until the user clears it
+      const jobs = [...running.filter(asks), ...running.filter(j => !asks(j)), ...repo.jobs.filter(j => j.phase === 'done')]
       const pm = repo.pm
-      const [pmMark, , pmColor] = pm ? STATUS[pm.status] ?? ['·', pm.status, undefined] : ['', '', undefined]
+      const own = pmInk(tree, repo.name)
       const isShut = shut.includes(repo.name)
       const busy = running.filter(j => jobActive(j, pm)).length
-      const waits = running.filter(j => j.pending && QUESTIONS.includes(j.pending)).length
+      const waits = running.filter(asks).length
+      const pmDown = pm && ['dead', 'blocked'].includes(pm.status) ? STATUS[pm.status] : null
       cards.push(
         <Box flexDirection="column" marginTop={1}>
           <Box flexDirection="row">
             <Button key={`fold-${repo.name}`} plain onPress={() =>
               void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))}>
-              <Text dimColor>{isShut ? '▸ ' : '▾ '}</Text>
-              <Text bold color={INK.pink}>{`▍${repo.name}`}</Text>
-              {pm ? <Text color={pmColor} dimColor={pm.status === 'idle'}>{` PM${pmMark}`}</Text> : ''}
+              <Text color={INK.dim}>{isShut ? '▸ ' : '▾ '}</Text>
+              <Text bold color={own}>{`▍${repo.name}`}</Text>
+              {pmDown ? <Text color={pmDown[2]}>{` PM${pmDown[0]}`}</Text> : ''}
             </Button>
+            <Text>
+              <Text color={INK.dim}>{`  ${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${busy} working`}</Text>
+              {waits ? <Text color={INK.yellow}>{` · ${waits} wait${waits === 1 ? 's' : ''} for you`}</Text> : ''}
+            </Text>
             {pmActive(repo) ? [<Text> </Text>, spinner(`spin-pm-${repo.name}`)] : []}
-            {isShut
-              ? <Text>
-                  <Text dimColor>{`  ${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${busy} working`}</Text>
-                  {waits ? <Text color={INK.yellow}>{` · ${waits} wait${waits === 1 ? 's' : ''} for you`}</Text> : ''}
-                </Text>
-              : ''}
           </Box>
           {pm?.quiet
             ? <Text color={INK.yellow} wrap="truncate-end">{`  quiet ${pm.quiet}m`}</Text>
@@ -2161,50 +2383,63 @@ export const register: Register = on => {
         const done = job.phase === 'done'
         const hurt = !done && job.agents.some(n => n.status === 'dead')
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
+        const cheers = done && (cheering[job.job] ?? 0) > clockNow
+        if (cheers) spins.push(`spark-${job.job}`)
+        // the one step it is on, with where that is among its steps
+        const chip = done ? ' ✓ done ' : ` ${steps[at] ?? job.phase} ${Math.min(at + 1, steps.length)}/${steps.length} `
+        const chipColor = asks(job) ? INK.yellow : done ? INK.green : INK.cyan
+        const wrap = isOpenJob ? 'wrap' : 'truncate-end'
+        // the one line that matters now: what it asks, what it does, or what it came to
+        const result = job.result ? (isOpenJob ? job.result : job.result.split('\n').find(l => l.trim())?.trim() ?? '') : ''
+        const focusLine = asks(job)
+          ? <Text color={INK.yellow} wrap={wrap}>{`? ${job.now || pendingWords(job)}`}</Text>
+          : done
+            ? (result ? <Text color={INK.green} wrap={wrap}>{`✓ ${result}`}</Text> : '')
+            : job.now ? <Text color={INK.white} wrap={wrap}>{`▸ ${job.now}`}</Text> : ''
         cards.push(
-          <Box flexDirection="column" borderStyle="round" borderColor={job.pending ? INK.yellow : hurt ? INK.red : done ? INK.green : INK.lavender} paddingX={1} marginTop={1}>
+          <Box flexDirection="column" borderStyle="round" borderColor={asks(job) ? INK.yellow : hurt ? INK.red : done ? INK.green : own} paddingX={1} marginTop={1}>
             <Box flexDirection="row" justifyContent="space-between">
               <Box flexDirection="row" flexShrink={1}>
                 {jobActive(job, pm) ? [spinner(`spin-job-${job.job}`), <Text> </Text>] : []}
                 <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
-                  <Text bold color={INK.pink}>{job.job}</Text>
-                  {done ? <Text color={INK.green}>{'  ✓ done'}</Text> : ''}
-                  {job.since && !done ? <Text dimColor>{` · ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
-                  {job.pending && PENDING[job.pending] ? <Text color={INK.yellow}>{` ${pendingWords(job)}`}</Text> : ''}
+                  <Text bold color={own}>{job.job}</Text>
+                  <Text> </Text>
+                  <Text color={INK.ink} backgroundColor={chipColor} bold>{chip}</Text>
+                  {job.since && !done ? <Text color={INK.dim}>{` ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
                   {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
-                  <Text dimColor>{isOpenJob ? '  ▾' : '  ▸'}</Text>
+                  <Text color={INK.dim}>{isOpenJob ? '  ▾' : '  ▸'}</Text>
                 </Button>
+                {cheers ? [<Text> </Text>, <Raster key={`spark-${job.job}`} columns={3} rows={1} cells={sparkCells(spinAt)} />] : []}
               </Box>
-              {/* the X of a finished job's card, on its top right */}
-              {done && job.archived ? <Button key={`clear-${key}`} label="✕" onPress={() => void dismiss(job.job)} /> : ''}
+              <Box flexDirection="row" flexShrink={0}>
+                {/* to the session that works the job: its PM's */}
+                {pm ? <Button key={`go-${key}`} label="go" onPress={() => void focus(pm.agent)} /> : ''}
+                {/* the X of a finished job's card, on its top right */}
+                {done && job.archived ? <Button key={`clear-${key}`} label="✕" onPress={() => void dismiss(job.job)} /> : ''}
+              </Box>
             </Box>
-            {job.summary ? <Text color={INK.white} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>{job.summary}</Text> : ''}
-            {job.now && !done ? <Text color={INK.cyan} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>{`▸ now: ${job.now}`}</Text> : ''}
-            {job.result && done
-              ? <Text color={INK.green} wrap={isOpenJob ? 'wrap' : 'truncate-end'}>
-                  {`✓ result: ${isOpenJob ? job.result : job.result.split('\n').find(l => l.trim())?.trim() ?? ''}`}
-                </Text>
-              : ''}
-            {job.words
-              ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>
-                  <Text dimColor wrap={isOpenSaid ? 'wrap' : 'truncate-end'}>
-                    {isOpenSaid ? `▾ ${SAID}${job.words}` : `▸ ${SAID.trimEnd().replace(/:$/, '')}`}
-                  </Text>
-                </Button>
-              : ''}
-            <Text>
-              {steps.flatMap((name, i) => [
-                i ? <Text dimColor>{' › '}</Text> : '',
-                i === at
-                  ? <Text color={INK.ink} backgroundColor={job.pending ? INK.yellow : done ? INK.green : INK.cyan} bold>{` ${name} `}</Text>
-                  : <Text dimColor={i > at} color={i < at ? INK.green : undefined}>{name}</Text>,
-              ])}
-            </Text>
+            {focusLine}
             {isOpenJob
               ? [
+                  job.summary ? <Text color={INK.white} wrap="wrap">{job.summary}</Text> : '',
+                  job.words
+                    ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>
+                        <Text color={INK.dim} wrap={isOpenSaid ? 'wrap' : 'truncate-end'}>
+                          {isOpenSaid ? `▾ ${SAID}${job.words}` : `▸ ${SAID.trimEnd().replace(/:$/, '')}`}
+                        </Text>
+                      </Button>
+                    : '',
+                  <Text>
+                    {steps.flatMap((name, i) => [
+                      i ? <Text color={INK.dim}>{' › '}</Text> : '',
+                      i === at
+                        ? <Text color={INK.ink} backgroundColor={chipColor} bold>{` ${name} `}</Text>
+                        : <Text color={i < at ? INK.green : INK.dim}>{name}</Text>,
+                    ])}
+                  </Text>,
                   <Text>
                     {job.size ? <Text color={INK.dim}>{job.size}</Text> : ''}
-                    {cost ? <Text dimColor>{`  ${usd(cost)}`}</Text> : ''}
+                    {cost ? <Text color={INK.dim}>{`  ${usd(cost)}`}</Text> : ''}
                   </Text>,
                   job.path ? <Text color={INK.dim} wrap="wrap">{job.path}</Text> : '',
                   ...(pm && !done ? [agentBlock(pm, 'PM')] : []),
@@ -2216,6 +2451,6 @@ export const register: Register = on => {
       }
     }
     spinTo($, spins)
-    return <Box flexDirection="column">{cards}</Box>
+    return <Box flexDirection="column">{neon}{cards}</Box>
   })
 }

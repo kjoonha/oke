@@ -61,7 +61,7 @@ export type Since = { status: string; at: number }
 declare module 'claude-code' {
   interface PluginState {
     oke: {
-      board: Shaped<BoardRepo[]>
+      board: Shaped<BoardPm[]>
       expanded: Shaped<string[]>
       since: Shaped<Record<string, Since>>
       todos: Shaped<Todo[]>
@@ -80,6 +80,13 @@ declare module 'claude-code' {
       subagents: Shaped<Record<string, { job: string, type: string, target?: string | null }>>
       /** The id of the module copy that runs now: an older copy's wait hands its result over. */
       live: Shaped<string>
+      /** Done jobs whose sparks still fly on the board, by when they stop (epoch ms). */
+      cheer: Shaped<Record<string, number>>
+      /** What a plain session's PM learned (`oke learned --session <id> --json`); null: not bound. */
+      learned: Shaped<{ pm: string, today: number, cost: number, notice: string,
+        lines: { text: string, forget: string, removed: boolean }[], memory?: { chars: number, cap: number } | null } | null>
+      /** Whether the band's learned lines are open. */
+      learnedOpen: Shaped<boolean>
     }
   }
 }

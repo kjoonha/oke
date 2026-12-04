@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withPlaces, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withPlaces, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -49,6 +49,7 @@ let reviewerErr = ''  // oke job reviewer: its refusal (exit 1), else it writes 
 let learnedOut: any = { pm: null, today: 0, lines: [] }  // oke learned --session <id> --json
 let learnedGate: Promise<void> | null = null  // while set, an oke learned answers (as it was asked) only once it resolves
 let sessionRecord: string | null = null  // sessions/sid-1.json in OKe's home; null: no such file
+let lastOpen: any = null  // what the board's ui.open asked for
 let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
 
 function answer(args: readonly string[]) {
@@ -105,7 +106,10 @@ function engine(on: any, runs: Run[], prompts: string[]) {
     return { value: { exitCode: 0, stdout: JSON.stringify(answer(e.argv.slice(2))), stderr: '' } }
   })
   on('command.register', () => ({ value: { command: 'oke:board' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_: any, e: any) => {
+    lastOpen = e
+    return { value: { isPlaced: true } }
+  })
   on('session.id', () => ({ value: 'sid-1' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, percent: contextPercent, breakdown: { isAutoCompactEnabled: autoCompact } }, rateLimits: [], cost: { usd: 1.2 } } }))
   on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
@@ -370,27 +374,34 @@ test('the board puts what waits on the user first, then a card per job', async (
   const all = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
   let texts = await all()
   const at = (re: RegExp) => texts.findIndex((t: string) => re.test(t))
-  expect(at(/To do for you: 2 questions$/)).toBe(0)
-  expect(await ui.find({ type: 'Text', text: /▸ add a subtract button to the calculator: PM asks/ })).toBeTruthy()
+  expect(at(/2 questions for you$/)).toBe(0)
+  expect(await ui.find({ type: 'Text', text: /▸ calc-sub: PM asks/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^▍toy$/ })).toBeTruthy()
-  // its name, then its goal, then the user's words folded, then every step
+  // a folded card: its name with the step it is on, then the one line that matters now
   const name = at(/^calc-sub$/)
   expect(name).toBeGreaterThan(0)
-  expect(texts.slice(name).find((t: string) => t === 'a subtract button')).toBeTruthy()
-  expect(texts.slice(name).find((t: string) => t.startsWith('▸ You said'))).toBe('▸ You said')
-  expect(await ui.find({ type: 'Text', text: /^plan › work ›\s+review\s*$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: ' review 3/3 ' })).toBeTruthy()
+  expect(texts.slice(name).find((t: string) => t === '? PM asks')).toBeTruthy()
+  // goal, the user's words, every step, size, cost, PM and agents only once a job is open
+  expect(texts.includes('a subtract button')).toBe(false)
+  expect(texts.some((t: string) => t.startsWith('▸ You said'))).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeFalsy()
+  expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeFalsy()
   expect(texts.some((t: string) => /^left /.test(t))).toBe(false)
   expect(texts.includes('Done')).toBe(false)
+  await ui.press({ key: 'open-job:calc-sub' })
+  texts = await all()
+  const opened = at(/^calc-sub$/)
+  expect(texts.slice(opened).find((t: string) => t === 'a subtract button')).toBeTruthy()
+  expect(texts.slice(opened).find((t: string) => t.startsWith('▸ You said'))).toBe('▸ You said')
+  expect(await ui.find({ type: 'Text', text: /^plan › work ›\s+review\s*$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeTruthy()
+  expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeTruthy()
   // the user's words open whole on their own line
+  await ui.press({ key: 'open-job:calc-round' })
   expect(await ui.find({ type: 'Text', text: `▾ You said: ${long}` })).toBeFalsy()
   await ui.press({ key: 'open-said:calc-round' })
   expect(await ui.find({ type: 'Text', text: `▾ You said: ${long}` })).toBeTruthy()
-  // size, cost, PM and agents only once a job is open
-  expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeFalsy()
-  expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeFalsy()
-  await ui.press({ key: 'open-job:calc-sub' })
-  expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeTruthy()
-  expect(await ui.find({ key: 'open-calc-sub-w1' })).toBeTruthy()
   texts = await all()
   // a done job keeps its card; the X comes once OKe archived it
   expect(texts.includes('calc-add')).toBe(true)
@@ -413,6 +424,7 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /✓ done/ })).toBeTruthy()
+  await ui.press({ key: 'open-job:calc-old' })
   expect(await ui.find({ type: 'Text', text: /^plan › work › review ›\s+done\s*$/ })).toBeTruthy()
   await ui.press({ key: 'clear-job:calc-old' })
   expect(runs.some(r => r.argv.slice(2).join(' ') === 'job dismiss calc-old')).toBe(true)
@@ -433,7 +445,7 @@ test('the step line says how long the step runs', async ($, on) => {
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^ · 1[23]m$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^ 1[23]m$/ })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
   tickRole = 'pm'
@@ -1052,7 +1064,7 @@ test('the board reads a rule block plainly and counts what waits for the user', 
   expect(pendingWords({ pending: 'note' })).toBe('user note')
   expect(todoLine([{ pending: 'report_done', phase: 'working' }, { pending: 'question', phase: 'working' },
     { pending: 'blocked', phase: 'working' }, { pending: 'question', phase: 'done' }]))
-    .toBe('To do for you: 2 questions')
+    .toBe('2 questions for you')
 })
 
 test('a plain git push is allowed; a force or delete push is not, for the orchestrator and a PM', () => {
@@ -1161,7 +1173,6 @@ test('after a reload with a role kept in the who atom, a call before session.sta
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickRole = null as any
   engine(on, [], [])
-  on('state.set', (_: any, e: any, next: any) => { if (e.key === 'who') console.log('SET', JSON.stringify(e)); return next(e) })
   let kept = false
   on('state.get', (_: any, e: any, next: any) => kept && e.key === 'who'
     ? { value: { value: { shape: 'who-2', value: { role: 'pm', folder: 'C:/oke/pms/toy', named: false } }, version: 1 } } : next(e))
@@ -1860,7 +1871,7 @@ test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` c
   on('agent.spawn', () => ({ model: 'm', agentId: next }))
   const files: Record<string, string> = {}
   const key = (p: string) => String(p).replace(/\\/g, '/')
-  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)] } : { deny: 'missing' }))
+  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
   on('fs.write', (_: any, e: any) => {
     files[key(e.path)] = e.text
     return { value: undefined }
@@ -2030,3 +2041,151 @@ test('a review answer without its type, seq and --- lines is still the review, g
   expect(reviewReport('I could not diff the folder.', 2)).toBeNull()
 })
 
+
+const plainText = (s: string | null) => String(s ?? '').replace(/\x1b\[[0-9;]*m/g, '')
+
+test('the status line row: emoji and numbers, the least needed dropped first, under the command\'s own rows', () => {
+  const bits = statusBits({ who: 'toy', ctx: 38, memory: { chars: 716, cap: 2200 }, today: 7, cost: 0.43 })
+  expect(bits.map(b => b.text)).toEqual(['👤 toy', '💬 38%', '🧠 33%', '✨ 7', '💲0.43'])
+  expect(plainText(statusRow(bits))).toBe('👤 toy  💬 38%  🧠 33%  ✨ 7  💲0.43')
+  expect(statusRow(bits)).toMatch(/\x1b\[38;2;\d+;\d+;\d+m👤 toy\x1b\[39m/)
+  // an emoji takes two cells: 20 cells keep who and the context
+  expect(plainText(statusRow(bits, 20))).toBe('👤 toy  💬 38%')
+  expect(statusBits({ who: 'toy', today: 0 }).map(b => b.text)).toEqual(['👤 toy'])  // nothing learned: no ✨
+  const team = statusBits({ who: 'OKe', orchestrator: true, ctx: 90, waits: 1, working: 2,
+    pms: [{ name: 'oke', on: true }, { name: 'wren', on: false }] })
+  expect(team.map(b => b.text)).toEqual(['🎼 OKe', '🙋 1', '💬 90%', '🏃 2', 'oke🟢 wren⚪'])
+  expect(team[2]!.color).not.toBe(statusBits({ who: 'x', ctx: 10 })[1]!.color)  // nearly full: another color
+  expect(withOkeRow('orca', 'OKE', 3)).toBe('orca\nOKE')
+  expect(withOkeRow('a\nb\nc\n', 'OKE', 3)).toBe('a\nb\nc  OKE')  // no row to spare: after the last
+  expect(withOkeRow(null, 'OKE', 1)).toBe('OKE')
+})
+
+const STATUS_LINE = {
+  plugin: 'oke', component: 'StatusLine', requestId: 'status', surface: 'terminal',
+  props: { text: 'orca line', isManaged: false, isWorking: false, maxRows: 3, columns: 80 },
+} as any
+
+for (const on_ of [true, false]) {
+  test(`a plain session bound to a PM ${on_ ? 'gets' : 'with statusline false gets no'} OKe row on its status line`, async ($, on) => {
+    mock.clock(on)
+    mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+    tickRole = null as any
+    learnedOut = { ...LEARNED, memory: { chars: 1100, cap: 2200 }, statusline: on_ }
+    sessionRecord = '{"pm": "toy"}'
+    sessionFile(on)
+    engine(on, [], [])
+    let drawn: string | null = null
+    on('ui.render', { component: 'StatusLine' }, (_: any, e: any, next: any) => {
+      drawn = e.props.text
+      return next(e)
+    })
+    try {
+      await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+      const ui = await $.ui.mount(STATUS_LINE)
+      expect(plainText(drawn)).toBe(on_ ? 'orca line\n👤 toy  💬 34%  🧠 50%  ✨ 3' : 'orca line')
+      await ui.unmount()
+      if (on_) {
+        // no row to spare: after the command's row, in what that row leaves of the width
+        const long = 'x'.repeat(60)
+        const one = await $.ui.mount({ ...STATUS_LINE, props: { ...STATUS_LINE.props, text: long, maxRows: 1 } })
+        expect(plainText(drawn)).toBe(`${long}  👤 toy  💬 34%`)
+        await one.unmount()
+      }
+    } finally {
+      learnedOut = { pm: null, today: 0, lines: [] }
+      sessionRecord = null
+      tickRole = 'pm'
+    }
+  })
+}
+
+test('the orchestrator\'s status line row: who waits on the person, what runs, each PM', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  engine(on, [], [])
+  let drawn: string | null = null
+  on('ui.render', { component: 'StatusLine' }, (_: any, e: any, next: any) => {
+    drawn = e.props.text
+    return next(e)
+  })
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...STATUS_LINE, props: { ...STATUS_LINE.props, text: null } })
+    // BOARD: one question waits, its worker runs but the job waits on the person; the PM is no agent
+    expect(plainText(drawn)).toBe('🎼 OKe  🙋 1  💬 34%  💲1.20')
+    await ui.unmount()
+  } finally {
+    tickRole = 'pm'
+  }
+})
+
+test('a job card: one line that matters now, your words when open, a go button to its PM\'s session, a neon strip on a dark ground', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  const pm = { agent: 'pm-toy', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '', todos: [] }
+  tickBoard = [{ ...BOARD[0], pm, jobs: [{ ...BOARD[0]!.jobs[0]!, now: 'testing sub' }] }]
+  const runs: Run[] = []
+  engine(on, runs, [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    expect(lastOpen?.backgroundColor).toBe('#1a1626')
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'neon' })).toBeTruthy()
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    // folded: the line that matters now, no words of the user's
+    expect(texts.some(t => /You said/.test(t))).toBe(false)
+    await ui.press({ key: 'open-job:calc-sub' })
+    const after = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    // open: its words come after its goal, below the line that matters now
+    expect(after.findIndex(t => /You said/.test(t))).toBeGreaterThan(after.findIndex(t => /a subtract button/.test(t)))
+    await ui.press({ key: 'go-job:calc-sub' })
+    expect(runs.some(r => r.argv.slice(2).join(' ') === 'attach pm-toy')).toBe(true)
+    await ui.unmount()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
+  }
+})
+
+test('a job that finishes shows sparks on its card for a moment', async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  const working = { ...BOARD[0]!.jobs[0]!, pending: null }
+  tickBoard = [{ ...BOARD[0], jobs: [working] }]
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ key: 'spark-calc-sub' })).toBeFalsy()
+    tickBoard = [{ ...BOARD[0], jobs: [{ ...working, phase: 'done', archived: true }] }]
+    await clock.advance(10_000)
+    expect(await ui.find({ key: 'spark-calc-sub' })).toBeTruthy()
+    await clock.advance(4_000)
+    expect(await ui.find({ key: 'spark-calc-sub' })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: /✓ done/ })).toBeTruthy()
+    await ui.unmount()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
+  }
+})
+
+test('the board takes a color scheme theme\'s colors, and gives each PM a coat of its own', () => {
+  expect(inkOf('disco').ink).toBe('#1a1626')
+  expect(inkOf('no-such-theme')).toEqual(inkOf('disco'))
+  const tokyo = inkOf('tokyo-night')
+  expect(tokyo.ink).toBe('#1a1b26')
+  expect(tokyo.white).toBe('#c0caf5')
+  expect(tokyo.lavender).toBe('#bb9af7')
+  expect(pmInks('disco')).toEqual(['#b9a6ff', '#6aa0ff', '#7ee8a6', '#ffa24d'])
+  expect(new Set(pmInks('dracula')).size).toBe(4)
+  // a Raster's cells: three u32 words a cell, base64
+  const cells = (b64: string) => (atob(b64).length / 12)
+  expect(cells(neonCells(0, 40))).toBe(40)
+  expect(neonCells(0, 40)).not.toBe(neonCells(30, 40))  // it flows
+  expect(cells(sparkCells(0))).toBe(3)
+})
