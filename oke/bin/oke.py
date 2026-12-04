@@ -574,6 +574,18 @@ def write_lean_settings(folder, plugins=(), dirs=()):
     return path
 
 
+def write_dirs_settings(folder, dirs):
+    """Settings for a child started without lean_launch: only the folders it may read beyond its own,
+    laid over the user's settings (which it reads as usual). Returns the file path, or None if unwritable."""
+    path = os.path.join(folder, "dirs-settings.json")
+    try:
+        write_private(path, json.dumps({"permissions": {"additionalDirectories": list(dirs)}},
+                                       indent=2, ensure_ascii=False))
+    except (IOError, OSError):
+        return None
+    return path
+
+
 # Built-in tools a lean child gets; an assignment's `tools:` adds more. Measured 2026-12-04 (sonnet,
 # /context): a lean PM starts at 21.8k tokens, 14.2k of them these tools; a full launch at 41.4k.
 ROLE_TOOLS = {
@@ -822,8 +834,14 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
         args += ["--effort", effort]  # config.json `effort`; a role left out keeps the user's setting
     settings = config.get("lean_launch", True) and write_lean_settings(folder, header_list(header, "plugins"), dirs)
     if not settings:
-        for d in dirs:
-            args += ["--add-dir", d]
+        # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
+        # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
+        plain = write_dirs_settings(folder, dirs)
+        if plain:
+            args += ["--settings", plain]
+        else:
+            for d in dirs:
+                args += ["--add-dir", d]
     if settings:
         args += ["--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings]
         tools = ROLE_TOOLS.get(role, ROLE_TOOLS["pm"])
@@ -4370,7 +4388,7 @@ def job_locked(args):
                 os.makedirs(os.path.dirname(dst))
             shutil.move(src, dst)
             # the children's settings copies hold the user's env tokens: no need to keep them
-            for name in ("lean-settings.json", "bg-settings.json", "mcp.json"):
+            for name in ("lean-settings.json", "dirs-settings.json", "bg-settings.json", "mcp.json"):
                 for path in glob.glob(os.path.join(glob.escape(dst), "**", name), recursive=True):
                     try:
                         os.remove(path)

@@ -891,9 +891,12 @@ class TestSpawn(SpawnBase):
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
         self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
         self.assertNotIn("--add-dir", args)
-        plain = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p")
+        plain = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p", extra_dirs=["/"])
         self.assertNotIn("--setting-sources", plain)
-        self.assertEqual(plain.count("--add-dir"), 2)
+        # no --add-dir: it stops a new session at the folder-trust dialog (Esc there ends the session)
+        self.assertNotIn("--add-dir", plain)
+        with open(plain[plain.index("--settings") + 1]) as f:
+            self.assertEqual(json.load(f), {"permissions": {"additionalDirectories": [self.home, c["wiki_path"], "/"]}})
         w = oke.launch_args("pm", c, self.home, "/p")
         self.assertTrue({"Agent", "WebFetch", "WebSearch", "TaskGet"} <= set(w[w.index("--tools") + 1].split(",")))
         self.assertEqual("PowerShell" in w[w.index("--tools") + 1].split(","), os.name == "nt")

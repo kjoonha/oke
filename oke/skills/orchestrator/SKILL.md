@@ -104,9 +104,9 @@ OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself
 |---|---|
 | `report <type> <job>` | Run the queue (the prompt holds it) |
 | `finished <job> (an answer...)` | OKe finished an answer job (done, then archive); the PM's report follows the line. Act as "Flow" says for a PM's answer, with no `job finish` |
-| `blocked` | The PM itself is at a dialog. This comes before the queue. Ask: approve once / deny / go to that pane. Send the key yourself: `$OKE keys <pm> enter` to approve, `$OKE keys <pm> esc` to deny, or `$OKE attach <pm>` (then tell the user to answer the dialog there and to tell you when done, end your turn, and continue only after the user says so). Never send a second key for the same dialog. |
+| `blocked` | The PM itself is at a dialog. This comes before the queue. Ask: approve once / deny / go to that pane. Send the key yourself: `$OKE keys <pm> enter` to approve, `$OKE keys <pm> esc` to deny, or `$OKE attach <pm>` (then tell the user to answer the dialog there and to tell you when done, end your turn, and continue only after the user says so). Never send a second key for the same dialog. A folder-trust dialog ("Do you trust the files in this folder?" / "trust this folder") is not a permission question: Esc or deny there ends the PM's session. Never send `esc` to it; approve it with `enter` only if the user says so, else `$OKE attach <pm>` and let the user answer. |
 | `idle_no_report again <job>`, `bad_report again <job> ...` | OKe nudged the PM once and it did not help. Do not nudge again: the queue lists that job as `silent`. Run the queue |
-| `gone` | The PM died. Tell the user its pane is gone. Giving it work again (`job give`) starts a fresh PM; to drop the job, cancel it (see "Giving up") |
+| `gone` | The PM died. Tell the user its pane is gone, in one line. If the queue lists one of its jobs as `unsent` (its message never reached the PM), give that job again now as `unsent` says: that starts a fresh PM, with no question. Otherwise giving it work again (`job give`) starts a fresh PM; to drop the job, cancel it (see "Giving up") |
 | `{"deliver": {"to": ..., "text": ...}}` | The PM runs as a background session. Call `SendMessage` with `to` and `text` exactly as given. Not a result to show the user |
 
 ## Queue
