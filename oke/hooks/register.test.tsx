@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withPlaces, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withPlaces, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -2213,4 +2213,11 @@ test('the board takes a color scheme theme\'s colors, and gives each PM a coat o
   expect(cells(neonCells(0, 40))).toBe(40)
   expect(neonCells(0, 40)).not.toBe(neonCells(30, 40))  // it flows
   expect(cells(sparkCells(0))).toBe(3)
+})
+
+test('an OKe subagent is told how to log a problem with OKe itself', () => {
+  const line = feedbackLine('"py" "C:/oke/bin/oke.py"')
+  expect(line.startsWith('## OKe feedback\nIf OKe itself')).toBe(true)
+  expect(line).toContain('`"py" "C:/oke/bin/oke.py" feedback --from <your role> --job <job> "<what happened>"`')
+  expect(line).toContain('go on with your work')
 })

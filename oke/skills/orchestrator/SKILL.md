@@ -23,6 +23,8 @@ Batch what does not depend on each other: several tool calls in one response, or
 
 Never edit `$OKE_HOME/state.json` by hand. Use `$OKE job ...`. Never delete a folder: a job stops with `$OKE job cancel <job>`, only when the user says to give it up (never `job phase <job> failed`). Never write a job's plan.md or any report.md: the PM writes its plan, each agent its report; to change either, give the PM an instruction.
 
+If OKe itself gets in your way (an OKe command or rule that blocks or misleads you, a PM that never reports), log one line and go on: `$OKE feedback --from orchestrator "<what happened>"`. The user reads them with `$OKE feedback list` when they ask; never show them on the board.
+
 ## Files
 
 | File | Written by | What |

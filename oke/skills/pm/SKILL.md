@@ -38,7 +38,7 @@ New instructions arrive as a prompt starting with `OKe inbox:`: one or more mess
 
 ## Always
 
-1. Your standing assignment is in your system prompt as it was when your session started: read the file only when a message says it changed. Read the job assignment each message names unless the prompt holds it already. Your folder is the folder of the standing assignment.
+1. Your standing assignment is in your system prompt as it was when your session started: read the file only when a message says it changed. Read the job assignment each message names unless the prompt holds it already. Your folder is the folder of the standing assignment. If OKe itself gets in your way (a tool missing, an OKe rule or command that blocks or misleads you, a message that never came), log one line and go on: `$OKE feedback --from pm-<you> --job <job> "<what happened>"`. Only problems with OKe, not with the job; tell your work subagents the same (their prompt carries the command).
 2. Write `board.md` in your folder only when its Decisions, Decision needed, Blocked or To check change (rewrite the whole file, and bring `## Now` up to date then: the board shows it under your task in progress, in one to three lines). Never write it for progress alone, nor to set it up.
 
 ```

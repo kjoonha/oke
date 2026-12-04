@@ -34,8 +34,13 @@ OLD_PHASES = {"awaiting_merge": "reviewing", "merging": "reviewing", "awaiting_a
 EMPTY_STATE = {"orchestrator": {}, "pms": {}, "jobs": {}}
 
 
+CURRENT_COMMAND = []  # the running command's first words, for the feedback log (set by main)
+
+
 def fail(message):
     sys.stderr.write(message + "\n")
+    if CURRENT_COMMAND:
+        log_feedback("cli", "%s: %s" % (CURRENT_COMMAND[0], message))
     return 1
 
 
@@ -652,6 +657,102 @@ def cmd_extras(args):
     """What a PM may switch on for one child (`tools:`, `mcp:`, `plugins:` header lines)."""
     print(json.dumps({"default_tools": ROLE_TOOLS, "mcp": sorted(user_mcp_servers()),
                       "plugins": user_plugins()}, ensure_ascii=False))
+    return 0
+
+
+FEEDBACK_KINDS = ("agent", "cli", "deny", "dead", "blocked", "noack")
+FEEDBACK_REPEAT = 600  # seconds: the same line of the same kind within this is counted once
+
+
+def feedback_path():
+    return os.path.join(oke_home(), "feedback.jsonl")
+
+
+def log_feedback(kind, text, who=None, job=None):
+    """One line of OKe feedback (a problem or wish about OKe itself) into ~/.oke/feedback.jsonl, local only.
+    The same kind and text within FEEDBACK_REPEAT is skipped. Never raises: a log must not stop the work."""
+    text = " ".join(str(text or "").split())[:500]
+    if not text:
+        return False
+    try:
+        path = feedback_path()
+        now = time.time()
+        if os.path.exists(path):
+            with io.open(path, encoding="utf-8", errors="replace") as f:
+                tail = f.readlines()[-50:]
+            for line in tail:
+                try:
+                    old = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(old, dict) and old.get("kind") == kind and old.get("text") == text \
+                        and isinstance(old.get("ts"), (int, float)) and now - old["ts"] < FEEDBACK_REPEAT:
+                    return False
+        entry = {"ts": round(now), "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)),
+                 "kind": kind, "text": text}
+        if who:
+            entry["from"] = who
+        if job:
+            entry["job"] = job
+        if not os.path.isdir(os.path.dirname(path)):
+            os.makedirs(os.path.dirname(path))
+        with io.open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return True
+    except Exception:  # noqa: BLE001 - a torn or hand-edited log line must never stop a command
+        return False
+
+
+def read_feedback():
+    entries = []
+    try:
+        with io.open(feedback_path(), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict):
+                    entries.append(e)
+    except (IOError, OSError):
+        pass
+    return entries
+
+
+def cmd_feedback(args):
+    """`oke feedback "<one line>"` logs a problem or wish about OKe itself; `oke feedback list` groups the log."""
+    words = list(args.text or [])
+    if words == ["list"] or args.list:
+        groups = {}
+        for e in read_feedback():
+            key = (e.get("kind"), e.get("text"))
+            g = groups.setdefault(key, {"kind": key[0], "text": key[1], "count": 0, "last": "", "from": [], "jobs": []})
+            g["count"] += 1
+            g["last"] = max(g["last"], e.get("at", ""))
+            for field, into in (("from", "from"), ("job", "jobs")):
+                if e.get(field) and e[field] not in g[into]:
+                    g[into].append(e[field])
+        out = sorted(groups.values(), key=lambda g: g["last"], reverse=True)
+        if args.kind:
+            out = [g for g in out if g["kind"] == args.kind]
+        if args.json:
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        if not out:
+            print("no feedback yet (%s)" % feedback_path())
+            return 0
+        for g in out:
+            extra = " ".join(x for x in (", ".join(g["from"]), ", ".join(g["jobs"])) if x)
+            print("%s  %-7s x%-3d %s%s" % (g["last"], g["kind"], g["count"], g["text"], ("  [" + extra + "]") if extra else ""))
+        return 0
+    text = " ".join(words)
+    if text.strip() == "-":
+        text = stdin_text()
+    if not text.strip():
+        return fail('usage: oke feedback "<one line about OKe itself>"  |  oke feedback list')
+    kind = args.auto or "agent"
+    log_feedback(kind, text, args.by, args.job)
+    print(json.dumps({"logged": True, "file": feedback_path()}))
     return 0
 
 
@@ -2000,6 +2101,12 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
                 except OSError:
                     pass
             return "no_jobs"
+        if result == "gone":
+            log_feedback("dead", "PM %s died%s" % (agent, " with an open job" if jobs_key else ""), agent)
+        elif result is not None and result.startswith("blocked"):
+            # the dialog is at the bottom of the screen; the lines above it change from one look to the next
+            bottom = [l.strip() for l in result[len("blocked"):].splitlines() if l.strip()][-3:]
+            log_feedback("blocked", "PM %s stopped at a dialog: %s" % (agent, " / ".join(bottom)[:200]), agent)
         if result is None:
             idle = 0
         elif result.startswith("?"):
@@ -5284,6 +5391,15 @@ def build_parser():
     pending.set_defaults(func=cmd_pending)
 
     sub.add_parser("extras", help="the extra tools, MCP servers and plugins there are").set_defaults(func=cmd_extras)
+    fb = sub.add_parser("feedback", help='log a problem or wish about OKe itself: oke feedback "<one line>"; oke feedback list')
+    fb.add_argument("text", nargs="*")
+    fb.add_argument("--from", dest="by", help="who logs it (role or agent name)")
+    fb.add_argument("--job")
+    fb.add_argument("--auto", choices=FEEDBACK_KINDS, help="a signal OKe logs itself")
+    fb.add_argument("--list", action="store_true")
+    fb.add_argument("--kind", choices=FEEDBACK_KINDS, help="list only this kind")
+    fb.add_argument("--json", action="store_true")
+    fb.set_defaults(func=cmd_feedback)
     cost = sub.add_parser("cost", help="tokens per job, PM and orchestrator, from the usage.csv files")
     cost.add_argument("job", nargs="?")
     cost.set_defaults(func=cmd_cost)
@@ -5366,6 +5482,9 @@ def main(argv=None):
         args = build_parser().parse_args(argv)
     except SystemExit as e:
         return 1 if e.code else 0
+    # the command and its subcommand only: later words may be the user's text
+    cmd = " ".join(["oke"] + [a for a in (argv if argv is not None else sys.argv[1:]) if not a.startswith("-")][:2])
+    CURRENT_COMMAND[:] = [] if getattr(args, "func", None) is cmd_feedback else [cmd]
     try:
         return args.func(args)
     except StateError as e:
@@ -5384,6 +5503,9 @@ def main(argv=None):
             who = "runtime"
         sys.stderr.write("%s unavailable: %s\n" % (who, e.message))
         return 2
+    except Exception as e:  # noqa: BLE001 - logged as OKe feedback, then raised as before
+        log_feedback("cli", "%s crashed: %s: %s" % (cmd, type(e).__name__, e))
+        raise
 
 
 if __name__ == "__main__":

@@ -126,6 +126,16 @@ export function wantsSnapshot(e: any): boolean {
     && !String(e?.prompt ?? '').includes(SNAPSHOT_HEAD)
 }
 
+/** The line every OKe subagent gets: how to log a problem with OKe itself (`cmd` runs `oke.py`). */
+export function feedbackLine(cmd: string): string {
+  return `## OKe feedback\nIf OKe itself gets in your way (a tool you needed was not given, an OKe rule or command blocked or misled you), log one line with \`${cmd} feedback --from <your role> --job <job> "<what happened>"\` (in PowerShell, put \`& \` before it) and go on with your work. Only problems with OKe, not with the task.`
+}
+
+/** Log one automatic OKe feedback line (a guard's refusal); fire and forget, never throws. */
+function logFeedback($: any, kind: string, text: string, who?: string): void {
+  void okeCall($, ['feedback', '--auto', kind, ...(who ? ['--from', who] : []), '-'], { stdin: text }).catch(() => {})
+}
+
 /** The prompt with the snapshot `text` (from `oke wiki snapshot`) at its end. */
 export function withSnapshot(prompt: string, text: string): string {
   return prompt.includes(SNAPSHOT_HEAD) || !text.trim() ? prompt : `${prompt.replace(/\s+$/, '')}\n\n${text.trim()}\n`
@@ -1913,15 +1923,22 @@ export const register: Register = on => {
       if ((e.tool === 'Bash' || e.tool === 'PowerShell')
         && (sub === undefined && (role === 'orchestrator' || role === 'pm' || team) || readOnly)) {
         const denied = gitDenied(String(e.command ?? ''), role ?? 'team', readOnly)
-        if (denied) return { deny: denied }
+        if (denied) {
+          logFeedback($, 'deny', `${e.tool} refused to ${role ?? 'team'}${readOnly ? ' (read-only subagent)' : ''}: ${denied}`, agentName ?? undefined)
+          return { deny: denied }
+        }
       }
       if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
         && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
+        logFeedback($, 'deny', `a PM subagent tried to start ${e.subagent_type}`, agentName ?? undefined)
         return { deny: SUB_STARTS_JOB_AGENT }
       }
       if (role) {
         const denied = stateDenied(e.tool, e, home)
-        if (denied) return { deny: denied }
+        if (denied) {
+          logFeedback($, 'deny', `${e.tool} refused to ${role}: ${denied}`, agentName ?? undefined)
+          return { deny: denied }
+        }
       }
       if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:reviewer' && !e.resume
         && !reviewAssignment(e)) {
@@ -1933,6 +1950,7 @@ export const register: Register = on => {
           const r = await okeCall($, ['job', 'reviewer', reviewed, '--prompt', '-'],
             { stdin: String(e.prompt) })
           if (!r.ok || typeof r.out?.prompt !== 'string') {
+            logFeedback($, 'deny', `review assignment for ${reviewed} failed: ${r.err || 'unknown'}`, agentName ?? undefined)
             return { deny: `OKe: ${r.err || 'the review assignment could not be written'}` }
           }
           e = { ...e, prompt: `${r.out.prompt}\n\n${e.prompt}` }
@@ -1950,7 +1968,14 @@ export const register: Register = on => {
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         if (agentName && wantsSnapshot(e)) {
           const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
-          if (typeof snap?.text === 'string') e = { ...e, prompt: withSnapshot(String(e.prompt ?? ''), snap.text) }
+          const py = await findPython($)
+          const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
+          // the planner runs no command: it gets no feedback line
+          const cmd = py && String(e.subagent_type ?? '') !== 'oke:planner' ? `"${py}" "${script}"` : ''
+          if (typeof snap?.text === 'string') {
+            const text = cmd ? `${snap.text.trim()}\n\n${feedbackLine(cmd)}` : snap.text
+            e = { ...e, prompt: withSnapshot(String(e.prompt ?? ''), text) }
+          }
         }
       }
       const ran: any = await next(e)

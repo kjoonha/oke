@@ -1322,6 +1322,45 @@ class TestRepoDir(unittest.TestCase):
             oke.git_out = real
 
 
+
+
+
+class TestFeedback(Base):
+    def test_a_line_is_logged_once_and_listed_with_its_count(self):
+        code = self.cli("feedback", "--from", "worker", "--job", "fix-a", "LSP was not given")
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(self.out)["logged"])
+        self.cli("feedback", "--from", "worker", "LSP was not given")  # the same line soon after: once
+        oke.log_feedback("deny", "git push refused to pm")
+        code = self.cli("feedback", "list", "--json")
+        groups = json.loads(self.out)
+        agent = [g for g in groups if g["kind"] == "agent"]
+        self.assertEqual(len(agent), 1)
+        self.assertEqual(agent[0]["count"], 1)
+        self.assertEqual(agent[0]["from"], ["worker"])
+        self.assertEqual(agent[0]["jobs"], ["fix-a"])
+        code = self.cli("feedback", "list", "--kind", "deny", "--json")
+        self.assertEqual([g["text"] for g in json.loads(self.out)], ["git push refused to pm"])
+
+    def test_a_failing_command_is_logged_by_itself(self):
+        code = self.cli("job", "phase", "no-such-job", "done")
+        self.assertNotEqual(code, 0)
+        kinds = [e["kind"] for e in oke.read_feedback()]
+        self.assertIn("cli", kinds)
+
+    def test_an_empty_line_is_refused(self):
+        code = self.cli("feedback")
+        self.assertEqual(code, 1)
+        self.assertIn("usage", self.err)
+        self.assertEqual(oke.read_feedback(), [])
+
+    def test_a_broken_log_line_never_stops_a_command(self):
+        with open(oke.feedback_path(), "w") as f:
+            f.write('7\nnull\n{"kind": "cli", "ts": "x"}\n{torn')
+        self.assertEqual(self.cli("job", "phase", "no-such-job", "done"), 1)  # fails as before, no crash
+        self.assertEqual(self.cli("feedback", "list", "--json"), 0)
+        self.assertTrue(any(g["kind"] == "cli" for g in json.loads(self.out)))
+
+
 if __name__ == "__main__":
     unittest.main()
-
