@@ -910,8 +910,13 @@ def cmd_rt(args):
             # the branch name is fixed: `job clean` and the board look for oke/<job>
             # its tab opens in the PM's workspace: next to the PM's pane, else the caller's
             near = worktree_near(rt, info)
+            base = start
+            if not base:  # the branch starts at the checkout's HEAD: the job's own work is after it
+                code, head = git_out(checkout_dir(info), "rev-parse", "-q", "--verify", "HEAD^{commit}")
+                base = head if code == 0 and head else None
             out = rt.worktree_create(native_path(info["path"]), "oke/" + args.job, args.job,
                                      start=start, near=near)
+            start = base
             with locked():
                 state = load_state()
                 if args.job in state["jobs"]:  # for --remove once its id is gone
@@ -934,7 +939,7 @@ def cmd_rt(args):
                     if start:  # the job's own work begins there: its reviews diff from it
                         mine["worktree"]["start"] = start
                     save_state(state)
-            if start:
+            if start and args.start_from:
                 out["start"] = start  # its own work is after this commit: the review diff starts there
     print(json.dumps(out, ensure_ascii=False))
     return 0
@@ -2392,6 +2397,9 @@ def cmd_job_review(args):
     info = state["jobs"].get(args.slug)
     if not info:
         return fail("unknown job %s" % args.slug)
+    if info.get("phase") in DONE_PHASES:
+        return fail("job %s is %s: no review now (a change the user asks for opens it again)"
+                    % (args.slug, info.get("phase")))
     code, out = quietly(cmd_reviewer, argparse.Namespace(slug=args.slug, files=args.files, earlier=None,
                                                          prompt=None))
     if code:
@@ -2459,11 +2467,11 @@ def job_diff_hash(info):
     if wt:
         # its own worktree: every file changed since its start, tracked or new (a commit changes none of them)
         base = (info.get("worktree") or {}).get("start") or info.get("base") or "HEAD"
-        code, names = git_out(cwd, "diff", "--name-only", base)
+        code, names = git_names(cwd, "diff", "--name-only", base)
         if code != 0:
             return None
-        code2, new = git_out(cwd, "ls-files", "--others", "--exclude-standard")
-        files = set(names.splitlines()) | set(new.splitlines() if code2 == 0 else [])
+        code2, new = git_names(cwd, "ls-files", "--others", "--exclude-standard")
+        files = set(names) | set(new if code2 == 0 else [])
     else:
         # in place: only the files the job named are its change (the user's own edits are not)
         files = set(info.get("review_files") or [])
@@ -2500,6 +2508,7 @@ def cmd_job_verdict(args):
         f.write(report)
     replace_file(path + ".tmp", path)
     stamp = job_diff_hash(info)
+    failed = 0
     with locked():
         state = load_state()
         j = state["jobs"].get(args.slug)
@@ -4047,7 +4056,7 @@ def cmd_finish(args):
     if code:
         return code
     kind = info.get("handover")
-    if hands_over(info) and kind in (None, "waiting", "later", "revise"):
+    if hands_over(info) and kind in (None, "waiting", "later", "revise", "pr"):
         with locked():
             state = load_state()
             if args.slug in state["jobs"]:
@@ -4056,12 +4065,14 @@ def cmd_finish(args):
         out = handover_choices(args.slug, load_state()["jobs"][args.slug])
         print(json.dumps({"job": args.slug, "phase": "done", "handover": out}, ensure_ascii=False))
         return 0
-    st = branch_state(args.slug, info) if kind in ("merge", "merge-reviewed") else None
+    st = branch_state(args.slug, info) if kind in ("merge", "merge-reviewed", "pr-merge") else None
     code = cmd_job(argparse.Namespace(action="archive", slug=args.slug))
     if code == 0 and st and st.get("branch"):
         # merged: its worktree and branch go. A squash merge leaves the branch unmerged in git's eyes: it is
         # deleted when main holds every file the branch changed as the branch has it
-        force = squash_merged(native_path(info.get("path") or ""), st["main"], st["branch"])
+        wt = native_path((info.get("worktree") or {}).get("path") or "")
+        force = not st.get("uncommitted") and not (wt and os.path.isdir(wt) and worktree_changed(wt)) \
+            and squash_merged(native_path(info.get("path") or ""), st["main"], st["branch"])
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             done, _ = quietly(lambda job: clean_job(job, force), args.slug)
@@ -4077,10 +4088,11 @@ def squash_merged(cwd, main, branch):
     code, base = git_out(cwd, "merge-base", main, branch)
     if code != 0 or not base.strip():
         return False
-    code, names = git_out(cwd, "diff", "--name-only", base.strip(), branch)
-    if code != 0 or not names.strip():
+    code, names = git_names(cwd, "diff", "--name-only", base.strip(), branch)
+    if code != 0 or not names:
         return False
-    return git_out(cwd, "diff", "--quiet", main, branch, "--", *names.split())[0] == 0
+    # every name as a literal path: a pathspec that matches nothing would compare nothing
+    return git_out(cwd, "--literal-pathspecs", "diff", "--quiet", main, branch, "--", *names)[0] == 0
 
 
 def hands_over(info):
@@ -4806,6 +4818,15 @@ def git_out(cwd, *args, **kw):
     p = run_timed(["git", "-C", cwd] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     out = p.stdout.decode("utf-8", "replace")
     return p.returncode, (out.rstrip() if kw.get("keep_lead") else out.strip())
+
+
+def git_names(cwd, *args):
+    """(exit code, [path]) of a git command that lists paths: NUL-separated and unquoted, so a name with a
+    space or a non-ASCII letter comes back as it is."""
+    p = run_timed(["git", "-c", "core.quotepath=off", "-C", cwd] + list(args) + ["-z"],
+                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    names = [n for n in p.stdout.decode("utf-8", "replace").split("\0") if n]
+    return p.returncode, names
 
 
 def job_branch(job, info):

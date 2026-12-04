@@ -201,7 +201,8 @@ class TestHandover(ChildBase):
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.check_call(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "oke/fix-a", wt])
         s = oke.load_state()
-        s["jobs"]["fix-a"]["worktree"] = {"path": wt}
+        head = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"]).decode().strip()
+        s["jobs"]["fix-a"]["worktree"] = {"path": wt, "start": head}
         s["jobs"]["fix-a"]["worked"] = True
         oke.save_state(s)
         return wt, g
@@ -243,6 +244,28 @@ class TestHandover(ChildBase):
         subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "--squash", "oke/fix-a"])
         subprocess.check_call(g + ["-C", self.repo, "commit", "-qm", "squash"])
         self.assertTrue(oke.squash_merged(self.repo, main, "oke/fix-a"))
+
+
+    def test_names_with_spaces_and_korean_are_compared_as_they_are(self):
+        import subprocess
+        wt, g = self.worktree()
+        for name in (u"my file.txt", u"한.txt"):
+            with io.open(os.path.join(wt, name), "w", encoding="utf-8") as f:
+                f.write(u"x")
+        subprocess.check_call(["git", "-C", wt, "add", "-A"])
+        subprocess.check_call(g + ["-C", wt, "commit", "-qm", "x"])
+        main = oke.default_branch(self.repo)
+        self.assertFalse(oke.squash_merged(self.repo, main, "oke/fix-a"))  # main holds none of it
+        before = oke.job_diff_hash(oke.load_state()["jobs"]["fix-a"])
+        with io.open(os.path.join(wt, u"한.txt"), "w", encoding="utf-8") as f:
+            f.write(u"changed after the review")
+        self.assertNotEqual(oke.job_diff_hash(oke.load_state()["jobs"]["fix-a"]), before)
+
+    def test_a_done_job_is_not_reviewed_again(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "done"
+        oke.save_state(s)
+        self.assertEqual(self.run_cli("job", "review", "fix-a")[0], 1)
 
 
 if __name__ == "__main__":
