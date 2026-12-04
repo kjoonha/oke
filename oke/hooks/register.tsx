@@ -52,6 +52,9 @@ let home: string | null = null
 let aliases: [string, string][] = []
 let theme: string | null = null  // config.json `theme`: the band's characters
 let statusOn = true  // config.json `statusline`: OKe's row on the status line
+let icons = 'emoji'  // config.json `icons`: emoji, nerd or plain
+// a worker's or reviewer's session (no role of its own): the job folder its launch named, where its task list goes
+let childFolder: string | null = null
 // a PM's own memory.md and what it learned today (tick), for the status line
 let pmStats: { memory?: Memory | null, today?: number } | null = null
 let statusDrawn = false  // the status line carries OKe's row: the band leaves its own status line out
@@ -324,6 +327,7 @@ async function refreshLearnedOnce($: any): Promise<void> {
       const out = await oke($, ['learned', '--session', sessionId, '--json', '--limit', String(LEARNED_SHOWN)])
       if (out && typeof out.pm === 'string' && out.pm) {
         if (typeof out.statusline === 'boolean') statusOn = out.statusline
+        if (typeof out.icons === 'string') icons = out.icons
         if (typeof out.theme === 'string') retint(theme = out.theme)
         next = {
           pm: out.pm, today: Number(out.today) || 0, cost: Number(out.cost) || 0, notice: String(out.notice ?? ''),
@@ -399,6 +403,7 @@ async function tick($: any, fresh = false) {
     theme = out.theme ?? theme
     retint(theme)
     statusOn = out.statusline ?? statusOn
+    icons = typeof out.icons === 'string' ? out.icons : icons
     pmStats = out.self && typeof out.self === 'object' ? out.self : null
     job = out.job ?? null
     seq = out.seq ?? null
@@ -1176,22 +1181,35 @@ export type StatusBits = {
 }
 type Bit = Part & { color?: string }
 
+/** The status line's icons per config `icons`: emoji; nerd, a Nerd Font's Font Awesome glyphs (the same code points in
+ * every Nerd Font version); plain, characters any font has. */
+export const ICONS: Record<string, Record<string, string>> = {
+  emoji: { oke: '🎼', who: '👤', waits: '🙋', ctx: '💬', mem: '🧠', today: '✨', working: '🏃', jobs: '📦', on: '🟢', off: '⚪', cost: '💲' },
+  nerd: {
+    oke: '\uf001', who: '\uf007', waits: '\uf0f3', ctx: '\uf075', mem: '\uf1c0', today: '\uf005', working: '\uf013',
+    jobs: '\uf1b2', on: '\uf111', off: '\uf10c', cost: '\uf155',
+  },
+  plain: { oke: '♪', who: '@', waits: '?', ctx: 'ctx', mem: 'mem', today: '+', working: '>', jobs: '#', on: '●', off: '○', cost: '$' },
+}
+
 /** A percentage's color: green while there is room, yellow when it gets full, red near the top. */
 const level = (p: number) => (p < 60 ? INK.green : p < 85 ? INK.yellow : INK.red)
 
 /** The row's parts, in emoji and numbers; a higher `drop` goes first when the row is too narrow. */
-export function statusBits(b: StatusBits): Bit[] {
+export function statusBits(b: StatusBits, set: string = icons): Bit[] {
   const mem = b.memory ? Math.round(100 * b.memory.chars / b.memory.cap) : null
+  const I = ICONS[set] ?? ICONS.emoji!
+  const pm = set === 'emoji' ? '' : ' '  // a glyph of one cell needs its space; an emoji has its own width
   const bits: (Bit | null)[] = [
-    { text: b.orchestrator ? '🎼 OKe' : `👤 ${b.who}`, drop: 0, color: INK.lavender },
-    b.waits ? { text: `🙋 ${b.waits}`, drop: 1, color: INK.yellow } : null,
-    b.ctx !== undefined ? { text: `💬 ${b.ctx}%`, drop: 2, color: level(b.ctx) } : null,
-    mem !== null ? { text: `🧠 ${mem}%`, drop: 3, color: level(mem) } : null,
-    b.today ? { text: `✨ ${b.today}`, drop: 4, color: INK.magenta } : null,
-    b.working ? { text: `🏃 ${b.working}`, drop: 5, color: INK.cyan } : null,
-    b.jobs ? { text: `📦 ${b.jobs}`, drop: 5, color: INK.cyan } : null,
-    b.pms?.length ? { text: b.pms.map(p => `${p.name}${p.on ? '🟢' : '⚪'}`).join(' '), drop: 6, color: INK.white } : null,
-    b.cost ? { text: `💲${b.cost.toFixed(2)}`, drop: 7, color: INK.dim } : null,
+    { text: b.orchestrator ? `${I.oke} OKe` : `${I.who} ${b.who}`, drop: 0, color: INK.lavender },
+    b.waits ? { text: `${I.waits} ${b.waits}`, drop: 1, color: INK.yellow } : null,
+    b.ctx !== undefined ? { text: `${I.ctx} ${b.ctx}%`, drop: 2, color: level(b.ctx) } : null,
+    mem !== null ? { text: `${I.mem} ${mem}%`, drop: 3, color: level(mem) } : null,
+    b.today ? { text: `${I.today} ${b.today}`, drop: 4, color: INK.magenta } : null,
+    b.working ? { text: `${I.working} ${b.working}`, drop: 5, color: INK.cyan } : null,
+    b.jobs ? { text: `${I.jobs} ${b.jobs}`, drop: 5, color: INK.cyan } : null,
+    b.pms?.length ? { text: b.pms.map(p => `${p.name}${pm}${p.on ? I.on : I.off}`).join(' '), drop: 6, color: INK.white } : null,
+    b.cost ? { text: `${I.cost}${set === 'nerd' ? ' ' : ''}${b.cost.toFixed(2)}`, drop: 7, color: INK.dim } : null,
   ]
   return bits.filter((p): p is Bit => p !== null)
 }
@@ -1853,6 +1871,7 @@ export const register: Register = on => {
     // the process env has no session id (seen live): ask the session itself
     sessionId = await $.session.id()
     pane = (await $.env.get('HERDR_PANE_ID')) || `session:${sessionId}`
+    childFolder = (await $.env.get('OKE_FOLDER')) || null
     if (!pane) return r
     // A process that died during a backoff leaves its marker; this one starts clean.
     if (await okeRunning($)) await clearRetry($)
@@ -2020,9 +2039,10 @@ export const register: Register = on => {
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
       const list = await update($, todos, old => applyTask(old, tool, e, ran.result))
-      if (folder) {
+      const keep = role === null && childFolder ? childFolder : folder
+      if (keep) {
         try {
-          await $.fs.write(`${folder}/todos.json`.replace(/\\/g, '/'), JSON.stringify(list))
+          await $.fs.write(`${keep}/todos.json`.replace(/\\/g, '/'), JSON.stringify(list))
         } catch {
           // the board just shows the older list
         }
@@ -2356,6 +2376,21 @@ export const register: Register = on => {
       return <Text color={INK.green}>{` ${bar.length <= 12 ? bar : ''} ${done}/${list.length}`}</Text>
     }
 
+    // a PM's own check and blocked lines: only those that name a job still on the board (they piled up)
+    const onBoard = tree.flatMap(r => r.jobs).filter(j => !j.archived).map(j => j.job)
+    const namesJob = (line: string) => onBoard.some(j =>
+      new RegExp(`(^|[^\\w-])${j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(line))
+    const noteChip = chip
+    // a worker's steps in their order: done, the one in progress, the ones to come
+    const flowRows = (list: Todo[]) => list.map(t => {
+      const [tm, tc] = TODO[TODO[t.status] ? t.status : 'pending']!
+      return <Text color={tc} dimColor={t.status === 'completed'} bold={t.status === 'in_progress'}>{`${tm} ${t.content}`}</Text>
+    })
+    const noteRows = (notes: [string, string, string][], wrap: 'wrap' | 'truncate-end', max: number) => notes.slice(0, max).map(([kind, text]) => {
+      const [, mark, label, noteColor] = NOTES.find(n => n[2] === kind) ?? ['', '!', kind, INK.magenta]
+      return <Text wrap={wrap}>{noteChip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${text}`}</Text></Text>
+    })
+
     const toggle = (agent: string) =>
       void update($, expanded, list => (list.includes(agent) ? list.filter(a => a !== agent) : [...list, agent]))
     // the X of a finished job's card: it leaves the board, its archive stays
@@ -2377,7 +2412,7 @@ export const register: Register = on => {
       const extra = [n.report ? `report ${n.report}` : '', n.overdue ? `over expected ${n.overdue}` : ''].filter(Boolean)
       const isOpen = open.includes(n.agent)
       const notes = NOTES.flatMap(([title, mark, label, noteColor]) =>
-        section(n.board, title, 5).map(line => (
+        section(n.board, title, 100).filter(line => n.role !== 'pm' || label === 'decide' || namesJob(line)).slice(0, 5).map(line => (
           <Text>{chip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${line}`}</Text></Text>
         )))
       return (
@@ -2555,8 +2590,17 @@ export const register: Register = on => {
               </Box>
             </Box>
             {focusLine}
+            {job.flow?.tasks?.length && !done
+              ? <Text wrap="truncate-end">
+                  <Text color={INK.dim}>{job.flow.by === 'reviewer' ? 'rv' : 'w'}</Text>
+                  {progress(job.flow.tasks)}
+                  {job.flow.at ? <Text color={INK.dim}>{` · ${elapsed(Date.now() - job.flow.at * 1000)} ago`}</Text> : ''}
+                </Text>
+              : ''}
+            {noteRows(job.notes ?? [], wrap, isOpenJob ? 20 : 3)}
             {isOpenJob
               ? [
+                  ...(job.flow?.tasks?.length ? [<Box flexDirection="column" paddingLeft={1}>{flowRows(job.flow.tasks)}</Box>] : []),
                   job.summary ? <Text color={INK.white} wrap="wrap">{job.summary}</Text> : '',
                   job.words
                     ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>

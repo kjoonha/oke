@@ -1349,7 +1349,8 @@ def cmd_learned(oke, args):
         config = oke.load_config()
         out = {"pm": pm or None, "today": count, "cost": cost_today(oke), "lines": lines,
                "memory": memory_use(oke, pm) if pm else None,
-               "statusline": config.get("statusline") is not False, "theme": config.get("theme")}
+               "statusline": config.get("statusline") is not False, "theme": config.get("theme"),
+               "icons": config.get("icons") if config.get("icons") in oke.ICON_SETS else "emoji"}
         notice = take_notice(oke, args.session) if args.session else ""
         if notice:  # shown once: the next call finds it gone
             out["notice"] = notice

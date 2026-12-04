@@ -79,8 +79,8 @@ def child_env():
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS")
     keep_prefix = ("CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_", "CLAUDE_CODE_DISABLE_")
     return dict((k, v) for k, v in os.environ.items()
-                if k in keep or k.startswith(keep_prefix)
-                or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT")))
+                if k != "OKE_FOLDER" and (k in keep or k.startswith(keep_prefix)
+                                          or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT"))))
 
 
 def run_claude(args, cwd=None):

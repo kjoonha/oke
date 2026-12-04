@@ -562,6 +562,34 @@ test('task tool calls are written to the agent folder', async ($, on) => {
   expect(JSON.parse(last.text)).toEqual([{ id: '1', content: 'write sub', status: 'in_progress' }])
 })
 
+test('a worker session keeps its task list in the job folder its launch named', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { OKE_FOLDER: '/h/jobs/fix-a/fix-a-w' })
+  const was = tickRole
+  tickRole = null as any
+  try {
+    engine(on, [], [])
+    const writes: { path: string; text: string }[] = []
+    on('fs.write', (_: any, e: any) => {
+      writes.push({ path: e.path, text: e.text })
+      return { value: undefined }
+    })
+    on('tool.call', () => ({ result: { task: { id: '1' } } }))
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.tool.call({ tool: 'TaskCreate', subject: 'add neg', description: 'd' } as any)
+    expect(writes.map(w => w.path.replace(/\\/g, '/'))).toContain('C:/h/jobs/fix-a/fix-a-w/todos.json')
+  } finally {
+    tickRole = was
+  }
+})
+
+test('the status line icons: emoji, Nerd Font glyphs or plain characters', () => {
+  const b = { who: 'OKe', orchestrator: true, ctx: 40, waits: 1, pms: [{ name: 'calc', on: true }], cost: 1.5 }
+  expect(statusBits(b, 'emoji').map(x => x.text)).toEqual(['🎼 OKe', '🙋 1', '💬 40%', 'calc🟢', '💲1.50'])
+  expect(statusBits(b, 'nerd').map(x => x.text)).toEqual(['\uf001 OKe', '\uf0f3 1', '\uf075 40%', 'calc \uf111', '\uf155 1.50'])
+  expect(statusBits(b, 'plain').map(x => x.text)).toEqual(['♪ OKe', '? 1', 'ctx 40%', 'calc ●', '$1.50'])
+})
+
 test('task calls of a subagent stay off the agent board', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })

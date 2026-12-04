@@ -1,6 +1,7 @@
 """A job's worker and reviewer as sessions of their own: `job work`, `job review`, `job verdict`, `job worked`."""
 import io
 import json
+import time
 import os
 
 from test_slice3 import InboxBase
@@ -182,6 +183,62 @@ class TestWorked(ChildBase):
         self.run_cli("job", "work", "fix-a")
         oke.stop_children("fix-a")
         self.assertEqual(self.rt.closed, ["fix-a-id"])
+
+    def child_files(self):
+        w, rv = oke.child_folder("fix-a", "worker"), oke.child_folder("fix-a", "reviewer")
+        for d in (w, rv):
+            if not os.path.isdir(d):
+                os.makedirs(d)
+        with io.open(os.path.join(w, "todos.json"), "w", encoding="utf-8") as f:
+            json.dump([{"id": "1", "content": "add neg", "status": "completed"},
+                       {"id": "2", "content": "test neg", "status": "in_progress"},
+                       {"id": "3", "content": "run the check", "status": "pending"}], f)
+        with io.open(os.path.join(w, "board.md"), "w", encoding="utf-8") as f:
+            f.write(u"## Decision needed\nnone\n## Blocked\nnone\n## To check\n- run it on the real simulator: "
+                    u"the test is a mock\n")
+        with io.open(os.path.join(rv, "report.md"), "w", encoding="utf-8") as f:
+            f.write(u"agent: fix-a-rv\n---\nverdict: pass\n1. fine\n## To check\n- the timeout on a slow disk\n")
+
+    def test_the_card_shows_the_workers_steps_and_notes_and_the_handover_asks_them(self):
+        self.run_cli("job", "work", "fix-a")
+        self.child_files()
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        job = [j for repo in oke.board_tree(oke.load_state(), self.rt.agents()) for j in repo["jobs"]
+               if j["job"] == "fix-a"][0]
+        self.assertEqual(job["flow"]["by"], "worker")
+        self.assertEqual([t["status"] for t in job["flow"]["tasks"]], ["completed", "in_progress", "pending"])
+        self.assertEqual(job["now"], "test neg")
+        self.assertEqual(job["notes"], [["check", "run it on the real simulator: the test is a mock", "worker"],
+                                        ["check", "the timeout on a slow disk", "reviewer"]])
+        s = oke.load_state()
+        s["jobs"]["fix-a"].update(phase="done", handover="waiting")
+        oke.save_state(s)
+        job = [j for repo in oke.board_tree(oke.load_state(), self.rt.agents()) for j in repo["jobs"]
+               if j["job"] == "fix-a"][0]
+        self.assertEqual(len(job["notes"]), 2)  # a job waiting for its handover keeps them
+        notes = oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["notes"]
+        self.assertEqual(notes[0], {"kind": "check", "text": "run it on the real simulator: the test is a mock"})
+
+    def test_a_list_and_notes_from_an_earlier_round_show_nothing(self):
+        self.run_cli("job", "work", "fix-a")
+        self.child_files()
+        later = time.time() + 5
+        for role in ("worker", "reviewer"):
+            path = os.path.join(oke.child_folder("fix-a", role), "assignment.md")
+            with io.open(path, "a", encoding="utf-8") as f:
+                f.write(u"x")
+            os.utime(path, (later, later))  # the next round's assignment
+        self.assertEqual(oke.job_flow("fix-a", "working"), (None, []))
+
+    def test_a_child_launch_names_its_folder_for_its_task_list(self):
+        folder = oke.child_folder("fix-a", "worker")
+        os.makedirs(folder)
+        args = oke.launch_args("worker", oke.load_config(), oke.oke_home(), "plugin", folder=folder)
+        settings = args[args.index("--settings") + 1]
+        with io.open(settings, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["env"]["OKE_FOLDER"], folder)
 
     def test_the_board_shows_the_sessions_and_attach_finds_their_runtime(self):
         self.run_cli("job", "work", "fix-a")

@@ -120,6 +120,7 @@ def load_config():
         "effort": {},
         "theme": "disco",  # the band's characters: disco (default), slime, mushroom, cute-dog, cute-cat, ... (README lists all)
         "statusline": True,  # OKe's row on the status line, under the user's own statusLine command
+        "icons": "emoji",  # its icons: emoji, nerd (a Nerd Font's Font Awesome glyphs), plain (characters any font has)
         # a PM, worker or reviewer compacts at a task boundary only from this much context used
         "compact_min_percent": 30,
         # the board says `quiet Nm` for a PM with open work and no sign of life for this many minutes
@@ -567,6 +568,8 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True):
     # basic mode's hooks skip a team agent; a worker and a reviewer get their PM's memory: empty, over the
     # OKE_TEAM=1 of the PM whose command starts them
     env["OKE_TEAM"] = "1" if team else ""
+    if not team:
+        env["OKE_FOLDER"] = folder  # a worker's or reviewer's mod keeps its task list there, for the board
     env["OKE_HOME"] = oke_home()  # the skills say $OKE_HOME; a herdr pane does not inherit it
     settings = {"hooks": hooks, "env": env}
     # the user's compaction setting holds in children too; effort does not (a user's max
@@ -598,13 +601,18 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True):
     return path
 
 
-def write_dirs_settings(folder, dirs):
+ICON_SETS = ("emoji", "nerd", "plain")
+
+
+def write_dirs_settings(folder, dirs, child=False):
     """Settings for a child started without lean_launch: only the folders it may read beyond its own,
     laid over the user's settings (which it reads as usual). Returns the file path, or None if unwritable."""
     path = os.path.join(folder, "dirs-settings.json")
+    settings = {"permissions": {"additionalDirectories": list(dirs)}}
+    if child:
+        settings["env"] = {"OKE_FOLDER": folder}  # its mod keeps its task list there, for the board
     try:
-        write_private(path, json.dumps({"permissions": {"additionalDirectories": list(dirs)}},
-                                       indent=2, ensure_ascii=False))
+        write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
     except (IOError, OSError):
         return None
     return path
@@ -623,7 +631,8 @@ ROLE_TOOLS = {
 ROLE_TOOLS["worker"] = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "SendMessage",
                         "TaskCreate", "TaskUpdate", "TaskList"] + (["PowerShell"] if os.name == "nt" else [])
 # read-only: no Edit or Write; its commands run the job's checks
-ROLE_TOOLS["reviewer"] = ["Bash", "Read", "Glob", "Grep", "SendMessage"] + (["PowerShell"] if os.name == "nt" else [])
+ROLE_TOOLS["reviewer"] = ["Bash", "Read", "Glob", "Grep", "SendMessage", "TaskCreate", "TaskUpdate",
+                          "TaskList"] + (["PowerShell"] if os.name == "nt" else [])
 CHILD_ROLES = ("worker", "reviewer")
 # Always on, whatever the PM writes: built-in tools only (user's choice). MCP servers
 # and plugins come only from the assignment header.
@@ -974,7 +983,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     if not settings:
         # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
         # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
-        plain = write_dirs_settings(folder, dirs)
+        plain = write_dirs_settings(folder, dirs, child=role in CHILD_ROLES)
         if plain:
             args += ["--settings", plain]
         else:
@@ -2375,6 +2384,13 @@ def worker_assignment(job, info, extras):
         u"- The plan (its Steps and its Check command): %s/plan.md" % jdir,
         u"- Work in `%s` only. Change nothing outside the job." % shown_path(job_cwd(info)),
         u"## How you work",
+        u"- Keep your steps as tasks (TaskCreate, then TaskUpdate as each starts and ends): the user's board shows "
+        u"them on the job's card, the one in progress as what the job does now.",
+        u"- Keep `%s/board.md` up to date whenever one of these changes (rewrite the file; `none` when empty): "
+        u"`## Decision needed` (a decision someone must make: who, and the question), `## Blocked` (what stops "
+        u"you), `## To check` (what the user should check before taking the change, and why: a test you could "
+        u"not run, a mock, an assumption). The job's card and its handover question show them; drop a line "
+        u"once it no longer holds." % folder.replace("\\", "/"),
         u"1. Do the plan's steps, then run its Check command until it passes.",
         u"2. Ask for a review: `%s job review %s%s`. It starts your reviewer `%s`, or says it already runs: "
         u"then tell it with SendMessage `[%s rN] ready: <what you changed>` (N: the round it printed)."
@@ -2493,6 +2509,10 @@ def review_how(job, info, failed):
         u"change against the user's words and the plan (%s). Run the checks you need." % (
             os.path.join(oke_home(), "jobs", job).replace("\\", "/") + "/intake.md and plan.md"),
         u"- Read only: change no file, commit nothing.",
+        u"- Keep the review's steps as tasks (TaskCreate, TaskUpdate): the user's board shows them on the job's card.",
+        u"- What the user should check before taking the change (what you could not verify, and why): end your "
+        u"verdict's text with `## To check` and one line each (the job's card and its handover question show "
+        u"them).",
         u"- Record each round's verdict: `%s job verdict %s pass` or `%s job verdict %s changes`, with your "
         u"findings on stdin (`--text -`: numbered, each with file:line and why)." % (cmd, job, cmd, job),
         u"- Then SendMessage the worker `%s`: `[%s rN] changes: <findings>`, or `[%s rN] pass`. On pass, also "
@@ -3018,6 +3038,67 @@ def job_result(job_dir):
     return (text_section(text, "Summary") or "").strip()[:RESULT_MAX]
 
 
+LIST_MARK = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
+CHILD_NOTES = (("Decision needed", "decide"), ("Blocked", "blocked"), ("To check", "check"))
+
+
+def child_folder(job, role):
+    return os.path.join(oke_home(), "jobs", job, job + ("-w" if role == "worker" else "-rv"))
+
+
+def job_flow(job, step):
+    """(flow, notes) of a job's own sessions. flow: the task list its worker keeps (its reviewer's while it
+    reviews), {by, tasks: [{content, status}], at}, or None; notes: [[kind, text, by]] from the board.md each
+    keeps in its folder (`decide`, `blocked`, `check`). They go with the job: an archived job shows none."""
+    def fresh(path, role):
+        """`path` was written in the round its session works now: after its assignment."""
+        try:
+            return os.path.getmtime(path) >= os.path.getmtime(os.path.join(child_folder(job, role), "assignment.md"))
+        except OSError:
+            return os.path.exists(path)
+
+    flows = {}
+    for role in CHILD_ROLES:
+        path = os.path.join(child_folder(job, role), "todos.json")
+        if not fresh(path, role):
+            continue
+        todos = read_json(path, [])
+        todos = [{"content": str(t.get("content") or "").strip(), "status": str(t.get("status") or "pending")}
+                 for t in (todos if isinstance(todos, list) else []) if isinstance(t, dict)]
+        todos = [t for t in todos if t["content"]]
+        if todos:
+            try:
+                at = os.path.getmtime(path)
+            except OSError:
+                at = None
+            flows[role] = {"by": role, "tasks": todos, "at": at}
+    flow = (flows.get("reviewer") if step == "reviewing" else None) or flows.get("worker") or flows.get("reviewer")
+    notes = []
+    for role in CHILD_ROLES:
+        path = os.path.join(child_folder(job, role), "board.md" if role == "worker" else "report.md")
+        if not fresh(path, role):
+            continue
+        try:
+            with io.open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (IOError, OSError):
+            continue
+        for title, kind in CHILD_NOTES:
+            for line in (text_section(text, title) or "").splitlines():
+                line = LIST_MARK.sub("", line).strip()  # only the list mark: `__init__` stays as written
+                if line and line.lower() not in ("none", "-") and not any(n[1] == line for n in notes):
+                    notes.append([kind, line, role])
+    return flow, notes
+
+
+def flow_now(flow):
+    """The task the job's session is on now, or ""."""
+    for t in (flow or {}).get("tasks") or []:
+        if t["status"] == "in_progress":
+            return t["content"]
+    return ""
+
+
 def job_now(job, pm, pm_report, alone):
     """What an open job does now, on one line ("" when nothing says): the PM's task in progress that
     names the job, then what its `waiting` report waits on, then its PM's board.md `## Now` line that names
@@ -3198,6 +3279,10 @@ def board_tree(state, agents, only_key=None):
                 pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or ""))
             step = job_step(job, info, pm_report)
             steps, at = job_steps(step, is_answer(info))
+            flow, notes = job_flow(job, step)
+            now = "" if info.get("phase") in DONE_PHASES else job_now(job, node, pm_report, alone)
+            if step in ("working", "reviewing") and flow_now(flow):
+                now = flow_now(flow)  # what the worker (or reviewer) does, in its own words
             seq, _, report_at = pm_job_report(job)
             # when this step began: the PM's `waiting` report for it (planner, worker, review), else the phase
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
@@ -3206,7 +3291,7 @@ def board_tree(state, agents, only_key=None):
                          "job": job, "phase": info.get("phase"), "agents": nodes,
                          "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step,
                          "summary": job_summary(os.path.join(oke_home(), "jobs", job)), "steps": steps, "at": at,
-                         "now": "" if info.get("phase") in DONE_PHASES else job_now(job, node, pm_report, alone),
+                         "now": now, "flow": flow, "notes": notes,
                          "result": job_result(os.path.join(oke_home(), "jobs", job))
                          if info.get("phase") == "done" else "",
                          "size": info.get("size"), "direct": bool(info.get("direct")),
@@ -3406,6 +3491,7 @@ def cmd_tick(args):
         config = load_config()
         out["wiki"], out["theme"] = config["wiki_path"], config["theme"]
         out["statusline"] = config.get("statusline") is not False
+        out["icons"] = config.get("icons") if config.get("icons") in ICON_SETS else "emoji"
         # a folder reached through a symbolic link has a second name (seen live: ~/.oke a link to
         # another disk): the mod reads a path under either as the one above
         out["aliases"] = path_aliases([out["home"], out["wiki"]])
@@ -4286,7 +4372,8 @@ def handover_choices(job, info):
         keys = ["clean", "later"]
     else:
         keys = ["revise", "pr", "merge", "merge-reviewed", "later"]
-    return {"state": handover_line(st), "pr": st["pr"],
+    notes = [{"kind": n[0], "text": n[1]} for n in job_flow(job, "done")[1]]
+    return {"state": handover_line(st), "pr": st["pr"], "notes": notes,
             "choices": [{"key": k, "label": HANDOVER_LABELS[k]} for k in keys]}
 
 

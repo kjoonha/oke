@@ -53,6 +53,10 @@ export type BoardJob = {
   sessions?: { role: string; agent: string; runtime: string; alive: boolean }[]
   /** A done job's handover: waiting (the user is asked), later (they decide later), or the choice in progress. */
   handover?: string | null
+  /** The task list its worker keeps (its reviewer's while it reviews): `at` when it last changed, epoch seconds. */
+  flow?: { by: string; tasks: Todo[]; at?: number | null } | null
+  /** What its worker and reviewer noted in their board.md: [kind (decide, blocked, check), text, by]. */
+  notes?: [string, string, string][]
   /** When the user last spoke to its PM or a subagent directly (`oke job note`), epoch seconds. */
   note?: number
 }

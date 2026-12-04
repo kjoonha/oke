@@ -48,13 +48,13 @@ updated: <ISO time>
 ## Now        (per job: what and why, 1-2 lines)
 ## Done       (last 5)
 ## Next
-## Blocked
+## Blocked          (what stops a job you run yourself: `<job>: <what>`)
 ## Decisions        (made already, last 5: one sentence each in the language the Language rule names, "<what> — <why>", e.g. "review the result files instead of a diff — the repo is pinned, so the diff is empty")
 ## Decision needed    (open decisions: who decides (user or PM) and the question)
-## To check    (what someone should check, and why)
+## To check    (what someone should check, and why: `<job>: <what>`)
 ```
 
-Write `none` in a section with nothing in it. The board only shows: a decision the user must make still goes in a `question` report.
+Write `none` in a section with nothing in it. A job's worker and reviewer keep its own Blocked and To check in their folders (the board shows them on the job's card, and the handover question): write here only what you found yourself, each line starting with its job (the board shows such a line while that job is on it), and drop a line once it no longer holds. The board only shows: a decision the user must make still goes in a `question` report.
 
 3. Before every turn ends, every open job you work on has a `report.md` in its `pm` folder with the `seq` of its assignment. Overwrite it:
 
