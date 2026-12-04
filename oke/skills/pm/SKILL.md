@@ -88,6 +88,8 @@ on: <what you wait for, when type is waiting>
    Ask only what the user can answer without knowing OKe: what they want, what to keep, which result they prefer. Write each option as what the user gets (which files change, where, committed or not), never as an OKe setting, mode or command. When an OKe rule blocks the work (not a choice the user makes), do not ask: report `blocked` with a header line `rule: <what OKe refuses and why, one line>` and the details in Summary.
 
    Leave a report that already has the current `seq` and a final type alone until the job's next assignment.
+
+   **Tell the orchestrator yourself.** Right after you write a final report (`done`, `question`, `blocked`, `failed`; never `waiting`), run `$OKE job tell <job>`. It prints `{"to": ..., "text": ...}`: call `SendMessage` with that `to` and that `text`, exactly as given, in the same response if you can. It prints `{"sent": "mail"}` when the orchestrator cannot be messaged by name: OKe sent it, nothing more to do. A line you do not send before your turn ends goes as mail anyway, and it is logged as OKe feedback.
 4. Write decisions into files as you make them.
 5. Batch what does not depend on each other: several tool calls in one response, or one Bash call with the commands joined by `&&`. Every response costs a turn. For example: the checkout's `git status --short`, the Check command's run and the files a small plan touches, all at once; the plan's Write together with `$OKE job planned <job>`; a report's Write together with the board's Write.
 

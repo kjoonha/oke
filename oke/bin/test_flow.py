@@ -1,6 +1,7 @@
 """One job flow: a PM's waits, questions ask the user in a fixed form,
 a request may end as an answer, a plan may have no Check command, reviews grade each criterion,
 and the board speaks the user's words."""
+import contextlib
 import io
 import json
 import os
@@ -107,6 +108,89 @@ class TestWaitingOn(FlowWait):
             self.assertEqual(self.no_reports_wait(), "report done fix-a")
         finally:
             oke.look_at = look
+
+    def tell(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = oke.main(["job", "tell"] + list(args))
+        return code, (json.loads(out.getvalue()) if out.getvalue().strip() else None), err.getvalue()
+
+    def test_a_pm_tells_the_orchestrator_its_report_itself_by_name(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        s["orchestrator"]["session"] = "sid-orch"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        rows = oke.runtime_bg.BgRuntime.rows
+        oke.runtime_bg.BgRuntime.rows = lambda self: [{"sessionId": "sid-orch", "name": "main wren"}]
+        try:
+            code, out, _ = self.tell("fix-a")
+            self.assertEqual(code, 0)
+            self.assertEqual(out, {"to": "main wren", "text": "[fix-a #2] report done fix-a"})
+            code, out, _ = self.tell("fix-a")  # once per report
+            self.assertEqual(out["text"], None)
+        finally:
+            oke.runtime_bg.BgRuntime.rows = rows
+        self.assertEqual(oke.take_orch_mail(), [])  # told directly: no mail
+        self.assertEqual(oke.report_out("pm-toy", "pm-toy"), [])  # and the turn's end sends nothing
+
+    def test_an_orchestrator_with_no_name_gets_the_report_as_mail(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: blocked\nseq: 2\n---\n## Summary\nno access\n")
+        code, out, _ = self.tell("fix-a")
+        self.assertEqual((code, out), (0, {"sent": "mail"}))
+        self.assertEqual([m["text"] for m in oke.take_orch_mail()], ["report blocked fix-a"])
+
+    def test_a_question_the_user_could_not_read_is_not_told(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: question\nseq: 2\n---\n## Summary\nwhich?\n")
+        code, out, err = self.tell("fix-a")
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("cannot go to the user", err)
+        self.assertEqual(oke.take_orch_mail(), [])
+
+    def told_line(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "working"
+        s["orchestrator"]["session"] = "sid-orch"
+        oke.save_state(s)
+        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
+        rows = oke.runtime_bg.BgRuntime.rows
+        oke.runtime_bg.BgRuntime.rows = lambda self: [{"sessionId": "sid-orch", "name": "main wren"}]
+        try:
+            return self.tell("fix-a")
+        finally:
+            oke.runtime_bg.BgRuntime.rows = rows
+
+    def test_a_sent_line_is_never_mailed(self):
+        self.told_line()
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["told"]["seq"], 2)
+        self.tell("fix-a", "--sent", "2")
+        self.assertNotIn("told", oke.load_state()["jobs"]["fix-a"])
+        self.assertEqual(oke.flush_told("pm-toy", "its turn ended"), 0)
+        self.assertEqual(oke.take_orch_mail(), [])
+
+    def test_a_line_never_sent_is_mailed_and_logged(self):
+        self.told_line()
+        self.assertEqual(oke.flush_told("pm-toy", "it died"), 1)
+        self.assertEqual([m["text"] for m in oke.take_orch_mail()], ["[fix-a #2] report done fix-a"])
+        self.assertIn("noack", [e["kind"] for e in oke.read_feedback()])
+        self.assertEqual(oke.flush_told("pm-toy", "it died"), 0)  # once
+
+    def test_a_line_the_pm_never_sent_goes_as_mail(self):
+        code, out, _ = self.tell("fix-a", "--mail-text", "[fix-a #2] report done fix-a")
+        self.assertEqual(out, {"sent": "mail"})
+        self.assertEqual([m["text"] for m in oke.take_orch_mail()], ["[fix-a #2] report done fix-a"])
+
+    def test_tell_needs_a_final_report_of_the_current_seq(self):
+        self.pm_job("fix-a", 2, WAITING(2, None))
+        code, out, err = self.tell("fix-a")
+        self.assertEqual(code, 1)
+        self.assertIn("no final report", err)
 
     def test_the_board_shows_a_jobs_subagents_running_and_the_newest_one_ended(self):
         # seen live: a crash-killed worker kept its job red on the board while a newer one worked

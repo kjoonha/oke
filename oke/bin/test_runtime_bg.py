@@ -198,20 +198,90 @@ class TestSpawnInBg(BgBase):
         self.assertEqual((rec["pane"], rec["terminal"]), ("a2", "a2"))
         self.assertEqual(self.argv()[1][0], prompt)
 
-    def test_outside_herdr_the_default_is_bg(self):
+    def start_dead_pm(self, spawn_codes, open_job=True):
+        os.environ["OKE_RUNTIME"] = "bg"
+        st = oke.load_state()
+        put_pm(st, "k", {"agent": "pm-toy", "pane": "a2", "session": "s-old", "role": "pm", "seq": 1})
+        if open_job:
+            st["jobs"]["fix-a"] = {"pm": "pm-toy", "phase": "working"}
+        oke.save_state(st)
+        seen = []
+        was_spawn, was_alive = oke.cmd_spawn, oke.pm_alive
+        self.addCleanup(setattr, oke, "cmd_spawn", was_spawn)
+        self.addCleanup(setattr, oke, "pm_alive", was_alive)
+        codes = list(spawn_codes)
+        oke.pm_alive = lambda state, name: False
+
+        def spawn(args):
+            seen.append(args.resume)
+            return codes.pop(0)
+        oke.cmd_spawn = spawn
+        return seen
+
+    def test_a_dead_pm_with_an_open_job_comes_back_with_its_conversation(self):
+        seen = self.start_dead_pm([0])
+        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertEqual(seen, ["s-old"])
+
+    def test_a_pm_whose_resume_fails_starts_fresh_and_it_is_logged(self):
+        seen = self.start_dead_pm([1, 0])
+        self.assertEqual(oke.pm_running("pm-toy"), "spawned")
+        self.assertEqual(seen, ["s-old", None])
+        self.assertIn("dead", [e["kind"] for e in oke.read_feedback()])
+
+    def test_a_resume_that_shows_up_late_is_not_started_twice(self):
+        seen = self.start_dead_pm([1, 0])
+        was = oke.agent_named
+        self.addCleanup(setattr, oke, "agent_named", was)
+        oke.agent_named = lambda name: True
+        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertEqual(seen, ["s-old"])
+
+    def test_a_herdr_era_pm_is_closed_and_resumed_once(self):
+        seen = self.start_dead_pm([0])
+        st = oke.load_state()
+        st["pms"]["pm-toy"]["pm"]["pane"] = "w1:p3"
+        oke.save_state(st)
+        closed = []
+        was = oke.close_herdr_pm
+        self.addCleanup(setattr, oke, "close_herdr_pm", was)
+        oke.close_herdr_pm = lambda record, pm: closed.append(record["pane"])
+        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertEqual((closed, seen), (["w1:p3"], ["s-old"]))
+        self.assertIsNone(oke.load_state()["pms"]["pm-toy"]["pm"]["pane"])
+
+    def test_an_orchestrator_in_a_herdr_pane_is_known_by_its_session(self):
+        st = oke.load_state()
+        st["orchestrator"].update({"pane": "session:sid-o", "session": "sid-o"})
+        oke.save_state(st)
+        was = oke.list_agents
+        self.addCleanup(setattr, oke, "list_agents", was)
+        oke.list_agents = lambda: []
+        me, _ = oke.whoami(oke.load_state(), "w1:p1", "sid-o")
+        self.assertEqual(me[0], "orchestrator")
+
+    def test_a_dead_pm_with_no_open_job_starts_fresh(self):
+        seen = self.start_dead_pm([0], open_job=False)
+        self.assertEqual(oke.pm_running("pm-toy"), "spawned")
+        self.assertEqual(seen, [None])
+
+    def test_pms_run_in_the_background_even_inside_herdr(self):
         del os.environ["OKE_RUNTIME"]
         self.assertEqual(oke.runtime().name, "bg")
         os.environ["HERDR_ENV"] = "1"
-        self.assertEqual(oke.runtime().name, "herdr")
+        self.assertEqual(oke.runtime().name, "bg")
+        self.assertEqual(oke.places().name, "herdr")  # a job's worktree tabs still open in herdr
 
-    def test_runtime_named_in_state(self):
+    def test_places_named_in_state(self):
         del os.environ["OKE_RUNTIME"]
         st = oke.load_state()
-        st["runtime"] = "bg"
+        st["runtime"] = "herdr"
         oke.save_state(st)
+        self.assertEqual(oke.places().name, "herdr")
         self.assertEqual(oke.runtime().name, "bg")
-        os.environ["OKE_RUNTIME"] = "herdr"
-        self.assertEqual(oke.runtime().name, "herdr")
+        os.environ["OKE_PLACES"] = "bg"
+        self.assertEqual(oke.places().name, "bg")
+        del os.environ["OKE_PLACES"]
 
 
 class TestDeliverInBg(BgBase):

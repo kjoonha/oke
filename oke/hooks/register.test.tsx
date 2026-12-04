@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withPlaces, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, feedbackLine, inkOf, sentTags, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withPlaces, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -2220,4 +2220,10 @@ test('an OKe subagent is told how to log a problem with OKe itself', () => {
   expect(line.startsWith('## OKe feedback\nIf OKe itself')).toBe(true)
   expect(line).toContain('`"py" "C:/oke/bin/oke.py" feedback --from <your role> --job <job> "<what happened>"`')
   expect(line).toContain('go on with your work')
+})
+
+test('the job tell lines a PM sent are read from its message', () => {
+  expect(sentTags('[fix-a #3] report done fix-a')).toEqual([['fix-a', 3]])
+  expect(sentTags('[a #1] done a; [b-2 #4] question b-2')).toEqual([['a', 1], ['b-2', 4]])
+  expect(sentTags('report done fix-a')).toEqual([])
 })

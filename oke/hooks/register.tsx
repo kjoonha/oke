@@ -81,6 +81,17 @@ let jobInfo: Record<string, JobInfo> = {}
 // a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns
 const usageJobs = new Map<string, string>()
 
+/** The `[job #seq]` tags in a message a PM sent: the `oke job tell` lines it carried. */
+export function sentTags(text: string): Array<[string, number]> {
+  return [...text.matchAll(/\[([a-z0-9][a-z0-9-]*) #(\d+)\]/g)].map(m => [m[1], Number(m[2])] as [string, number])
+}
+
+/** A PM's turn ended: OKe mails the orchestrator each `job tell` line the PM never sent itself (it keeps
+ * them in state.json until a SendMessage carries them, so a reload or a death loses none). */
+async function flushTold($: any) {
+  await okeCall($, ['job', 'tell', '--flush'])
+}
+
 /** Submit `text` as the PM's prompt. Whether the prompt went in. */
 async function submitPm($: any, text: string): Promise<boolean> {
   inTurn = true
@@ -1984,6 +1995,14 @@ export const register: Register = on => {
       // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
       // so look right after its oke call instead of leaving the band dark for up to a minute
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
+      if (role === 'pm' && !sub && ran.deny === undefined && !ran.isError) {
+        // the PM tells the orchestrator itself: each `job tell` line its SendMessage carried is sent
+        if (e.tool === 'SendMessage' && ran.result?.success !== false) {
+          for (const [job, seq] of sentTags(String(e.message ?? ''))) {
+            void okeCall($, ['job', 'tell', job, '--sent', String(seq)])
+          }
+        }
+      }
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
@@ -2251,7 +2270,7 @@ export const register: Register = on => {
         for (const [pm, how] of paused) if (how === 'sent') paused.delete(pm)
         // after this turn has settled
         $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($))
-          : role === 'pm' ? void tick($, true).then(() => takeMail($)) : takeMail($)))
+          : role === 'pm' ? void flushTold($).then(() => tick($, true)).then(() => takeMail($)) : takeMail($)))
       }
       return r
     }
