@@ -4438,7 +4438,8 @@ def branch_state(job, info):
         return out
     files = [] if wt else (info.get("review_files") or [])
     code, st = git_out(cwd, "status", "--porcelain", "--", *files) if files else git_out(cwd, "status", "--porcelain")
-    out["uncommitted"] = code == 0 and bool(st.strip())
+    # untracked byproducts (Python caches) are never the job's work
+    out["uncommitted"] = code == 0 and any(line.strip() and not byproduct(line) for line in st.splitlines())
     if not wt:
         return out
     branch = "oke/%s" % job
@@ -5507,28 +5508,27 @@ def remove_kept_worktree(job, kept, force):
     branch = job_branch(job, kept)
     error = ""
     if wt and os.path.isdir(wt):
-        # git decides first: it refuses a changed worktree, whose tab and panes then stay open. They
-        # are closed (found by their paths, never by a stored id: herdr reuses ids) once git removed
-        # the folder or nothing in it is the job's work. Untracked byproducts (Python caches) are
-        # deleted so they do not stop git
-        if not force:
-            remove_byproducts(wt)
-        try:
-            runtime_bg.git_worktree_remove(wt, main, force=force)
-        except HerdrError as e:
-            error = e.message
-        # a folder git could not delete while nothing in it is the job's own work (or force): a shell
-        # still sits in it (Windows). Close its places and let git try once more.
-        retry = os.path.isdir(wt) and (force or not worktree_changed(wt))
-        if not os.path.isdir(wt) or retry:
+        # git decides: it refuses a changed worktree, whose tabs then stay open. Untracked byproducts
+        # (Python caches) are never the job's work and do not stop it
+        if force or not worktree_changed(wt):
+            # nothing in it is the job's work (or force): its places close first, as a shell sitting in the
+            # folder keeps Windows from deleting it (seen live: git's first try left a half-deleted folder
+            # git no longer knew), then the caches (a closing process may write them again) and the
+            # checkout go, again for a while while a file stays locked. Places are found by their paths,
+            # never by a stored id: herdr reuses ids
             try:
                 close_worktree_places(places(), main, wt, own=own_places(kept))
             except HerdrError:
                 pass
-        if retry:
+            if not force:
+                remove_byproducts(wt)
             try:
-                runtime_bg.git_worktree_remove(wt, main, force=force)
-                error = ""
+                runtime_herdr.remove_checkout(wt, main, force)
+            except HerdrError as e:
+                error = e.message
+        else:
+            try:
+                runtime_bg.git_worktree_remove(wt, main, force=False)  # git refuses the changed worktree
             except HerdrError as e:
                 error = e.message
     if wt:
