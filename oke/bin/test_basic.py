@@ -195,6 +195,17 @@ class TestBasic(SpawnBase):
         with io.open(path, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["env"]["OKE_TEAM"], "1")
 
+    def test_every_hook_records_the_sessions_permission_mode(self):
+        self.two_pms()
+        for event, mode in (("prompt", "bypassPermissions"), ("stop", "auto")):
+            old = sys.stdin
+            sys.stdin = io.StringIO(json.dumps({"session_id": "s9", "permission_mode": mode}))
+            try:
+                self.assertEqual(self.cli("hook", event), 0, self.err)
+            finally:
+                sys.stdin = old
+            self.assertEqual(basic.read_session(oke, "s9")["permission_mode"], mode)
+
     def test_a_hook_never_breaks_a_session(self):
         self.two_pms()
         for raw in ("", "not json", "[]", '{"session_id": 5}'):

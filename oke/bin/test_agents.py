@@ -489,6 +489,23 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         self.assertIn("Job fix-a: assignment updated (seq 2)", prompt)
         self.assertEqual(self.rec()["pane"], "w9:p1")
 
+    def test_a_revived_pm_closes_its_dead_tab(self):
+        self.set_rec(pane="w1:p3", terminal="term-3")
+        self.scenario()
+        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertIn(["pane", "close", "w1:p3"], self.calls())
+        # herdr gave that pane id to another terminal (the user's, after a restart): left alone
+        self.set_rec(pane="w1:p3", terminal="term-old")
+        self.scenario()
+        oke.pm_running("pm-toy")
+        self.assertNotIn(["pane", "close", "w1:p3"], self.calls())
+        # an agent still runs there: left alone
+        self.set_rec(pane="w1:p3", terminal="term-3", agent="gone-pm")
+        self.scenario(**{"agent list": [J({"agents": []}), J({"agents": []}),
+                                        J({"agents": [AG("someone", pane="w1:p3", session="s-x")]})]})
+        oke.pm_running("pm-toy")
+        self.assertNotIn(["pane", "close", "w1:p3"], self.calls())
+
     def test_a_live_pm_is_left_alone(self):
         self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})
         self.assertEqual(oke.pm_running("pm-toy"), "alive")

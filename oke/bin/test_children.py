@@ -130,6 +130,8 @@ class TestReview(ChildBase):
         code, out = self.run_cli("job", "review", "fix-a", "--files", "README.md")
         self.assertEqual(code, 0, self.err)
         self.assertEqual((out["reviewer"], out["round"]), ("fix-a-rv", 1))
+        self.assertTrue(out["started"])
+        self.assertIn("do not review it yourself", out["next"])  # seen live: a worker reviewed it twice
         prompt = self.rt.started[0][3]
         self.assertIn("reviewer for job fix-a (PM pm-toy, worker fix-a)", prompt)
         argv = self.rt.started[0][2]

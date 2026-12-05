@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import oke  # noqa: E402
+import basic  # noqa: E402
 import runtime_herdr  # noqa: E402
 import testutil  # noqa: E402
 
@@ -906,6 +907,29 @@ class TestSpawn(SpawnBase):
         self.assertEqual(w[w.index("--allowedTools") + 1:], w[w.index("--tools") + 1].split(","))
         full = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p")
         self.assertIn("bypassPermissions", full)
+        # an orchestrator in bypass mode: its children in that class too (else each message between them
+        # waits for the user), with the warning dialog skipped
+        state = oke.load_state()
+        state["orchestrator"]["session"] = "orch-sid"
+        oke.save_state(state)
+        basic.touch_session(oke, "orch-sid", permission_mode="bypassPermissions")
+        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        b = oke.launch_args("pm", c, self.home, "/p")
+        self.assertEqual(b[b.index("--permission-mode") + 1], "bypassPermissions")
+        self.assertEqual(b[b.index("--allowedTools") + 1:], b[b.index("--tools") + 1].split(","))
+        with open(b[b.index("--settings") + 1]) as f:
+            self.assertTrue(json.load(f)["skipDangerousModePermissionPrompt"])
+        basic.touch_session(oke, "orch-sid", permission_mode="auto")
+        a = oke.launch_args("pm", c, self.home, "/p")
+        self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
+        with open(a[a.index("--settings") + 1]) as f:
+            self.assertNotIn("skipDangerousModePermissionPrompt", json.load(f))
+        # the caller's own session decides first: a PM in bypass starts its worker in bypass
+        basic.touch_session(oke, "pm-sid", permission_mode="bypassPermissions")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "pm-sid"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
+        w2 = oke.launch_args("worker", c, self.home, "/p")
+        self.assertEqual(w2[w2.index("--permission-mode") + 1], "bypassPermissions")
 
     def test_assignment_header_switches_on_tools_mcp_and_plugins(self):
         conf = os.path.join(self.home, "claude-conf")

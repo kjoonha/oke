@@ -363,6 +363,12 @@ def cmd_hook(oke, args):
         session = data.get("session_id")
         if not isinstance(session, str) or not session:
             return 0
+        mode = data.get("permission_mode")
+        if isinstance(mode, str) and mode:
+            rec = read_session(oke, session)
+            if rec is None or rec.get("permission_mode") != mode:
+                # the orchestrator's children start in its permission class (oke.orchestrator_bypasses)
+                touch_session(oke, session, permission_mode=mode)
         if args.event == "prompt":  # every prompt of every session: the cheap checks first, in there
             prompt_context(oke, session)
             return 0

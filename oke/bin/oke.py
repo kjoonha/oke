@@ -551,7 +551,20 @@ def header_list(header, field):
     return [x.strip() for x in str((header or {}).get(field) or "").split(",") if x.strip()]
 
 
-def write_lean_settings(folder, plugins=(), dirs=(), team=True):
+def launcher_bypasses():
+    """Whether the session that starts an agent runs in bypassPermissions, as its last hook said: the
+    caller's own session (the orchestrator starting a PM, a PM its worker, a worker its reviewer), else
+    the orchestrator's. Claude Code holds a message from a session of another permission class (bypass
+    or prompting) until its user approves it, so an agent starts in the class of the one that talks to it."""
+    mod = sys.modules[__name__]
+    for sid in (os.environ.get("CLAUDE_CODE_SESSION_ID"), (load_state().get("orchestrator") or {}).get("session")):
+        rec = basic.read_session(mod, sid) if sid else None
+        if rec and rec.get("permission_mode"):
+            return rec["permission_mode"] == "bypassPermissions"
+    return False
+
+
+def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False):
     """Settings for a lean child: only the user's herdr hooks (herdr learns the session
     id from them), PreToolUse guards, deny rules, env, and the plugins
     its assignment asks for.
@@ -572,6 +585,9 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True):
         env["OKE_FOLDER"] = folder  # a worker's or reviewer's mod keeps its task list there, for the board
     env["OKE_HOME"] = oke_home()  # the skills say $OKE_HOME; a herdr pane does not inherit it
     settings = {"hooks": hooks, "env": env}
+    if bypass:
+        # the user accepted bypass mode for the orchestrator; a lean child does not read that acceptance
+        settings["skipDangerousModePermissionPrompt"] = True
     # the user's compaction setting holds in children too; effort does not (a user's max
     # would run every child at max): config `effort` sets it per role
     if "autoCompactWindow" in user:
@@ -976,8 +992,9 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     effort = (config.get("effort") or {}).get(role)
     if effort in EFFORTS:
         args += ["--effort", effort]  # config.json `effort`; a role left out keeps the user's setting
+    bypass = launcher_bypasses()
     settings = config.get("lean_launch", True) and write_lean_settings(folder, header_list(header, "plugins"), dirs,
-                                                                      team=role not in CHILD_ROLES)
+                                                                      team=role not in CHILD_ROLES, bypass=bypass)
     if not settings:
         # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
         # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
@@ -1003,10 +1020,13 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
                 pass  # the child starts without them
     if resume:
         args += ["--resume", resume]
-    if settings:
-        # A lean child does not read the user's bypass acceptance, so bypassPermissions
-        # stops at its warning dialog on every start (seen live). dontAsk with the
-        # agent's own tools allowed runs the same without it; --allowedTools goes last.
+    if settings and bypass:
+        # in the orchestrator's class, or each message between them waits for the user's approval (seen
+        # live); its settings skip bypass mode's warning dialog
+        args += ["--permission-mode", "bypassPermissions", "--allowedTools"] + tools
+    elif settings:
+        # dontAsk with the agent's own tools allowed: the prompting class, as the orchestrator's
+        # session; --allowedTools goes last
         args += ["--permission-mode", "dontAsk", "--allowedTools"] + tools
     else:
         args += ["--permission-mode", "bypassPermissions"]
@@ -2403,7 +2423,8 @@ def worker_assignment(job, info, extras):
         u"change. Mode `native`: do the steps yourself, and one final review covers them all.",
         u"2. Ask for a review (a `small` job has none: go to step 4): `%s job review %s%s`. It starts your reviewer "
         u"`%s`, or says it already runs: then tell it with SendMessage `[%s rN] ready: <what you changed, the tests you ran and their result>` "
-        u"(N: the round it printed). Only a final review's pass (no `--step`) lets the job be done."
+        u"(N: the round it printed). Then wait for its message: never review the change yourself or with a "
+        u"subagent of your own. Only a final review's pass (no `--step`) lets the job be done."
         % (cmd, job, u" --files <each file you changed>" if in_place else u"", reviewer, job),
         u"3. The reviewer sends you its findings. Fix each one you agree with, run the tests again, and tell "
         u"the reviewer what you changed and why you left any finding as it is. Repeat from step 2.",
@@ -2518,6 +2539,10 @@ def cmd_job_review(args):
     if rec.get("alive"):
         res["alive"] = True
         res["tell"] = "SendMessage %s `[%s r%s] ready: <what changed>`" % (rec["agent"], args.slug, made["seq"])
+    else:
+        res["started"] = True
+    # seen live: a worker also ran a review subagent of its own, so the round was reviewed twice
+    res["next"] = "wait for the reviewer's findings (it sends them with SendMessage); do not review it yourself"
     print(json.dumps(res, ensure_ascii=False))
     return 0
 
@@ -4109,6 +4134,8 @@ def pm_running(pm):
     if pm_alive(state, pm):
         return "alive"
     flush_told(pm, "it died")
+    old = (state["pms"].get(pm) or {}).get("pm") or {}
+    old_pane, old_terminal = old.get("pane"), old.get("terminal")
     last = ((state["pms"].get(pm) or {}).get("pm") or {}).get("session")
     resume = last if last and open_jobs(state, pm) else None
     if not os.path.isdir(pm_dir(pm)):
@@ -4137,7 +4164,22 @@ def pm_running(pm):
         if pm_alive(load_state(), pm):  # another hand-off started it meanwhile
             return "alive"
         raise StateError("PM %s could not be started: %s" % (pm, err.getvalue().strip() or "spawn failed"))
+    close_dead_place(old_pane, old_terminal, place)
     return "resumed" if resume else "spawned"
+
+
+def close_dead_place(pane, terminal, new):
+    """A dead PM's old tab, once it runs again elsewhere (a new tab, as a killed claude leaves its shell
+    unusable): closed when it is still that PM's terminal (herdr gives pane ids out again, a terminal id
+    never) and no agent runs in it (best effort)."""
+    rt = runtime()
+    if not pane or not terminal or pane == new or rt.name != "herdr":
+        return
+    try:
+        if rt.place_exists(pane) and rt.place_id(pane) == terminal                 and not any(a.get("pane_id") == pane for a in rt.agents()):
+            rt.close(pane)
+    except HerdrError:
+        pass
 
 
 def give_lock(job):
