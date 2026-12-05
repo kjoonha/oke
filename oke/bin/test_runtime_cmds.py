@@ -105,120 +105,143 @@ class TestRuntimeCommands(SpawnBase):
     def closes(self):
         return [a for a in self.argv() if a[1:2] == ["close"]]
 
-    def test_worktree_opens_a_tab_in_the_pm_workspace_and_remove_closes_it(self):
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB]})
+    def root_ws(self, ws="w3"):
+        """`workspace list` with the repository's own checkout open as workspace `ws`."""
+        return J({"workspaces": [{"workspace_id": ws, "worktree": {"checkout_path": self.repo}}]})
+
+    def opened(self, job, ws="w1", tab=None):
+        """A scenario where job's worktree is already open as workspace `ws`: OKe adds a tab there."""
+        return {"workspace list": [self.root_ws()],
+                "worktree list": [J({"worktrees": [{"path": self.wt_path(job).replace("\\", "/"),
+                                                    "open_workspace_id": ws}]})],
+                "tab create": [tab or self.TAB]}
+
+    WT_OPENED = J({"already_open": False, "workspace": {"workspace_id": "w7"},
+                   "root_pane": {"pane_id": "w7:p1", "tab_id": "w7:t1", "workspace_id": "w7"}})
+
+    def test_worktree_opens_under_the_repositorys_workspace_and_remove_closes_it(self):
+        self.fake({"workspace list": [self.root_ws()], "worktree list": [J({"worktrees": []})],
+                   "worktree open": [self.WT_OPENED]})
         self.assertEqual(self.cli("worktree", "fix-a"), 1)  # no such job
         self.job("fix-a", "working")
-        self.pm_pane("w1:p3")
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         wt = self.wt_path("fix-a")
-        self.assertEqual(json.loads(self.out), {"id": "w1:t4", "path": wt, "place": "w1:p9"})
+        self.assertEqual(json.loads(self.out), {"id": "w7", "path": wt, "place": "w7:p1"})
         self.assertEqual(oke.git_out(wt, "rev-parse", "--abbrev-ref", "HEAD")[1].strip(), "oke/fix-a")
-        self.assertIn(["pane", "get", "w1:p3"], self.argv())
-        create = [a for a in self.argv() if a[:2] == ["tab", "create"]][0]
-        self.assertEqual(create[create.index("--workspace") + 1], "w1")
-        self.assertEqual(create[create.index("--cwd") + 1], wt)
-        self.assertEqual(create[create.index("--label") + 1], "fix-a")
-        self.assertIn("--no-focus", create)
+        opened = self.argv_of("worktree", "open")[0]
+        self.assertEqual(opened[opened.index("--workspace") + 1], "w3")  # under the repository's
+        self.assertEqual(opened[opened.index("--path") + 1], wt)
+        self.assertEqual(opened[opened.index("--label") + 1], "fix-a")
+        self.assertIn("--no-focus", opened)
+        self.assertFalse(self.argv_of("workspace", "create"))
+        self.assertFalse(self.argv_of("tab", "create"))
         rec = oke.load_state()["jobs"]["fix-a"]["worktree"]
         self.assertEqual(rec.pop("start"), oke.git_out(wt, "rev-parse", "HEAD")[1])  # its reviews diff from it
-        self.assertEqual(rec, {"id": "w1:t4", "path": wt, "tabs": ["w1:t4"], "place": "w1:p9"})
-        # the tab OKe opened is closed (its id recorded, its panes in the checkout); a tab the user
-        # opened there (w1:t6) stays
-        self.fake({"pane list": [self.panes(("w1:t4", wt), ("w1:t6", wt))], "tab close": [J({"type": "ok"})]})
+        self.assertEqual(rec, {"id": "w7", "path": wt, "tabs": ["w7"], "place": "w7:p1"})
+        # its workspace is closed with it, then the checkout goes; the branch stays
+        self.fake({"pane list": [self.panes(("w7:t1", wt), ("w7:t2", wt))], "workspace close": [J({"type": "ok"})]})
         removed_after_close = []
         remove = oke.runtime_bg.git_worktree_remove
         oke.runtime_bg.git_worktree_remove = lambda *a, **k: removed_after_close.append(
-            ["tab", "close", "w1:t4"] in self.argv()) or remove(*a, **k)
+            ["workspace", "close", "w7"] in self.argv()) or remove(*a, **k)
         self.addCleanup(setattr, oke.runtime_bg, "git_worktree_remove", remove)
-        self.assertEqual(self.cli("worktree", "--remove", "w1:t4", "--job", "fix-a"), 0, self.err)
-        self.assertEqual(self.closes(), [["tab", "close", "w1:t4"]])  # never the user's w1:t6
-        self.assertEqual(removed_after_close, [True])  # the tab first: its shell sits in the folder
+        self.assertEqual(self.cli("worktree", "--remove", "w7", "--job", "fix-a"), 0, self.err)
+        self.assertEqual(self.closes(), [["workspace", "close", "w7"]])
+        self.assertEqual(removed_after_close, [True])  # the workspace first: its shell sits in the folder
         self.assertFalse(os.path.exists(wt))
-        self.assertEqual(oke.git_out(self.repo, "rev-parse", "-q", "--verify", "oke/fix-a")[0], 0)  # the branch stays
+        self.assertEqual(oke.git_out(self.repo, "rev-parse", "-q", "--verify", "oke/fix-a")[0], 0)
 
-    def test_worktree_opens_a_tab_in_the_workspace_of_a_pane_in_the_repo_before_the_pms(self):
+    def test_the_repositorys_workspace_is_found_by_a_pane_else_opened_first(self):
         self.job("fix-a", "working")
-        self.pm_pane("w1:p3")
         wt = self.wt_path("fix-a")
-        elsewhere = {"pane_id": "w2:p1", "tab_id": "w2:t1", "workspace_id": "w2", "cwd": self.path("other")}
+        pm = {"pane_id": "w1:p3", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": oke.pm_dir(self.pm)}
         below = {"pane_id": "w6:p1", "tab_id": "w6:t1", "workspace_id": "w6", "cwd": os.path.join(self.repo, "pkg")}
-        inrepo = {"pane_id": "w3:p1", "tab_id": "w3:t1", "workspace_id": "w3", "cwd": self.repo}
-        self.fake({"pane list": [J({"panes": [elsewhere, below, inrepo]})], "pane get": [self.PM_PANE],
-                   "tab create": [self.TAB]})
+        inrepo = {"pane_id": "w3:p1", "tab_id": "w3:t1", "workspace_id": "w3", "cwd": self.repo + os.sep}
+        # herdr does not know the checkout yet: a pane in the folder itself (not a subfolder) names it
+        self.fake({"workspace list": [J({"workspaces": [{"workspace_id": "w1"}]})],
+                   "pane list": [J({"panes": [pm, below, inrepo]})],
+                   "worktree list": [J({"worktrees": []})], "worktree open": [self.WT_OPENED]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        create = self.argv_of("tab", "create")[0]
-        self.assertEqual(create[create.index("--workspace") + 1], "w3")  # the folder itself, not a subfolder
-        self.assertEqual(create[create.index("--cwd") + 1], wt)
-        self.assertFalse(self.argv_of("worktree", "open"))
+        opened = self.argv_of("worktree", "open")[0]
+        self.assertEqual(opened[opened.index("--workspace") + 1], "w3")
         self.assertFalse(self.argv_of("workspace", "create"))
-        # only a pane in a subfolder: its workspace
-        self.fake({"pane list": [J({"panes": [elsewhere, below]})], "tab create": [self.TAB]})
+        # no workspace in the repository (only the PM's and a subfolder's): the repository's is opened first,
+        # named after its folder, and the worktree under it
+        self.fake({"workspace list": [J({"workspaces": []})], "pane list": [J({"panes": [pm, below]})],
+                   "workspace create": [J({"workspace": {"workspace_id": "w8"}, "root_pane": {"pane_id": "w8:p1"}})],
+                   "worktree list": [J({"worktrees": []})], "worktree open": [self.WT_OPENED]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        create = self.argv_of("tab", "create")[0]
-        self.assertEqual(create[create.index("--workspace") + 1], "w6")
+        made = self.argv_of("workspace", "create")[0]
+        self.assertEqual(made[made.index("--cwd") + 1], self.repo)
+        self.assertEqual(made[made.index("--label") + 1], "toy")
+        opened = self.argv_of("worktree", "open")[0]
+        self.assertEqual(opened[opened.index("--workspace") + 1], "w8")
+        self.assertEqual(opened[opened.index("--path") + 1], wt)
+        self.assertEqual(json.loads(self.out)["id"], "w7")  # the worktree's workspace, never the repository's
 
-    def test_the_tab_opens_next_to_the_calling_pm_else_a_pm_pane_still_there(self):
-        self.job("fix-a", "working")
-        self.pm_pane("w1:p3")
-        state = oke.load_state()
-        state["pms"][self.pm]["pm"].update(agent=self.pm, terminal="term-3")
-        oke.save_state(state)
-        os.environ.update(HERDR_ENV="1", HERDR_PANE_ID="w4:p1")
-        # the caller is not the PM: the PM's recorded pane, asked first whether it is there
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB], "agent list": [J({"agents": []})]})
-        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        self.assertEqual(self.argv_of("pane", "get"), [["pane", "get", "w1:p3"]] * 2)
-        # that pane is gone: the caller's
-        self.fake({"pane get": [E("pane_not_found", "pane w1:p3 not found"),
-                                J({"pane": {"pane_id": "w4:p1", "workspace_id": "w4"}})],
-                   "tab create": [self.TAB], "agent list": [J({"agents": []})]})
-        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        self.assertEqual(self.argv_of("pane", "get"), [["pane", "get", "w1:p3"], ["pane", "get", "w4:p1"]])
-        create = self.argv_of("tab", "create")[0]
-        self.assertEqual(create[create.index("--workspace") + 1], "w4")
-        # herdr gave the PM's pane id to another pane after a restart (another terminal): the caller's
-        self.fake({"pane get": [J({"pane": {"pane_id": "w1:p3", "workspace_id": "w9", "terminal_id": "term-99"}}),
-                                J({"pane": {"pane_id": "w4:p1", "workspace_id": "w4"}})],
-                   "tab create": [self.TAB], "agent list": [J({"agents": []})]})
-        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        create = self.argv_of("tab", "create")[0]
-        self.assertEqual(create[create.index("--workspace") + 1], "w4")
-        # the caller is the job's PM: its own pane, not the record
-        os.environ["HERDR_PANE_ID"] = "w1:p3"
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB],
-                   "agent list": [J({"agents": [{"name": self.pm, "pane_id": "w1:p3", "terminal_id": "term-3"}]})]})
-        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        self.assertEqual(self.argv_of("pane", "get"), [["pane", "get", "w1:p3"]])
-
-    def test_worktree_opens_a_workspace_when_there_is_no_pm_pane_and_none_in_the_repo(self):
+    def test_an_open_worktree_workspace_gets_a_tab_and_keeps_its_name(self):
         self.job("fix-a", "working")
         wt = self.wt_path("fix-a")
-        self.fake({"workspace create": [J({"type": "workspace_created", "workspace": {"workspace_id": "w5"},
-                                           "root_pane": {"pane_id": "w5:p1", "workspace_id": "w5"}})],
-                   "pane list": [self.panes(("w5:t1", wt))], "workspace close": [J({})]})
+        self.fake(self.opened("fix-a", ws="w5", tab=J({"tab": {"tab_id": "w5:t2"}, "root_pane": {"pane_id": "w5:p4"}})))
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"id": "w5", "path": wt, "place": "w5:p1"})
-        self.assertEqual([a[:2] for a in self.argv()], [["pane", "list"], ["workspace", "create"]])
-        self.assertEqual(self.cli("worktree", "--remove", "w5", "--job", "fix-a"), 0, self.err)
-        self.assertEqual(self.closes(), [["workspace", "close", "w5"]])  # its own: OKe stored that id
-        # the PM's pane is gone: a workspace too
-        self.pm_pane("w1:p3")
-        self.fake({"workspace create": [J({"workspace": {"workspace_id": "w6"}, "root_pane": {"pane_id": "w6:p1"}})],
-                   "pane get": [E("pane_not_found", "pane w1:p3 not found")],
-                   "pane list": [self.panes(("w6:t1", wt))], "workspace close": [J({})]})
+        self.assertEqual(json.loads(self.out), {"id": "w5:t2", "path": wt, "place": "w5:p4"})
+        made = self.argv_of("tab", "create")[0]
+        self.assertEqual(made[made.index("--workspace") + 1], "w5")
+        self.assertEqual(made[made.index("--label") + 1], "fix-a")
+        self.assertFalse(self.argv_of("worktree", "open"))  # open would rename the user's workspace
+        # herdr opened it between the list and the open: a tab there too
+        self.fake({"workspace list": [self.root_ws()], "worktree list": [J({"worktrees": []})],
+                   "worktree open": [J({"already_open": True, "workspace": {"workspace_id": "w5"},
+                                        "root_pane": {"pane_id": "w5:p1"}})],
+                   "tab create": [J({"tab": {"tab_id": "w5:t3"}, "root_pane": {"pane_id": "w5:p6"}})]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["id"], "w6")
-        self.assertEqual(self.cli("worktree", "--remove", "w6", "--job", "fix-a"), 0, self.err)
-        self.assertIn(["workspace", "close", "w6"], self.argv())  # no ":t": a workspace
-        self.assertFalse(os.path.exists(wt))
+        self.assertEqual(json.loads(self.out)["id"], "w5:t3")
+        # a herdr without worktree workspaces: a tab in the repository's workspace
+        self.fake({"workspace list": [self.root_ws()], "worktree list": [E("unknown_command")],
+                   "worktree open": [E("unknown_command")],
+                   "tab create": [J({"tab": {"tab_id": "w3:t2"}, "root_pane": {"pane_id": "w3:p2"}})]})
+        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
+        made = self.argv_of("tab", "create")[0]
+        self.assertEqual(made[made.index("--workspace") + 1], "w3")
+        self.assertEqual(json.loads(self.out)["id"], "w3:t2")
+
+    def test_the_orchestrators_tab_is_named_oke(self):
+        rt = runtime_herdr.HerdrRuntime()
+        self.fake({"pane get": [J({"pane": {"pane_id": "w1:p1", "tab_id": "w1:t1"}})], "tab rename": [J({"type": "tab_renamed"})]})
+        rt.name_tab("w1:p1", oke.ORCH_TAB)
+        self.assertEqual(self.argv_of("tab", "rename"), [["tab", "rename", "w1:t1", "oke"]])
+
+    def test_a_worker_in_place_opens_under_its_repositorys_workspace(self):
+        rt = runtime_herdr.HerdrRuntime()
+        # the repository's own checkout: a tab in its workspace, opened first when there is none
+        self.fake({"workspace list": [J({"workspaces": []})], "pane list": [J({"panes": []})],
+                   "workspace create": [J({"workspace": {"workspace_id": "w8"}, "root_pane": {"pane_id": "w8:p1"}})],
+                   "tab create": [J({"tab": {"tab_id": "w8:t2"}, "root_pane": {"pane_id": "w8:p2"}})]})
+        self.assertEqual(rt.new_tab(self.repo, "fix-a"), "w8:p2")
+        made = self.argv_of("tab", "create")[0]
+        self.assertEqual(made[made.index("--workspace") + 1], "w8")
+        # a linked worktree of it (the user's): its own worktree workspace under the repository's
+        wt = self.path("user-wt")
+        self.git(self.repo, "worktree", "add", "-q", wt, "-b", "feature")
+        self.fake({"workspace list": [self.root_ws()], "pane list": [J({"panes": []})],
+                   "worktree list": [J({"worktrees": []})], "worktree open": [self.WT_OPENED]})
+        self.assertEqual(rt.new_tab(wt, "fix-a"), "w7:p1")
+        opened = self.argv_of("worktree", "open")[0]
+        self.assertEqual(opened[opened.index("--workspace") + 1], "w3")
+        # not in git: a workspace of its own
+        self.fake({"pane list": [J({"panes": []})],
+                   "workspace create": [J({"workspace": {"workspace_id": "w9"}, "root_pane": {"pane_id": "w9:p1"}})]})
+        self.assertEqual(rt.new_tab(self.path("nogit"), "x"), "w9:p1")
+        self.assertFalse(self.argv_of("workspace", "list"))
 
     def test_worktree_reuses_the_checkout_already_there(self):
         self.job("fix-a", "working")
         self.pm_pane("w1:p3")
         second = J({"type": "tab_created", "tab": {"tab_id": "w1:t5", "workspace_id": "w1"},
                     "root_pane": {"pane_id": "w1:p10", "tab_id": "w1:t5", "workspace_id": "w1"}})
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB, second]})
+        scenario = self.opened("fix-a")
+        scenario["tab create"] = [self.TAB, second]
+        self.fake(scenario)
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         self.write(os.path.relpath(os.path.join(self.wt_path("fix-a"), "work.txt"), self.tmp), "kept")
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)  # a second tab, the same folder
@@ -260,8 +283,8 @@ class TestRuntimeCommands(SpawnBase):
         self.job("fix-a", "working")
         old = os.path.join(runtime_herdr.WORKTREES_ROOT, "toy-1a2b3c4d", "oke-fix-a")  # as an older OKe named it
         self.git(self.repo, "worktree", "add", "-q", old, "-b", "oke/fix-a")
-        self.fake({"workspace create": [J({"workspace": {"workspace_id": "w5"}, "root_pane": {"pane_id": "w5:p1"}})],
-                   "pane list": [J({"panes": []})]})
+        self.fake({"workspace list": [self.root_ws()], "worktree list": [J({"worktrees": []})],
+                   "worktree open": [self.WT_OPENED]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         self.assertEqual(oke.normalize_path(json.loads(self.out)["path"]), oke.normalize_path(old))
         self.assertFalse(os.path.exists(self.wt_path("fix-a")))
@@ -296,8 +319,8 @@ class TestRuntimeCommands(SpawnBase):
 
     def test_a_new_worktree_marks_its_repositorys_folder(self):
         self.job("fix-a", "working")
-        self.fake({"workspace create": [J({"workspace": {"workspace_id": "w5"}, "root_pane": {"pane_id": "w5:p1"}})],
-                   "pane list": [J({"panes": []})]})
+        self.fake({"workspace list": [self.root_ws()], "worktree list": [J({"worktrees": []})],
+                   "worktree open": [self.WT_OPENED]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         group = os.path.dirname(self.wt_path("fix-a"))
         self.assertEqual(os.path.basename(group), "toy")
@@ -339,7 +362,7 @@ class TestRuntimeCommands(SpawnBase):
     def test_remove_waits_for_the_closed_tab_and_finishes_a_half_deleted_folder(self):
         self.job("fix-a", "working")
         self.pm_pane("w1:p3")
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB]})
+        self.fake(self.opened("fix-a"))
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         wt = self.wt_path("fix-a")
         self.write(os.path.relpath(os.path.join(wt, "locked.txt"), self.tmp), "x")
@@ -432,7 +455,7 @@ class TestRuntimeCommands(SpawnBase):
         # the user closed the worktree's tab: herdr has nothing left there to close
         self.job("fix-a", "reviewing")
         self.pm_pane("w1:p3")
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB]})
+        self.fake(self.opened("fix-a"))
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         wt = self.wt_path("fix-a")
         self.fake({"pane list": [self.panes()]})
@@ -490,7 +513,7 @@ class TestRuntimeCommands(SpawnBase):
         state = oke.load_state()
         state["jobs"]["fix-a"]["worktree"] = {"id": "w1:t4", "path": self.path("wt-old")}
         oke.save_state(state)
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB]})
+        self.fake(self.opened("fix-b"))
         self.assertEqual(self.cli("worktree", "fix-b"), 0, self.err)
         self.assertIsNone(oke.load_state()["jobs"]["fix-a"]["worktree"]["id"])  # the stale id is dropped, not the folder
         wt = self.wt_path("fix-b")
@@ -523,7 +546,7 @@ class TestRuntimeCommands(SpawnBase):
     def test_a_tab_herdr_lost_is_never_oke_s_again(self):
         self.job("fix-a", "working")
         self.pm_pane("w1:p3")
-        self.fake({"pane get": [self.PM_PANE], "tab create": [self.TAB]})
+        self.fake(self.opened("fix-a"))
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         wt = self.wt_path("fix-a")
         rt = runtime_herdr.HerdrRuntime()

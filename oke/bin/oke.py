@@ -923,14 +923,12 @@ def cmd_rt(args):
                     return fail("%s is no commit in %s (a branch merged and deleted?): start job %s from the "
                                 "base branch, without --from" % (args.start_from, info.get("path"), args.job))
             # the branch name is fixed: `job clean` and the board look for oke/<job>
-            # its tab opens in the PM's workspace: next to the PM's pane, else the caller's
-            near = worktree_near(rt, info)
+            # it opens under its repository's workspace (opened first when there is none)
             base = start
             if not base:  # the branch starts at the checkout's HEAD: the job's own work is after it
                 code, head = git_out(checkout_dir(info), "rev-parse", "-q", "--verify", "HEAD^{commit}")
                 base = head if code == 0 and head else None
-            out = rt.worktree_create(native_path(info["path"]), "oke/" + args.job, args.job,
-                                     start=start, near=near)
+            out = rt.worktree_create(native_path(info["path"]), "oke/" + args.job, args.job, start=start)
             start = base
             with locked():
                 state = load_state()
@@ -2830,6 +2828,7 @@ def cmd_wait(args):
 DONE_PHASES = ("done", "failed")
 GONE_CONFIRMATIONS = 3  # one failed look (a CLI hiccup) is not a death
 ORCH_NAME = "oke-orch"
+ORCH_TAB = "oke"  # the herdr tab of the orchestrator; PM tabs beside it carry the PM names
 
 
 def pm_owns(job, key):
@@ -3754,6 +3753,12 @@ def cmd_status(args):
             herdr_info = ([], None)
     with locked():
         code, result = status_locked(args, herdr_info)
+    tab = result.pop("_name_tab", None)
+    if tab and hasattr(runtime(), "name_tab"):
+        try:
+            runtime().name_tab(tab, ORCH_TAB)
+        except HerdrError:
+            pass  # only its name: the orchestrator works without it
     for key in result.pop("_move", []):
         # one copy of each PM: stopped where it ran, then resumed here (an open job) with its conversation
         try:
@@ -3893,6 +3898,7 @@ def status_locked(args, herdr_info):
             if not any(a.get("pane_id") == here and a.get("name") == ORCH_NAME for a in agents):
                 state["orchestrator"]["agent"] = None
             changed = True
+            result["_name_tab"] = here  # its tab is named oke, after the lock (a slow call)
         for key in sorted(state["pms"]) if not code else []:
             if other_era((state["pms"][key] or {}).get("pm") or {}):
                 result.setdefault("_move", []).append(key)  # moved after the lock (slow calls)
@@ -5405,29 +5411,6 @@ def kept_worktrees():
                 branch = "oke/" + job
         out[normalize_path(wt)] = {"job": job, "path": wt, "branch": branch, "done": kept.get("phase") == "done"}
     return sorted(out.values(), key=lambda k: k["job"])
-
-
-def worktree_near(rt, info):
-    """The pane whose workspace a job's worktree tab opens in: the caller's when it is the
-    job's PM, else the PM's recorded pane while it is still the PM's (pane ids come back after
-    a restart: its terminal must match the recorded one), else the caller's, else None."""
-    here = rt.whoami() if rt.inside() else None
-    state = load_state()
-    try:
-        me = whoami(state, here)[0] if here else None
-    except HerdrError:
-        me = None
-    if me and me[0] == "pm" and me[2] == info.get("pm"):
-        return here
-    record = (state["pms"].get(info.get("pm")) or {}).get("pm") or {}
-    stored = record.get("pane")
-    try:
-        if stored and (rt.place_id(stored) == record["terminal"] if record.get("terminal")
-                       else rt.place_exists(stored)):
-            return stored  # a terminal id is never reused: that pane is still the PM's
-    except HerdrError:
-        pass  # herdr did not answer: as if the pane were gone
-    return here
 
 
 def own_places(info):

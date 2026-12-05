@@ -376,6 +376,20 @@ def toplevel(path):
     return os.path.normpath(out) if p.returncode == 0 and out else path
 
 
+def main_checkout(path):
+    """The top folder of the main checkout of the repository `path` is in (also for a linked
+    worktree), or None outside git or for a bare repository."""
+    p = subprocess.Popen(["git", "-C", path, "rev-parse", "--git-common-dir"],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    out = p.communicate()[0].decode("utf-8", "replace").strip()
+    if p.returncode != 0 or not out:
+        return None
+    common = os.path.normpath(os.path.join(path, out))
+    if os.path.basename(common).lower() != ".git":
+        return None
+    return os.path.dirname(common)
+
+
 def git_worktree_add(repo, path, branch, start=None):
     """Check out `branch` at `path`; a new branch starts at `start` (else HEAD). A failed
     add leaves no new branch behind: a retry would take it, at HEAD, without `start`."""
@@ -598,40 +612,76 @@ class HerdrRuntime(object):
         return herdr("workspace", "create", "--cwd", repo, "--label", label,
                      "--no-focus")["root_pane"]["pane_id"]
 
-    def worktree_create(self, repo, branch, label, start=None, near=None):
-        """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch
-        starts at `start`, else HEAD; a worktree already there on `branch` is reused) and
-        open it as a tab in the workspace of a pane in the repository's folder (the user's
-        checkout), else in the workspace of pane `near` (the PM's), and only when there is
-        neither as a new workspace.
-        Returns id (the tab, or the workspace: to close it), path, place (its first pane)."""
-        path = checkout_of(repo, branch)  # reused wherever it is
-        if path is None:
-            path = worktree_folder(toplevel(repo), branch)
-            git_worktree_add(repo, path, branch, start)
-            mark_group(os.path.dirname(path), toplevel(repo))
-        want = norm_path(toplevel(repo))
-        inside = [p for p in herdr("pane", "list").get("panes", [])
-                  if p.get("workspace_id") and path_inside(p.get("cwd"), want)]
-        inside.sort(key=lambda p: norm_path(p["cwd"]) != want)  # a pane in the folder itself first
-        ws = inside[0]["workspace_id"] if inside else None
-        if not ws and near:
+    def name_tab(self, pane, label):
+        """Name the tab pane `pane` is in `label`."""
+        tab = herdr("pane", "get", pane).get("pane", {}).get("tab_id")
+        if tab:
+            herdr("tab", "rename", tab, label)
+
+    def repo_space(self, repo):
+        """The workspace of repository `repo`'s own checkout (its top folder): the one herdr knows as that
+        checkout, else the workspace of a pane in that folder; a new workspace named after the folder when
+        there is none."""
+        want = norm_path(repo)
+        for w in herdr("workspace", "list").get("workspaces", []):
+            path = (w.get("worktree") or {}).get("checkout_path")
+            if path and norm_path(path) == want:
+                return w["workspace_id"]
+        for p in herdr("pane", "list").get("panes", []):
+            if p.get("workspace_id") and p.get("cwd") and norm_path(p["cwd"]) == want:
+                return p["workspace_id"]
+        name = os.path.basename(os.path.normpath(repo)) or "repo"
+        return herdr("workspace", "create", "--cwd", repo, "--label", name, "--no-focus")["workspace"]["workspace_id"]
+
+    def open_worktree(self, root, path, label):
+        """Show the linked worktree at `path` of the repository at `root` under the repository's workspace:
+        a new tab named `label` in its worktree workspace when one is open (the user's, maybe), else its own
+        worktree workspace named `label`, which herdr shows under the repository's.
+        Returns id (that tab or workspace: what OKe closes with the job), place (its first pane)."""
+        ws = self.repo_space(root)
+        want = norm_path(path)
+        try:
+            listed = herdr("worktree", "list", "--workspace", ws).get("worktrees", [])
+        except HerdrError as e:
+            if e.code == "herdr_unavailable":
+                raise
+            listed = []
+        open_ws = next((w.get("open_workspace_id") for w in listed
+                        if w.get("path") and norm_path(w["path"]) == want and w.get("open_workspace_id")), None)
+        if not open_ws:
             try:
-                ws = herdr("pane", "get", near).get("pane", {}).get("workspace_id")
+                made = herdr("worktree", "open", "--workspace", ws, "--path", path, "--label", label, "--no-focus")
             except HerdrError as e:
                 if e.code == "herdr_unavailable":
                     raise
-        if ws:
-            made = herdr("tab", "create", "--workspace", ws, "--cwd", path, "--label", label, "--no-focus")
-            wid = made["tab"]["tab_id"]
-        else:
-            made = herdr("workspace", "create", "--cwd", path, "--label", label, "--no-focus")
-            wid = made["workspace"]["workspace_id"]
-        return {"id": wid, "path": path, "place": made["root_pane"]["pane_id"]}
+                made = None  # a herdr without worktree workspaces: a tab in the repository's
+            if made and not made.get("already_open"):
+                return {"id": made["workspace"]["workspace_id"], "place": made["root_pane"]["pane_id"]}
+            open_ws = (made or {}).get("workspace", {}).get("workspace_id") or ws
+        made = herdr("tab", "create", "--workspace", open_ws, "--cwd", path, "--label", label, "--no-focus")
+        return {"id": made["tab"]["tab_id"], "place": made["root_pane"]["pane_id"]}
+
+    def worktree_create(self, repo, branch, label, start=None, near=None):
+        """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch
+        starts at `start`, else HEAD; a worktree already there on `branch` is reused) and
+        show it under the repository's workspace, opening that workspace first when there is none
+        (open_worktree). `near` is unused: the place follows the repository.
+        Returns id (the tab, or the workspace: to close it), path, place (its first pane)."""
+        root = toplevel(repo)
+        path = checkout_of(repo, branch)  # reused wherever it is
+        if path is None:
+            path = worktree_folder(root, branch)
+            git_worktree_add(repo, path, branch, start)
+            mark_group(os.path.dirname(path), root)
+        out = self.open_worktree(root, path, label)
+        out["path"] = path
+        return out
 
     def new_tab(self, cwd, label, near=None):
         """A new tab named `label` in folder `cwd`: in the workspace of pane `near`, else of a pane in the
-        same repository, else a new workspace. Returns its first pane."""
+        same checkout; else, in git, the checkout's place under its repository's workspace (open_worktree
+        for a linked worktree, the repository's workspace for its own checkout); else a new workspace.
+        Returns its first pane."""
         ws = None
         if near:
             try:
@@ -639,14 +689,20 @@ class HerdrRuntime(object):
             except HerdrError as e:
                 if e.code == "herdr_unavailable":
                     raise
+        top = toplevel(cwd)
         if not ws:
-            try:
-                want = norm_path(toplevel(cwd))
-            except Exception:  # noqa: BLE001 - not in git: its own folder
-                want = norm_path(cwd)
+            want = norm_path(top)
             inside = [p for p in herdr("pane", "list").get("panes", [])
                       if p.get("workspace_id") and path_inside(p.get("cwd"), want)]
             ws = inside[0]["workspace_id"] if inside else None
+        main = None if ws else main_checkout(top)
+        if main and norm_path(main) != norm_path(top):  # a linked worktree: its own workspace
+            got = self.open_worktree(main, top, label)
+            if norm_path(top) == norm_path(cwd):
+                return got["place"]
+            ws = herdr("pane", "get", got["place"]).get("pane", {}).get("workspace_id")
+        elif main:  # the repository's own checkout
+            ws = self.repo_space(top)
         if ws:
             return herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label,
                          "--no-focus")["root_pane"]["pane_id"]

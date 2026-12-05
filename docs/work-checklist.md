@@ -83,7 +83,7 @@ orchestrator 에게: `~/oke-toy 의 add 는 음수도 되나?`
 
 5장이 끝난 저장소에 job 두 개를 연달아 준다: "`~/oke-toy 에 mul(a, b) 함수를 추가해줘`", "`~/oke-toy 에 div(a, b) 함수를 추가해줘`" (같은 `calc.py` 를 고치므로 두 번째를 merge 하면 충돌이 날 수 있다). 경로를 말했으므로 PM 을 묻는 팝업에서는 `toy` 가 추천으로 맨 위에 있다.
 
-- [ ] PM 은 `toy` 한 명만 뜨고, worktree 가 job 마다 하나씩 생겨 PM 의 workspace 안에 job 이름의 탭으로 열린다
+- [ ] PM 은 `toy` 한 명만 뜨고, worktree 가 job 마다 하나씩 생겨 job 이름의 workspace 로 열리고, herdr 사이드바에서 저장소 workspace 아래에 붙는다. 저장소 workspace 가 없었으면 먼저 생긴다. worker 는 그 workspace 의 첫 탭, 리뷰어는 바로 다음 탭이다
 - [ ] 설계 승인 팝업은 job 마다 따로 뜨고, 나머지 대기 건수를 한 줄로 알린다
 - [ ] 두 번째 job 은 첫 job 이 끝나기를 기다리지 않고 설계 승인을 묻는다. 두 job 이 각자 worktree 에서 끝나고 main 은 그대로다. 변경은 각 worktree 에 커밋 안 된 채로 있다
 - [ ] `~/.oke/inbox/<agent>/read/` 에 배달된 메시지가 남아 있다 (수신함 배달은 `oke wait` 가 한다. mod 가 없어도 된다)
