@@ -52,10 +52,11 @@ orchestrator 에게 지시: `~/oke-toy 저장소에 sub(a, b) 함수와 unittest
 
 | 시점 | 확인 |
 |---|---|
-| 접수 뒤 | - [ ] 인터뷰 질문이 없다 (지시에 경로와 명령이 있다). 사이드바에 `toy` agent 가 뜬다 (자기 이름의 workspace). 신뢰 창에서 멈추지 않는다. 보드에 `now: planning · <분>` 이 나온다 |
-| 계획 뒤 | - [ ] 계획 승인 팝업에 job 의 경로 (`~/oke-toy`) 와 "checked by: `python3 -m unittest`" 가 나오고 미리보기에 검증 명령이 있다. 보드 맨 위가 `To do for you: 1 approval · 0 questions` 이다. 미리보기에 계획의 `## Workspace` (폴더, 제자리인지 새 worktree 인지, 이유) 가 나온다. 선택지는 승인, "승인하고 이 job 은 더 묻지 않기", PM pane 에서 상의이고, 바꿀 것은 Other 에 쓰라는 말이 있다 |
+| 접수 뒤 | - [ ] 브레인스토밍 팝업이 없다 (지시에 경로와 성공 기준이 있다). 사이드바에 `toy` agent 가 뜬다 (자기 이름의 workspace). 신뢰 창에서 멈추지 않는다. 보드의 job 단계가 `design` 이다. `~/.oke/jobs/<job>/design.md` 가 생기고 PM 이 먼저 읽고 답한다 (크기 줄 `size: small` 등) |
+| 설계 승인 | - [ ] small 이면 짧은 설계가 채팅에 나오고, normal/large 면 design.md 경로와 `## Calls I made` 가 나온다. 팝업 선택지는 승인, "승인하고 계획도 보기", 수정 요청, 나중에 결정 넷이고, 미리보기가 없어 직접 입력 칸이 있다 |
+| 계획 뒤 | - [ ] "승인" 을 골랐으면 계획 승인 팝업 없이 바로 작업으로 넘어간다. "승인하고 계획도 보기" 를 골랐으면 채팅에 계획을 저장한 경로 (`~/.oke/jobs/<job>/plan.md`) 와 검토해 달라는 말이 나오고, 팝업에 job 의 경로 (`~/oke-toy`), 계획의 `## Workspace` (제자리인지 새 worktree 인지), 크기가 나온다. 선택지는 승인, 수정 요청, 나중에 결정이다. 계획에 `## Check command` 가 없고, normal/large 면 단계마다 먼저 실패할 테스트와 그 명령이 있다 |
 | 승인 뒤 | - [ ] 크기와 상관없이 새 pane 이 뜨지 않는다: PM 의 작업 subagent (`oke:worker`) 가 일하고 리뷰 subagent 가 리뷰한다. 보드의 job 카드에 `<job>-worker-…` 가 working 으로 나온다 |
-| 리뷰 뒤 | - [ ] orchestrator 가 변경이 어디 있는지 (폴더, 브랜치, 바뀐 파일, 커밋 안 됨) 알려 준다. `~/.oke/jobs/<job>/<job>-rv/report.md` 에 `verdict:` 와 `## Check command` 의 통과 결과가 있고, 수용 기준마다 `VERIFIED` 와 근거가 있다 |
+| 리뷰 뒤 | - [ ] orchestrator 가 변경이 어디 있는지 (폴더, 브랜치, 바뀐 파일, 커밋 안 됨) 알려 준다. `~/.oke/jobs/<job>/<job>-rv/report.md` 에 `verdict:` 와 `## Tests` 에 전체 테스트 (`python3 -m unittest`) 의 통과 결과가 있고, 수용 기준마다 근거가 있다. worker 의 report 에 `## Test output` (명령, 출력 끝, `exit code: 0`) 이 있다 |
 | 끝난 뒤 | - [ ] `git -C ~/oke-toy log --oneline` 에 새 commit 이 없고 바뀐 파일은 커밋 안 된 채로 있다 (커밋을 부탁하지 않았다), PM 세션의 훅이 돌린 추출기가 배운 것이 있으면 `~/.oke/wiki/pms/toy/log.md` 에 줄이 늘고, `~/.oke/archive/` 에 job 폴더 |
 
 멈추는 경우의 확인:
@@ -67,7 +68,7 @@ orchestrator 에게 지시: `~/oke-toy 저장소에 sub(a, b) 함수와 unittest
 
 orchestrator 에게: `~/oke-toy 의 add 는 음수도 되나?`
 
-- [ ] 일반 job 으로 접수된다 (조사 job 을 따로 묻지 않는다). PM 이 읽기만 하고 답한다: 계획 승인 팝업, worktree, worker, reviewer 가 없다
+- [ ] 일반 job 으로 접수된다 (조사 job 을 따로 묻지 않는다). PM 이 읽기만 하고 답한다: 설계, 승인 팝업, worktree, worker, reviewer 가 없다
 - [ ] orchestrator 가 답을 알려 주고 job 을 끝낸다. 보드의 "Done" 에 사용자가 한 말과 `answered` 가 나온다
 - [ ] `git -C ~/oke-toy status --short` 가 비어 있다
 
@@ -83,10 +84,10 @@ orchestrator 에게: `~/oke-toy 의 add 는 음수도 되나?`
 5장이 끝난 저장소에 job 두 개를 연달아 준다: "`~/oke-toy 에 mul(a, b) 함수를 추가해줘`", "`~/oke-toy 에 div(a, b) 함수를 추가해줘`" (같은 `calc.py` 를 고치므로 두 번째를 merge 하면 충돌이 날 수 있다). 경로를 말했으므로 PM 을 묻는 팝업에서는 `toy` 가 추천으로 맨 위에 있다.
 
 - [ ] PM 은 `toy` 한 명만 뜨고, worktree 가 job 마다 하나씩 생겨 PM 의 workspace 안에 job 이름의 탭으로 열린다
-- [ ] 계획 승인은 팝업 하나에 job 마다 탭 하나로 묶여 뜨고 (최대 4개), job 하나만 보류할 수 있다. 남은 건 수를 한 줄로 알린다
-- [ ] 두 번째 job 은 첫 job 이 끝나기를 기다리지 않고 승인을 묻는다. 두 job 이 각자 worktree 에서 끝나고 main 은 그대로다. 변경은 각 worktree 에 커밋 안 된 채로 있다
+- [ ] 설계 승인 팝업은 job 마다 따로 뜨고, 나머지 대기 건수를 한 줄로 알린다
+- [ ] 두 번째 job 은 첫 job 이 끝나기를 기다리지 않고 설계 승인을 묻는다. 두 job 이 각자 worktree 에서 끝나고 main 은 그대로다. 변경은 각 worktree 에 커밋 안 된 채로 있다
 - [ ] `~/.oke/inbox/<agent>/read/` 에 배달된 메시지가 남아 있다 (수신함 배달은 `oke wait` 가 한다. mod 가 없어도 된다)
-- [ ] 한 job 의 "보류" 를 고르면 그 job 은 다시 묻지 않고, 다른 job 은 계속 묻는다
+- [ ] 한 job 의 "나중에 결정" 을 고르면 그 job 은 다시 묻지 않고, 다른 job 은 계속 묻는다
 
 ## 8. 정리
 
