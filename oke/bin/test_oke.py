@@ -906,7 +906,9 @@ class TestSpawn(SpawnBase):
         self.assertEqual(w[w.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual(w[w.index("--allowedTools") + 1:], w[w.index("--tools") + 1].split(","))
         full = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p")
-        self.assertIn("bypassPermissions", full)
+        # without lean settings too, the starting session's class: dontAsk with the role's tools allowed
+        self.assertEqual(full[full.index("--permission-mode") + 1], "dontAsk")
+        self.assertIn("Skill", full[full.index("--allowedTools") + 1:])
         # an orchestrator in bypass mode: its children in that class too (else each message between them
         # waits for the user), with the warning dialog skipped
         state = oke.load_state()
@@ -930,6 +932,8 @@ class TestSpawn(SpawnBase):
         self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
         w2 = oke.launch_args("worker", c, self.home, "/p")
         self.assertEqual(w2[w2.index("--permission-mode") + 1], "bypassPermissions")
+        w3 = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
+        self.assertEqual(w3[w3.index("--permission-mode") + 1], "bypassPermissions")
 
     def test_assignment_header_switches_on_tools_mcp_and_plugins(self):
         conf = os.path.join(self.home, "claude-conf")

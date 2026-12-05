@@ -1028,8 +1028,15 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
         # dontAsk with the agent's own tools allowed: the prompting class, as the orchestrator's
         # session; --allowedTools goes last
         args += ["--permission-mode", "dontAsk", "--allowedTools"] + tools
-    else:
+    elif bypass:
         args += ["--permission-mode", "bypassPermissions"]
+    else:
+        # without lean settings, in the prompting class too: dontAsk with the role's tools, the PM's extras,
+        # skills and the user's MCP servers allowed (the user's own allow rules hold as well)
+        # (an allow rule names each server: Claude Code takes no mcp__* there)
+        allowed = ROLE_TOOLS.get(role, ROLE_TOOLS["pm"]) + ["Skill"] + header_list(header, "tools")
+        allowed += ["mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", n) for n in sorted(user_mcp_servers())]
+        args += ["--permission-mode", "dontAsk", "--allowedTools"] + sorted(set(allowed), key=allowed.index)
     # deny rules beat allow rules and bypass mode, and reach the session's subagents too: only a role
     # with none that need git gets them. A PM's work subagent runs destructive git when the job needs
     # it, so the mod's gitDenied refuses it to the PM itself instead (never to its subagents).
