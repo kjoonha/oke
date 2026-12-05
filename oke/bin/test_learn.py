@@ -1065,10 +1065,6 @@ class TestHooks(LearnBase):
         os.environ["OKE_TEAM"] = "1"
         self.assertEqual(self.hook("pre-compact").call_count, 0)
         del os.environ["OKE_TEAM"]
-        st = oke.load_state()
-        st["orchestrator"]["session"] = "orch"
-        oke.save_state(st)
-        self.assertEqual(self.hook("session-end", "orch").call_count, 0)
 
     def team(self):
         """A team: the orchestrator's session `orch`, PM backend's session `pmsess`."""
@@ -1078,7 +1074,7 @@ class TestHooks(LearnBase):
         st["pms"]["backend"]["pm"] = {"agent": "backend", "session": "pmsess"}
         oke.save_state(st)
 
-    def test_a_team_pm_session_learns_into_its_pm_and_the_orchestrator_learns_nothing(self):
+    def test_a_team_pm_session_learns_into_its_pm(self):
         self.team()
         for event in ("pre-compact", "session-end"):
             spawn = self.hook(event, "pmsess")
@@ -1086,12 +1082,33 @@ class TestHooks(LearnBase):
             self.assertEqual(spawn.call_args[0][1], "pmsess")
         rec = basic.read_session(oke, "pmsess")
         self.assertEqual((rec["pm"], rec["transcript"]), ("backend", self.transcript))
-        self.assertEqual(self.hook("session-end", "orch").call_count, 0)
-        self.assertIsNone(basic.read_session(oke, "orch"))
         # a session state does not know, started by OKe: nothing to bind it to
         os.environ["OKE_TEAM"] = "1"
         self.addCleanup(os.environ.pop, "OKE_TEAM", None)
         self.assertEqual(self.hook("session-end", "stranger").call_count, 0)
+
+    def test_the_orchestrator_learns_into_the_shared_wiki(self):
+        self.team()
+        self.assertEqual(self.hook("session-start", "orch").call_count, 0)
+        self.assertEqual(self.out.strip(), "")  # its start gets no roster: /oke:team gives it the PMs
+        spawn = self.hook("session-end", "orch")
+        self.assertEqual(spawn.call_count, 1)
+        rec = basic.read_session(oke, "orch")
+        self.assertEqual((rec["pm"], rec["orchestrator"], rec["agent"]), (None, True, False))
+        self.assertIn("The OKe orchestrator's session", learn.build_prompt(oke, rec, "x"))
+        # the model names a PM: its items still go to the shared wiki, never to that PM
+        learn.apply_entry(oke, {"session": "orch", "pm": "backend", "items": [
+            {"target": "memory", "text": "Every product screen ships with a dark mode"},
+            {"target": "user", "text": "Answer in Korean"},
+            {"target": "page", "page": "products.md", "text": "when: designing a product\n- dark mode first"}]})
+        shared = oke.shared_wiki()
+        self.assertIn("dark mode", oke.wiki._read(os.path.join(shared, "memory.md")))
+        self.assertIn("Korean", oke.wiki._read(os.path.join(shared, "user.md")))
+        self.assertTrue(os.path.isfile(os.path.join(shared, "pages", "products.md")))
+        self.assertEqual(self.memory("backend"), "")
+        self.assertEqual({r["pm"] for r in self.learned()}, {"shared"})
+        self.assertEqual(self.hook("subagent-stop", "orch", agent_id="x", agent_transcript_path=self.transcript,
+                                   agent_type="oke:worker").call_count, 0)
 
     def test_a_team_pm_session_is_extracted_into_its_pm_whatever_the_model_names(self):
         self.team()
@@ -1177,7 +1194,7 @@ class TestHooks(LearnBase):
         os.environ["OKE_TEAM"] = "1"  # a team agent's settings carry it
         self.addCleanup(os.environ.pop, "OKE_TEAM", None)
         self.assertEqual(self.hook("session-end", "pmsess").call_count, 1)
-        self.assertEqual(self.hook("session-end", "orch").call_count, 0)
+        self.assertEqual(self.hook("session-end", "orch").call_count, 1)  # the orchestrator: the shared wiki
 
     def test_team_sessions_get_no_roster_and_no_prompt_delta(self):
         self.team()

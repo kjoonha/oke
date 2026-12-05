@@ -1250,10 +1250,12 @@ def agent_cwd(me):
     return (read_header(os.path.join(folder, "assignment.md")) or {}).get("cwd") if folder else None
 
 
-def memory_snapshot(pm, soul=False):
+def memory_snapshot(pm, soul=False, orchestrator=False):
     """The wikis' snapshot a session of PM `pm`'s (its own with `soul`, else a worker's or
-    reviewer's) gets in its assignment; `pm` None: the shared wiki only."""
-    return wiki.snapshot(shared_wiki(), wiki_dir(pm) if pm else None, pm, soul)
+    reviewer's) gets in its assignment; `pm` None: the shared wiki only, and for the `orchestrator`
+    every PM's soul line and page index as well."""
+    pms = [(n, wiki_dir(n)) for n in sorted(load_state()["pms"])] if orchestrator else None
+    return wiki.snapshot(shared_wiki(), wiki_dir(pm) if pm else None, pm, soul, pms=pms)
 
 
 def seal_snapshot(path, pm):
@@ -5925,8 +5927,11 @@ def cmd_wiki(args):
 
 
 def wiki_snapshot(args):
-    """`oke wiki snapshot --wiki <pm>|shared [--soul]`: the snapshot as JSON {"text": ...}."""
+    """`oke wiki snapshot --wiki <pm>|shared [--soul]` (or `--orchestrator`): the snapshot as JSON {"text": ...}."""
     state = load_state()
+    if getattr(args, "orchestrator", False):
+        print(json.dumps({"text": memory_snapshot(None, orchestrator=True)}, ensure_ascii=False))
+        return 0
     if args.wiki and args.wiki != "shared" and args.wiki not in state["pms"]:
         return fail("no PM %s" % args.wiki)
     pm = None if args.wiki in (None, "shared") else args.wiki
@@ -6566,6 +6571,8 @@ def build_parser():
                              "a PM's subagent prompts)")
     snap.add_argument("--wiki", help="a PM's name, or shared")
     snap.add_argument("--soul", action="store_true", help="with the PM's soul.md (the PM's own)")
+    snap.add_argument("--orchestrator", action="store_true",
+                      help="the orchestrator's: the shared wiki and every PM's soul line and page index")
     wk.set_defaults(func=cmd_wiki)
 
     jg = job_sub.add_parser("give", help="the orchestrator hands one step of a job to its PM: the phase, the "

@@ -43,8 +43,9 @@ If OKe itself gets in your way (an OKe command or rule that blocks or misleads y
 4. `orchestrator_conflict` set: say which pane already runs the orchestrator, stop.
 5. `state_recovered` true: tell the user state.json was unreadable and saved as `state.json.bad`.
 6. A job with class `disconnected` (its PM is gone): tell the user once, in one line. Giving that job work again starts a fresh PM, which reads its inbox; nothing is restored. Jobs with class `closed` are not mentioned.
-7. OKe waits on every PM with open jobs for you (see "Wait"): start no `oke wait` yourself.
-8. Run the queue (see "Queue").
+7. Run `$OKE wiki snapshot --orchestrator` and keep its `text`: the shared wiki (your own: the user's preferences, what holds beyond one PM) and every PM's soul line and page index. It tells you which PM knows what. Open a page (Read) only when brainstorming needs it; a fact about a job's code you still ask its PM.
+8. OKe waits on every PM with open jobs for you (see "Wait"): start no `oke wait` yourself.
+9. Run the queue (see "Queue").
 
 ## Watching
 
@@ -182,7 +183,7 @@ Kept worktrees (`kept_worktrees` in `$OKE status`: finished jobs' branches for t
 
 ## Shared wiki
 
-Knowledge that holds beyond one PM (company rules, shared tools, how deploys work) lives in the `shared_wiki` folder, which `job new` prints, and so does `user.md`, the user's preferences. Only you write it, with no job; every session gets it in its assignment's snapshot. Never write a PM's wiki yourself.
+Knowledge that holds beyond one PM (company rules, shared tools, how deploys work) lives in the `shared_wiki` folder, which `job new` prints, and so does `user.md`, the user's preferences. Only you write it by hand, with no job; OKe also learns into it from your own session (as it learns each PM's wiki from that PM's sessions), and `user.md` from every session. Every session gets it in its assignment's snapshot. Never write a PM's wiki yourself.
 
 When the user states a preference or corrects how you or a PM work for them ("answer in Korean", "never push without asking"), record it in `user.md` as you go on. Before you write or change the shared wiki: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/shared-wiki.md`.
 
@@ -195,6 +196,6 @@ When the user asks how a job goes, or a wait result comes while a job's step has
 ## Rules
 
 - Write a decision or a user instruction into the assignment or intake file the moment you get it. Your context can be compacted; the files cannot.
-- After compaction, run `$OKE status` and the queue.
+- After compaction, run `$OKE status`, `$OKE wiki snapshot --orchestrator` and the queue.
 - `$OKE attach <agent>` prints `"attached": false` and a `hint` when OKe cannot show the agent itself (background sessions): give the user that hint. `$OKE keys` fails there too: for a dialog, offer only that command.
 - OKe blocks git commands that lose work (force, delete, mirror and prune pushes, `reset --hard`, `clean`, forced checkouts, branch deletes) in your session too. When the user wants one, tell them to run it themselves. You never commit, edit a repository, write a job's plan or report, delete a job's folder or run `oke job answer`: make the request a job and give it to the PM. Start no `oke wait` yourself, and no subagent.

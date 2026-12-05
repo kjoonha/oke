@@ -398,6 +398,15 @@ class TestWiki(SpawnBase):
         self.assertIn("- every repo builds with make", text)
         self.assertNotIn("redis", text)
         self.assertEqual(self.cli("wiki", "snapshot", "--wiki", "nobody"), 1)
+        # the orchestrator's: the shared wiki and every PM's soul line and page index, no PM's memory
+        self.assertEqual(self.page("redis.md", "when: running the tests\n- start redis first\n"), 0, self.err)
+        self.assertEqual(self.cli("wiki", "snapshot", "--orchestrator"), 0, self.err)
+        text = json.loads(self.out)["text"]
+        self.assertIn("- every repo builds with make", text)
+        self.assertIn("The PMs' wikis", text)
+        self.assertIn("PM %s:" % self.pm, text)
+        self.assertIn("redis.md", text)
+        self.assertNotIn("the tests need a running redis", text)
 
     def test_a_pinned_page_stays(self):
         self.assertEqual(self.page("keep.md", "when: x\n- a rule that holds for years and years\n"), 0, self.err)

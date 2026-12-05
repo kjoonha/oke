@@ -757,7 +757,19 @@ def _marked(folder, rel, text, marks):
     return "\n".join(out)
 
 
-def snapshot(shared, pm_wiki=None, pm=None, soul=False):
+def pm_wikis_block(pms):
+    """The orchestrator's view of every PM's wiki: per PM its soul line and its page index, so it knows
+    which PM knows what and opens a page only when it needs it. `pms`: (name, wiki folder) pairs."""
+    slash = lambda p: p.replace("\\", "/")  # noqa: E731
+    out = []
+    for name, folder in pms:
+        index = (_read(os.path.join(folder, "index.md")) or "").strip()
+        out.append("PM %s: %s (pages in %s/pages/)\n%s" % (
+            name, soul_about(folder) or "no soul.md", slash(folder), index or "no pages"))
+    return _block("The PMs' wikis (each PM's soul line and page index)", "\n\n".join(out) or "no PMs yet")
+
+
+def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None):
     """What a session gets in its assignment, frozen for that session: the PM's soul.md (for
     the PM), the user's profile, and the memory and page index of its PM's wiki and the
     shared wiki. Pages are opened on demand. A line whose files changed since OKe learned it
@@ -784,6 +796,8 @@ def snapshot(shared, pm_wiki=None, pm=None, soul=False):
                         _marked(shared, "memory.md", _read(os.path.join(shared, "memory.md")), marks)))
     parts.append(_block("index.md of the shared wiki (pages in %s/pages/)" % slash(shared),
                         _read(os.path.join(shared, "index.md"))))
+    if pms is not None:
+        parts.append(pm_wikis_block(pms))
     if flagged_pages:
         lines, size = [], 0
         for l in flagged_pages[:VERIFY_LINES]:

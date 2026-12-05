@@ -35,6 +35,10 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - `replaces`: a piece of an existing memory entry (or page text) that your `text` replaces. `text` is then the whole new entry (or line), not only the changed words.
 - `remove`: an item with `remove` and no `text` takes out the one memory entry (or page line) that holds that piece. Remove only what this session showed to be wrong or no longer true: the user said it changed or asked to forget it, or the session proved it false (the command it names fails, the file it names is gone). Never remove to save room, and never because the session did not use it. When a better line takes its place, use `replaces` instead. At most 3 removals per answer.
 
+## The orchestrator
+
+`## The PM` may say the session is the OKe orchestrator's: it talks with the user about every PM's work and hands the work to the PMs. Answer `"pm": null`. Its `memory` and `page` items go to the shared wiki, so keep only what holds beyond one PM: how the user wants their products to behave and be designed, company rules, shared tools and where things live. What belongs to one PM's area (its code, its tests, its traps) is not kept here: that PM learns it from its own sessions. `user` items are kept as for any session.
+
 ## Which PM
 
 - The session is bound to a PM: answer `"pm": null`; the items are its.

@@ -174,6 +174,12 @@ def is_team_agent(oke, session):
     return any(rec.get("session") == session for _, _, _, rec in oke.records(state) if session)
 
 
+def is_orchestrator(oke, session):
+    """Whether `session` is the team's orchestrator (state.json's record)."""
+    orch = oke.load_state().get("orchestrator") or {}
+    return bool(session) and (orch.get("session") == session or orch.get("pane") == "session:" + session)
+
+
 def team_pm(oke, session):
     """The PM a team-mode session belongs to: a PM's pane session, which its work and review subagents
     share (they report under the PM's session id). None for the orchestrator and for a session state
@@ -361,15 +367,20 @@ def cmd_hook(oke, args):
             prompt_context(oke, session)
             return 0
         team = is_team_agent(oke, session)
-        pm = None
+        pm, orch = None, False
         if team:
             own = read_session(oke, session) or {}
             # a PM stopped by `pm rename` is gone from state's records; its own record still names it
             pm = team_pm(oke, session) or (own.get("pm") if own.get("pm") in oke.load_state()["pms"] else None)
             if pm and (own.get("pm") != pm or not own.get("agent")):
                 touch_session(oke, session, pm=pm, agent=True)  # the PM's own session learns into that PM
-        if team and (pm is None or args.event == "session-start"):
-            return 0  # no roster for a team agent; the orchestrator learns nothing
+            orch = pm is None and is_orchestrator(oke, session)
+            if orch and not own.get("orchestrator"):
+                touch_session(oke, session, orchestrator=True, agent=False)  # it learns into the shared wiki
+        if orch and args.event in ("session-start", "subagent-stop"):
+            return 0  # no roster for it: /oke:team gives it the PMs
+        if team and not orch and (pm is None or args.event == "session-start"):
+            return 0  # no roster for a team agent
         if args.event == "subagent-stop":
             subagent_stop(oke, session, data, pm)
             return 0

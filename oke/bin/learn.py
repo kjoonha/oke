@@ -250,7 +250,16 @@ def build_prompt(oke, rec, text):
     pm = rec.get("pm") if rec.get("pm") in state["pms"] else None
     with io.open(os.path.join(oke.plugin_root(), "skills", "learn", "extract.md"), encoding="utf-8") as f:
         head = f.read()
-    if pm:
+    if rec.get("orchestrator"):
+        w = oke.shared_wiki()
+        pm = None  # no PM's pages: the PMs learn their own areas
+        who = ("The OKe orchestrator's session: it talks with the user about every PM's work. Its `memory` and "
+               "`page` items go to the shared wiki (see \"The orchestrator\" above).\n\nThe PMs:\n%s\n\n"
+               "The shared wiki's memory.md:\n%s\n\nindex.md (its pages):\n%s" % (
+                   basic.roster_text(basic.roster(oke, state)) or "(none yet)",
+                   oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
+                   oke.wiki._read(os.path.join(w, "index.md")) or "(no pages)"))
+    elif pm:
         w = oke.pm_wiki_path(pm)
         who = "Bound to PM %s.\n\nsoul.md:\n%s\n\nmemory.md:\n%s\n\nindex.md (the pages):\n%s" % (
             pm, oke.wiki._read(os.path.join(w, "soul.md")) or "(none)",
@@ -439,6 +448,8 @@ def create_pm(oke, state, new):
 def choose_pm(oke, state, entry):
     """The PM an extraction's items belong to (reuse first), or None."""
     srec = basic.read_session(oke, entry.get("session")) or {}
+    if srec.get("orchestrator"):
+        return SHARED  # the orchestrator's session learns into the shared wiki, never into a PM
     bound = srec.get("pm") if srec.get("pm") in state["pms"] else None
     if srec.get("pm") and not bound:
         return None  # its PM was renamed or removed meanwhile: dropped, never a near-duplicate new PM
@@ -613,11 +624,20 @@ def fragment_text(w, folder, target, replaces, text):
     return swap_part(entry, replaces, text)
 
 
+SHARED = "shared"  # the orchestrator's extractions: its memory and pages go to the shared wiki (no PM is named so)
+
+
+def wiki_folder(oke, pm, target):
+    """The wiki an item of `target` goes to: the shared wiki for a `user` item and for the orchestrator
+    (`pm` SHARED), else the PM's."""
+    return oke.shared_wiki() if target == "user" or pm == SHARED else oke.wiki_dir(pm)
+
+
 def apply_item(oke, pm, item, out=None, info=None):
     """One item into the wiki. Returns the target written, or None when it was said already.
     `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it, and `_key`
     of the line's record. `info` is what the records say (prov.record)."""
-    folder = oke.shared_wiki() if item.get("target") == "user" else oke.wiki_dir(pm)
+    folder = wiki_folder(oke, pm, item.get("target"))
     return tracked(oke, folder, info, lambda: _apply_item(oke, pm, item, out), out)
 
 
@@ -629,7 +649,7 @@ def _apply_item(oke, pm, item, out=None):
         text = " ".join(text.split())
     if target not in ("memory", "user", "page") or not text:
         raise w.WikiError("an item with target %r and text %r" % (target, text[:40]))
-    folder = oke.shared_wiki() if target == "user" else oke.wiki_dir(pm)
+    folder = wiki_folder(oke, pm, target)
     replaces = item.get("replaces") if isinstance(item.get("replaces"), str) and item.get("replaces") else None
     try:
         if target == "page":
@@ -659,7 +679,7 @@ def _apply_item(oke, pm, item, out=None):
 def snapshot(oke, pm):
     """{path: text} of the PM's and the shared wiki's .md files (log.md aside)."""
     out = {}
-    for folder in ([oke.wiki_dir(pm)] if pm else []) + [oke.shared_wiki()]:
+    for folder in ([oke.wiki_dir(pm)] if pm and pm != SHARED else []) + [oke.shared_wiki()]:
         for root, _, names in os.walk(folder):
             for n in names:
                 if n.endswith(".md") and n != "log.md":
@@ -782,7 +802,7 @@ def apply_entry(oke, entry):
         known = set(state["pms"])
         pm = choose_pm(oke, state, entry)
         before, facts = snapshot(oke, pm), []
-        folders = ([oke.wiki_dir(pm)] if pm else []) + [oke.shared_wiki()]
+        folders = ([oke.wiki_dir(pm)] if pm and pm != SHARED else []) + [oke.shared_wiki()]
         lines_before = lines_now(folders)
         meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
         repo = prov.git_info(meta["cwd"]) if isinstance(meta.get("cwd"), str) and meta["cwd"] else None
@@ -805,7 +825,7 @@ def apply_entry(oke, entry):
                 note(oke, "dropped, a user fact from an agent's transcript: %s"
                      % json.dumps(item, ensure_ascii=False)[:200])
                 continue
-            who = "shared" if item.get("target") == "user" else pm
+            who = "shared" if item.get("target") == "user" else pm  # SHARED is "shared" too
             if not pm and item.get("target") != "user":
                 note(oke, "dropped, no PM for session %s: %s" % (entry.get("session"), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
@@ -814,7 +834,7 @@ def apply_entry(oke, entry):
                 if removing:
                     if item.get("target") not in ("memory", "user", "page"):
                         raise oke.wiki.WikiError("a removal with target %r" % item.get("target"))
-                    folder = oke.shared_wiki() if item.get("target") == "user" else oke.wiki_dir(pm)
+                    folder = wiki_folder(oke, pm, item.get("target"))
                     gone = remove_item(oke, folder, item)
                     done = item["target"]
                 else:
@@ -856,7 +876,7 @@ def apply_entry(oke, entry):
                 undo_meta[folder] = {"added": added, "removed": removed}
         save_undo(oke, pm, session, before, snapshot(oke, pm), facts, undo_meta)
         rec = basic.read_session(oke, session) if session else None
-        if rec and pm:  # the band says it once: a new PM, else the session's first fact
+        if rec and pm and pm != SHARED:  # the band says it once: a new PM, else the session's first fact
             created = pm not in known
             if created or (facts and not os.path.exists(notice_path(oke, session, "noticed"))):
                 notice = ("new PM %s: %s" % (pm, oke.wiki.soul_about(oke.pm_wiki_path(pm)) or "") if created
