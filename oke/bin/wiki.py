@@ -757,13 +757,19 @@ def _marked(folder, rel, text, marks):
     return "\n".join(out)
 
 
+PM_INDEX_LINES = 40  # of each PM's index.md the orchestrator's snapshot carries
+
+
 def pm_wikis_block(pms):
     """The orchestrator's view of every PM's wiki: per PM its soul line and its page index, so it knows
     which PM knows what and opens a page only when it needs it. `pms`: (name, wiki folder) pairs."""
     slash = lambda p: p.replace("\\", "/")  # noqa: E731
     out = []
     for name, folder in pms:
-        index = (_read(os.path.join(folder, "index.md")) or "").strip()
+        lines = (_read(os.path.join(folder, "index.md")) or "").strip().splitlines()
+        index = "\n".join(lines[:PM_INDEX_LINES] + (
+            ["... %d more: read %s/index.md" % (len(lines) - PM_INDEX_LINES, slash(folder))]
+            if len(lines) > PM_INDEX_LINES else []))
         out.append("PM %s: %s (pages in %s/pages/)\n%s" % (
             name, soul_about(folder) or "no soul.md", slash(folder), index or "no pages"))
     return _block("The PMs' wikis (each PM's soul line and page index)", "\n\n".join(out) or "no PMs yet")

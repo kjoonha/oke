@@ -343,7 +343,7 @@ def subagent_stop(oke, session, data, team=None):
     path, agent = data.get("agent_transcript_path"), data.get("agent_id")
     if not isinstance(path, str) or not path or not isinstance(agent, str) or not agent:
         return
-    if team:  # in team mode only a work subagent learns: planners, reviewers and readers do not
+    if team:  # in team mode only a work subagent learns: reviewers and readers do not
         pm = team if data.get("agent_type") == WORK_SUBAGENT else None
     else:
         pm = subagent_pm(path)
@@ -367,16 +367,20 @@ def cmd_hook(oke, args):
             prompt_context(oke, session)
             return 0
         team = is_team_agent(oke, session)
-        pm, orch = None, False
-        if team:
-            own = read_session(oke, session) or {}
+        pm = None
+        own = read_session(oke, session) or {}
+        orch = is_orchestrator(oke, session)
+        if orch:
+            # it learns into the shared wiki, also when this session worked as a PM before /oke:team
+            if not own.get("orchestrator") or own.get("pm") or own.get("agent"):
+                touch_session(oke, session, orchestrator=True, agent=False, pm=None)
+        elif own.get("orchestrator"):
+            touch_session(oke, session, orchestrator=False)  # no longer the orchestrator: it learns as any session
+        if team and not orch:
             # a PM stopped by `pm rename` is gone from state's records; its own record still names it
             pm = team_pm(oke, session) or (own.get("pm") if own.get("pm") in oke.load_state()["pms"] else None)
             if pm and (own.get("pm") != pm or not own.get("agent")):
                 touch_session(oke, session, pm=pm, agent=True)  # the PM's own session learns into that PM
-            orch = pm is None and is_orchestrator(oke, session)
-            if orch and not own.get("orchestrator"):
-                touch_session(oke, session, orchestrator=True, agent=False)  # it learns into the shared wiki
         if orch and args.event in ("session-start", "subagent-stop"):
             return 0  # no roster for it: /oke:team gives it the PMs
         if team and not orch and (pm is None or args.event == "session-start"):

@@ -1384,6 +1384,8 @@ def cmd_learned(oke, args):
 def pick_pm(oke, name):
     """The PM `--pm` names, else the only PM there is; None (after the message) when it is neither."""
     pms = sorted(oke.load_state()["pms"])
+    if name == SHARED:
+        return SHARED  # what the orchestrator learned: the shared wiki
     if name in pms or (not name and len(pms) == 1):
         return name or pms[0]
     oke.fail("no PM %s" % name if name else "give --pm: the PMs are %s" % (", ".join(pms) or "(none yet)"))
@@ -1466,11 +1468,12 @@ def locate(oke, pm, piece):
     """((item, folder), None) for the one memory entry or page line of PM `pm` (or the user's) that holds
     `piece`, else (None, why not)."""
     w = oke.wiki
-    mine, shared, hits = oke.wiki_dir(pm), oke.shared_wiki(), []
+    shared, hits = oke.shared_wiki(), []
+    mine = shared if pm == SHARED else oke.wiki_dir(pm)
     for target, folder in (("memory", mine), ("user", shared)):
         hits += [({"target": target}, folder, " ".join(e.split()) == piece)
                  for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
-    for folder in (mine, shared):
+    for folder in ((mine,) if mine == shared else (mine, shared)):
         for name in w.pages(folder):
             lines = (w._read(w.page_path(folder, name)) or "").splitlines()[1:]
             hits += [({"target": "page", "page": name}, folder, BULLET.sub("", " ".join(l.split())) == piece)
@@ -1562,15 +1565,15 @@ def cmd_forget(oke, args):
 
 def add_parser(sub, oke):
     un = sub.add_parser("undo", help="put back what the PM's newest extraction wrote (basic mode)")
-    un.add_argument("--pm", help="the PM; the only one when there is just one")
+    un.add_argument("--pm", help="the PM (`shared`: what the orchestrator learned); the only one when there is just one")
     un.set_defaults(func=lambda args: cmd_undo(oke, args))
     fg = sub.add_parser("forget", help="remove the one memory entry or page line holding this text (basic mode)")
     fg.add_argument("text")
-    fg.add_argument("--pm", help="the PM; the only one when there is just one")
+    fg.add_argument("--pm", help="the PM (`shared`: the shared wiki); the only one when there is just one")
     fg.set_defaults(func=lambda args: cmd_forget(oke, args))
     wy = sub.add_parser("why", help="where a memory entry or page line came from and whether it still holds (basic mode)")
     wy.add_argument("text")
-    wy.add_argument("--pm", help="the PM; the only one when there is just one")
+    wy.add_argument("--pm", help="the PM (`shared`: the shared wiki); the only one when there is just one")
     wy.add_argument("--json", action="store_true", help="print the record and its freshness as JSON")
     wy.set_defaults(func=lambda args: cmd_why(oke, args))
     use_lock(oke)

@@ -77,8 +77,8 @@ class TestGive(FewerTurnsBase):
 
     def test_a_kind_the_phase_does_not_take_writes_nothing(self):
         # the assignment was written before the send refused it: seq+1 sat there, unsent
-        self.job("fix-b", "intake")
-        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", "use tabs"]), 1)
+        self.job("fix-b", "working")
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "design", "--text", "use tabs"]), 1)
         self.assertIn("nothing written", self.err)
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md")))
 
@@ -133,6 +133,33 @@ class TestDesign(FewerTurnsBase):
         self.assertIn("reviews the plan", given[0][2])
         self.assertIn("keep it short", given[0][2])
         self.assertEqual(self.cli("job", "approve", "fix-b"), 1)  # nothing waits any more
+
+    def test_a_design_sent_back_for_review_waits_no_more_and_its_reply_shows_once(self):
+        self.job("fix-b", "intake")
+        self.design("fix-b")
+        self.assertEqual(self.cli("job", "design", "fix-b"), 0, self.err)
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "design", "--text", "Review it again"]), 0,
+                         self.err)
+        info = oke.load_state()["jobs"]["fix-b"]
+        self.assertIsNone(info.get("design_waits"))
+        self.put(os.path.join(oke.pm_job_dir("fix-b"), "report.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-b\nseq: 1\ntype: done\n---\n## Summary\nfine\nsize: normal\n")
+        self.assertEqual(oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"])["kind"], "design_reply")
+        self.assertEqual(self.cli("pending", "--full"), 0, self.err)
+        self.assertIn("design_reply", self.out)
+        self.assertIsNone(oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"]))  # shown once
+        # the PM may ask a question in intake: the orchestrator answers it
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", "the repo is ~/x"]), 0,
+                         self.err)
+
+    def test_a_job_from_before_designs_keeps_its_plan_approval(self):
+        self.job("fix-b", "planning")
+        self.pm_job("fix-b", 1)
+        self.put(os.path.join(self.home, "jobs", "fix-b", "plan.md"),
+                 "job: fix-b\npath: %s\n---\n## Approach\nsize: normal - x\n## Workspace\nin place\n## Steps\n1. a\n"
+                 "## Acceptance criteria\n1. b\n## Questions for the user\nnone\n" % self.repo.replace("\\", "/"))
+        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+        self.assertEqual(json.loads(self.out).get("waits"), "approval")
 
     def test_a_design_on_auto_note(self):
         self.job("fix-b", "intake")
@@ -211,6 +238,7 @@ class TestPlanned(FewerTurnsBase):
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "report.md")))  # no PM report
 
     def test_a_plan_goes_to_work_unless_the_user_asked_to_see_it(self):
+        self.put(os.path.join(self.home, "jobs", "fix-b", "design.md"), u"## What the user gets\nhello\n")
         self.plan("fix-b")
         self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])

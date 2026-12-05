@@ -1110,6 +1110,31 @@ class TestHooks(LearnBase):
         self.assertEqual(self.hook("subagent-stop", "orch", agent_id="x", agent_transcript_path=self.transcript,
                                    agent_type="oke:worker").call_count, 0)
 
+    def test_a_session_learns_as_the_orchestrator_only_while_it_is_one(self):
+        self.team()
+        self.bind("orch", pm="backend")  # it worked as PM backend before /oke:team
+        self.hook("stop", "orch")
+        rec = basic.read_session(oke, "orch")
+        self.assertEqual((rec["pm"], rec["orchestrator"], rec["agent"]), (None, True, False))
+        st = oke.load_state()
+        st["orchestrator"]["session"] = "other"  # another orchestrator took over
+        oke.save_state(st)
+        self.hook("stop", "orch")
+        self.assertFalse(basic.read_session(oke, "orch")["orchestrator"])
+
+    def test_what_the_orchestrator_learned_can_be_undone_forgotten_and_explained(self):
+        self.team()
+        self.hook("session-end", "orch")
+        learn.apply_entry(oke, {"session": "orch", "pm": None, "items": [
+            {"target": "memory", "text": "Every product screen ships with a dark mode"}]})
+        self.assertEqual(self.cli("why", "dark mode", "--pm", "shared"), 0, self.err)
+        self.assertEqual(self.cli("forget", "dark mode", "--pm", "shared"), 0, self.err)
+        self.assertNotIn("dark mode", oke.wiki._read(os.path.join(oke.shared_wiki(), "memory.md")) or "")
+        learn.apply_entry(oke, {"session": "orch", "pm": None, "items": [
+            {"target": "memory", "text": "Ship every screen with a light mode too"}]})
+        self.assertEqual(self.cli("undo", "--pm", "shared"), 0, self.err)
+        self.assertNotIn("light mode", oke.wiki._read(os.path.join(oke.shared_wiki(), "memory.md")) or "")
+
     def test_a_team_pm_session_is_extracted_into_its_pm_whatever_the_model_names(self):
         self.team()
         self.say(result=json.dumps({"pm": {"new": {"name": "other", "about": "elsewhere entirely"}},

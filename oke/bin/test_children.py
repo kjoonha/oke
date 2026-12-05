@@ -73,7 +73,7 @@ class TestWork(ChildBase):
         settings = argv[argv.index("--settings") + 1]
         with io.open(settings, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["env"]["OKE_TEAM"], "")  # over the PM's: basic mode gives it the PM's memory
-        self.assertNotIn("Agent", argv[argv.index("--tools") + 1].split(","))
+        self.assertIn("Agent", argv[argv.index("--tools") + 1].split(","))  # subagent-driven: a subagent per step
         rec = oke.load_state()["jobs"]["fix-a"]["worker"]
         self.assertEqual((rec["agent"], rec["session"]), ("fix-a", sid))
         code, out = self.run_cli("job", "work", "fix-a")  # it runs: the PM messages it
@@ -153,6 +153,20 @@ class TestReview(ChildBase):
         self.assertIn("did not pass", oke.review_block("fix-a"))
         self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
         self.assertNotIn("review_changes", oke.load_state()["jobs"]["fix-a"])  # a new cycle counts from 0
+
+    def test_a_steps_pass_is_not_the_jobs(self):
+        self.change(u"x\n")
+        self.assertEqual(self.run_cli("job", "review", "fix-a", "--files", "README.md", "--step", "two")[0], 1)
+        self.run_cli("job", "review", "fix-a", "--files", "README.md", "--step", "1/2")
+        with io.open(os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("reviews step 1/2 of the plan only", text)
+        self.assertNotIn("review pass`", text)  # a step's pass goes to the worker only
+        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
+        self.assertIn("covered step 1/2 only", oke.review_block("fix-a"))
+        self.run_cli("job", "review", "fix-a", "--files", "README.md")  # the final review
+        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
+        self.assertIsNone(oke.review_block("fix-a"))
 
     def test_the_users_own_edit_keeps_an_in_place_pass(self):
         self.change(u"x\n")

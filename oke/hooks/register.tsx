@@ -78,7 +78,7 @@ let reviewerModel: string | null = null  // `models.reviewer` (tick): every revi
 // OKe's state too (`oke job subagent`), so a reload of the mod knows them again from tick
 export type JobSubagent = { job: string, type: string, target?: string | null, ended?: boolean }
 const jobSubagents = new Map<string, JobSubagent>()
-// a PM's open jobs (tick): where each works, its phase and the plan's Check command
+// a PM's open jobs (tick): where each works and its phase
 export type JobInfo = { cwd: string | null, phase: string }
 let jobInfo: Record<string, JobInfo> = {}
 // a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns

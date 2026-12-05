@@ -628,7 +628,7 @@ ROLE_TOOLS = {
           + (["PowerShell"] if os.name == "nt" else []),
 }
 # a job's worker and reviewer, each its own session (`job work`, `job review`): the PM's extras come on top
-ROLE_TOOLS["worker"] = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "SendMessage",
+ROLE_TOOLS["worker"] = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "SendMessage", "Agent",
                         "TaskCreate", "TaskUpdate", "TaskList"] + (["PowerShell"] if os.name == "nt" else [])
 # read-only: no Edit or Write; its commands run the job's checks
 ROLE_TOOLS["reviewer"] = ["Bash", "Read", "Glob", "Grep", "SendMessage", "TaskCreate", "TaskUpdate",
@@ -1254,7 +1254,7 @@ def memory_snapshot(pm, soul=False, orchestrator=False):
     """The wikis' snapshot a session of PM `pm`'s (its own with `soul`, else a worker's or
     reviewer's) gets in its assignment; `pm` None: the shared wiki only, and for the `orchestrator`
     every PM's soul line and page index as well."""
-    pms = [(n, wiki_dir(n)) for n in sorted(load_state()["pms"])] if orchestrator else None
+    pms = [(n, pm_wiki_path(n)) for n in sorted(load_state()["pms"])] if orchestrator else None
     return wiki.snapshot(shared_wiki(), wiki_dir(pm) if pm else None, pm, soul, pms=pms)
 
 
@@ -2400,11 +2400,12 @@ def worker_assignment(job, info, extras):
         u"behaviour, write the failing test, run it and see it fail as expected, make the change, run it and see "
         u"it pass. Skip the test first only where the plan says so (a throwaway prototype, generated code, config "
         u"files, with the user's permission). Mode `subagent-driven`: give each step to a fresh subagent (Agent) "
-        u"with the step, the plan's path and `cwd`, and have each step reviewed (step 2) before the next. Mode "
-        u"`native`: do the steps yourself.",
+        u"with the step, the plan's path and `cwd`, and have each step reviewed before the next (step 2 with "
+        u"`--step <k>/<n>`: that step only); after the last step, the final review (no `--step`) covers the whole "
+        u"change. Mode `native`: do the steps yourself, and one final review covers them all.",
         u"2. Ask for a review (a `small` job has none: go to step 4): `%s job review %s%s`. It starts your reviewer "
         u"`%s`, or says it already runs: then tell it with SendMessage `[%s rN] ready: <what you changed, the tests you ran and their result>` "
-        u"(N: the round it printed). After the last step the review covers the whole change."
+        u"(N: the round it printed). Only a final review's pass (no `--step`) lets the job be done."
         % (cmd, job, u" --files <each file you changed>" if in_place else u"", reviewer, job),
         u"3. The reviewer sends you its findings. Fix each one you agree with, run the tests again, and tell "
         u"the reviewer what you changed and why you left any finding as it is. Repeat from step 2.",
@@ -2492,9 +2493,20 @@ def cmd_job_review(args):
                 state["jobs"][args.slug]["review_files"] = [f.replace("\\", "/") for f in args.files]
                 save_state(state)
             info = state["jobs"].get(args.slug) or info
+    step = getattr(args, "step", None)
+    if step and not re.match(r"^\d+/\d+$", step):
+        return fail("--step is <k>/<n>: the plan's step k of n (subagent-driven)")
+    with locked():
+        state = load_state()
+        if args.slug in state["jobs"]:
+            if step:
+                state["jobs"][args.slug]["review_step"] = step
+            else:
+                state["jobs"][args.slug].pop("review_step", None)
+            save_state(state)
     rounds = review_rounds_failed(args.slug)
     with io.open(path, "a", encoding="utf-8", newline="\n") as f:
-        f.write(review_how(args.slug, info, rounds))
+        f.write(review_how(args.slug, info, rounds, step))
     try:
         rec = start_child(args.slug, "reviewer", path, args.slug + "-review")
     except StateError as e:
@@ -2516,12 +2528,22 @@ def review_rounds_failed(job):
     return int((load_state()["jobs"].get(job) or {}).get("review_changes") or 0)
 
 
-def review_how(job, info, failed):
+def review_how(job, info, failed, step=None):
     cmd = basic.oke_command(sys.modules[__name__])
     worker = child_name(job, "worker")
     pm = info.get("pm")
+    if step:
+        scope = [u"- This round reviews step %s of the plan only (mode subagent-driven): grade that step's change and "
+                 u"the tests run so far, nothing a later step will do. The plan's acceptance criteria are for the "
+                 u"final review, not this one." % step]
+        tell = u"- Then SendMessage the worker `%s`: `[%s rN] changes: <findings>`, or `[%s rN] pass`." % (
+            worker, job, job)
+    else:
+        scope = []
+        tell = (u"- Then SendMessage the worker `%s`: `[%s rN] changes: <findings>`, or `[%s rN] pass`. On pass, "
+                u"also SendMessage the PM `%s`: `[%s rN] review pass`." % (worker, job, job, pm, job))
     return u"\n".join([
-        u"", u"## How you review (OKe)",
+        u"", u"## How you review (OKe)"] + scope + [
         u"- Review critically: look for what is wrong, missing or unproven, not for reasons to pass. Check the "
         u"change against the user's words and the plan (%s). Run the checks you need." % (
             os.path.join(oke_home(), "jobs", job).replace("\\", "/") + "/intake.md and plan.md"),
@@ -2532,8 +2554,7 @@ def review_how(job, info, failed):
         u"them).",
         u"- Record each round's verdict: `%s job verdict %s pass` or `%s job verdict %s changes`, with your "
         u"findings on stdin (`--text -`: numbered, each with file:line and why)." % (cmd, job, cmd, job),
-        u"- Then SendMessage the worker `%s`: `[%s rN] changes: <findings>`, or `[%s rN] pass`. On pass, also "
-        u"SendMessage the PM `%s`: `[%s rN] review pass`." % (worker, job, job, pm, job),
+        tell,
         u"- The worker answers with what it changed: review the new diff (run `%s job review %s` is the "
         u"worker's; you get its message) and record the next round." % (cmd, job),
         u"- %d rounds of changes and no pass: SendMessage the PM `%s` `[%s] review stuck: <what is left>` and "
@@ -2597,6 +2618,8 @@ def cmd_job_verdict(args):
         j = state["jobs"].get(args.slug)
         if j is not None:
             j["reviewed"] = {"round": round_, "verdict": args.verdict, "hash": stamp}
+            if j.get("review_step"):
+                j["reviewed"]["step"] = j["review_step"]  # one step's pass is not the job's
             if args.verdict == "changes":
                 j["review_changes"] = int(j.get("review_changes") or 0) + 1
             failed = int(j.get("review_changes") or 0)
@@ -3167,7 +3190,8 @@ def job_step(job, info, pm_report):
     elif is_answer(info):
         step = "answering"
     elif phase == "intake":
-        step = "design" if os.path.isfile(os.path.join(oke_home(), "jobs", job, "design.md"))             or info.get("design_waits") else "taking the request"
+        step = ("design" if os.path.isfile(os.path.join(oke_home(), "jobs", job, "design.md"))
+                or info.get("design_waits") else "taking the request")
     elif phase == "planning":
         step = "planning"
     else:
@@ -4202,7 +4226,7 @@ def give_job_locked(job, kind, text):
             code = job_locked(argparse.Namespace(action="phase", slug=job, phase=phase))
         if code:
             return code  # refused (the reason is on stderr): nothing written
-    waits = ("plan_waits", "plan_later") + (("design_waits", "design_later") if kind == "plan" else ())
+    waits = ("plan_waits", "plan_later") + (("design_waits", "design_later") if kind in ("plan", "design") else ())
     if any(info.get(k) for k in waits):  # a new step: the plan (the design) waits no more
         with locked():
             current = load_state()
@@ -4568,7 +4592,10 @@ def cmd_planned(args):
                           "note": "its Questions for the user are not none: report `question` with them"},
                          ensure_ascii=False))
         return 0
-    go = bool(state["jobs"][args.slug].get("auto")) or not state["jobs"][args.slug].get("show_plan")
+    # a job from before designs (no design.md) keeps its plan approval
+    go = bool(state["jobs"][args.slug].get("auto")) or (
+        not state["jobs"][args.slug].get("show_plan")
+        and os.path.isfile(os.path.join(oke_home(), "jobs", args.slug, "design.md")))
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         with locked():
@@ -4657,17 +4684,24 @@ def cmd_job_approve(args):
         with locked():
             state = load_state()
             j = state["jobs"][args.slug]
-            j.pop("design_waits", None)
-            j.pop("design_later", None)
             if args.show_plan:
                 j["show_plan"] = True
             else:
                 j.pop("show_plan", None)
             save_state(state)
-        return give_job(args.slug, "plan", "The user approved the design: %s. Plan it.%s%s" % (
+        code = give_job(args.slug, "plan", "The user approved the design: %s. Plan it.%s%s" % (
             design, " The user reviews the plan before the work starts." if args.show_plan else "", noted))
+        if code == 0:  # refused: the design still waits for its approval
+            with locked():
+                state = load_state()
+                state["jobs"][args.slug].pop("design_waits", None)
+                state["jobs"][args.slug].pop("design_later", None)
+                save_state(state)
+        return code
     if not (info.get("phase") == "planning" and info.get("plan_waits")):
         return fail("job %s has no design or plan waiting for approval (phase %s)" % (args.slug, info.get("phase")))
+    if args.show_plan:
+        return fail("--show-plan is for a design's approval: job %s's plan waits now" % args.slug)
     if args.later:
         with locked():
             state = load_state()
@@ -5063,6 +5097,9 @@ def review_block(job):
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     reviewed = info.get("reviewed") or {}
     newest = str((read_header(review[1]) or {}).get("seq"))
+    if reviewed.get("step") and str(reviewed.get("round")) == newest:
+        return ("the last review of job %s covered step %s only: the worker runs `job review %s` (no --step) for "
+                "the whole change" % (job, reviewed["step"], job))
     seen = reviewed.get("hash") if reviewed.get("verdict") == "pass" and str(reviewed.get("round")) == newest else None
     if seen and job_diff_hash(info) not in (None, seen):
         return ("job %s changed after its review passed: the worker runs `job review %s` again" % (job, job))
@@ -6085,7 +6122,7 @@ def never_started(state, agent):
 # the assignment kinds a job takes: a new job's first (seq 1, not sent yet), then by phase (None: no `kind:` line)
 SEND_KINDS = {
     "new": (None, "plan", "curate"),
-    "intake": ("design", "curate"),
+    "intake": ("design", "answer", "curate"),
     "planning": (None, "plan", "research", "curate", "answer", "cancel"),
     "working": (None, "research", "curate", "answer", "cancel"),
     "reviewing": (None, "research", "curate", "answer", "cancel"),
@@ -6408,6 +6445,8 @@ def pending_item(name, job):
         # no report, a bad one, or a wait the PM was told twice will not end
         kind, since, mark = "silent", mtime, seq
     elif rtype == "done" and phase == "intake" and assignment_kind(name) == "design":
+        if job.get("design_seen") == seq:
+            return None  # shown once: the orchestrator's prompt carried it
         kind, since, mark = "design_reply", mtime, seq  # the PM's answer about the design: read it, go on
     elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake" and (
             is_answer(job) or os.path.isfile(os.path.join(oke_home(), "jobs", name, "plan.md")))):
@@ -6449,12 +6488,14 @@ def cmd_pending(args):
                 body = report_body(os.path.join(pm_job_dir(i["job"]), "report.md")).strip()
                 i["report"] = body if len(body) <= REPORT_CHARS else body[:REPORT_CHARS] + "\n... (cut: read %s)" % (
                     os.path.join(i["pm_job_dir"], "report.md"))
-    if getattr(args, "full", False) and any(i["kind"] == "note" for i in items):
+    if getattr(args, "full", False) and any(i["kind"] in ("note", "design_reply") for i in items):
         with locked():  # shown once: the orchestrator's prompt carries it now
             state = load_state()
             for i in items:
                 if i["kind"] == "note" and i["job"] in state["jobs"]:
                     state["jobs"][i["job"]]["note_seen"] = state["jobs"][i["job"]].get("note_at")
+                if i["kind"] == "design_reply" and i["job"] in state["jobs"]:
+                    state["jobs"][i["job"]]["design_seen"] = state["jobs"][i["job"]].get("sent_seq")
             save_state(state)
     print(json.dumps({"items": items}, ensure_ascii=False, indent=2))
     return 0
@@ -6508,6 +6549,7 @@ def build_parser():
     jrv = job_sub.add_parser("review", help="the worker: the next review round, with a reviewer session")
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="*", help="a job in place: the files it changed")
+    jrv.add_argument("--step", help="k/n: a review of the plan's step k of n only (subagent-driven)")
     jv = job_sub.add_parser("verdict", help="the reviewer: the round's verdict, findings on stdin")
     jv.add_argument("slug")
     jv.add_argument("verdict", choices=("pass", "changes"))
