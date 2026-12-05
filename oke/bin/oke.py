@@ -3772,16 +3772,16 @@ def cmd_status(args):
 
 
 def forget_gone_tabs(rt):
-    """Drop the recorded worktree tabs herdr no longer has (it restarted, or the tab closed): herdr
-    reuses ids, so a later tab with one of them, maybe the user's, is never taken for OKe's. Run
-    at `oke status` (the orchestrator's start)."""
+    """Drop the recorded worktree tabs and workspaces herdr no longer has (it restarted, or they
+    closed): herdr reuses ids, so a later tab or workspace with one of them, maybe the user's, is
+    never taken for OKe's. Run at `oke status` (the orchestrator's start)."""
     try:
         jobs = load_state()["jobs"]
     except StateError:
         return  # unreadable: `oke status` recovers it, and tabs are checked at the next start
-    if not any((j.get("worktree") or {}).get("tabs") or ":t" in ((j.get("worktree") or {}).get("id") or "")
+    if not any((j.get("worktree") or {}).get("tabs") or (j.get("worktree") or {}).get("id")
                for j in jobs.values() if j.get("phase") not in DONE_PHASES):
-        return  # no tab recorded: nothing to ask herdr
+        return  # no tab or workspace recorded: nothing to ask herdr
     try:
         present = rt.tab_ids()
     except HerdrError:
@@ -3796,9 +3796,12 @@ def forget_gone_tabs(rt):
             tabs = wt.get("tabs")
             if tabs is None and wt.get("id") and ":t" in wt["id"]:
                 tabs = [wt["id"]]  # an older record: its id is its tab
+            if wt.get("id") and ":t" not in wt["id"] and wt["id"] not in present:
+                j["worktree"]["id"] = None  # a workspace gone; its folder stays the job's
+                changed = True
             if tabs is None:
                 continue
-            kept = [t for t in tabs if t in present or ":t" not in t]  # a workspace id is not a tab
+            kept = [t for t in tabs if t in present]
             if kept != wt.get("tabs"):
                 j["worktree"]["tabs"] = kept
                 changed = True
