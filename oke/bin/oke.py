@@ -541,6 +541,62 @@ def user_mcp_servers():
     return servers if isinstance(servers, dict) else {}
 
 
+def mcp_rule_name(name):
+    """A server name as Claude Code writes it in tool names: `.`, spaces and the like become `_`."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", name)
+
+
+def plugin_json(path):
+    """A plugin's JSON file as a dict ({} when missing or unreadable; a BOM from a Windows editor is fine)."""
+    try:
+        with io.open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (IOError, OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def plugin_mcp_servers(folder):
+    """Names of the MCP servers of the plugin installed at `folder`: plugin.json `mcpServers` (servers, a
+    file of them, or a list of either) and `.mcp.json`."""
+    servers = set()
+
+    def add(found):
+        if isinstance(found, dict):
+            found = found.get("mcpServers", found)
+        if isinstance(found, str):
+            found = plugin_json(os.path.join(folder, found))
+            found = found.get("mcpServers", found)
+        if isinstance(found, list):
+            for item in found:
+                add(item)
+        elif isinstance(found, dict):
+            servers.update(n for n, v in found.items() if isinstance(v, dict))
+
+    add(plugin_json(os.path.join(folder, ".claude-plugin", "plugin.json")).get("mcpServers"))
+    add(plugin_json(os.path.join(folder, ".mcp.json")))
+    return servers
+
+
+def plugin_mcp_rules(plugins):
+    """Allow rules for the MCP servers of plugins `plugins` (name@marketplace), from every folder Claude
+    Code installed them in (which one loads depends on the folder; an extra rule does no harm): Claude
+    Code names a plugin's server `plugin_<plugin>_<server>`. A dontAsk agent refuses a tool no rule
+    allows, without asking."""
+    installed = plugin_json(os.path.join(claude_config_dir(), "plugins", "installed_plugins.json")).get("plugins")
+    rules = []
+    for plugin in plugins:
+        entries = (installed or {}).get(plugin) if isinstance(installed, dict) else None
+        servers = set()
+        for entry in entries if isinstance(entries, list) else []:
+            folder = entry.get("installPath") if isinstance(entry, dict) else None
+            if isinstance(folder, str) and os.path.isdir(folder):
+                servers |= plugin_mcp_servers(folder)
+        name = mcp_rule_name(plugin.split("@")[0])
+        rules += ["mcp__plugin_%s_%s__*" % (name, mcp_rule_name(n)) for n in sorted(servers)]
+    return rules
+
+
 def user_plugins():
     """Plugins the user has enabled, as name@marketplace."""
     enabled = user_json(os.path.join(claude_config_dir(), "settings.json")).get("enabledPlugins") or {}
@@ -1011,6 +1067,8 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
         args += ["--tools", ",".join(tools)]
         known = user_mcp_servers()
         servers = dict((n, known[n]) for n in header_list(header, "mcp") if n in known)
+        # the servers it gets, its own and its plugins', are allowed by name: dontAsk refuses the rest
+        tools = tools + ["mcp__" + mcp_rule_name(n) for n in sorted(servers)]             + plugin_mcp_rules(header_list(header, "plugins"))
         if servers:
             path = os.path.join(folder, "mcp.json")
             try:
@@ -1035,7 +1093,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
         # skills and the user's MCP servers allowed (the user's own allow rules hold as well)
         # (an allow rule names each server: Claude Code takes no mcp__* there)
         allowed = ROLE_TOOLS.get(role, ROLE_TOOLS["pm"]) + ["Skill"] + header_list(header, "tools")
-        allowed += ["mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", n) for n in sorted(user_mcp_servers())]
+        allowed += ["mcp__" + mcp_rule_name(n) for n in sorted(user_mcp_servers())] + plugin_mcp_rules(user_plugins())
         args += ["--permission-mode", "dontAsk", "--allowedTools"] + sorted(set(allowed), key=allowed.index)
     # deny rules beat allow rules and bypass mode, and reach the session's subagents too: only a role
     # with none that need git gets them. A PM's work subagent runs destructive git when the job needs

@@ -942,6 +942,20 @@ class TestSpawn(SpawnBase):
             json.dump({"mcpServers": {"codegraph": {"command": "codegraph"}, "big": {"command": "big"}}}, f)
         with open(os.path.join(conf, "settings.json"), "w") as f:
             json.dump({"enabledPlugins": {"sp@m": True, "off@m": False}}, f)
+        # the plugin's MCP server, as Claude Code installs it
+        plug = os.path.join(conf, "plugins", "cache", "m", "sp", "1.0")
+        os.makedirs(os.path.join(plug, ".claude-plugin"))
+        with open(os.path.join(plug, ".mcp.json"), "w") as f:
+            json.dump({"mcpServers": {"db.tools": {"command": "db"}}}, f)
+        # a second install of it (another scope or version): its servers count too; plugin.json lists one
+        plug2 = os.path.join(conf, "plugins", "cache", "m", "sp", "2.0")
+        os.makedirs(os.path.join(plug2, ".claude-plugin"))
+        with io.open(os.path.join(plug2, ".claude-plugin", "plugin.json"), "w", encoding="utf-8-sig") as f:
+            f.write(u'{"name": "sp", "mcpServers": [{"search": {"command": "s"}}]}')
+        with open(os.path.join(conf, "plugins", "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": {"sp@m": [{"scope": "user", "installPath": plug},
+                                                          {"scope": "project", "installPath": plug2},
+                                                          {"scope": "user", "installPath": "/gone"}]}}, f)
         folder = os.path.join(self.home, "child")
         os.makedirs(folder, exist_ok=True)
         old = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -950,6 +964,8 @@ class TestSpawn(SpawnBase):
             header = {"tools": "WebFetch, Bash", "mcp": "codegraph, nope", "plugins": "sp@m"}
             args = oke.launch_args("pm", oke.load_config(), self.home, "/p", folder=folder, header=header)
             self.assertEqual(oke.user_plugins(), ["sp@m"])
+            plain = oke.launch_args("worker", dict(oke.load_config(), lean_launch=False), self.home, "/p",
+                                    folder=folder)
         finally:
             if old is None:
                 del os.environ["CLAUDE_CONFIG_DIR"]
@@ -962,6 +978,15 @@ class TestSpawn(SpawnBase):
             self.assertEqual(json.load(f), {"mcpServers": {"codegraph": {"command": "codegraph"}}})
         with open(args[args.index("--settings") + 1]) as f:
             self.assertEqual(json.load(f)["enabledPlugins"], {"sp@m": True})
+        # dontAsk refuses a tool no rule allows: the servers it gets are allowed by name (seen live: a
+        # plugin's server is `plugin_<plugin>_<server>`)
+        allowed = args[args.index("--allowedTools") + 1:]
+        self.assertIn("mcp__codegraph", allowed)
+        self.assertIn("mcp__plugin_sp_db_tools__*", allowed)
+        self.assertIn("mcp__plugin_sp_search__*", allowed)
+        self.assertNotIn("mcp__big", allowed)
+        allowed = plain[plain.index("--allowedTools") + 1:plain.index("--disallowedTools")]
+        self.assertTrue({"mcp__codegraph", "mcp__big", "mcp__plugin_sp_db_tools__*"} <= set(allowed))
 
     def test_spawn_resume_passes_session(self):
         a = self.assignment("pm-toy", "pm")
