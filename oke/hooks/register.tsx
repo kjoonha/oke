@@ -131,7 +131,7 @@ export function canonPaths(text: string, aliases: [string, string][]): string {
 
 // a PM's subagents whose prompt gets the wikis' snapshot: they start with no context of the PM's
 // (a fork inherits it; the researcher and Explore need no memory)
-const SNAPSHOT_TYPES = ['general-purpose', 'oke:worker', 'oke:reviewer', 'oke:planner']
+const SNAPSHOT_TYPES = ['general-purpose', 'oke:worker', 'oke:reviewer']
 const SNAPSHOT_HEAD = '## Memory snapshot'
 
 /** Whether a PM's Agent call `e` starts a subagent that gets the wikis' snapshot in its prompt. */
@@ -173,27 +173,16 @@ export function namedPm(text: string, names: string[]): string | null {
 export const NAMED_PM_NOTE = (pm: string) => `\n\n(OKe: the user named PM ${pm}. Hand this request to it with `
   + '`$OKE job new`, a question too.)'
 
-/** The job a PM's Agent call works for and the kind of subagent it starts (planner, work, review,
- * research, explore), else null: its prompt does
+/** The job a PM's Agent call works for and the kind of subagent it starts (work, review, research,
+ * explore), else null: its prompt does
  * not name a job in a form OKe reads. */
 export function subagentJob(type: string, prompt: string): { job: string, kind: string } | null {
   const review = reviewAssignment({ subagent_type: type, prompt })
   if (review) return { job: review.job, kind: 'review' }
-  const plan = /^\s*Plan job\s+([a-z0-9][a-z0-9-]*)/i.exec(prompt)
-  if (plan) return { job: plan[1]!.toLowerCase(), kind: 'planner' }
   const work = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
   if (!work) return null
-  const kind = type === 'oke:worker' ? 'work' : type === 'oke:researcher' ? 'research'
-    : type === 'oke:planner' ? 'planner' : 'explore'
+  const kind = type === 'oke:worker' ? 'work' : type === 'oke:researcher' ? 'research' : 'explore'
   return { job: work[1]!.toLowerCase(), kind }
-}
-
-/** A planning prompt with the PM's places and its other open jobs (where each works) added, unless it
- * has them. */
-export function withPlaces(prompt: string, places: string[], jobs: Record<string, JobInfo>, job: string): string {
-  if (!/^\s*Plan job\s/i.test(prompt) || /\bPlaces:/.test(prompt)) return prompt
-  const open = Object.entries(jobs).filter(([j]) => j !== job).map(([j, i]) => `${j} (${i.cwd ?? 'no path yet'})`)
-  return `${prompt.replace(/\s+$/, '')}\nPlaces: ${places.join(', ') || 'none'}. Open jobs: ${open.join(', ') || 'none'}.`
 }
 
 /** The work report in an oke:worker's answer (from its `type:` line on, fences dropped), or null
@@ -833,6 +822,8 @@ const PENDING: Record<string, string> = {
   note: 'user note',
   handover: 'your handover choice',
   plan: 'your plan approval',
+  design: 'your design approval',
+  design_reply: 'read the PM reply',
 }
 
 
@@ -851,7 +842,7 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 /** Pending kinds that wait on the person (the rest the orchestrator handles itself). */
 const ASKS_USER = ['question', 'blocked', 'failed']
 /** The board's "To do for you" count: every decision the person makes. */
-const QUESTIONS = ['question', 'blocked', 'failed', 'silent', 'handover', 'plan']
+const QUESTIONS = ['question', 'blocked', 'failed', 'silent', 'handover', 'plan', 'design']
 /** Characters of the user's words a folded job shows. */
 const WORDS_SHORT = 100
 
@@ -980,7 +971,7 @@ async function assignmentSeq($: any, path: string): Promise<number | null> {
 const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?:-[bB]|--orphan))(?![\w-])`)
 
 // git that makes or moves commits, and git that changes the checkout's files or refs: a PM's read-only
-// subagent (planner fork, researcher, explore) runs none of it (the user's own uncommitted lines are there)
+// subagent (a fork, researcher, explore) runs none of it (the user's own uncommitted lines are there)
 const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
 // git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
 // uncommitted lines are there)
@@ -1181,31 +1172,6 @@ export type StatusBits = {
   waits?: number, working?: number, jobs?: number, pms?: { name: string, on: boolean }[],
 }
 type Bit = Part & { color?: string }
-
-/** A plan approval popup shows the plan itself: its first option's preview, for a question that names a job whose
- * plan waits for approval. The orchestrator need not paste it (seen live: it did not). */
-async function withPlanPreview($: any, e: any): Promise<any> {
-  const waiting = (await read($, board)).flatMap(r => r.jobs).filter(j => j.pending === 'plan').map(j => j.job)
-  if (!waiting.length || !home || !Array.isArray(e.questions)) return e
-  let changed = false
-  const questions = await Promise.all(e.questions.map(async (q: any) => {
-    const job = waiting.find(j => new RegExp(`(^|[^\\w-])${j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`)
-      .test(String(q?.question ?? '')))
-    const first = Array.isArray(q?.options) ? q.options[0] : null
-    if (!job || !first || first.preview || q.multiSelect) return q
-    try {
-      const plan = String(await $.fs.read(`${home}/jobs/${job}/plan.md`.replace(/\\/g, '/'))).trim()
-      if (!plan) return q
-      changed = true
-      return { ...q, options: [{ ...first, preview: plan.length > PLAN_PREVIEW ? `${plan.slice(0, PLAN_PREVIEW)}\n…` : plan },
-        ...q.options.slice(1)] }
-    } catch {
-      return q
-    }
-  }))
-  return changed ? { ...e, questions } : e
-}
-const PLAN_PREVIEW = 6000  // characters of a plan its popup shows
 
 /** The status line's icons per config `icons`: emoji; nerd, a Nerd Font's Font Awesome glyphs (the same code points in
  * every Nerd Font version); plain, characters any font has. */
@@ -1979,7 +1945,7 @@ export const register: Register = on => {
       const team = role === null && (e.tool === 'Bash' || e.tool === 'PowerShell')
         && (await $.env.get('OKE_TEAM')) === '1'
       // destructive git is refused to the main loops; a PM's work and review subagents run any git, its other
-      // subagents (planner fork, researcher, explore) read only
+      // subagents (a fork, researcher, explore) read only
       const readOnly = role === 'pm' && sub !== undefined && !['oke:worker', 'oke:reviewer'].includes(jobSubagents.get(sub)?.type ?? '')
       if ((e.tool === 'Bash' || e.tool === 'PowerShell')
         && (sub === undefined && (role === 'orchestrator' || role === 'pm' || team) || readOnly)) {
@@ -2017,7 +1983,6 @@ export const register: Register = on => {
           e = { ...e, prompt: `${r.out.prompt}\n\n${e.prompt}` }
         }
       }
-      if (role === 'orchestrator' && e.tool === 'AskUserQuestion' && !sub) e = await withPlanPreview($, e)
       if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:worker' && !e.resume) {
         const named = subagentJob('oke:worker', String(e.prompt ?? ''))
         const ok = named ? await oke($, ['job', 'subagent-ok', named.job]) : null
@@ -2028,20 +1993,13 @@ export const register: Register = on => {
       }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
         if (String(e.subagent_type ?? '') === 'oke:reviewer') e = withReviewerModel(e, reviewerModel)
-        const named = subagentJob(String(e.subagent_type ?? 'general-purpose'), String(e.prompt ?? ''))
-        if (named?.kind === 'planner' && agentName) {
-          const pms = await oke($, ['pm', 'list'])
-          const me = Array.isArray(pms) ? pms.find((p: any) => p?.name === agentName) : null
-          e = { ...e, prompt: withPlaces(String(e.prompt ?? ''), (me?.places ?? []) as string[], jobInfo, named.job) }
-        }
         if (String(e.subagent_type ?? '') === 'oke:worker') await tick($, true)  // its job's worktree, for its cwd
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         if (agentName && wantsSnapshot(e)) {
           const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
           const py = await findPython($)
           const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
-          // the planner runs no command: it gets no feedback line
-          const cmd = py && String(e.subagent_type ?? '') !== 'oke:planner' ? `"${py}" "${script}"` : ''
+          const cmd = py ? `"${py}" "${script}"` : ''
           if (typeof snap?.text === 'string') {
             const text = cmd ? `${snap.text.trim()}\n\n${feedbackLine(cmd)}` : snap.text
             e = { ...e, prompt: withSnapshot(String(e.prompt ?? ''), text) }

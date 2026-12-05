@@ -82,6 +82,66 @@ class TestGive(FewerTurnsBase):
         self.assertIn("nothing written", self.err)
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md")))
 
+class TestDesign(FewerTurnsBase):
+    def design(self, job):
+        return self.put(os.path.join(self.home, "jobs", job, "design.md"), u"## What the user gets\nhello\n")
+
+    def test_the_orchestrator_asks_the_pm_about_the_design_in_intake(self):
+        self.job("fix-b", "intake")
+        self.design("fix-b")
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "design", "--text", "Review design.md"]), 0,
+                         self.err)
+        info = oke.load_state()["jobs"]["fix-b"]
+        self.assertEqual(info["phase"], "intake")
+        text = self.assignment_of("fix-b")
+        self.assertIn("kind: design", text)
+        self.assertIn("design: ", text)
+        self.assertTrue(any("Job fix-b: assignment updated (seq 1)" in t for t in self.texts("pm-toy")))
+        self.assertEqual(oke.job_step("fix-b", info, {}), "design")
+        # the PM's done report comes back as the design reply, never as a finished job
+        self.put(os.path.join(oke.pm_job_dir("fix-b"), "report.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-b\nseq: 1\ntype: done\n---\n## Summary\nfine\nsize: small\n")
+        item = oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"])
+        self.assertEqual(item["kind"], "design_reply")
+
+    def test_a_plan_kind_in_intake_still_needs_planning_first(self):
+        self.job("fix-b", "intake")
+        self.pm_job("fix-b", 1, sent=False)
+        self.put(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-b\nseq: 1\n---\n## Instruction\nkind: plan\n")
+        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-b", "Job fix-b: assignment updated (seq 1)"), 1)
+
+    def test_design_approval_gives_the_plan_and_remembers_show_plan(self):
+        self.job("fix-b", "intake")
+        self.assertEqual(self.cli("job", "design", "fix-b"), 1)  # no design.md yet
+        self.design("fix-b")
+        self.assertEqual(self.cli("job", "design", "fix-b"), 0, self.err)
+        item = oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"])
+        self.assertEqual(item["kind"], "design")
+        self.assertEqual(self.cli("job", "approve", "fix-b", "--later"), 0, self.err)
+        self.assertIsNone(oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"]))  # asked when brought up
+        given = []
+        was = oke.give_job
+        self.addCleanup(setattr, oke, "give_job", was)
+        oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
+        self.assertEqual(self.cli("job", "approve", "fix-b", "--show-plan", "--text", "keep it short"), 0, self.err)
+        info = oke.load_state()["jobs"]["fix-b"]
+        self.assertEqual((info.get("design_waits"), info.get("design_later"), info.get("show_plan")),
+                         (None, None, True))
+        self.assertEqual(given[0][:2], ("fix-b", "plan"))
+        self.assertIn("approved the design", given[0][2])
+        self.assertIn("reviews the plan", given[0][2])
+        self.assertIn("keep it short", given[0][2])
+        self.assertEqual(self.cli("job", "approve", "fix-b"), 1)  # nothing waits any more
+
+    def test_a_design_on_auto_note(self):
+        self.job("fix-b", "intake")
+        self.design("fix-b")
+        self.assertEqual(self.cli("job", "design", "fix-b"), 0, self.err)
+        self.assertEqual(self.cli("job", "auto", "fix-b"), 0, self.err)
+        self.assertIn("design waits", self.out)
+
+
 class TestFinish(FewerTurnsBase):
     def test_finish_of_a_code_job_waits_for_the_handover(self):
         self.verified("fix-a")
@@ -150,7 +210,18 @@ class TestPlanned(FewerTurnsBase):
         self.assertTrue(info["worked"])
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "report.md")))  # no PM report
 
-    def test_a_plan_waits_for_the_users_approval_then_goes_to_work(self):
+    def test_a_plan_goes_to_work_unless_the_user_asked_to_see_it(self):
+        self.plan("fix-b")
+        self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual(out["phase"], "working")
+        self.assertNotIn("plan_waits", oke.load_state()["jobs"]["fix-b"])
+
+    def test_a_plan_the_user_asked_to_see_waits_for_the_users_approval_then_goes_to_work(self):
+        with oke.locked():
+            st = oke.load_state()
+            st["jobs"]["fix-b"]["show_plan"] = True
+            oke.save_state(st)
         self.plan("fix-b")
         self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
@@ -174,9 +245,9 @@ class TestPlanned(FewerTurnsBase):
         was = oke.give_job
         self.addCleanup(setattr, oke, "give_job", was)
         oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
-        self.assertEqual(self.cli("job", "approve", "fix-b", "--auto", "--text", "keep it short"), 0, self.err)
+        self.assertEqual(self.cli("job", "approve", "fix-b", "--text", "keep it short"), 0, self.err)
         info = oke.load_state()["jobs"]["fix-b"]
-        self.assertEqual((info["phase"], info.get("plan_waits"), info["auto"]), ("working", None, True))
+        self.assertEqual((info["phase"], info.get("plan_waits")), ("working", None))
         self.assertEqual(given[0][:2], ("fix-b", "answer"))
         self.assertIn("approved the plan", given[0][2])
         self.assertIn("keep it short", given[0][2])
@@ -263,7 +334,7 @@ class TestReviewer(FewerTurnsBase):
         self.assertIn(u"diff HEAD -- a.txt n.py`", text)  # the command stays, for humans
         new = text.split(u"\n## New files\n", 1)[1].split(u"\n## ", 1)[0]
         self.assertIn(u"### n.py\n    ## not a section\n    x = 1", new)
-        self.assertIn(u"## Check output (the work subagent's)\n5 tests ok\nexit code: 0", text)
+        self.assertIn(u"## Test output (the worker's)\n5 tests ok\nexit code: 0", text)
         self.assertNotIn(u"cut:", text)
 
     def test_a_part_over_its_cap_is_cut_with_a_note_to_read_the_rest(self):

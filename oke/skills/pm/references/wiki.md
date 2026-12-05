@@ -18,7 +18,7 @@ Change the wiki only through `$OKE wiki` (never Edit or Write on its files), eac
 
 Each entry or line is one rule plus one clause of why, not a story:
 
-- Keep exact names, commands, flags, paths (name the folder or checkout a fact is about: the next planner finds jobs' paths here) and numbers: a rule made vague teaches nothing.
+- Keep exact names, commands, flags, paths (name the folder or checkout a fact is about: the next plan finds jobs' paths here) and numbers: a rule made vague teaches nothing.
 - No job names, dates, ticket numbers or quotes of the user.
 - One fact lives in one place: memory.md or one page, this wiki or the shared one, never both.
 - The same lesson twice is one rule: strengthen the line that is there. OKe refuses a line that rewords another one; pass `--dup-ok` only when they really differ.

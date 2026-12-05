@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, feedbackLine, inkOf, sentTags, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withPlaces, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, feedbackLine, inkOf, sentTags, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1598,7 +1598,7 @@ test('a PM is refused OKe\'s state file and destructive git itself; its work sub
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null } }
-  tickSubagents = { a1: { job: 'fix-typo', type: 'oke:worker' }, f1: { job: 'fix-typo', type: 'oke:planner' } }
+  tickSubagents = { a1: { job: 'fix-typo', type: 'oke:worker' }, f1: { job: 'fix-typo', type: 'fork' } }
   engine(on, [], [])
   on('tool.call', () => ({ result: { success: true } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -1622,7 +1622,7 @@ test('a PM is refused OKe\'s state file and destructive git itself; its work sub
       expect([bad, (await call({ tool: 'Bash', command: bad })).deny]).toEqual([bad, expect.stringMatching(/^OKe blocks/)])
       expect([bad, (await call({ tool: 'Bash', command: bad, agentId: 'a1' })).deny]).toEqual([bad, undefined])  // the work subagent
     }
-    // a PM's other subagents (planner fork, researcher, explore) read only: no destructive git, commit or switch
+    // a PM's other subagents (a fork, researcher, explore) read only: no destructive git, commit or switch
     for (const bad of ['git reset --hard', 'git push --force origin x', 'git checkout -b x', 'git switch main', 'git commit -m x',
       'git merge x', 'git checkout -- .']) {
       for (const agentId of ['f1', 'x9']) {
@@ -1811,9 +1811,9 @@ test('git in PowerShell keeps the same rules', async ($, on) => {
   expect(((await $.tool.call({ tool: 'PowerShell', command: 'git status' } as any)) as any).deny).toBeUndefined()
 })
 
-test('a PM\'s work, review and planner subagents get the wikis\' snapshot in their prompt', () => {
+test('a PM\'s work and review subagents get the wikis\' snapshot in their prompt', () => {
   expect(wantsSnapshot({ prompt: 'do it' })).toBe(true)  // general-purpose by default
-  for (const t of ['general-purpose', 'oke:worker', 'oke:reviewer', 'oke:planner']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)
+  for (const t of ['general-purpose', 'oke:worker', 'oke:reviewer']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)
   for (const t of ['fork', 'Explore', 'oke:researcher']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(false)
   const snap = '## Memory snapshot\n### user.md\n- short answers\n'
   const out = withSnapshot('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n', snap)
@@ -1872,13 +1872,8 @@ test('OKe\'s state file is refused by its real path and by the name OKe gives it
   }
 })
 
-test('a planning prompt gets the PM\'s places and its other open jobs', () => {
-  const jobs = { 'fix-a': { cwd: null, phase: 'planning', check: null }, 'fix-b': { cwd: 'C:/r', phase: 'working', check: null } }
-  expect(withPlaces('Plan job fix-a. Read it.', ['C:/r', 'C:/s'], jobs, 'fix-a'))
-    .toBe('Plan job fix-a. Read it.\nPlaces: C:/r, C:/s. Open jobs: fix-b (C:/r).')
-  expect(withPlaces('Plan job fix-a. Places: x.', ['C:/r'], jobs, 'fix-a')).toBe('Plan job fix-a. Places: x.')
-  expect(withPlaces('Job fix-a: do it', ['C:/r'], jobs, 'fix-a')).toBe('Job fix-a: do it')
-  expect(subagentJob('fork', 'Plan job fix-a. Read')).toEqual({ job: 'fix-a', kind: 'planner' })
+test('a subagent prompt names its job and kind', () => {
+  expect(subagentJob('fork', 'Plan job fix-a. Read')).toBeNull()
   expect(subagentJob('oke:researcher', 'Job fix-a: what does the API say')).toEqual({ job: 'fix-a', kind: 'research' })
   expect(subagentJob('general-purpose', 'look around')).toBeNull()
 })
@@ -2004,7 +1999,7 @@ test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` c
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await $.agent.spawn({ prompt: 'Job fix-typo: fix the typo', subagentType: 'oke:worker' } as any)
     next = 'p1'
-    await $.agent.spawn({ prompt: 'Plan job fix-typo. Read it', fork: true } as any)
+    await $.agent.spawn({ prompt: 'Job fix-typo: look around', fork: true } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'k1' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'p1' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', usage } as any)  // the PM's own turn
@@ -2017,7 +2012,7 @@ test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` c
   }
 })
 
-test('a plan approval popup shows the plan beside its approve option', async ($, on) => {
+test('an approval popup goes out as the orchestrator wrote it: no preview', async ($, on) => {
   let asked: any = null
   tickBoard = [{ ...(BOARD as any)[0], jobs: [{ ...(BOARD as any)[0].jobs[0], job: 'add-mod', pending: 'plan' }] }]
   const s = await mailSession($, on, 'orchestrator', () => {
@@ -2025,16 +2020,13 @@ test('a plan approval popup shows the plan beside its approve option', async ($,
       if (e.tool === 'AskUserQuestion') asked = e
       return { result: { stdout: '' } }
     })
-    on('fs.read', (_: any, e: any) => (String(e.path).split('\\').join('/').endsWith('jobs/add-mod/plan.md')
-      ? { value: '## Approach\nsize: small - one line' } : { deny: 'missing' }))
   })
   try {
     await $.prompt.submit({ text: 'add mod' } as any)
     await s.clock.advance(10_000)
     await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'C:/r: approve the plan of job add-mod?',
       header: 'Plan', options: [{ label: 'Approve' }, { label: 'Later' }], multiSelect: false }] } as any)
-    expect(asked.questions[0].options[0].preview).toContain('size: small')
-    expect(asked.questions[0].options[1].preview).toBeUndefined()
+    expect(asked.questions[0].options[0].preview).toBeUndefined()
   } finally {
     tickBoard = BOARD
     tickRole = 'pm'
