@@ -1017,6 +1017,12 @@ def cmd_rt(args):
                                 "base branch, without --from" % (args.start_from, info.get("path"), args.job))
             # the branch name is fixed: `job clean` and the board look for oke/<job>
             # it opens under its repository's workspace (opened first when there is none)
+            # the branch its change goes back into: the one it starts from (--from), else the checkout's branch
+            # now (a detached checkout: none, and the repository's default branch stands in)
+            base_branch = args.start_from
+            if not base_branch:
+                code, name = git_out(checkout_dir(info), "symbolic-ref", "-q", "--short", "HEAD")
+                base_branch = name.strip() if code == 0 and name.strip() else None
             base = start
             if not base:  # the branch starts at the checkout's HEAD: the job's own work is after it
                 code, head = git_out(checkout_dir(info), "rev-parse", "-q", "--verify", "HEAD^{commit}")
@@ -1044,6 +1050,10 @@ def cmd_rt(args):
                                         "place": out.get("place")}
                     if start:  # the job's own work begins there: its reviews diff from it
                         mine["worktree"]["start"] = start
+                    if same and before.get("base_branch"):
+                        mine["worktree"]["base_branch"] = before["base_branch"]  # a second tab: as first made
+                    elif base_branch:
+                        mine["worktree"]["base_branch"] = base_branch
                     save_state(state)
             if start and args.start_from:
                 out["start"] = start  # its own work is after this commit: the review diff starts there
@@ -2360,8 +2370,8 @@ def cmd_job_tell(args):
 
 WORKER_PROMPT = ("You are OKe's worker for job {job} (PM {pm}). Your assignment is {path}: read it now and do "
                  "what it says.")
-REVIEWER_PROMPT = ("You are OKe's reviewer for job {job} (PM {pm}, worker {worker}). Your review assignment is "
-                   "{path}: read it now and review as it says.")
+REVIEWER_PROMPT = ("You are OKe's reviewer for job {job} (PM {pm}, worker {worker}; the OKe command `{cmd}`). Your "
+                   "review assignment is {path}: read it now and review as your rules say.")
 REVIEW_ROUNDS = 3  # rounds of changes before the reviewer hands the job to the PM
 
 
@@ -2391,6 +2401,22 @@ def child_place(rt, info, role, label, cwd):
         return wt["place"]
     near = (info.get("worker") or {}).get("pane") if role == "reviewer" else wt.get("place")
     return rt.new_tab(cwd, label, near)
+
+
+def child_system_prompt(role, pm, folder):
+    """The file a worker's or reviewer's session gets as its system prompt, written fresh at each start: a
+    worker's holds what its PM's wikis hold now; a reviewer's holds its rules (agents/reviewer.md) and no wiki,
+    so it judges the code by what it reads, not by what anyone remembers."""
+    if role == "reviewer":
+        with io.open(os.path.join(plugin_root(), "agents", "reviewer.md"), encoding="utf-8") as f:
+            text = re.sub(r"\A---\n.*?\n---\n", u"", f.read().replace(u"\r\n", u"\n"), flags=re.S)
+    else:
+        text = memory_snapshot(pm) if pm else u""
+    path = os.path.join(folder, "system.md")
+    with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write(text.strip() + u"\n")
+    replace_file(path + ".tmp", path)
+    return path
 
 
 def start_child(job, role, assignment, label):
@@ -2425,13 +2451,15 @@ def start_child_once(job, role, assignment, label, resume):
     header = read_header(assignment) or {}
     config = load_config()
     args = launch_args(role, config, oke_home(), plugin_root(), resume, folder, header, [cwd])
+    args = ["--append-system-prompt-file", child_system_prompt(role, pm, folder).replace("\\", "/")] + args
     sid = None
     if not resume:
         sid = str(uuid.uuid4())  # bound to its PM before it starts: basic mode gives it the PM's memory
         args = ["--session-id", sid] + args
         basic.touch_session(sys.modules[__name__], sid, pm=pm)
     prompt = (WORKER_PROMPT if role == "worker" else REVIEWER_PROMPT).format(
-        job=job, pm=pm, worker=child_name(job, "worker"), path=assignment.replace("\\", "/"))
+        job=job, pm=pm, worker=child_name(job, "worker"), path=assignment.replace("\\", "/"),
+        cmd=basic.oke_command(sys.modules[__name__]))
     place = child_place(rt, info, role, label, cwd)
     made = place not in (cwd, (info.get("worktree") or {}).get("place"))  # a tab of its own
     if rt.name != "bg":
@@ -2515,11 +2543,13 @@ def worker_assignment(job, info, extras):
         u"with the step, the plan's path and `cwd`, and have each step reviewed before the next (step 2 with "
         u"`--step <k>/<n>`: that step only); after the last step, the final review (no `--step`) covers the whole "
         u"change. Mode `native`: do the steps yourself, and one final review covers them all.",
-        u"2. Ask for a review (a `small` job has none: go to step 4): `%s job review %s%s`. It starts your reviewer "
-        u"`%s`, or says it already runs: then tell it with SendMessage `[%s rN] ready: <what you changed, the tests you ran and their result>` "
-        u"(N: the round it printed). Then wait for its message: never review the change yourself or with a "
-        u"subagent of your own. Only a final review's pass (no `--step`) lets the job be done."
-        % (cmd, job, u" --files <each file you changed>" if in_place else u"", reviewer, job),
+        u"2. Ask for a review (a `small` job has none: go to step 4): `%s job review %s%s --text -` with your "
+        u"request on stdin: what you changed and why, the tests you ran and their result, and what you want "
+        u"looked at hardest. OKe writes the round's assignment (where the change is, your request) and starts "
+        u"your reviewer `%s`, or says it already runs: then SendMessage it as the output says. Then wait for its "
+        u"message: never review the change yourself or with a subagent of your own. Only a final review's pass "
+        u"(no `--step`) lets the job be done."
+        % (cmd, job, u" --files <each file you changed>" if in_place else u"", reviewer),
         u"3. The reviewer sends you its findings. Fix each one you agree with, run the tests again, and tell "
         u"the reviewer what you changed and why you left any finding as it is. Repeat from step 2.",
         u"4. When the work is done (and its last review passed), run the project's full test suite in `cwd`. "
@@ -2533,6 +2563,23 @@ def worker_assignment(job, info, extras):
         u"answer. Cannot go on at all: `type: failed`, the same way." % (pm, job),
         u"- Your PM may message you (new words from the user, a change of plan): read them and go on.",
         u"- Commit only when your PM tells you to. Push only when your PM tells you to (never force).",
+        u"- What you commit is the job's result only: never a cache, build output or log, and never a script, "
+        u"note or scratch file you made for yourself while working. `git status` shows each file: add the job's "
+        u"files by name (never `git add -A` or `.`), and delete your own leftovers instead of committing them.",
+        u"- The user's handover choice comes from your PM as `[%s] handover: <choice>` (with the base branch, and "
+        u"any words of the user's). Deliver it yourself, then write the report as in step 4 (`## Summary`: the "
+        u"merge commit, the pull request's URL or the commit; `## Test output`: the run you made, or `not run: "
+        u"<why>`) and SendMessage your PM `[%s w] done`:" % (job, job),
+        u"  - `merge into <base>`: commit the job's change on its branch, bring it into `<base>` and push `<base>` "
+        u"when it has a remote (a plain push). When `<base>` moved since the job started, merge it into the job's "
+        u"branch first and resolve what conflicts; run the tests again when that brought in others' changes (your "
+        u"judgment: what you tested is not what lands). Never disturb the user's own checkout: their uncommitted "
+        u"files stay as they are, nothing is reset, stashed or forced. When git refuses (their files are in the "
+        u"way, a conflict you cannot settle, a rejected push), stop and report `question` with the options.",
+        u"  - `pr`: commit, push the job's branch and open a pull request into `<base>` (`gh pr create`, its title "
+        u"and body from your report). An open one already: say so with its URL.",
+        u"  - `commit` / `commit-push`: commit the job's files here (and push the current branch, plainly).",
+        u"  - A repository with no git identity for the commit's author: report `question` asking the user for one.",
         feedback_line(cmd)]
     path = os.path.join(folder, "assignment.md")
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
@@ -2593,8 +2640,9 @@ def cmd_job_review(args):
     if info.get("phase") in DONE_PHASES:
         return fail("job %s is %s: no review now (a change the user asks for opens it again)"
                     % (args.slug, info.get("phase")))
+    request = (stdin_text() if getattr(args, "text", None) == "-" else getattr(args, "text", None) or "").strip()
     code, out = quietly(cmd_reviewer, argparse.Namespace(slug=args.slug, files=args.files, earlier=None,
-                                                         prompt=None))
+                                                         prompt=None, request=request))
     if code:
         return code
     made = json.loads(out)
@@ -2617,9 +2665,11 @@ def cmd_job_review(args):
             else:
                 state["jobs"][args.slug].pop("review_step", None)
             save_state(state)
-    rounds = review_rounds_failed(args.slug)
-    with io.open(path, "a", encoding="utf-8", newline="\n") as f:
-        f.write(review_how(args.slug, info, rounds, step))
+    if step:
+        with io.open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(u"## Scope\nThis round reviews step %s of the plan only (mode subagent-driven): grade that "
+                    u"step's change and the tests run so far, nothing a later step will do. The plan's acceptance "
+                    u"criteria are for the final review. A pass goes to the worker only.\n" % step)
     try:
         rec = start_child(args.slug, "reviewer", path, args.slug + "-review")
     except StateError as e:
@@ -2632,58 +2682,14 @@ def cmd_job_review(args):
     res = {"reviewer": rec["agent"], "round": made["seq"], "assignment": made["assignment"]}
     if rec.get("alive"):
         res["alive"] = True
-        res["tell"] = "SendMessage %s `[%s r%s] ready: <what changed>`" % (rec["agent"], args.slug, made["seq"])
+        res["tell"] = "SendMessage %s `[%s r%s] ready: %s` and what you changed and ran" % (
+            rec["agent"], args.slug, made["seq"], made["assignment"])
     else:
         res["started"] = True
     # seen live: a worker also ran a review subagent of its own, so the round was reviewed twice
     res["next"] = "wait for the reviewer's findings (it sends them with SendMessage); do not review it yourself"
     print(json.dumps(res, ensure_ascii=False))
     return 0
-
-
-def review_rounds_failed(job):
-    return int((load_state()["jobs"].get(job) or {}).get("review_changes") or 0)
-
-
-def review_how(job, info, failed, step=None):
-    cmd = basic.oke_command(sys.modules[__name__])
-    worker = child_name(job, "worker")
-    pm = info.get("pm")
-    if step:
-        scope = [u"- This round reviews step %s of the plan only (mode subagent-driven): grade that step's change and "
-                 u"the tests run so far, nothing a later step will do. The plan's acceptance criteria are for the "
-                 u"final review, not this one." % step]
-        tell = u"- Then SendMessage the worker `%s`: `[%s rN] changes: <findings>`, or `[%s rN] pass`." % (
-            worker, job, job)
-    else:
-        scope = []
-        tell = (u"- Then SendMessage the worker `%s`: `[%s rN] changes: <findings>`, or `[%s rN] pass`. On pass, "
-                u"also SendMessage the PM `%s`: `[%s rN] review pass`." % (worker, job, job, pm, job))
-    return u"\n".join([
-        u"", u"## How you review (OKe)"] + scope + [
-        u"- Review critically: look for what is wrong, missing or unproven, not for reasons to pass. Check the "
-        u"change against the user's words and the plan (%s)." % (
-            os.path.join(oke_home(), "jobs", job).replace("\\", "/") + "/intake.md and plan.md"),
-        u"- What the worker says is a claim, never proof: its Test output (nobody ran it again: check that it fits "
-        u"the diff), its report and its messages. Check each acceptance criterion against the code you read "
-        u"(name the file:line), never against the worker's word.",
-        u"- Run read-only commands to look (git diff, git log, git show, grep); not the tests: their result is the "
-        u"worker's Test output above.",
-        u"- Read only: change no file, commit nothing.",
-        u"- Keep the review's steps as tasks (TaskCreate, TaskUpdate): the user's board shows them on the job's card.",
-        u"- What the user should check before taking the change (what you could not verify, and why): end your "
-        u"verdict's text with `## To check` and one line each (the job's card and its handover question show "
-        u"them).",
-        u"- Record each round's verdict: `%s job verdict %s pass` or `%s job verdict %s changes`, with your "
-        u"findings on stdin (`--text -`: numbered, each with file:line and why)." % (cmd, job, cmd, job),
-        tell,
-        u"- The worker answers with what it changed: review the new diff (run `%s job review %s` is the "
-        u"worker's; you get its message) and record the next round. A reason it gives for leaving a finding "
-        u"unfixed (not a problem, out of scope, not worth it) is a claim too: keep the finding unless the code "
-        u"or the plan shows the reason holds." % (cmd, job),
-        u"- %d rounds of changes and no pass: SendMessage the PM `%s` `[%s] review stuck: <what is left>` and "
-        u"stop. Rounds of changes so far: %d." % (REVIEW_ROUNDS, pm, job, failed),
-        feedback_line(cmd), u""])
 
 
 def job_diff_hash(info):
@@ -4149,8 +4155,9 @@ def move_job(args):
             return fail(open_phase)
     if args.action == "archive" and key:
         drop_job_mail(args.slug, key)  # before the folder moves, outside the state lock
+    now = load_state()["jobs"].get(args.slug) or {}
     if args.action == "archive" or (args.action == "clean" and (
-            load_state()["jobs"].get(args.slug) or {}).get("phase") in DONE_PHASES):
+            now.get("phase") in DONE_PHASES or now.get("handover") in DELIVERIES)):
         stop_children(args.slug)
     if args.action == "clean":  # runtime and git, and only a finished job: no state lock
         return clean_job(args.slug, args.force)
@@ -4439,7 +4446,7 @@ def cmd_finish(args):
     if code:
         return code
     kind = info.get("handover")
-    if hands_over(info) and kind in (None, "waiting", "later", "revise", "pr"):
+    if hands_over(info) and kind not in DELIVERIES:
         with locked():
             state = load_state()
             if args.slug in state["jobs"]:
@@ -4448,20 +4455,9 @@ def cmd_finish(args):
         out = handover_choices(args.slug, load_state()["jobs"][args.slug])
         print(json.dumps({"job": args.slug, "phase": "done", "handover": out}, ensure_ascii=False))
         return 0
-    st = branch_state(args.slug, info) if kind in ("merge", "merge-reviewed", "pr-merge") else None
-    code = cmd_job(argparse.Namespace(action="archive", slug=args.slug))
-    if code == 0 and st and st.get("branch"):
-        # merged: its worktree and branch go. A squash merge leaves the branch unmerged in git's eyes: it is
-        # deleted when main holds every file the branch changed as the branch has it
-        wt = native_path((info.get("worktree") or {}).get("path") or "")
-        force = not st.get("uncommitted") and not (wt and os.path.isdir(wt) and worktree_changed(wt)) \
-            and squash_merged(native_path(info.get("path") or ""), st["main"], st["branch"])
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            done, _ = quietly(lambda job: clean_job(job, force), args.slug)
-        print(json.dumps({"job": args.slug, "cleaned": done == 0,
-                          "why": err.getvalue().strip() or None}, ensure_ascii=False))
-    return code
+    # delivered (a merge, a PR, a commit): the PM cleaned up what it judged before its done report; a PR's
+    # worktree stays until the PR merges
+    return cmd_job(argparse.Namespace(action="archive", slug=args.slug))
 
 
 def squash_merged(cwd, main, branch):
@@ -4484,50 +4480,24 @@ def hands_over(info):
     return bool(info.get("git_key")) and not info.get("direct") and not is_answer(info)
 
 
-HANDOVER_KEYS = ("revise", "pr", "merge", "merge-reviewed", "commit", "commit-push", "pr-view", "pr-merge",
-                 "clean", "later")
+HANDOVER_KEYS = ("revise", "merge", "pr", "commit", "commit-push", "later")
+# what the worker delivers for the user (its own instructions say how: worker_assignment)
+DELIVERIES = ("merge", "pr", "commit", "commit-push")
 HANDOVER_LABELS = {
     "revise": "Ask for changes (same job and worker, reviewed again)",
-    "pr": "Commit, push and open a pull request (the worktree stays until it merges)",
-    "merge": "Commit and merge into main now (then push, and clean the worktree)",
-    "merge-reviewed": "Merge main into the job first, review again, then merge into main",
+    "merge": "Merge into {base} (and push it, when it has a remote)",
+    "pr": "Open a pull request into {base} (the worktree stays until it merges)",
     "commit": "Commit the job's files here",
     "commit-push": "Commit the job's files here and push",
-    "pr-view": "Show the pull request",
-    "pr-merge": "Merge the pull request",
-    "clean": "Clean up (worktree, branch, sessions)",
     "later": "Decide later (the job stays waiting; nothing is asked again)",
 }
-HANDOVER_TEXT = {
-    "revise": "The user wants changes to the finished job: {text}\nSend them to the job's worker (it still runs, or "
-              "`$OKE job work {job}` resumes it). It works and gets its review as before. Report done again.",
-    "pr": "The user chose: open a pull request. Have the job's worker commit the job's changes (only the job's files; "
-          "the author is the repository's git identity, and with none report `question` asking the user for one), "
-          "push branch oke/{job} (never force), and open a pull request with `gh pr create` (title and body from the "
-          "job's done report). Keep the worktree. Report done with the pull request's URL.",
-    "merge": "The user chose: merge into main now. Have the job's worker commit the job's changes (only the job's "
-             "files; the author is the repository's git identity, none: report `question`), then squash-merge "
-             "oke/{job} into the main branch without disturbing the user's checkout: when the checkout is on the main "
-             "branch and clean, merge there; else update the remote's main only and say so in the report. Push the "
-             "main branch (never force). Before the push, run the project's full test suite on the merged result: "
-             "any failure, stop (push nothing, keep the worktree and the branch) and report `question` with the "
-             "failures. On a conflict stop and report `question` with the options: merge main into "
-             "the job first and review again / open a pull request instead. Report done with the merge commit.",
-    "merge-reviewed": "The user chose: bring main into the job, review, then merge. Have the job's worker commit the "
-                      "job's changes, merge the main branch into oke/{job} and resolve any conflict, then run "
-                      "`$OKE job review {job}` again (the reviewer decides whether to run the tests again). After "
-                      "the pass, merge into main as for a plain merge (squash, never disturbing the user's checkout, "
-                      "run the full test suite on the merged result before the push: any failure, stop, push "
-                      "nothing, keep the worktree and branch and report `question`; push main, never force). Report "
-                      "done with the merge commit.",
-    "commit": "The user chose: commit the job's changes here. Have the job's worker commit only the job's files (the "
-              "author is the repository's git identity, none: report `question`). Report done with the commit.",
-    "commit-push": "The user chose: commit and push. Have the job's worker commit only the job's files (the author is "
-                   "the repository's git identity, none: report `question`), then push the current branch (never "
-                   "force). Report done with the commit.",
-    "pr-merge": "The user chose: merge the pull request {pr}. Merge it with `gh pr merge --squash` (never with an "
-                "admin override). Report done with the result.",
-}
+HANDOVER_TEXT = (
+    "The user chose for job {job}: {label}.{words}\nPass it to the job's worker as it is: SendMessage `{worker}` "
+    "`[{job}] handover: {choice}{base_word}`{words_tail} (its session is gone: `$OKE job work {job}` resumes it, "
+    "then send it). The worker delivers it and reports to you. After a merge, clean up as your skill says (Handover). "
+    "Then report done.")
+REVISE_TEXT = ("The user wants changes to the finished job: {text}\nSend them to the job's worker (it still runs, or "
+               "`$OKE job work {job}` resumes it). It works and gets its review as before. Report done again.")
 
 
 def default_branch(cwd):
@@ -4540,11 +4510,17 @@ def default_branch(cwd):
     return "main"
 
 
+def job_base(info, cwd):
+    """The branch a job's worktree branched from, which its change goes back into: recorded as the worktree was
+    made (the checkout's branch then); a worktree from before that record: the repository's default branch."""
+    return (info.get("worktree") or {}).get("base_branch") or info.get("base") or default_branch(cwd)
+
+
 def branch_state(job, info):
-    """What the finished job's change is now: {in_place, branch, main, uncommitted, ahead, pushed, pr, merged}."""
+    """What the finished job's change is now: {in_place, branch, base, uncommitted, ahead, pushed, pr, merged}."""
     cwd = native_path(job_cwd(info) or "")
     wt = (info.get("worktree") or {}).get("path")
-    out = {"in_place": not wt, "branch": None, "main": None, "uncommitted": False, "ahead": 0, "pushed": False,
+    out = {"in_place": not wt, "branch": None, "base": None, "uncommitted": False, "ahead": 0, "pushed": False,
            "pr": None, "merged": False}
     if not cwd or not os.path.isdir(cwd):
         return out
@@ -4555,10 +4531,10 @@ def branch_state(job, info):
     if not wt:
         return out
     branch = "oke/%s" % job
-    main = default_branch(cwd)
-    out.update(branch=branch, main=main)
-    code, n = git_out(cwd, "rev-list", "--count", "%s..%s" % (main, branch))
-    out["ahead"] = int(n.strip()) if code == 0 and n.strip().isdigit() else None  # None: main unknown
+    base = job_base(info, cwd)
+    out.update(branch=branch, base=base)
+    code, n = git_out(cwd, "rev-list", "--count", "%s..%s" % (base, branch))
+    out["ahead"] = int(n.strip()) if code == 0 and n.strip().isdigit() else None  # None: base unknown
     out["pushed"] = git_out(cwd, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch)[0] == 0
     out["merged"] = out["ahead"] == 0 and not out["uncommitted"] and bool(info.get("worked") or info.get("reviewed"))
     if out["pushed"] and shutil.which("gh"):
@@ -4579,9 +4555,9 @@ def handover_line(st):
     if st["pr"]:
         return "branch %s: pull request open (%s)" % (st["branch"], st["pr"])
     if st["merged"]:
-        return "branch %s: already in %s" % (st["branch"], st["main"])
-    bits = ["%d commit%s ahead of %s" % (st["ahead"], "" if st["ahead"] == 1 else "s", st["main"])
-            if st["ahead"] is not None else "no branch %s to compare with" % st["main"]]
+        return "branch %s: already in %s" % (st["branch"], st["base"])
+    bits = ["%d commit%s ahead of %s" % (st["ahead"], "" if st["ahead"] == 1 else "s", st["base"])
+            if st["ahead"] is not None else "no branch %s to compare with" % st["base"]]
     if st["uncommitted"]:
         bits.append("uncommitted changes")
     bits.append("pushed" if st["pushed"] else "not pushed")
@@ -4589,20 +4565,14 @@ def handover_line(st):
 
 
 def handover_choices(job, info):
-    """The handover question for a finished job: one line of where its change is, and the choices (always the
-    same list; only an open pull request, an already merged branch, or a job in place changes it)."""
+    """The handover question for a finished job: one line of where its change is, and always the same choices:
+    merge, PR, later for a worktree; commit, commit and push, later for a job in place. What the change's state
+    asks for (nothing left to merge, a PR open already) is the worker's to judge as it delivers."""
     st = branch_state(job, info)
-    if st["in_place"]:
-        keys = ["revise", "commit", "commit-push", "later"] if st["uncommitted"] else ["revise", "clean", "later"]
-    elif st["pr"]:
-        keys = ["revise", "pr-view", "pr-merge", "later"]
-    elif st["merged"]:
-        keys = ["clean", "later"]
-    else:
-        keys = ["revise", "pr", "merge", "merge-reviewed", "later"]
+    keys = ["revise", "commit", "commit-push", "later"] if st["in_place"] else ["revise", "merge", "pr", "later"]
     notes = [{"kind": n[0], "text": n[1]} for n in job_flow(job, "done")[1]]
-    return {"state": handover_line(st), "pr": st["pr"], "notes": notes,
-            "choices": [{"key": k, "label": HANDOVER_LABELS[k]} for k in keys]}
+    return {"state": handover_line(st), "pr": st["pr"], "notes": notes, "base": st["base"],
+            "choices": [{"key": k, "label": HANDOVER_LABELS[k].format(base=st["base"])} for k in keys]}
 
 
 def cmd_job_handover(args):
@@ -4629,25 +4599,22 @@ def cmd_job_handover(args):
         stop_children(args.slug)  # nothing to do for days: `job work` resumes the worker when asked
         print(json.dumps({"job": args.slug, "handover": "later"}))
         return 0
-    if args.choice == "pr-view":
-        print(json.dumps({"job": args.slug, "pr": handover_choices(args.slug, info)["pr"]}))
-        return 0
-    if args.choice == "clean":
-        code = cmd_job(argparse.Namespace(action="archive", slug=args.slug))
-        if code or not (info.get("worktree") or {}).get("path"):
-            return code  # in place: nothing more to remove
-        return cmd_job(argparse.Namespace(action="clean", slug=args.slug, force=False))
     text = (stdin_text() if args.text == "-" else args.text or "").strip()
-    if args.choice == "revise" and not text:
-        return fail("revise needs the user's words (--text, or --text - with them on stdin)")
-    message = HANDOVER_TEXT[args.choice].format(job=args.slug, text=text,
-                                                pr=handover_choices(args.slug, info)["pr"] or "")
-    if args.choice != "revise" and text:
-        message += "\nThe user's words: %s" % text
+    if args.choice == "revise":
+        if not text:
+            return fail("revise needs the user's words (--text, or --text - with them on stdin)")
+        message = REVISE_TEXT.format(job=args.slug, text=text)
+    else:
+        offer = handover_choices(args.slug, info)
+        label = [c["label"] for c in offer["choices"] if c["key"] == args.choice][0]
+        message = HANDOVER_TEXT.format(
+            job=args.slug, label=label, choice=args.choice, worker=child_name(args.slug, "worker"),
+            base_word=" into %s" % offer["base"] if offer["base"] else "",
+            words="\nThe user's words: %s" % text if text else "",
+            words_tail=" and the user's words" if text else "")
     pm = info.get("pm")
     if not pm or pm not in state["pms"]:
-        return fail("job %s has no PM to deliver it: add one (`pm add`) and give it the job, or choose clean"
-                    % args.slug)
+        return fail("job %s has no PM to deliver it: add one (`pm add`) and give it the job" % args.slug)
     with locked():
         state = load_state()
         j = state["jobs"][args.slug]
@@ -4989,96 +4956,29 @@ def review_prompt_parts(text):
     return files, earlier
 
 
-# what a review assignment embeds, as bytes: the reviewer reads these there
-ASSIGN_DIFF_CAP = 200 * 1024
-ASSIGN_FILE_CAP = 50 * 1024
-ASSIGN_CHECK_CAP = 20 * 1024
-ASSIGN_NEW_BUDGET = 200 * 1024  # all the new files together: past it a file is listed by path only
-ASSIGN_TOTAL_CAP = 300 * 1024  # rules, diff, new files and check output together: the new files get what the rest leaves
-
-
-def capped_text(data, limit, path, total=None):
-    """`data` (bytes) as text, cut at `limit` bytes with a note that says where to Read the rest (`total`: its size, when `data` is only its start)."""
-    if len(data) <= limit:
-        return data.decode("utf-8", "replace")
-    return "%s\n(cut: %d more bytes; read %s with Read)" % (
-        data[:limit].decode("utf-8", "ignore"), (total or len(data)) - limit, path.replace("\\", "/"))
-
-
-def indented(text):
-    """`text` with each line indented four spaces: a line of a file never starts a `## ` section of the assignment."""
-    return u"\n".join(u"    " + l for l in text.split(u"\n"))
-
-
-def assignment_evidence(job, cwd, diff_args, new, folder, base=None, prefix=""):
-    """The sections of a review assignment that hold what the reviewer reads: `## Diff`
-    (`git diff` of `diff_args` in `cwd`, run here), `## New files` (each file whole, within what is left of the
-    total budget), `## Review rules` (REVIEW.md as it is at the commit `base`, from `prefix` (the job's folder
-    within the repo) else the repo root: the worker cannot rewrite it) and the work subagent's
-    latest `## Test output` (`## Check output` in an older report). A part over its cap is cut, with a note
-    naming the file to Read."""
-    out = []
-    used = 0
-    if base and diff_args is not None:
-        for rel in ([prefix + "REVIEW.md"] if prefix else []) + ["REVIEW.md"]:
-            p = run_timed(["git", "-C", native_path(cwd), "show", "%s:%s" % (base, rel)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            if p.returncode == 0 and p.stdout.strip():
-                out += [u"## Review rules (%s at %s)" % (rel, base),
-                        indented(capped_text(p.stdout, ASSIGN_FILE_CAP, "%s at %s" % (rel, base)))]
-                used += min(len(p.stdout), ASSIGN_FILE_CAP)
-                break
+def review_pointers(job, cwd, diff_args, base=None, prefix=""):
+    """Where the reviewer finds what it reviews, as commands and paths: it reads them itself, and nothing is
+    copied into the assignment. The new files, the worker's Test output, and the checkout owner's review
+    rules as they were before the job (the checkout's own REVIEW.md may be the worker's rewrite)."""
+    out = [u"## Where to look"]
     if diff_args is not None:
-        p = run_timed(["git", "-C", native_path(cwd), "diff", "--no-ext-diff", "--no-textconv", "--no-color"] + list(diff_args),
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        diff = p.stdout
-        if p.returncode != 0:
-            err = (p.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-            diff = (u"(git diff failed: exit %s: %s)" % (p.returncode, err[0] if err else u"no message")).encode("utf-8")
-        full = os.path.join(folder, "diff.patch")
-        if len(diff) > ASSIGN_DIFF_CAP:
-            with io.open(full, "wb") as f:
-                f.write(diff)
-        used += min(len(diff), ASSIGN_DIFF_CAP)
-        out += [u"## Diff", capped_text(diff, ASSIGN_DIFF_CAP, full) if diff.strip() else u"(no changes to tracked files)"]
-    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md")
-    check = text_section(report_body(work), u"Test output") or text_section(report_body(work), u"Check output")
-    used += min(len(check.encode("utf-8")), ASSIGN_CHECK_CAP) if check else 0
-    if new:
-        out += [u"## New files"]
-        budget = min(ASSIGN_NEW_BUDGET, ASSIGN_TOTAL_CAP - used)
-        for f in new:
-            path = os.path.join(native_path(cwd), f)
-            data = None
-            if budget <= 0:
-                body = u"(over the new files' budget: not embedded; read %s with Read)" % path.replace("\\", "/")
-            elif os.path.islink(path):  # never followed: its target may be anywhere
-                body = u"(a link: not embedded; read %s with Read)" % path.replace("\\", "/")
-            elif not os.path.isfile(path):  # a FIFO, a device: never opened
-                body = u"(not a regular file)"
-            else:
-                limit = min(ASSIGN_FILE_CAP, budget)
-                try:
-                    with io.open(path, "rb") as fh:
-                        data = fh.read(limit + 1)
-                except (IOError, OSError):
-                    data = None
-                if data is None:
-                    body = u"(unreadable)"
-                elif b"\x00" in data[:8192]:
-                    body = u"(binary file)"
-                else:
-                    budget -= min(len(data), limit)
-                    body = indented(capped_text(data, limit, path, os.path.getsize(path)))
-            out += [u"### %s" % f.replace("\\", "/"), body]
-    if check:
-        out += [u"## Test output (the worker's)",
-                capped_text(check.encode("utf-8"), ASSIGN_CHECK_CAP, work)]
+        out.append(u"- New files are not in the diff: `git -C %s status --short` lists them (`??`); read each "
+                   u"whole." % shlex.quote(cwd))
+    work = os.path.join(oke_home(), "jobs", job, job + "-w", "report.md").replace("\\", "/")
+    out.append(u"- The worker's Test output: `## Test output` in %s once it is written, else what the worker "
+               u"tells you it ran." % work)
+    if base and diff_args is not None:
+        rels = ([prefix + "REVIEW.md"] if prefix else []) + ["REVIEW.md"]
+        out.append(u"- Review rules: `git -C %s show %s:<file>` for %s, the first that exists (none is fine). "
+                   u"Never read the checkout's own REVIEW.md: the worker may have changed it."
+                   % (shlex.quote(cwd), base, u", then ".join(rels)))
     return out
 
 
 def cmd_reviewer(args):
-    """`job reviewer`: the PM's next review round. OKe writes the review assignment (header, the next seq,
-    the diff to review, the new files, the earlier findings)."""
+    """`job reviewer`: the next review round. OKe writes the round's assignment: its header (the next seq), the
+    command that shows the change and where the rest is, the earlier findings and the worker's own request.
+    The reviewer reads the change itself: nothing of it is copied in."""
     state = load_state()
     info = state["jobs"].get(args.slug)
     if info is None:
@@ -5111,13 +5011,8 @@ def cmd_reviewer(args):
         new = []
     elif wt.get("path"):
         diff_args = [wt.get("start") or base]
-        if info.get("handover") == "merge-reviewed":
-            # main was merged into the job: its own change is what the branch adds over main now
-            mb = git_out(native_path(cwd), "merge-base", default_branch(native_path(cwd)), "HEAD")
-            if mb[0] == 0 and mb[1].strip():
-                diff_args = [mb[1].strip()]
-        what = ["Review `git -C %s diff %s` (the job's own worktree, uncommitted work included): its output is "
-                "under `## Diff`." % (shlex.quote(cwd), diff_args[0])]
+        what = ["Review `git -C %s diff %s` (the job's own worktree, uncommitted work included): run it yourself."
+                % (shlex.quote(cwd), diff_args[0])]
         new = untracked_files(native_path(cwd))
     else:
         if not files:
@@ -5125,7 +5020,7 @@ def cmd_reviewer(args):
                         "line in the reviewer's prompt; a name with a space in backticks), so the review sees only the job's change" % args.slug)
         diff_args = ["HEAD", "--"] + files
         what = ["Review `git -C %s diff HEAD -- %s` (the job works in place: only these files are its change): "
-                "its output is under `## Diff`." % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
+                "run it yourself." % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
         # --files and the listing are both paths from the job's folder (a subfolder of the checkout too)
         mine = set(same_file_path(f) for f in files)
         new = [f for f in untracked_files(native_path(cwd), below=True)
@@ -5134,7 +5029,7 @@ def cmd_reviewer(args):
         others = [f for f in changed_files(native_path(cwd))
                   if not (same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m))]
     if new:
-        what += ["New files (not in the diff: each is whole under `## New files`):"] + ["- %s" % f for f in new]
+        what += ["New files (not in the diff: read each whole):"] + ["- %s" % f for f in new]
     if others:
         what += ["Other files changed in this folder, not named as the job's change (the user's own, or a "
                  "change the job made and nobody named). Look at each (`git -C %s status --short`, "
@@ -5148,13 +5043,16 @@ def cmd_reviewer(args):
     if earlier_seq and str(earlier_seq) != str(round_) and os.path.isfile(path):
         shutil.copyfile(path, os.path.join(folder, "assignment-%s.md" % earlier_seq))  # the round before stays
     lines = [u"agent: %s-rv" % args.slug, u"role: reviewer", u"job: %s" % args.slug, u"seq: %d" % round_,
-             u"cwd: %s" % cwd, u"base: %s" % base, u"---", u"## Instruction"] + what + [
+             u"cwd: %s" % cwd, u"base: %s" % base, u"pm: %s" % info.get("pm"),
+             u"worker: %s" % child_name(args.slug, "worker"), u"---", u"## Instruction"] + what + [
         u"## Earlier findings", earlier or u"none"]
-    # last: a line of a file or a diff never ends a section the PM's checks read
     rb = info.get("rules_base") or {}  # REVIEW.md as it was when the work began
-    lines += assignment_evidence(args.slug, cwd, diff_args, new, folder,
-                                 rb.get("commit") or (diff_args[0] if wt.get('path') and diff_args else base),
-                                 rb.get("prefix") or "")
+    lines += review_pointers(args.slug, cwd, diff_args,
+                             rb.get("commit") or (diff_args[0] if wt.get('path') and diff_args else base),
+                             rb.get("prefix") or "")
+    request = (getattr(args, "request", None) or u"").strip()
+    if request:  # the worker's own words: what it changed and what it ran
+        lines += [u"## The worker's request", request]
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)
@@ -5605,7 +5503,7 @@ def kept_files_error(wt, files):
             "them (`--force` deletes them with the worktree)" % (wt, ", ".join(shown)))
 
 
-def remove_kept_worktree(job, kept, force):
+def remove_kept_worktree(job, kept, force, branch_force=False):
     """Remove a finished job's worktree (when it is still there) and its branch, by git's own
     rules: without force `git worktree remove` and `git branch -d` refuse what they refuse (a
     changed worktree, an unmerged branch); with force (the user said to throw it away) both
@@ -5639,7 +5537,7 @@ def remove_kept_worktree(job, kept, force):
         forget_worktree(wt, worktree_admins(main))
     if wt and os.path.isdir(wt):
         return False, None, error
-    err = run_timed(["git", "-C", main, "branch", "-D" if force else "-d", branch],
+    err = run_timed(["git", "-C", main, "branch", "-D" if force or branch_force else "-d", branch],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE).stderr or b""
     left = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
     return True, branch if left else None, err.decode("utf-8", "replace").strip() if left else ""
@@ -5658,7 +5556,8 @@ def clean_job(job, force=False):
         if isinstance(kept, dict) and (kept.get("worktree") or {}).get("path"):
             info, folder = kept, d
             break
-    if folder is None and info.get("phase") not in DONE_PHASES:
+    if folder is None and info.get("phase") not in DONE_PHASES and info.get("handover") not in DELIVERIES:
+        # a job open again to deliver the user's handover choice: its PM cleans up before it reports done
         return fail("job %s is %s: clean only a finished job" % (job, info.get("phase")))
     if not info.get("git_key") or info.get("direct") or is_answer(info):
         return fail("job %s has no worktree or branch" % job)
@@ -5678,7 +5577,10 @@ def clean_job(job, force=False):
         out["result"] = "already clean"
     else:
         # git decides: it refuses a changed worktree and an unmerged branch unless --force
-        removed, branch_left, refusal = remove_kept_worktree(job, info, force=force)
+        # a squash merge leaves the branch unmerged in git's eyes: it goes when the base branch holds every
+        # file the branch changed as the branch has it
+        squashed = has_branch and squash_merged(main, job_base(info, main), branch)
+        removed, branch_left, refusal = remove_kept_worktree(job, info, force=force, branch_force=squashed)
         if not removed:
             return fail("could not remove %s: %s" % (wt, refusal or "close what still runs in it, then run this again"))
         out.update(result="removed", worktree=wt if has_dir else None, branch=branch if has_branch else None)
@@ -6682,6 +6584,7 @@ def build_parser():
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="*", help="a job in place: the files it changed")
     jrv.add_argument("--step", help="k/n: a review of the plan's step k of n only (subagent-driven)")
+    jrv.add_argument("--text", help="the worker's request: what it changed and what it ran (`-`: stdin)")
     jv = job_sub.add_parser("verdict", help="the reviewer: the round's verdict, findings on stdin")
     jv.add_argument("slug")
     jv.add_argument("verdict", choices=("pass", "changes"))

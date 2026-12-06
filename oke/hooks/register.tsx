@@ -131,7 +131,8 @@ export function canonPaths(text: string, aliases: [string, string][]): string {
 
 // a PM's subagents whose prompt gets the wikis' snapshot: they start with no context of the PM's
 // (a fork inherits it; the researcher and Explore need no memory)
-const SNAPSHOT_TYPES = ['general-purpose', 'oke:worker', 'oke:reviewer']
+// a reviewer gets no wiki: it judges the change by what it reads, not by what anyone remembers
+const SNAPSHOT_TYPES = ['general-purpose', 'oke:worker']
 const SNAPSHOT_HEAD = '## Memory snapshot'
 
 /** Whether a PM's Agent call `e` starts a subagent that gets the wikis' snapshot in its prompt. */

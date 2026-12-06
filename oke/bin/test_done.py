@@ -251,6 +251,26 @@ class TestClean(DoneBase):
         self.assertEqual(self.cli("job", "clean", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out)["result"], "already clean")
 
+    def test_a_squash_merged_branch_goes_without_force(self):
+        self.git(self.repo, "merge", "-q", "--squash", "oke/fix-a")
+        self.git(self.repo, "commit", "-q", "-m", "squash")
+        self.assertEqual(self.cli("job", "clean", "fix-a"), 0, self.err)
+        self.assertFalse(os.path.isdir(self.wt))
+        self.assertFalse(self.has_branch())
+
+    def test_the_pm_cleans_while_the_job_delivers_a_merge(self):
+        st = oke.load_state()
+        st["jobs"]["fix-a"].update(phase="working", handover="merge")  # opened again for the merge
+        oke.save_state(st)
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        self.assertEqual(self.cli("job", "clean", "fix-a"), 0, self.err)
+        self.assertFalse(os.path.isdir(self.wt))
+        st = oke.load_state()
+        st["jobs"]["fix-a"].update(handover=None)
+        oke.save_state(st)
+        self.assertEqual(self.cli("job", "clean", "fix-a"), 1)  # an open job not delivering: refused
+        self.assertIn("clean only a finished job", self.err)
+
     def test_a_merged_branch_goes_without_force(self):
         self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
         self.assertEqual(self.cli("job", "clean", "fix-a"), 0, self.err)  # done, not archived yet
@@ -348,6 +368,15 @@ class TestContinue(DoneBase):
         self.assertEqual(self.cli("worktree", "fix-b"), 0, self.err)
         self.assertNotIn("start", json.loads(self.out))
         self.assertEqual(self.tip("oke/fix-b"), self.head())
+
+    def test_its_base_branch_is_recorded(self):
+        here = self.git_out(self.repo, "symbolic-ref", "--short", "HEAD").strip()
+        self.assertEqual(self.cli("worktree", "fix-b"), 0, self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["worktree"]["base_branch"], here)
+
+    def test_from_another_branch_that_branch_is_its_base(self):
+        self.start()
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["worktree"]["base_branch"], "oke/fix-a")
 
     def test_it_finishes_on_its_own_branch_and_leaves_the_other_alone(self):
         wt = self.start()["path"]

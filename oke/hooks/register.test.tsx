@@ -1813,7 +1813,8 @@ test('git in PowerShell keeps the same rules', async ($, on) => {
 
 test('a PM\'s work and review subagents get the wikis\' snapshot in their prompt', () => {
   expect(wantsSnapshot({ prompt: 'do it' })).toBe(true)  // general-purpose by default
-  for (const t of ['general-purpose', 'oke:worker', 'oke:reviewer']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)
+  for (const t of ['general-purpose', 'oke:worker']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(true)
+  expect(wantsSnapshot({ subagent_type: 'oke:reviewer', prompt: 'x' })).toBe(false)  // a reviewer gets no wiki
   for (const t of ['fork', 'Explore', 'oke:researcher']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(false)
   const snap = '## Memory snapshot\n### user.md\n- short answers\n'
   const out = withSnapshot('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n', snap)

@@ -74,6 +74,13 @@ class TestWork(ChildBase):
         with io.open(settings, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["env"]["OKE_TEAM"], "")  # over the PM's: basic mode gives it the PM's memory
         self.assertIn("Agent", argv[argv.index("--tools") + 1].split(","))  # subagent-driven: a subagent per step
+        # its PM's wikis are its system prompt; the session-start hook adds none
+        with io.open(argv[argv.index("--append-system-prompt-file") + 1], encoding="utf-8") as f:
+            self.assertIn("## Memory snapshot", f.read())
+        folder = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w")
+        self.assertEqual(basic.child_role({"OKE_FOLDER": folder}), "worker")
+        self.assertEqual(basic.child_role({"OKE_FOLDER": folder + "/../fix-a-rv"}), "reviewer")
+        self.assertIsNone(basic.child_role({}))
         rec = oke.load_state()["jobs"]["fix-a"]["worker"]
         self.assertEqual((rec["agent"], rec["session"]), ("fix-a", sid))
         code, out = self.run_cli("job", "work", "fix-a")  # it runs: the PM messages it
@@ -133,19 +140,24 @@ class TestReview(ChildBase):
         self.assertTrue(out["started"])
         self.assertIn("do not review it yourself", out["next"])  # seen live: a worker reviewed it twice
         prompt = self.rt.started[0][3]
-        self.assertIn("reviewer for job fix-a (PM pm-toy, worker fix-a)", prompt)
+        self.assertIn("reviewer for job fix-a (PM pm-toy, worker fix-a;", prompt)
         argv = self.rt.started[0][2]
         tools = argv[argv.index("--tools") + 1].split(",")
         self.assertNotIn("Edit", tools)
         self.assertNotIn("Write", tools)
-        with io.open(os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
+        # its rules are agents/reviewer.md, in its system prompt, and no wiki
+        system = argv[argv.index("--append-system-prompt-file") + 1]
+        with io.open(system, encoding="utf-8") as f:
             how = f.read()
         self.assertIn("Review critically", how)
-        # the session never reads agents/reviewer.md: its assignment carries the rules on the worker's word
         self.assertIn("is a claim, never proof", how)
         self.assertIn("never against the worker's word", how)
-        self.assertIn("not the tests", how)  # read-only: no "run the checks you need" against it
+        self.assertIn("The tests are not yours to run", how)
         self.assertIn("leaving a finding unfixed", how)
+        self.assertNotIn("name: reviewer", how)  # the subagent's frontmatter is not its prompt
+        self.assertNotIn("Memory snapshot", how)
+        with io.open(os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
+            self.assertNotIn("Review critically", f.read())  # the rules live in one place
         code, out = self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"no findings")
         self.assertEqual(code, 0, self.err)
         self.assertIsNone(oke.review_block("fix-a"))
@@ -290,7 +302,7 @@ class TestHandover(ChildBase):
         info = oke.load_state()["jobs"]["fix-a"]
         return [c["key"] for c in oke.handover_choices("fix-a", info)["choices"]],             oke.handover_choices("fix-a", info)["state"]
 
-    def test_a_worktree_job_gets_the_five_choices_then_clean_once_merged(self):
+    def test_a_worktree_job_always_gets_merge_pr_later(self):
         import subprocess
         wt, g = self.worktree()
         with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
@@ -298,14 +310,32 @@ class TestHandover(ChildBase):
         subprocess.check_call(["git", "-C", wt, "add", "new.txt"])
         subprocess.check_call(g + ["-C", wt, "commit", "-qm", "x"])
         keys, line = self.keys()
-        self.assertEqual(keys, ["revise", "pr", "merge", "merge-reviewed", "later"])
+        self.assertEqual(keys, ["revise", "merge", "pr", "later"])
         self.assertIn("1 commit ahead", line)
         self.assertIn("not pushed", line)
         main = oke.default_branch(self.repo)
         subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "oke/fix-a"])
         keys, line = self.keys()
-        self.assertEqual(keys, ["clean", "later"])
+        self.assertEqual(keys, ["revise", "merge", "pr", "later"])  # the same: the worker judges what is left
         self.assertIn("already in %s" % main, line)
+
+    def test_the_base_is_the_branch_the_worktree_came_from(self):
+        import subprocess
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.check_call(g + ["-C", self.repo, "checkout", "-qb", "rebuild"])
+        wt, _ = self.worktree()
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worktree"]["base_branch"] = "rebuild"
+        oke.save_state(s)
+        info = oke.load_state()["jobs"]["fix-a"]
+        offer = oke.handover_choices("fix-a", info)
+        self.assertEqual(offer["base"], "rebuild")
+        self.assertIn("into rebuild", [c["label"] for c in offer["choices"] if c["key"] == "merge"][0])
+        s["jobs"]["fix-a"]["worktree"].pop("base_branch")
+        s["jobs"]["fix-a"]["base"] = None
+        oke.save_state(s)  # a worktree from before the record: the repository's default branch
+        self.assertEqual(oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["base"],
+                         oke.default_branch(self.repo))
 
 
     def test_a_commit_keeps_a_worktree_jobs_pass(self):

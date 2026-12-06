@@ -174,6 +174,16 @@ def is_team_agent(oke, session):
     return any(rec.get("session") == session for _, _, _, rec in oke.records(state) if session)
 
 
+def child_role(environ=None):
+    """"worker" or "reviewer" for a job's worker or reviewer session (its launch names its job folder,
+    `<job>-w` or `<job>-rv`), else None. A worker's wikis are in its system prompt; a reviewer gets none."""
+    folder = (environ if environ is not None else os.environ).get("OKE_FOLDER") or ""
+    name = os.path.basename(folder.replace("\\", "/").rstrip("/"))
+    if re.search(r"-rv\d*$", name):
+        return "reviewer"
+    return "worker" if re.search(r"-w\d*$", name) else None
+
+
 def is_orchestrator(oke, session):
     """Whether `session` is the team's orchestrator (state.json's record)."""
     orch = oke.load_state().get("orchestrator") or {}
@@ -284,7 +294,7 @@ def prompt_context(oke, session):
     import learn  # imports this module: not at the top
     rec = read_session(oke, session) or {}
     pm = rec.get("pm")
-    if not pm or is_team_agent(oke, session) or pm not in oke.load_state()["pms"]:
+    if not pm or is_team_agent(oke, session) or pm not in oke.load_state()["pms"] or child_role() == "reviewer":
         return
     seen, size = read_seen(oke, session), learn.learned_size(oke)
     if seen is None or seen > size:  # not looked yet, or the log was cut: start at its end
@@ -401,6 +411,8 @@ def cmd_hook(oke, args):
                 spawn_extract(oke, session)
             return 0
         set_transcript(oke, session, data.get("transcript_path"))
+        if child_role():
+            return 0  # a worker has its wikis in its system prompt; a reviewer gets none
         text = start_context(oke, session, str(data.get("source") or ""))
         if text:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",

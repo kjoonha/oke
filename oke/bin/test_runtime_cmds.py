@@ -137,6 +137,8 @@ class TestRuntimeCommands(SpawnBase):
         self.assertFalse(self.argv_of("tab", "create"))
         rec = oke.load_state()["jobs"]["fix-a"]["worktree"]
         self.assertEqual(rec.pop("start"), oke.git_out(wt, "rev-parse", "HEAD")[1])  # its reviews diff from it
+        here = oke.git_out(oke.load_state()["jobs"]["fix-a"]["path"], "symbolic-ref", "--short", "HEAD")[1].strip()
+        self.assertEqual(rec.pop("base_branch"), here)  # its change goes back there
         self.assertEqual(rec, {"id": "w7", "path": wt, "tabs": ["w7"], "place": "w7:p1"})
         # its workspace is closed with it, then the checkout goes; the branch stays
         self.fake({"pane list": [self.panes(("w7:t1", wt), ("w7:t2", wt))], "workspace close": [J({"type": "ok"})]})

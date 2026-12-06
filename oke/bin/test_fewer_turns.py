@@ -202,7 +202,7 @@ class TestFinish(FewerTurnsBase):
         oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
         self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "commit"]), 0, self.err)
         self.assertEqual((given[0][0], given[0][1]), ("fix-a", "answer"))
-        self.assertIn("commit only the job's files", given[0][2])
+        self.assertIn("`[fix-a] handover: commit`", given[0][2])  # passed on as it is: the worker knows how
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
         self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
         self.assertNotIn("fix-a", oke.load_state()["jobs"])  # delivered: archived
@@ -347,118 +347,44 @@ class TestReviewer(FewerTurnsBase):
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             return f.read()
 
-    def test_the_assignment_holds_the_diff_the_new_files_and_the_check_output(self):
-        # what the reviewer reads is in the assignment
+    def test_the_assignment_points_at_the_change_and_copies_none_of_it(self):
         self.put(os.path.join(self.repo, "a.txt"), u"a\n")
         self.git(self.repo, "add", "a.txt")
         self.git(self.repo, "commit", "-q", "-m", "a")
         self.put(os.path.join(self.repo, "a.txt"), u"a changed line\n")
-        self.put(os.path.join(self.repo, "n.py"), u"## not a section\nx = 1\n")
-        self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md"),
-                 u"type: done\nseq: 1\n---\n## Summary\ndone\n## Check output\n5 tests ok\nexit code: 0\n## wiki\nnone\n")
-        text = self.review_text("--files", "a.txt", "n.py")
-        diff = text.split(u"\n## Diff\n", 1)[1].split(u"\n## ", 1)[0]
-        self.assertIn(u"+a changed line", diff)
-        self.assertIn(u"diff HEAD -- a.txt n.py`", text)  # the command stays, for humans
-        new = text.split(u"\n## New files\n", 1)[1].split(u"\n## ", 1)[0]
-        self.assertIn(u"### n.py\n    ## not a section\n    x = 1", new)
-        self.assertIn(u"## Test output (the worker's)\n5 tests ok\nexit code: 0", text)
-        self.assertNotIn(u"cut:", text)
-
-    def test_a_part_over_its_cap_is_cut_with_a_note_to_read_the_rest(self):
-        self.put(os.path.join(self.repo, "a.txt"), u"a\n")
-        self.git(self.repo, "add", "a.txt")
-        self.git(self.repo, "commit", "-q", "-m", "a")
-        for name, cap in (("ASSIGN_DIFF_CAP", 40), ("ASSIGN_FILE_CAP", 30), ("ASSIGN_CHECK_CAP", 20)):
-            self.addCleanup(setattr, oke, name, getattr(oke, name))
-            setattr(oke, name, cap)
-        self.put(os.path.join(self.repo, "a.txt"), u"x" * 100 + u"\n")
-        self.put(os.path.join(self.repo, "n.py"), u"y" * 100 + u"\n")
+        self.put(os.path.join(self.repo, "n.py"), u"NEW-FILE-BODY = 1\n")
         work = os.path.join(self.home, "jobs", "fix-a", "fix-a-w", "report.md")
-        self.put(work, u"type: done\nseq: 1\n---\n## Check output\n" + u"z" * 100 + u"\n")
+        self.put(work, u"type: done\nseq: 1\n---\n## Test output\nTEST-OUTPUT-BODY\nexit code: 0\n")
         text = self.review_text("--files", "a.txt", "n.py")
-        patch = os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "diff.patch").replace("\\", "/")
-        self.assertIn(u"read %s with Read)" % patch, text)
-        with io.open(patch, encoding="utf-8") as f:
-            self.assertIn(u"x" * 100, f.read())  # the whole diff is there
-        self.assertRegex(text, r"\(cut: 71 more bytes; read \S*n\.py with Read\)")
-        self.assertIn(u"read %s with Read)" % work.replace("\\", "/"), text)
+        self.assertIn(u"diff HEAD -- a.txt n.py` (the job works in place", text)  # the command it runs itself
+        self.assertIn(u"- n.py", text)  # a new file, by name
+        self.assertIn(work.replace("\\", "/"), text)  # where the worker's Test output is
+        for copied in (u"+a changed line", u"NEW-FILE-BODY", u"TEST-OUTPUT-BODY", u"## Diff", u"## New files\n"):
+            self.assertNotIn(copied, text)
 
-    def test_the_reviewer_gets_review_md_as_it_is_at_the_base_not_the_checkouts(self):
-        self.put(os.path.join(self.repo, "REVIEW.md"), u"## rules\nOWNER-RULE\n")
-        self.put(os.path.join(self.repo, "a.txt"), u"a\n")
-        self.git(self.repo, "add", "a.txt", "REVIEW.md")
-        self.git(self.repo, "commit", "-q", "-m", "a")
-        self.put(os.path.join(self.repo, "REVIEW.md"), u"WORKER-REWRITE\n")
-        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, ["HEAD", "--", "a.txt"], [], self.home, "HEAD"))
-        self.assertIn(u"## Review rules (REVIEW.md at HEAD)\n    ## rules\n    OWNER-RULE", text)
-        self.assertNotIn(u"WORKER-REWRITE", text)
+    def test_the_review_rules_are_read_at_the_base_never_from_the_checkout(self):
+        text = u"\n".join(oke.review_pointers("fix-a", self.repo, ["HEAD"], "abc123"))
+        self.assertIn(u"show abc123:<file>` for REVIEW.md", text)
+        self.assertIn(u"Never read the checkout's own REVIEW.md", text)
+        self.assertNotIn(u"Review rules", u"\n".join(oke.review_pointers("fix-a", self.repo, None, "abc123")))
 
     def test_review_md_is_read_where_the_work_began_and_round_one_stays(self):
         self.put(os.path.join(self.repo, "REVIEW.md"), u"## rules\nOWNER-RULE\n")
         self.put(os.path.join(self.repo, "a.txt"), u"a\n")
         self.git(self.repo, "add", "a.txt", "REVIEW.md")
         self.git(self.repo, "commit", "-q", "-m", "a")
+        import subprocess
+        began = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"]).decode().strip()
         self.assertEqual(self.cli("job", "subagent", "fix-a", "w1", "--type", "oke:worker"), 0, self.err)
-        self.put(os.path.join(self.repo, "REVIEW.md"), u"WORKER-REWRITE\n")
         self.put(os.path.join(self.repo, "a.txt"), u"b\n")
         self.git(self.repo, "commit", "-q", "-am", "work")
         text = self.review_text("--files", "a.txt")
-        self.assertIn(u"OWNER-RULE", text)
-        self.assertNotIn(u"WORKER-REWRITE", text)
+        self.assertIn(u"show %s:<file>" % began, text)
         rv = os.path.join(self.home, "jobs", "fix-a", "fix-a-rv")
         self.put(os.path.join(rv, "report.md"), u"type: done\nseq: 1\n---\nverdict: pass\n")
         self.review_text("--files", "a.txt")
         self.assertEqual(oke.read_header(os.path.join(rv, "assignment.md"))["seq"], 2)
         self.assertEqual(oke.read_header(os.path.join(rv, "assignment-1.md"))["seq"], 1)
-
-    def test_the_whole_assignment_is_capped_and_a_link_is_not_followed(self):
-        for name, cap in (("ASSIGN_TOTAL_CAP", 100), ("ASSIGN_FILE_CAP", 80), ("ASSIGN_NEW_BUDGET", 500)):
-            self.addCleanup(setattr, oke, name, getattr(oke, name))
-            setattr(oke, name, cap)
-        self.put(os.path.join(self.repo, "n1.py"), u"a" * 200 + u"\n")
-        self.put(os.path.join(self.repo, "n2.py"), u"b" * 200 + u"\n")
-        link = os.path.join(self.repo, "n3.py")
-        try:
-            os.symlink(os.path.join(self.repo, "n1.py"), link)
-        except (OSError, NotImplementedError, AttributeError):
-            link = None
-        files = ["n1.py", "n2.py"] + (["n3.py"] if link else [])
-        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, None, files, self.home))
-        self.assertIn(u"a" * 80 + u"\n    (cut", text.replace(u"\n(cut", u"\n    (cut"))  # n1 stops at its cap
-        self.assertIn(u"b" * 20, text)  # n2 gets the 20 bytes the total leaves
-        self.assertNotIn(u"b" * 21, text)
-        if link:
-            self.assertIn(u"### n3.py\n(over the new files' budget", text)
-            self.assertNotIn(u"(a link", text)
-
-    def test_a_link_among_the_new_files_is_listed_not_followed(self):
-        self.put(os.path.join(self.repo, "n1.py"), u"SECRET-TARGET\n")
-        try:
-            os.symlink(os.path.join(self.repo, "n1.py"), os.path.join(self.repo, "n3.py"))
-        except (OSError, NotImplementedError, AttributeError):
-            self.skipTest("no symlinks here")
-        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, None, ["n3.py"], self.home))
-        self.assertIn(u"### n3.py\n(a link: not embedded", text)
-        self.assertNotIn(u"SECRET-TARGET", text)
-
-    def test_a_failed_git_diff_is_not_shown_as_no_changes(self):
-        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, ["no-such-ref", "--"], [], self.home))
-        self.assertIn(u"(git diff failed: exit ", text)
-        self.assertNotIn(u"no changes", text)
-
-    def test_new_files_stop_at_a_total_budget_and_are_read_only_to_their_cap(self):
-        self.addCleanup(setattr, oke, "ASSIGN_NEW_BUDGET", oke.ASSIGN_NEW_BUDGET)
-        self.addCleanup(setattr, oke, "ASSIGN_FILE_CAP", oke.ASSIGN_FILE_CAP)
-        oke.ASSIGN_NEW_BUDGET = 50
-        oke.ASSIGN_FILE_CAP = 30
-        self.put(os.path.join(self.repo, "n1.py"), u"a" * 100 + u"\n")
-        self.put(os.path.join(self.repo, "n2.py"), u"b" * 100 + u"\n")
-        self.put(os.path.join(self.repo, "n3.py"), u"c" * 100 + u"\n")
-        text = u"\n".join(oke.assignment_evidence("fix-a", self.repo, None, ["n1.py", "n2.py", "n3.py"], self.home))
-        self.assertIn(u"cut: 71 more bytes", text)
-        self.assertIn(u"### n3.py\n(over the new files' budget", text)
-        self.assertNotIn(u"c" * 10, text)
 
     def test_a_new_dotfile_in_place_is_listed(self):
         os.makedirs(os.path.join(self.repo, ".github"))
