@@ -453,62 +453,6 @@ class TestReviewer(FewerTurnsBase):
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             self.assertIn(u"diff HEAD -- 'my notes.txt' a.txt`", f.read())
 
-class TestMailCarriesFiles(FewerTurnsBase):
-    def test_a_file_in_a_folder_beside_oke_home_stays_out(self):
-        # `<home>-other` starts with the home's path: a bare prefix test let it in
-        other = self.put(self.home + "-other/jobs/x/assignment.md", u"job: x\nseq: 1\n---\nsecret\n")
-        mail = u"Job x: assignment updated (seq 1). Re-read %s." % other.replace("\\", "/")
-        self.assertEqual(oke.with_files(mail), mail)
-
-    def test_a_reread_assignment_comes_with_the_mail(self):
-        self.job("fix-b", "intake")
-        self.put(os.path.join(self.home, "jobs", "fix-b", "intake.md"), u"## User's words\nfix it\n")
-        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
-        mail = [t for t in self.texts("pm-toy") if "Re-read" in t][-1]
-        full = oke.with_files(mail)
-        self.assertIn("kind: plan", full)
-        self.assertIn("fix it", full)  # the intake of a plan
-        self.assertIn("Its path: ", full)  # the plan's mail carries path and size itself
-
-    def test_an_intake_that_is_no_utf8_leaves_the_mail_as_it_is(self):
-        # the mail is marked read before it is built: an error here would lose it
-        self.job("fix-b", "intake")
-        self.put(os.path.join(self.home, "jobs", "fix-b", "intake.md"), u"## User's words\nfix it\n")
-        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
-        with open(os.path.join(self.home, "jobs", "fix-b", "intake.md"), "wb") as f:
-            f.write(b"## User's words\n\xff\xfe broken\n")
-        mail = [t for t in self.texts("pm-toy") if "Re-read" in t][-1]
-        full = oke.with_files(mail)
-        self.assertTrue(full.startswith(mail))
-        self.assertIn("kind: plan", full)
-
-    def test_a_file_outside_okes_home_or_too_long_stays_out(self):
-        self.assertEqual(oke.with_files(u"Job x: Re-read C:/elsewhere/assignment.md."),
-                         u"Job x: Re-read C:/elsewhere/assignment.md.")
-        self.pm_job("fix-a", 1)
-        path = os.path.join(oke.pm_job_dir("fix-a"), "assignment.md")
-        self.put(path, u"agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n" + u"x" * (oke.MAIL_CHARS + 10))
-        text = u"Job fix-a: assignment updated (seq 1). Re-read %s." % path.replace("\\", "/")
-        self.assertEqual(oke.with_files(text), text)
-
-
-class TestWaitNudges(FewerTurnsBase):
-    def wait(self, polls=8):
-        return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key="pm-toy")
-
-    def test_an_idle_pm_is_told_to_continue_once_by_oke(self):
-        self.pm_job("fix-a", 3, REPORT("waiting", 2))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.wait()
-        self.assertIn("oke: Job fix-a: continue", self.texts("pm-toy"))
-
-    def test_a_bad_report_gets_the_rewrite_line(self):
-        self.pm_job("fix-a", 2, "garbage")
-        self.fake({"agent get": [AGENT("idle")]})
-        self.wait()
-        self.assertTrue(any(t.startswith("oke: Job fix-a: rewrite ") for t in self.texts("pm-toy")))
-
-
 class TestPendingFull(FewerTurnsBase):
     def test_a_question_carries_its_report(self):
         self.job("fix-b", "planning")
@@ -517,36 +461,6 @@ class TestPendingFull(FewerTurnsBase):
         items = json.loads(self.out)["items"]
         item = [i for i in items if i["job"] == "fix-b"][0]
         self.assertIn("## Questions", item["report"])
-
-
-class TestSender(FewerTurnsBase):
-    """The orchestrator's mail is its own, also where herdr knows no Claude session (a clean config)."""
-
-    def setUp(self):
-        FewerTurnsBase.setUp(self)
-        with oke.locked():
-            st = oke.load_state()
-            st["orchestrator"].update(session="s-orch")
-            oke.save_state(st)
-        os.environ["HERDR_PANE_ID"] = "w7:p1"
-        # herdr knows an agent in the orchestrator's pane, with no name and no session
-        self.fake({"agent list": [J({"agents": [AG(None, pane="w7:p1", session=None)]})]})
-
-    def test_the_orchestrators_bash_sends_as_the_orchestrator(self):
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-orch"
-        self.assertEqual(self.cli("send", "pm-toy", "hi"), 0, self.err)
-        self.assertEqual(self.texts("pm-toy"), ["orchestrator: hi"])
-
-    def test_the_orchestrators_pane_without_a_session_sends_as_the_orchestrator(self):
-        # the mod's own runs (a wait) carry no CLAUDE_CODE_SESSION_ID
-        self.assertEqual(self.cli("send", "pm-toy", "hi"), 0, self.err)
-        self.assertEqual(self.texts("pm-toy"), ["orchestrator: hi"])
-
-    def test_another_pane_is_still_unverified(self):
-        os.environ["HERDR_PANE_ID"] = "w1:p9"
-        self.fake({"agent list": [J({"agents": []})]})
-        self.cli("send", "pm-toy", "hi")
-        self.assertEqual(self.texts("pm-toy"), ["unverified (pane w1:p9): hi"])
 
 
 class TestHandOffMessage(FewerTurnsBase):
@@ -559,7 +473,6 @@ class TestHandOffMessage(FewerTurnsBase):
         self.assertIn("Re-read ", mail)
         self.assertIn("Its Instruction: kind: answer; Use tabs.", mail)
         self.assertTrue(mail.endswith("Use tabs."), mail)
-        self.assertIn("kind: answer", oke.with_files(mail.split(": ", 1)[1]))  # the file still rides too
 
     def test_a_long_instruction_stays_in_the_file(self):
         self.job("fix-b", "working")

@@ -456,21 +456,18 @@ class TestWiki(SpawnBase):
         jobs = json.loads(self.out)["jobs"]
         self.assertTrue(jobs["calc"]["direct"])
 
-    def test_cancel_closes_the_job_and_drops_only_its_mail(self):
+    def test_cancel_closes_the_job_and_says_what_to_tell_its_pm(self):
         key = oke.repo_key(self.repo)
         pm = self.pm
         state = oke.load_state()
         put_pm(state, key, {"agent": pm, "pane": "w1:p9"})
         oke.save_state(state)
         self.fake({})
-        self.assertEqual(self.cli("send", pm, "Job fix-a: assignment updated (seq 2)"), 0, self.err)
-        self.assertEqual(self.cli("send", pm, "Job fix-b: go on"), 0, self.err)
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        self.assertEqual(json.loads(self.out.strip().splitlines()[-1]), {"job": "fix-a", "dropped_messages": 1})
+        out = json.loads(self.out.strip().splitlines()[-1])
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
-        texts = [t.split(": ", 1)[1] for _, t in oke.inbox_messages(pm)]
-        self.assertEqual(texts[0], "Job fix-b: go on")  # the PM still hears of the cancel itself
-        self.assertTrue(texts[1].startswith("Job fix-a was cancelled"))
+        # the orchestrator tells the PM itself
+        self.assertTrue(out["tell"].startswith("SendMessage %s: Job fix-a was cancelled" % pm), out)
 
     def test_cancel_never_ends_a_done_job(self):
         self.fake({})

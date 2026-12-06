@@ -107,11 +107,9 @@ class TestPmStart(SpawnBase):
     """A PM starts with its skill and standing assignment in its system prompt, and its first job in its first
     prompt: no Skill call, no Read of the assignment, no turn to set up."""
 
-    def started(self, mail=()):
+    def started(self):
         self.assignment("pm-toy", "pm")  # the PM OKe knows
         a = oke.write_pm_assignment(oke.load_state(), "pm-toy")  # its standing assignment, in its folder
-        for text in mail:
-            oke.queue_mail("pm-toy", "orchestrator", text)
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
         return a, self.argv_of("agent", "start")[0], self.argv_of("agent", "prompt")[0][3]
@@ -129,22 +127,12 @@ class TestPmStart(SpawnBase):
         self.assertNotIn(u"Call the Skill tool", prompt)
         self.assertIn(a.replace("\\", "/"), prompt)  # the mod reads the PM's role and folder from it
 
-    def test_the_first_job_rides_in_the_first_prompt(self):
-        message = u"Job fix-a: assignment updated (seq 1). Re-read C:/oke/jobs/fix-a/pm/assignment.md."
-        _, _, prompt = self.started([message])
-        self.assertIn(u"OKe inbox: orchestrator: " + message, prompt)
-        self.assertEqual(oke.inbox_messages("pm-toy"), [])  # delivered: no second turn for it
-
-
 class TestFirstJobBeforeTheStart(FewerTurnsBase):
-    def test_a_never_started_pms_first_job_is_queued_before_it_starts(self):
+    def test_a_never_started_pm_is_started_then_sent_its_first_job(self):
         state = oke.load_state()
         state["pms"]["pm-toy"]["pm"] = {}  # never started
         oke.save_state(state)
-        seen = []
-
         def start(pm):
-            seen.append([t for _, t in oke.inbox_messages(pm)])
             state = oke.load_state()
             state["pms"][pm]["pm"] = {"agent": pm, "pane": "w1:p9", "session": "s-2"}
             oke.save_state(state)
@@ -152,9 +140,10 @@ class TestFirstJobBeforeTheStart(FewerTurnsBase):
         oke.pm_running = start
         self.job("fix-b", "intake")
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(any(u"Job fix-b: assignment updated (seq 1)" in t for t in seen[0]), seen)
-        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["pm_started"], "spawned")
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual(out["pm_started"], "spawned")
+        # started first, then the orchestrator sends it the job itself
+        self.assertTrue(out["tell"].startswith(u"SendMessage pm-toy: Job fix-b: assignment updated (seq 1)"), out)
 
 
 class TestFreshPmWakesItsOtherJobs(FewerTurnsBase):
@@ -173,9 +162,9 @@ class TestFreshPmWakesItsOtherJobs(FewerTurnsBase):
         oke.pm_running = lambda pm: "spawned"
         self.job("fix-d", "intake")
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-d", "plan"]), 0, self.err)
-        texts = self.texts("pm-toy")
-        self.assertIn("oke: Job fix-b: continue", texts)
-        self.assertNotIn("oke: Job fix-c: continue", texts)  # it reported done already
+        tell = json.loads(self.out.strip().splitlines()[-1])["tell"]
+        self.assertIn("then SendMessage pm-toy for each of fix-b: `Job <job>: continue`", tell)
+        self.assertNotIn("fix-c", tell)  # it reported done already
 
     def test_a_waiting_report_on_subagents_that_are_gone_is_not_a_valid_report(self):
         header = {"type": "waiting", "on": "subagent"}
@@ -184,24 +173,6 @@ class TestFreshPmWakesItsOtherJobs(FewerTurnsBase):
         job["subagents"]["w2"] = {"type": "oke:worker"}
         self.assertFalse(oke.stale_waiting(job, header))
         self.assertFalse(oke.stale_waiting({}, header))  # unrecorded subagents: cannot tell
-
-
-class TestIdlePmWithMail(FewerTurnsBase):
-    def test_a_herdr_pm_with_mail_is_left_to_its_mod_and_a_bg_pm_is_delivered_by_the_caller(self):
-        import runtime_bg
-        oke.queue_mail("pm-toy", "orchestrator", "hello")
-
-        class Idle(object):
-            def agent(self, name):
-                return {"agent_status": "idle"}
-        was = oke.runtime
-        self.addCleanup(setattr, oke, "runtime", was)
-        oke.runtime = lambda: Idle()
-        self.assertIsNone(oke.look_at("pm-toy", oke.pm_dir("pm-toy")))
-        bg = object.__new__(runtime_bg.BgRuntime)
-        bg.agent = lambda name: {"agent_status": "idle"}
-        oke.runtime = lambda: bg
-        self.assertEqual(oke.look_at("pm-toy", oke.pm_dir("pm-toy")), "?deliver")
 
 
 class TestIntakeInThePlanMessage(FewerTurnsBase):
@@ -223,9 +194,6 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         self.assertIn(u"none: the user said not to ask", mail)
         self.assertIn(u"path: %s" % self.repo.replace("\\", "/"), mail)
         self.assertNotIn(u"size_hint", mail)
-        # delivered by the mod, the files below it do not bring the intake twice
-        full = oke.with_files(mail.split(": ", 1)[1])
-        self.assertEqual(full.count(u"none: the user said not to ask"), 1, full)
 
     def test_a_long_intake_stays_in_its_file(self):
         mail = self.plan_mail(u"change the parser " * 200)

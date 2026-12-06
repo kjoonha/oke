@@ -440,8 +440,8 @@ def list_agents():
 AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # "Call the Skill tool" outright: seen live, a model told only "use the skill" read files and did the job itself
 FIRST_PROMPT = ("You are OKe PM {agent}. Your oke:{role} skill and your standing assignment file {path} are in "
-                "your system prompt already: do not load the skill or read that file. Act on the OKe inbox "
-                "messages in this prompt as the skill says; with none, end your turn.")
+                "your system prompt already: do not load the skill or read that file. End your turn: the "
+                "orchestrator sends you each job with SendMessage.")
 
 
 def pm_system_prompt(folder):
@@ -634,7 +634,6 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, al
             hooks[event] = kept
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)  # the user's own mods would load in every child
-    env.update(CHILD_ENV)
     # basic mode's hooks skip a team agent; a worker and a reviewer get their PM's memory: empty, over the
     # OKE_TEAM=1 of the PM whose command starts them
     env["OKE_TEAM"] = "1" if team else ""
@@ -659,7 +658,6 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, al
     guards = [g for g in (user.get("hooks") or {}).get("PreToolUse") or [] if isinstance(g, dict)]
     if guards:
         hooks["PreToolUse"] = guards  # the herdr groups of this event are among them
-    settings.update(CHILD_SETTINGS)
     if deny or dirs or allow:
         settings["permissions"] = {}
     if allow:
@@ -681,27 +679,19 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, al
 ICON_SETS = ("emoji", "nerd", "plain")
 
 
-# Every child: no grey prompt suggestion in its input row (OKe would read it as text the user is typing
-# there and hold the agent's mail: seen live)
-CHILD_SETTINGS = {"promptSuggestionEnabled": False}
-# ... and in its env: CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION beats promptSuggestionEnabled, and the user's settings
-# or shell (a herdr pane inherits it) may set it true; a flag settings file's env comes last
-CHILD_ENV = {"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false"}
-
-
 def write_dirs_settings(folder, dirs, child=False, allow=(), deny=()):
     """Settings for a child started without lean_launch: the folders it may read beyond its own and its
     allow and deny rules, laid over the user's settings (which it reads as usual). Returns the file path,
     or None if unwritable."""
     path = os.path.join(folder, "dirs-settings.json")
-    settings = dict(CHILD_SETTINGS, permissions={"additionalDirectories": list(dirs)})
+    settings = {"permissions": {"additionalDirectories": list(dirs)}}
     if allow:
         settings["permissions"]["allow"] = list(allow)
     if deny:
         settings["permissions"]["deny"] = list(deny)
     # as a lean child's: a herdr pane does not inherit OKE_HOME, and without it the agent's mod looked
     # its job up in ~/.oke ("unknown job": seen live); basic mode's hooks skip a team agent
-    settings["env"] = dict(CHILD_ENV, OKE_HOME=oke_home(), OKE_TEAM="" if child else "1")
+    settings["env"] = dict(OKE_HOME=oke_home(), OKE_TEAM="" if child else "1")
     if child:
         settings["env"]["OKE_FOLDER"] = folder  # its mod keeps its task list there, for the board
     try:
@@ -1250,8 +1240,6 @@ def long_path(p):
     return os.path.join(head, *tail) if tail else head
 
 
-
-
 def pm_job_dir(job):
     """The orchestrator-PM channel of one job: assignment.md and report.md."""
     return os.path.join(oke_home(), "jobs", job, "pm")
@@ -1523,7 +1511,6 @@ def cancel_for_pm(name, jobs):
         if code:
             refused.append("%s (%s)" % (job, out.getvalue().strip()))
             continue
-        drop_job_mail(job, name)
     return refused, panes
 
 
@@ -1575,9 +1562,11 @@ def cmd_pm(args):
             started = pm_running(args.name)
         except (StateError, HerdrError, DialogError) as e:
             return fail(str(e))
-        if started != "alive":
-            wake_other_jobs(args.name, None)
-        print(json.dumps({"pm": args.name, "pm_started": started}))
+        out = {"pm": args.name, "pm_started": started}
+        others = other_open_jobs(args.name, None) if started != "alive" else []
+        if others:  # its new session lost what its old one ran for them
+            out["tell"] = "SendMessage %s for each of %s: `Job <job>: continue`" % (args.name, ", ".join(others))
+        print(json.dumps(out))
         return 0
     if args.action == "list":
         state = load_state()
@@ -1664,8 +1653,7 @@ def cmd_pm(args):
                 return fail("a wiki named %s exists already" % args.new)
             left = stop_pm(state, args.name)
             try:
-                move_folders([(pm_dir(args.name), pm_dir(args.new)), (inbox_dir(args.name), inbox_dir(args.new)),
-                              (old_wiki, new_wiki)])
+                move_folders([(pm_dir(args.name), pm_dir(args.new)), (old_wiki, new_wiki)])
             except OSError as e:
                 return fail("PM %s was not renamed, nothing changed: %s. Close what holds it and run this "
                             "again" % (args.name, e))
@@ -1730,8 +1718,7 @@ def cmd_pm(args):
         gone = pm_dir(args.name) + ".removed-" + time.strftime("%Y%m%d-%H%M%S")
         try:
             wiki_old = pm_wiki_path(args.name)
-            move_folders([(pm_dir(args.name), gone), (inbox_dir(args.name), os.path.join(gone, "inbox")),
-                          (wiki_old, wiki_old + gone[len(pm_dir(args.name)):])])  # <name>.removed-<time>
+            move_folders([(pm_dir(args.name), gone), (wiki_old, wiki_old + gone[len(pm_dir(args.name)):])])  # <name>.removed-<time>
         except OSError as e:
             return fail("PM %s was not removed (its cancelled jobs stay cancelled): %s. Close what holds "
                         "it and run this again; it lists them under `archive` once it succeeds" % (args.name, e))
@@ -1824,15 +1811,9 @@ def cmd_spawn(args):
     cli_args = agent_command(role, config, oke_home(), plugin_root(), os.path.dirname(path), args.resume)
     if runtime().name != "bg":
         cli_args = ["--name", agent] + cli_args  # the name the orchestrator and its workers SendMessage to (bg adds it)
-    lock = "deliver-" + agent
-    with_mail = try_lock(lock)  # else a delivery runs: the mail is its
     try:
         prompt = FIRST_PROMPT.format(agent=agent, role=role, path=path)
-        mail = fit_mail(inbox_messages(agent)) if with_mail else []
-        if mail:  # its first job (queued before it started): this turn works on it
-            prompt += " OKe inbox: " + " | ".join(t for _, t in mail)
         info = runtime().start(agent, pane, cli_args, prompt, trusted_folder, save_record)
-        mark_read(agent, mail)
     except DialogError as e:
         # The record stays: the user may answer the dialog.
         record["terminal"] = runtime().place_id(pane)
@@ -1843,9 +1824,6 @@ def cmd_spawn(args):
         if e.code == "herdr_unavailable":
             raise
         return fail("spawn of %s failed in pane %s: %s" % (agent, pane, e))
-    finally:
-        if with_mail:
-            unlock(lock)
     record["pane"] = info.get("pane_id", pane)
     record["session"] = session_of(info)
     record["terminal"] = runtime().place_id(record["pane"])
@@ -1864,57 +1842,9 @@ BLOCKED_GRACE = 10
 HERDR_RETRIES = 30  # consecutive herdr_unavailable polls (about a minute) before a wait gives up  # seconds
 
 
-MAIL_FALLBACK = 180  # seconds a herdr PM may sit idle with mail before the wait types it in
-
-
-def mail_idle_clear(folder):
-    try:
-        os.remove(os.path.join(folder, "idle-mail.json"))
-    except OSError:
-        pass
-
-
-def prompt_box_empty(screen):
-    """Whether the last prompt line (`>` or a box-drawn `❯`) of a screen read holds no text; None when the
-    screen shows none."""
-    last = None
-    for line in screen.splitlines():
-        m = re.match(r"^[\s│|]*[>❯]\s?(.*?)[\s│|]*$", line)
-        if m:
-            last = m.group(1).strip()
-    if last is None:
-        return None
-    return not last or last.startswith(u"Try ")
-
-
-def mail_overdue(agent, folder):
-    """A herdr PM idle with mail for MAIL_FALLBACK seconds, whose own mod did not type it: True when the wait
-    may. Unless its prompt box holds a draft (when herdr will not show it, deliver anyway)."""
-    marker = os.path.join(folder, "idle-mail.json")
-    now = time.time()
-    since = (read_json(marker, {}) or {}).get("since")
-    if not isinstance(since, (int, float)) or since > now:
-        write_json_atomic(marker, {"since": now})
-        return False
-    if now - since < MAIL_FALLBACK:
-        return False
-    try:
-        empty = prompt_box_empty(runtime().screen(agent))
-    except (HerdrError, OSError):
-        empty = None
-    if empty is False:
-        return False  # the person is typing: not over a draft
-    if empty is None:
-        try:
-            log_event("deliver_unchecked %s: its prompt box could not be read" % agent)
-        except (IOError, OSError):
-            pass
-    return True
-
-
 def look_at(agent, folder):
     """herdr's view of an agent: 'gone', 'blocked\\n<screen>', 'idle' when it has
-    nothing to do, '?deliver' when idle with mail, or None while it works."""
+    nothing to do, or None while it works."""
     try:
         info = runtime().agent(agent)
     except HerdrError as e:
@@ -1940,17 +1870,9 @@ def look_at(agent, folder):
                 return "blocked\n(screen unreadable: open its pane)" if lost else "gone"
             raise
     if status not in ("idle", "done"):
-        mail_idle_clear(folder)
         return None
     if retry_pending(os.path.join(folder, "api-retry.json")):
         return None  # its mod resubmits the turn after an API error
-    if inbox_messages(agent):
-        if isinstance(runtime(), runtime_bg.BgRuntime):
-            return "?deliver"  # the caller types it: idle with mail is never "no report"
-        # a herdr PM's own mod types it once its prompt box is empty (not over the user's draft); a mod that
-        # never does (not loaded, crashed, a turn it never saw end) is covered after MAIL_FALLBACK seconds
-        return "?deliver" if mail_overdue(agent, folder) else None
-    mail_idle_clear(folder)
     return "idle"
 
 
@@ -2078,22 +2000,6 @@ def warn_job(result):
     return result
 
 
-def nudge(agent, said):
-    """A PM's first idle_no_report or bad_report of an assignment: OKe tells the PM itself. True when it
-    did; a second one ("again") goes to the orchestrator."""
-    parts = said.split(" ", 2)
-    if parts[0] not in ("idle_no_report", "bad_report") or len(parts) < 2 or parts[1] == "again":
-        return False
-    job = parts[1]
-    if parts[0] == "idle_no_report":
-        text = "Job %s: continue" % job
-    else:
-        text = "Job %s: rewrite %s: %s" % (job, os.path.join(pm_job_dir(job), "report.md").replace("\\", "/"),
-                                           parts[2] if len(parts) > 2 else "it is not a valid report")
-    queue_mail(agent, "oke", text)
-    return True
-
-
 def is_silent(name, job, seq):
     """The PM was warned twice about this assignment, and has no valid report for it now."""
     warned = job.get("warned") or [None, 0]
@@ -2125,13 +2031,13 @@ def check_pm_once(agent, key, with_reports=True):
     """One look at a PM and every open job of its repository (read fresh each time,
     so a job added later counts). A final report is returned once: `seen` remembers it."""
     state = load_state()
-    if not open_jobs(state, key) and not inbox_messages(agent):
-        return "no_jobs"  # nothing left to watch or deliver (a cancel goes in first)
+    if not open_jobs(state, key):
+        return "no_jobs"  # nothing left to watch
     jobs, fresh = fresh_reports(state, key)
     unsent = fresh
     if not with_reports:
-        # the PM's own session sends them (report_out) as its turn ends: the wait passes on only one it could
-        # not send (its mod not running), once it is old enough
+        # the PM's own session sends them (`job tell`, then SendMessage): the wait passes on only one it never
+        # told (it forgot, or the orchestrator has no name to message), once it is old enough
         fresh = [j for j in fresh if time.time() - (j[3] or 0) > REPORT_SEND_GRACE]
     look = None
     if not fresh and other_era((state["pms"].get(key) or {}).get("pm") or {}):
@@ -2176,7 +2082,7 @@ def check_pm_once(agent, key, with_reports=True):
     return None
 
 
-REPORT_SEND_GRACE = 120  # seconds a PM's own session has to send its report before OKe's wait does
+REPORT_SEND_GRACE = 120  # seconds a PM's own session has to tell its report before OKe's wait does
 
 
 def fresh_reports(state, key):
@@ -2224,65 +2130,6 @@ def pass_on_report(state, name, header):
 
 # ---------------------------------------------------------------- PM to orchestrator
 
-def orch_mail_dir():
-    return os.path.join(oke_home(), "orch-mail")
-
-
-def post_orch_mail(sender, text):
-    """A message from PM `sender` for the orchestrator; its mod takes it at its next tick."""
-    folder = orch_mail_dir()
-    os.makedirs(folder, exist_ok=True)
-    name = "%.6f-%s.json" % (time.time(), re.sub(r"[^A-Za-z0-9_-]", "_", sender))
-    tmp = os.path.join(folder, "." + name)
-    with io.open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"from": sender, "text": text}, ensure_ascii=False))
-    os.replace(tmp, os.path.join(folder, name))
-
-
-def take_orch_mail():
-    """[{name, from, text}] the PMs sent the orchestrator, oldest first, moved to read/ as they are handed out
-    (a mod reload never gets one twice; the queue, `oke pending`, still lists what a lost one was about)."""
-    folder = orch_mail_dir()
-    done = os.path.join(folder, "read")
-    out = []
-    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        if not name.endswith(".json") or name.startswith("."):
-            continue
-        path = os.path.join(folder, name)
-        msg = read_json(path, None)
-        try:
-            os.makedirs(done, exist_ok=True)
-            os.replace(path, os.path.join(done, name))
-        except OSError:
-            continue  # held a moment (Windows): the next tick takes it
-        if isinstance(msg, dict) and msg.get("text"):
-            out.append({"name": name, "from": msg.get("from") or "?", "text": msg["text"]})
-    return out
-
-
-def report_out(agent, key):
-    """PM `agent` tells the orchestrator itself: each final report not passed on yet goes to the
-    orchestrator's mail, oldest first. The lines sent."""
-    state = load_state()
-    _, fresh = fresh_reports(state, key)
-    sent = []
-    for name, _, header, _ in sorted(fresh, key=lambda j: j[3] or 0):
-        text = pass_on_report(state, name, header)
-        if not text:
-            continue
-        try:
-            post_orch_mail(agent, text)
-        except (IOError, OSError):
-            with locked():  # not sent: the next turn's end sends it again
-                current = load_state()
-                if current["jobs"].get(name, {}).get("seen") == seen_mark(header):
-                    current["jobs"][name].pop("seen", None)
-                    save_state(current)
-            raise
-        sent.append(text)
-    return sent
-
-
 def session_live(sid):
     """Is Claude Code session `sid` running on this machine (interactive or in the background)?"""
     try:
@@ -2313,31 +2160,12 @@ def orchestrator_name(state):
 
 def cmd_job_tell(args):
     """A PM's final report for job `slug`, ready for the PM to send the orchestrator itself: {"to", "text"}
-    for its SendMessage. When the orchestrator has no name to message (or --mail), OKe posts it to the
-    orchestrator's mail instead ({"sent": "mail"}). Once per report: a second call has nothing to send."""
+    for its SendMessage. When the orchestrator has no name to message, nothing: OKe's wait passes the report on
+    after REPORT_SEND_GRACE. Once per report: a second call has nothing to send."""
     state = load_state()
     job = state["jobs"].get(args.slug)
     if not job:
         return fail("unknown job %s" % args.slug)
-    me = calling_agent(state)
-    sender = (me[2] if me and me[0] == "pm" else None) or job.get("pm") or "?"
-    if args.mail_text is not None:
-        # the PM's mod: the line `job tell` gave was never sent with SendMessage by the turn's end
-        text = stdin_text() if args.mail_text == "-" else args.mail_text
-        if text.strip():
-            post_orch_mail(sender, text)
-        print(json.dumps({"sent": "mail"}))
-        return 0
-    if args.sent is not None:
-        # the PM's mod: its SendMessage carried this job's line
-        with locked():
-            state = load_state()
-            j = state["jobs"].get(args.slug) or {}
-            if (j.get("told") or {}).get("seq") == args.sent:
-                j.pop("told", None)
-                save_state(state)
-        print(json.dumps({"sent": "message"}))
-        return 0
     seq, header, _ = pm_job_report(args.slug)
     if header.get("seq") != seq or header.get("type") not in FINAL_TYPES:
         return fail("job %s has no final report for its seq %s yet: write report.md first" % (args.slug, seq))
@@ -2347,23 +2175,16 @@ def cmd_job_tell(args):
     if header.get("type") == "question" and pm_question_problem(args.slug):
         return fail("this question cannot go to the user as it is: %s. Rewrite report.md, then run job tell "
                     "again" % pm_question_problem(args.slug))
+    to = orchestrator_name(load_state())
+    if not to:
+        print(json.dumps({"text": None, "why": "the orchestrator has no session name to message: OKe passes "
+                                               "this report on itself; send nothing"}))
+        return 0
     text = pass_on_report(state, args.slug, header)
     if not text:
         print(json.dumps({"text": None, "why": "this report was passed on already"}))
         return 0
-    to = None if args.mail else orchestrator_name(load_state())
-    if not to:
-        post_orch_mail(sender, text)
-        print(json.dumps({"sent": "mail"}))
-        return 0
     line = "[%s #%s] %s" % (args.slug, seq, text)
-    with locked():
-        # kept until the PM's SendMessage sends it: a PM that dies first, or ends its turn without sending
-        # it, has it mailed (flush_told)
-        state = load_state()
-        if args.slug in state["jobs"]:
-            state["jobs"][args.slug]["told"] = {"seq": seq, "text": line, "pm": sender, "at": int(time.time())}
-            save_state(state)
     print(json.dumps({"to": to, "text": line}, ensure_ascii=False))
     return 0
 
@@ -2564,8 +2385,10 @@ def cmd_job_work(args):
         return fail(str(e))
     with locked():
         state = load_state()
-        if args.slug in state["jobs"] and state["jobs"][args.slug].get("phase") in ("intake", "planning"):
-            state["jobs"][args.slug]["phase"] = "working"
+        if args.slug in state["jobs"]:
+            state["jobs"][args.slug]["work_at"] = time.time()  # a worker report after this answers it
+            if state["jobs"][args.slug].get("phase") in ("intake", "planning"):
+                state["jobs"][args.slug]["phase"] = "working"
             save_state(state)
     out = {"worker": rec["agent"], "where": rec.get("pane"), "runtime": rec.get("runtime")}
     if rec.get("alive"):
@@ -2731,45 +2554,12 @@ def cmd_job_worked(args):
     return 0
 
 
-def flush_told(pm, why):
-    """Mail the orchestrator every line PM `pm` got from `job tell` and never sent (`why`: its turn ended, or
-    it died), and log each as OKe feedback. Returns how many."""
-    with locked():
-        state = load_state()
-        lines = []
-        for name, job in sorted(state["jobs"].items()):
-            told = job.get("told")
-            if job.get("pm") == pm and isinstance(told, dict):
-                lines.append((name, told))
-                job.pop("told", None)
-        if lines:
-            save_state(state)
-    for name, told in lines:
-        post_orch_mail(told.get("pm") or pm, told.get("text") or "")
-        log_feedback("noack", "PM %s did not send its line for %s itself (%s): OKe mailed it" % (pm, name, why),
-                     pm, name)
-    return len(lines)
-
-
-def cmd_job_flush(args):
-    """`job tell --flush`: the calling PM's turn ended; mail what it was told to send and did not."""
-    state = load_state()
-    sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
-    me = [r for r in records(state) if sid and r[0] == "pm"
-          and (r[3].get("session") == sid or r[3].get("pane") == "session:" + sid)]
-    me = me[0] if me else calling_agent(state)
-    if not me or me[0] != "pm":
-        return fail("only a PM's session flushes its lines")
-    print(json.dumps({"mailed": flush_told(me[2], "its turn ended")}))
-    return 0
-
-
 def watched_pms(state):
-    """The PM agents with an open job or queued mail: the orchestrator's mod waits on each."""
+    """The PM agents with an open job: the orchestrator's mod waits on each."""
     out = []
     for key, record in sorted(state["pms"].items()):
         agent = (record.get("pm") or {}).get("agent")
-        if agent and (open_jobs(state, key) or inbox_messages(agent)):
+        if agent and open_jobs(state, key):
             out.append(agent)
     return out
 
@@ -2800,7 +2590,6 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
     # the agent may already be at its next dialog when this wait starts.
     armed = not after_blocked
     started = time.time()
-    refused = None
     while max_polls is None or polls < max_polls:
         polls += 1
         if max_seconds is not None and time.time() - started > max_seconds:
@@ -2833,16 +2622,7 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
         except (OSError, StateError):
             no_jobs = False  # read again on the next poll, as above
         if no_jobs:
-            # A dead PM without open jobs: nothing starts it again, and the next PM of this
-            # repository must not get its mail (a cancel notice).
-            done = os.path.join(inbox_dir(agent), "read")
-            os.makedirs(done, exist_ok=True)
-            for path, _ in inbox_messages(agent):
-                try:
-                    os.replace(path, os.path.join(done, os.path.basename(path)))
-                except OSError:
-                    pass
-            return "no_jobs"
+            return "no_jobs"  # a dead PM without open jobs: nothing to watch
         if result == "gone":
             log_feedback("dead", "PM %s died%s" % (agent, " with an open job" if jobs_key else ""), agent)
         elif result is not None and result.startswith("blocked"):
@@ -2854,34 +2634,8 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
         elif result.startswith("?"):
             idle += 1
             if idle >= IDLE_CONFIRMATIONS:
-                if result != "?deliver":
-                    if jobs_key is not None:
-                        said = warn_job(result[1:])
-                        if nudge(agent, said):
-                            idle = 0  # told once: the next look delivers it
-                            if poll:
-                                time.sleep(poll)
-                            continue
-                        return said
-                    return result[1:]
-                try:
-                    sent = deliver(agent)
-                except HerdrError as e:
-                    sent = None  # a passing outage: the next check_once counts it
-                    if e.code != "herdr_unavailable":
-                        why = (str(e).strip().splitlines() or [""])[0]
-                        if why != refused:  # refused (a lost name): the next round tries again
-                            refused = why
-                            try:
-                                log_event("deliver_refused %s: %s" % (agent, why))
-                            except (IOError, OSError):
-                                pass
-                except OSError:
-                    sent = None
-                if isinstance(sent, str):
-                    # the caller sends it (SendMessage) and starts this wait again
-                    return json.dumps({"deliver": {"to": agent, "text": sent}}, ensure_ascii=False)
-                idle = 0
+                # told to the orchestrator, which asks the PM itself (SendMessage)
+                return warn_job(result[1:]) if jobs_key is not None else result[1:]
         else:
             return result
         if poll:
@@ -3637,14 +3391,9 @@ def cmd_tick(args):
                                "today": learn.learned_today(sys.modules[__name__], name)}
             except Exception:
                 out["self"] = None
-        if role == "pm" and args.report_out:
-            # the PM's own session tells the orchestrator (its turn ended)
-            try:
-                out["sent"] = report_out(name, key)
-            except (OSError, StateError):
-                out["sent"] = []  # the next turn's end sends it
+        if role == "pm":
+            out["children"] = child_alerts(key)  # its workers and reviewers: what they cannot say themselves
         if role == "orchestrator":
-            out["mail"] = take_orch_mail()  # what the PMs sent
             out["watch"] = watched_pms(state)  # the PMs its mod waits on
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
@@ -3697,9 +3446,6 @@ def next_work(role, name, record, open_jobs):
     """What the agent will do after the task it just answered, in words, for the
     compaction at that boundary: its unread mail, a PM's jobs still open."""
     parts = []
-    mail = [t for _, t in inbox_messages(name)][:3]
-    if mail:
-        parts.append("mail waiting: " + " | ".join(t[:300] for t in mail))
     for job, phase, folder in open_jobs:
         goal = assignment_goal(folder)
         parts.append("job %s is open (%s)%s" % (job, phase, ": " + goal if goal else ""))
@@ -4060,7 +3806,7 @@ def cmd_job(args):
     if args.action in JOB_COMMANDS:
         return JOB_COMMANDS[args.action](args)
     if args.action == "tell":
-        return cmd_job_flush(args) if args.flush else cmd_job_tell(args)
+        return cmd_job_tell(args)
     if args.action == "handover":
         return cmd_job_handover(args)
     if args.action == "subagent-ok":
@@ -4088,21 +3834,21 @@ def cmd_job(args):
             code = job_locked(args)
         if code:
             return code
-        return drop_mail_out(args.slug, load_state()["jobs"][args.slug].get("pm"))
+        key = load_state()["jobs"][args.slug].get("pm")
+        agent = ((load_state()["pms"].get(key) or {}).get("pm") or {}).get("agent") or key
+        print(json.dumps({"job": args.slug, "cancelled": True,
+                          "tell": "SendMessage %s: Job %s was cancelled by the user. Forget it, close what is left "
+                                  "of it, and write no report for it." % (agent, args.slug)}))
+        return 0
     return move_job(args)
 
 
 def move_job(args):
     """The rest of `oke job` (code that finishes a job calls it itself)."""
-    key = None
-    if args.action == "archive":
-        key = (load_state()["jobs"].get(args.slug) or {}).get("pm")
     if args.action == "archive":
         open_phase = archive_refusal(args.slug, load_state())
         if open_phase:
             return fail(open_phase)
-    if args.action == "archive" and key:
-        drop_job_mail(args.slug, key)  # before the folder moves, outside the state lock
     now = load_state()["jobs"].get(args.slug) or {}
     if args.action == "archive" or (args.action == "clean" and (
             now.get("phase") in DONE_PHASES or now.get("handover") in DELIVERIES)):
@@ -4189,7 +3935,6 @@ def pm_running(pm):
         state = load_state()
     if pm_alive(state, pm):
         return "alive"
-    flush_told(pm, "it died")
     old = (state["pms"].get(pm) or {}).get("pm") or {}
     old_pane, old_terminal = old.get("pane"), old.get("terminal")
     last = ((state["pms"].get(pm) or {}).get("pm") or {}).get("session")
@@ -4305,21 +4050,6 @@ def intake_in_message(job):
     return u" Its intake is long: read %s." % intake.replace("\\", "/") + known
 
 
-def wake_other_jobs(pm, job):
-    """A PM started again for `job`: its other open jobs lost their subagents with the old session, and
-    their `waiting` reports wait on nothing. Each gets `continue`."""
-    state = load_state()
-    for name in sorted(open_jobs(state, pm)):
-        if name == job:
-            continue
-        seq, header, _ = pm_job_report(name)
-        if seq is None or state["jobs"][name].get("sent_seq") != seq:
-            continue  # nothing handed over yet: its own hand-off tells the PM
-        if header.get("seq") == seq and header.get("type") in FINAL_TYPES:
-            continue
-        queue_mail(pm, "oke", "Job %s: continue" % name)
-
-
 def give_job_locked(job, kind, text):
     """give_job, its caller holding give_lock(job)."""
     state = load_state()
@@ -4354,28 +4084,22 @@ def give_job_locked(job, kind, text):
     seq, path = give_assignment(job, kind, text)
     shown = path.replace("\\", "/")
     message = hand_off_message(job, seq, shown, kind, text)
-    first = never_started(load_state(), info["pm"]) is not None
-    if first:  # queued before it starts: its first prompt carries it
-        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None,
-                                                       unstarted=True))
-        if code:
-            return code
+    code = record_handed(job)
+    if code:
+        return code
     try:
         started = pm_running(info["pm"])
     except (StateError, HerdrError, DialogError) as e:
-        if first:
-            return fail("job %s's assignment is written (seq %d) and its message waits in PM %s's inbox, but %s. "
-                        "Tell the user; the PM gets it as it starts" % (job, seq, info["pm"], e))
-        return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once the PM runs: "
-                    "`$OKE send %s --job %s \"%s\"`" % (job, seq, e, info["pm"], job, message))
-    if not first:
-        code, _ = quietly(cmd_send, argparse.Namespace(agent=info["pm"], job=job, text=[message], session=None))
-        if code:
-            return code
-    if started in ("spawned", "resumed"):
-        wake_other_jobs(info["pm"], job)
+        return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once the PM runs, "
+                    "SendMessage it: %s" % (job, seq, e, message))
+    agent = ((load_state()["pms"].get(info["pm"]) or {}).get("pm") or {}).get("agent") or info["pm"]
+    tell = "SendMessage %s: %s" % (agent, message)
+    others = other_open_jobs(info["pm"], job) if started in ("spawned", "resumed") else []
+    if others:  # its new session lost what its old one ran for them
+        tell += " | then SendMessage %s for each of %s: `Job <job>: continue`" % (agent, ", ".join(others))
     print(json.dumps({"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
-                      "pm": info["pm"], "pm_started": started, "assignment": shown}, ensure_ascii=False))
+                      "pm": info["pm"], "pm_started": started, "assignment": shown, "tell": tell},
+                     ensure_ascii=False))
     return 0
 
 
@@ -5085,8 +4809,8 @@ def note_block(job, info=None):
     if not at or mtime is None or mtime >= at - FS_CLOCK_SLACK:
         return None
     return ("the user added words to job %s after its PM's report (they are in its intake.md): the PM must "
-            "write a new report that covers them: `$OKE send %s --job %s \"Read the user's words in intake.md, then "
-            "report again.\"`, then wait" % (job, info.get("pm"), job))
+            "write a new report that covers them: SendMessage %s `Job %s: read the user's words in intake.md, then "
+            "report again.`, then wait" % (job, info.get("pm"), job))
 
 
 def review_block(job):
@@ -5683,11 +5407,6 @@ def job_locked(args):
         info = state["jobs"][args.slug]
         if cancel_problem(state, args.slug):
             return fail(cancel_problem(state, args.slug))
-        pm = (state["pms"].get(info.get("pm")) or {}).get("pm") or {}
-        if pm.get("agent"):
-            # queued before the phase changes: the PM's wait delivers it before it can say no_jobs
-            queue_mail(pm["agent"], "oke", "Job %s was cancelled by the user. Forget it, close what is "
-                       "left of it, and write no report for it." % args.slug)
         info.update(phase="failed", phase_at=time.time(), cancelled=True)
         save_state(state)  # nothing may start for this job from here on
         return 0
@@ -5732,44 +5451,6 @@ def job_locked(args):
             print("wiki_archived: %s: %s" % (name, ", ".join(gone)))
         return 0
     return fail("unknown action")
-
-
-def drop_mail_out(job, key):
-    """After `job cancel` closed the job: drop its queued mail, outside the state lock
-    (the delivery lock can be slow)."""
-    print(json.dumps({"job": job, "dropped_messages": drop_job_mail(job, key) if key else 0}))
-    return 0
-
-
-def drop_job_mail(job, key, also=None, only=None):
-    """Move the queued messages about `job` out of its PM's inbox, so the PM never acts on a
-    closed job (OMC deletes a finished team's mailboxes). `only`: just the messages that start so."""
-    mark = (only,) if only else ("Job %s:" % job,) + ((also,) if also else ())
-    dropped = 0
-    lock = "deliver-" + key
-    held = False
-    for _ in range(50):
-        held = try_lock(lock)
-        if held:
-            break
-        time.sleep(0.1)
-    # still held (a PM's start holds it through its dialogs): drop them all the same. What a delivery or
-    # the start took already goes in anyway (it finds its file moved and counts it delivered); the rest
-    # would come later, for a job that is closed
-    try:
-        for path, text in inbox_messages(key):
-            if text.split(": ", 1)[-1].startswith(mark):
-                done = os.path.join(inbox_dir(key), "read")
-                os.makedirs(done, exist_ok=True)
-                try:
-                    os.replace(path, os.path.join(done, os.path.basename(path)))
-                    dropped += 1
-                except OSError:
-                    pass  # delivered a moment ago
-    finally:
-        if held:
-            unlock(lock)
-    return dropped
 
 
 def clean_wikis(names, now=None):
@@ -6030,65 +5711,6 @@ def wiki_locked(args):
 _sent = [0]
 
 
-def inbox_dir(agent):
-    return os.path.join(oke_home(), "inbox", agent)
-
-
-def inbox_messages(agent):
-    """[(path, text)] oldest first. Names start with a fixed-width time, so they sort."""
-    d = inbox_dir(agent)
-    try:
-        names = sorted(n for n in os.listdir(d) if n.endswith(".txt"))
-    except OSError:
-        return []
-    out = []
-    for n in names:
-        try:
-            with io.open(os.path.join(d, n), encoding="utf-8") as f:
-                out.append((os.path.join(d, n), f.read().strip()))
-        except (IOError, OSError, UnicodeDecodeError):
-            pass  # moved away by a delivery in another process
-    return out
-
-
-def queue_mail(agent, sender, text):
-    d = inbox_dir(agent)
-    if not os.path.isdir(d):
-        os.makedirs(d, exist_ok=True)
-    _sent[0] += 1
-    path = os.path.join(d, "%.6f-%d-%d.txt" % (time.time(), os.getpid(), _sent[0]))
-    with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-        f.write(u"%s: %s\n" % (sender, text))
-    os.replace(path + ".tmp", path)
-    set_mail_flag(agent, True)
-
-
-# The agent's mod looks only for this file (no python every tick): it exists while the
-# inbox may hold mail. A stale one costs one `take-mail` call, which removes it.
-MAIL_FLAG = ".new"
-
-
-def lower_mail_flag(agent):
-    """Off when the inbox is empty. Off first, then look: a send in between (it writes
-    its message before the flag) raises it again, or this look sees its message."""
-    if inbox_messages(agent):
-        return
-    set_mail_flag(agent, False)
-    if inbox_messages(agent):
-        set_mail_flag(agent, True)
-
-
-def set_mail_flag(agent, on):
-    flag = os.path.join(inbox_dir(agent), MAIL_FLAG)
-    try:
-        if on:
-            io.open(flag, "a").close()
-        elif os.path.exists(flag):
-            os.remove(flag)
-    except (IOError, OSError):
-        pass  # on: the waits still deliver; off: one more take-mail look
-
-
 def never_started(state, agent):
     """What to do when `agent` names a PM OKe knows that was never started, else None."""
     if agent not in state["pms"] or (state["pms"][agent].get("pm") or {}).get("agent"):
@@ -6135,198 +5757,103 @@ def sender_name(state, session=None):
     return me[1] if me else "unverified (pane %s)" % pane
 
 
-def cmd_send(args):
-    text = " ".join(" ".join(args.text).split())
-    if not text:
-        return fail("empty message")
-    if text.startswith("/"):
-        return fail("a message must not start with '/': Git Bash rewrites it into a Windows path")
-    state = load_state()
-    found = find_target(state, args.agent)
-    if found is None and getattr(args, "unstarted", False) and never_started(state, args.agent):
-        found = ("pm", args.agent, args.agent, {})  # a job given to a PM before it starts: its first prompt
-    if found is None:
-        return fail(never_started(state, args.agent) or "unknown agent: %s" % args.agent)
-    if found[0] == "orchestrator":
-        return fail("the orchestrator has no inbox: a PM reports to it instead")
-    sender = sender_name(state, getattr(args, "session", None))
-    if args.job:
-        # From now on the PM owes this job a report for this seq (see check_pm_once).
-        # Recorded before the message: a crash in between leaves an idle_no_report
-        # nudge, never a job nobody waits for.
-        with locked():
-            current = load_state()
-            if args.job not in current["jobs"]:
-                return fail("unknown job: %s" % args.job)
-            seq = pm_job_report(args.job)[0]
-            if not isinstance(seq, int):
-                # no assignment: the PM's report could never match it, so no wait would see it
-                return fail("job %s has no assignment with a seq: write %s first (`seq: 1` for a new job, "
-                            "else its seq + 1), then send" % (
-                                args.job, os.path.join(pm_job_dir(args.job), "assignment.md").replace("\\", "/")))
-            phase = current["jobs"][args.job].get("phase")
-            kinds = send_kinds(phase, seq, current["jobs"][args.job].get("sent_seq"))
-            if kinds is not None and assignment_kind(args.job) not in kinds:
-                return fail("job %s (phase %s, seq %d) takes %s, not `kind: %s`: %s" % (
-                    args.job, phase, seq, " or ".join("`kind: %s`" % k for k in kinds if k) or "no assignment",
-                    assignment_kind(args.job), "rewrite its assignment, then send" if kinds and phase != "intake"
-                    else "run `$OKE job phase %s planning` first" % args.job))
-            if current["jobs"][args.job].get("sent_seq") != seq:
-                current["jobs"][args.job].pop("warned", None)
-            current["jobs"][args.job]["sent_seq"] = seq
-            save_state(current)
-            if current["jobs"][args.job].get("pm"):  # the job's assignment carries the wikis' snapshot
-                seal_snapshot(os.path.join(pm_job_dir(args.job), "assignment.md"), current["jobs"][args.job]["pm"])
-    queue_mail(found[1], sender, text)
-    print(json.dumps({"agent": found[1], "queued": True}))
+def record_handed(job):
+    """The orchestrator hands job `job`'s assignment to its PM (it sends the message itself, with SendMessage):
+    from now on the PM owes the job a report for this seq (see check_pm_once), and the assignment carries the
+    wikis' snapshot."""
+    with locked():
+        current = load_state()
+        if job not in current["jobs"]:
+            return fail("unknown job: %s" % job)
+        seq = pm_job_report(job)[0]
+        if not isinstance(seq, int):
+            # no assignment: the PM's report could never match it, so no wait would see it
+            return fail("job %s has no assignment with a seq" % job)
+        if current["jobs"][job].get("sent_seq") != seq:
+            current["jobs"][job].pop("warned", None)
+        current["jobs"][job]["sent_seq"] = seq
+        save_state(current)
+        pm = current["jobs"][job].get("pm")
+    if pm:
+        seal_snapshot(os.path.join(pm_job_dir(job), "assignment.md"), pm)
     return 0
 
 
-def deliver(agent):
-    """Type the queued messages into `agent`, which the caller saw idle. They leave the
-    inbox only after herdr took them, so a failed prompt loses nothing. A runtime that
-    cannot type (bg) answers "ask_caller": the text is returned for the waiting Claude
-    session to send with SendMessage."""
-    if not inbox_messages(agent):
-        return None
-    lock = "deliver-" + agent
-    if not try_lock(lock):
-        return None  # another wait delivers right now
-    try:
-        msgs = inbox_messages(agent)
-        if not msgs:
-            return None
-        msgs = fit_mail(msgs) or msgs[:1]  # the rest goes on the next delivery
-        text = "OKe inbox: " + " | ".join(t for _, t in msgs)
-        took = runtime().prompt(agent, text)
-        if not took:
-            return False
-        # shortcut: with ask_caller the mail counts as read once handed out; a caller
-        # compacted before its SendMessage loses it (the file stays in read/)
-        mark_read(agent, msgs)
-        return with_files(text) if took == "ask_caller" else True
-    finally:
-        unlock(lock)
-
-
-MAIL_CHARS = 16000  # one delivery's text: a command line (Windows: 32k) must hold it
-
-
-def fit_mail(msgs):
-    """The oldest messages whose text fits in one delivery (none when the first is too long)."""
-    out, size = [], 0
-    for m in msgs:
-        size += len(m[1]) + 3
-        if size > MAIL_CHARS:
-            break
-        out.append(m)
+def other_open_jobs(pm, job):
+    """PM `pm`'s other open jobs whose assignment was handed over and has no final report: a PM started again
+    lost what its old session ran for them, so the orchestrator tells it to continue each."""
+    state = load_state()
+    out = []
+    for name in sorted(open_jobs(state, pm)):
+        if name == job:
+            continue
+        seq, header, _ = pm_job_report(name)
+        if seq is None or state["jobs"][name].get("sent_seq") != seq:
+            continue  # nothing handed over yet: its own hand-off tells the PM
+        if header.get("seq") == seq and header.get("type") in FINAL_TYPES:
+            continue
+        out.append(name)
     return out
 
 
-def mark_read(agent, msgs):
-    """Move delivered inbox messages to read/ (kept a week, for a look back)."""
-    if not msgs:
-        return
-    done = os.path.join(inbox_dir(agent), "read")
-    os.makedirs(done, exist_ok=True)
-    for path, _ in msgs:
-        try:
-            if os.path.exists(path):
-                replace_file(path, os.path.join(done, os.path.basename(path)))
-        except OSError:
-            pass  # moved already (a job cancel drops its mail): the delivery still happened
-    lower_mail_flag(agent)
-    for old in os.listdir(done):
-        try:
-            if os.path.getmtime(os.path.join(done, old)) < time.time() - 7 * 86400:
-                os.remove(os.path.join(done, old))
-        except OSError:
-            pass
+CHILD_WATCH_PHASES = ("working", "reviewing")
 
 
-REREAD = re.compile(r"Re-read (\S+assignment\.md)\.?")
-
-
-def with_files(text):
-    """Delivered mail with the files it names: each job assignment it says to re-read, and for a
-    `kind: plan` its intake and the job's path, so the PM need not read them first. Only while the whole
-    text stays one delivery."""
-    home = os.path.realpath(oke_home())
-    parts, state = [], None
-    for path in sorted(set(REREAD.findall(text))):
-        native = native_path(path)
-        if not os.path.realpath(native).startswith(home.rstrip(os.sep) + os.sep) or not os.path.isfile(native):
-            continue
-        try:
-            with io.open(native, encoding="utf-8-sig") as f:
-                body = f.read().strip()
-        except (IOError, OSError, ValueError):
-            continue
-        parts.append(u"--- %s ---\n%s" % (path, body))
-        job = (read_header(native) or {}).get("job")
-        if re.search(r"^kind:\s*plan\b", body, re.M) and job \
-                and not re.search(r"Job %s: [^\n|]*? Its path: " % re.escape(job), text):
-            intake = os.path.join(oke_home(), "jobs", job, "intake.md")
-            try:  # the mail is taken already: a file it cannot read stays out, the mail goes as it is
-                with io.open(intake, encoding="utf-8-sig") as f:
-                    parts.append(u"--- %s ---\n%s" % (intake.replace("\\", "/"), f.read().strip()))
-            except (IOError, OSError, ValueError):
-                pass
-            state = state or load_state()
-            info = state["jobs"].get(job) or {}
-            parts.append(u"--- job %s in `$OKE status` ---\npath: %s\ndirect: %s" % (
-                job, info.get("path") or "none", bool(info.get("direct"))))
-    if not parts:
-        return text
-    full = text + u"\n\nThe files these messages name, as they are now:\n\n" + u"\n\n".join(parts)
-    return full if len(full) <= MAIL_CHARS else text
-
-
-def cmd_take_mail(args):
-    """The agent's own mod takes its inbox after a turn ended, while the runtime may
-    still call the agent working (a background subagent or task runs). Prints
-    {"text": ..., "names": [...]} or {"text": null}. --give-back puts taken mail back
-    when the mod could not submit it."""
+def child_alerts(key):
+    """What PM `key`'s workers and reviewers cannot say themselves, for its mod to tell it: [{"key", "text"}].
+    A session that died, one stopped at a dialog, and a job whose worker and reviewer both sit idle with no
+    worker report since its last `job work`. Never by time: a long run is a run. The mod tells the PM only a
+    key it sees on several ticks in a row, once."""
+    out = []
     state = load_state()
-    found = find_target(state, args.agent)
-    rec = found[3] if found else {}
-    if not found or found[0] == "orchestrator" or not args.pane or \
-            args.pane not in (rec.get("pane"), "session:%s" % rec.get("session")):
-        print(json.dumps({"text": None, "why": "not this pane's agent"}))
-        return 0
-    if args.give_back:
-        done = os.path.join(inbox_dir(args.agent), "read")
-        for name in args.give_back:
-            if os.path.basename(name) != name or not name.endswith(".txt"):
+    for name in sorted(open_jobs(state, key)):
+        info = state["jobs"][name]
+        if info.get("phase") not in CHILD_WATCH_PHASES:
+            continue
+        idle = []
+        for role in CHILD_ROLES:
+            rec = info.get(role) or {}
+            if not rec.get("agent"):
+                idle.append(role)  # none: it does not work
+                continue
+            if role == "reviewer" and info.get("phase") != "reviewing":
+                idle.append(role)  # its round ended: whether it runs does not matter now
                 continue
             try:
-                replace_file(os.path.join(done, name), os.path.join(inbox_dir(args.agent), name))
+                agent = live_agent(rec, runtime_named(rec.get("runtime") or "bg").agents())
+            except (HerdrError, StateError):
+                idle = None  # not known this tick: nothing to say about this job
+                break
+            if not agent:
+                out.append({"key": "gone:%s:%s" % (name, role),
+                            "text": "job %s: its %s %s is gone (`$OKE job %s %s` starts it again with its "
+                                    "conversation; then send it again what it was doing)"
+                                    % (name, role, rec["agent"], "work" if role == "worker" else "review", name)})
+                continue
+            status = agent.get("agent_status")
+            if status == "blocked":
+                try:
+                    screen = runtime_named(rec.get("runtime") or "bg").screen(rec["agent"])
+                except (HerdrError, StateError):
+                    screen = ""
+                bottom = " / ".join([l.strip() for l in screen.splitlines() if l.strip()][-3:])[:300]
+                out.append({"key": "blocked:%s:%s" % (name, role),
+                            "text": "job %s: its %s %s is stopped at a dialog: %s (answer it with herdr, or close "
+                                    "the session and start it again)" % (name, role, rec["agent"], bottom)})
+            elif status in ("idle", "done"):
+                idle.append(role)
+        if idle is not None and len(idle) == len(CHILD_ROLES) and (info.get("worker") or {}).get("agent"):
+            report = os.path.join(oke_home(), "jobs", name, name + "-w", "report.md")
+            try:
+                reported = os.path.getmtime(report) >= (info.get("work_at") or 0)
             except OSError:
-                pass
-        set_mail_flag(args.agent, True)
-        print(json.dumps({"text": None, "given_back": len(args.give_back)}))
-        return 0
-    if retry_pending(os.path.join(agent_folder(*found), "api-retry.json")):
-        print(json.dumps({"text": None, "why": "api retry pending"}))
-        return 0
-    lock = "deliver-" + args.agent
-    if not try_lock(lock):
-        print(json.dumps({"text": None, "why": "another delivery runs"}))
-        return 0
-    try:
-        msgs = inbox_messages(args.agent)
-        if not msgs:
-            lower_mail_flag(args.agent)
-            print(json.dumps({"text": None}))
-            return 0
-        msgs = fit_mail(msgs) or msgs[:1]  # the rest on the next look
-        text = with_files("OKe inbox: " + " | ".join(t for _, t in msgs))  # built before the mail is read
-        mark_read(args.agent, msgs)  # clears the flag when nothing is left
-        print(json.dumps({"text": text,
-                          "names": [os.path.basename(p) for p, _ in msgs]}, ensure_ascii=False))
-        return 0
-    finally:
-        unlock(lock)
+                reported = False
+            if not reported:
+                out.append({"key": "idle:%s:%s" % (name, info.get("work_at") or 0),
+                            "text": "job %s: its worker and reviewer sit idle and the worker sent no report since "
+                                    "you started it: SendMessage %s and ask where it is"
+                                    % (name, (info.get("worker") or {}).get("agent"))})
+    return out
 
 
 # ---------------------------------------------------------------- pending
@@ -6337,8 +5864,6 @@ PENDING_RANKS = {"unsent": -1, "report_done": 0, "answer": 0, "design_reply": 0,
                  "silent": 1, "note": 1,
                  "question": 1, "blocked": 1, "failed": 1}
 ASKING_PHASES = ("planning", "working", "reviewing")
-
-
 
 
 def assignment_kind(job):
@@ -6537,11 +6062,6 @@ def build_parser():
     jwd.add_argument("slug")
     jwd.add_argument("--text", default="-", help="the report (`-`: stdin)")
     jt.add_argument("slug", nargs="?")
-    jt.add_argument("--mail", action="store_true", help="post it to the orchestrator's mail instead")
-    jt.add_argument("--sent", type=int, help="the PM's mod: its SendMessage sent this seq's line")
-    jt.add_argument("--flush", action="store_true", help="the PM's mod: mail its lines it did not send")
-    jt.add_argument("--session", help="the PM's mod: its Claude Code session id")
-    jt.add_argument("--mail-text", help="post this text (`-`: stdin) to the orchestrator's mail")
     jn = job_sub.add_parser("note", help="the user spoke to a PM or a subagent directly: record their words")
     jn.add_argument("slug")
     jn.add_argument("--stdin", action="store_true", help="their words come on stdin")
@@ -6657,12 +6177,6 @@ def build_parser():
     tick.add_argument("--events-from", type=int)
     tick.set_defaults(func=cmd_tick)
 
-    take = sub.add_parser("take-mail", help="the agent's mod takes its inbox after a turn (mod)")
-    take.add_argument("--agent", required=True)
-    take.add_argument("--pane", required=True)
-    take.add_argument("--give-back", nargs="+", metavar="NAME")
-    take.set_defaults(func=cmd_take_mail)
-
     boundary = sub.add_parser("boundary", help="the assignments this agent has answered (mod)")
     boundary.add_argument("--pane", required=True)
     boundary.add_argument("--session", help="the session the mod runs in")
@@ -6756,12 +6270,6 @@ def build_parser():
     board = sub.add_parser("board", help="the board as text, for hosts without the mod pane")
     board.add_argument("--full", action="store_true", help="also each job's PM, agents, cost and tasks")
     board.set_defaults(func=cmd_board)
-
-    send = sub.add_parser("send")
-    send.add_argument("agent")
-    send.add_argument("text", nargs="+")
-    send.add_argument("--job")
-    send.set_defaults(func=cmd_send)
 
 
     automate.add_parser(sub, lambda args: automate.cmd(args, oke_home(), native_path))

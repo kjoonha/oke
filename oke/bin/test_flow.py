@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 
 from test_oke import AGENT
-from test_slice3 import InboxBase, REPORT, S3Base, NL, take_nudge
+from test_slice3 import InboxBase, REPORT, S3Base, NL
 from test_done import DoneBase
 import oke
 
@@ -74,13 +74,6 @@ class TestWaitingOn(FlowWait):
         self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy",
                                         with_reports=False))
         self.assertNotIn("seen", oke.load_state()["jobs"]["fix-a"])
-        # the PM's session sends it, once
-        self.assertEqual(oke.report_out("pm-toy", "pm-toy"), ["report done fix-a"])
-        self.assertEqual(oke.report_out("pm-toy", "pm-toy"), [])
-        mail = oke.take_orch_mail()
-        self.assertEqual([(m["from"], m["text"]) for m in mail], [("pm-toy", "report done fix-a")])
-        self.assertEqual(oke.take_orch_mail(), [])  # handed out once
-        self.assertIsNone(self.wait())  # and nobody hears it twice
 
     def no_reports_wait(self):
         return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy", with_reports=False)
@@ -131,17 +124,16 @@ class TestWaitingOn(FlowWait):
             self.assertEqual(out["text"], None)
         finally:
             oke.runtime_bg.BgRuntime.rows = rows
-        self.assertEqual(oke.take_orch_mail(), [])  # told directly: no mail
-        self.assertEqual(oke.report_out("pm-toy", "pm-toy"), [])  # and the turn's end sends nothing
 
-    def test_an_orchestrator_with_no_name_gets_the_report_as_mail(self):
+    def test_an_orchestrator_with_no_name_gets_the_report_from_okes_wait(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["phase"] = "working"
         oke.save_state(s)
         self.pm_job("fix-a", 2, "type: blocked\nseq: 2\n---\n## Summary\nno access\n")
         code, out, _ = self.tell("fix-a")
-        self.assertEqual((code, out), (0, {"sent": "mail"}))
-        self.assertEqual([m["text"] for m in oke.take_orch_mail()], ["report blocked fix-a"])
+        self.assertEqual((code, out["text"]), (0, None))
+        self.assertIn("send nothing", out["why"])
+        self.assertNotIn("seen", oke.load_state()["jobs"]["fix-a"])  # left for OKe's wait to pass on
 
     def test_a_question_the_user_could_not_read_is_not_told(self):
         s = oke.load_state()
@@ -151,40 +143,6 @@ class TestWaitingOn(FlowWait):
         code, out, err = self.tell("fix-a")
         self.assertEqual((code, out), (1, None))
         self.assertIn("cannot go to the user", err)
-        self.assertEqual(oke.take_orch_mail(), [])
-
-    def told_line(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "working"
-        s["orchestrator"]["session"] = "sid-orch"
-        oke.save_state(s)
-        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        rows = oke.runtime_bg.BgRuntime.rows
-        oke.runtime_bg.BgRuntime.rows = lambda self: [{"sessionId": "sid-orch", "name": "main wren"}]
-        try:
-            return self.tell("fix-a")
-        finally:
-            oke.runtime_bg.BgRuntime.rows = rows
-
-    def test_a_sent_line_is_never_mailed(self):
-        self.told_line()
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["told"]["seq"], 2)
-        self.tell("fix-a", "--sent", "2")
-        self.assertNotIn("told", oke.load_state()["jobs"]["fix-a"])
-        self.assertEqual(oke.flush_told("pm-toy", "its turn ended"), 0)
-        self.assertEqual(oke.take_orch_mail(), [])
-
-    def test_a_line_never_sent_is_mailed_and_logged(self):
-        self.told_line()
-        self.assertEqual(oke.flush_told("pm-toy", "it died"), 1)
-        self.assertEqual([m["text"] for m in oke.take_orch_mail()], ["[fix-a #2] report done fix-a"])
-        self.assertIn("noack", [e["kind"] for e in oke.read_feedback()])
-        self.assertEqual(oke.flush_told("pm-toy", "it died"), 0)  # once
-
-    def test_a_line_the_pm_never_sent_goes_as_mail(self):
-        code, out, _ = self.tell("fix-a", "--mail-text", "[fix-a #2] report done fix-a")
-        self.assertEqual(out, {"sent": "mail"})
-        self.assertEqual([m["text"] for m in oke.take_orch_mail()], ["[fix-a #2] report done fix-a"])
 
     def test_tell_needs_a_final_report_of_the_current_seq(self):
         self.pm_job("fix-a", 2, WAITING(2, None))
@@ -236,9 +194,8 @@ class TestQuestionForm(FlowWait):
     def test_a_question_out_of_form_goes_back_to_the_pm_not_to_the_user(self):
         self.pm_job("fix-a", 2, QUESTION(2, "blue or red?"))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe sends it back to the PM itself
-        out = [t for t in self.texts("pm-toy") if "rewrite" in t][-1]
-        self.assertIn("its Questions section holds no question", out)
+        out = self.wait()  # the orchestrator sends it back to the PM, never to the user
+        self.assertTrue(out.startswith("bad_report fix-a its Questions section holds no question"), out)
         self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
         self.pm_job("fix-a", 2, QUESTION(2, GOOD_Q))
         self.assertEqual(self.wait(), "report question fix-a")
@@ -431,8 +388,7 @@ class TestWarnings(FlowWait):
     def test_a_valid_wait_after_two_warnings_is_not_silent(self):
         self.pm_job("fix-a", 2, WAITING(1, "work subagent a1"))  # no report for seq 2
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe nudged the PM itself
-        take_nudge(self)
+        self.assertEqual(self.wait(), "idle_no_report fix-a")
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
         self.rewrite(WAITING(2, "work subagent a1"))  # the PM wrote a right report at last
@@ -442,8 +398,7 @@ class TestWarnings(FlowWait):
     def test_a_bad_report_rewritten_bad_stays_counted(self):
         self.pm_job("fix-a", 2, "type: oops\nseq: 2\n---\n")
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe told the PM what to rewrite
-        take_nudge(self)
+        self.assertTrue(self.wait().startswith("bad_report fix-a"))
         self.rewrite("type: what\nseq: 2\n---\n")
         self.assertTrue(self.wait().startswith("bad_report again fix-a"))
 

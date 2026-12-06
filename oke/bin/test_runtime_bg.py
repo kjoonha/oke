@@ -295,20 +295,6 @@ class TestSpawnInBg(BgBase):
         del os.environ["OKE_PLACES"]
 
 
-class TestDeliverInBg(BgBase):
-    def test_wait_hands_the_mail_to_the_caller(self):
-        os.environ["OKE_RUNTIME"] = "bg"
-        self.job("fix-a", "working")
-        st = oke.load_state()
-        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
-        oke.save_state(st)
-        self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
-        self.assertEqual(self.cli("send", "pm-toy", "stop", "now"), 0, self.err)
-        line = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=10, jobs_key="pm-toy")
-        self.assertEqual(json.loads(line), {"deliver": {"to": "pm-toy", "text": "OKe inbox: user: stop now"}})
-        self.assertEqual(oke.inbox_messages("pm-toy"), [])
-
-
 class TestIdentityInBg(BgBase):
     def setUp(self):
         BgBase.setUp(self)

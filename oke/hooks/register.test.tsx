@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, feedbackLine, inkOf, sentTags, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childrenSeen, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -25,10 +25,8 @@ let contextPercent = 34
 let nextWork = ''
 let okeState = true
 let draft = ''
-let mailFlag = false
-let dropMail = false
+let dropAlert = false
 let unrecorded = false  // spawn has not recorded the agent yet
-let mailText: string | null = null
 let tickFolder = '/oke/jobs/j/w1'
 let failTick = false  // oke tick prints no JSON
 let tickWatch: string[] = []  // oke tick watch: the PMs the orchestrator's mod waits on
@@ -38,7 +36,7 @@ let tickJobs: Record<string, any> = {}  // oke tick job_info: a PM's open jobs
 let tickSubagents: Record<string, any> = {}  // oke tick subagents: a PM's work and review subagents
 let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
 let waitOut = 'report done add-mod\n'  // what an oke wait prints
-let tickMail: any[] = []  // oke tick mail: what the PMs sent the orchestrator
+let tickChildren: any[] = []  // oke tick children: what a PM's workers and reviewers cannot say
 let contexts: (readonly string[] | undefined)[] = []  // the context each prompt carried
 let tickGate: Promise<void> | null = null  // while set, an oke tick hangs until it resolves
 let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
@@ -61,13 +59,7 @@ function answer(args: readonly string[]) {
     // as oke.py's tick: the orchestrator has no folder of its own; it learns whether its
     // token is the one recorded
     const orch = tickRole === 'orchestrator'
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', job: 'calc-sub', seq: 2, events: [], events_offset: 0, token: orch ? tickToken : undefined, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, watch: orch ? tickWatch : undefined, mail: orch ? tickMail : undefined, reviewer_model: tickReviewerModel }
-  }
-  if (args[0] === 'take-mail') {
-    if (args.includes('--give-back')) return { text: null, given_back: 1 }
-    const text = mailText
-    mailText = null
-    return text ? { text, names: ['1.txt'] } : { text: null }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', wiki: 'C:/oke/wiki', job: 'calc-sub', seq: 2, events: [], events_offset: 0, token: orch ? tickToken : undefined, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, watch: orch ? tickWatch : undefined, children: tickRole === 'pm' ? tickChildren : undefined, reviewer_model: tickReviewerModel }
   }
   if (args[0] === 'learned') return learnedOut
   // as oke.py prints them
@@ -118,7 +110,7 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('prompt.submit', (_: any, e: any) => {
-    if (dropMail && String(e.text).startsWith('OKe inbox')) return { drop: 'a Stop stands' }
+    if (dropAlert && String(e.text).startsWith('🛟 OKe ▸ your workers')) return { drop: 'a Stop stands' }
     prompts.push(e.text)
     contexts.push(e.context)
     return { text: e.text }
@@ -126,7 +118,7 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('turn.complete', () => ({ text: '' }))
   on('classic.StopFailure', () => ({}))
   on('fs.exists', (_: any, e: any) => ({
-    value: /[\\/]\.new$/.test(String(e.path)) ? mailFlag : existing.includes(String(e.path).replace(/\\/g, '/'))
+    value: existing.includes(String(e.path).replace(/\\/g, '/'))
       || okeState && String(e.path).endsWith('state.json'),
   }))
   on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
@@ -1362,98 +1354,93 @@ async function mailSession($: any, on: any, as: string, setup?: () => void) {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   // the whole message the mod put beside its last prompt, for the model alone
   const told = () => ((rows.appended().at(-1)?.message as any)?.content ?? []).map((b: any) => b.text).join('\n')
-  return { clock, runs, prompts, told, takes: () => runs.filter(r => r.argv.includes('take-mail')) }
+  return { clock, runs, prompts, told }
 }
 
-test('a PM takes its mail as soon as its turn ends, though a background subagent still runs', async ($, on) => {
-  const s = await mailSession($, on, 'pm')
-  await $.prompt.submit({ text: 'Use the oke:pm skill.' } as any)
-  mailFlag = true
-  mailText = 'OKe inbox: orchestrator: Job b: assignment updated (seq 1).'
-  await s.clock.advance(10_000)
-  expect(s.takes().length).toBe(0)  // its turn still runs
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  await s.clock.advance(1)
-  expect(s.prompts).toContain('OKe inbox: orchestrator: Job b: assignment updated (seq 1).')
-  const take = s.takes()[0]!
-  expect(take.argv.slice(-4)).toEqual(['--agent', 'pm-toy', '--pane', 'w1:p5'])
-  mailFlag = false
-  tickRole = 'pm'
-})
+const GONE = { key: 'gone:fix-a:worker', text: 'job fix-a: its worker fix-a-w is gone' }
+const alerted = (prompts: string[]) => prompts.filter(p => p.startsWith('🛟 OKe ▸ your workers'))
 
-test('without the new-mail file the mod runs no python for mail', async ($, on) => {
+test('a PM is told what its workers cannot say, once, after it was seen three ticks in a row', async ($, on) => {
   const s = await mailSession($, on, 'pm')
-  await $.prompt.submit({ text: 'go' } as any)
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  await s.clock.advance(30_000)
-  expect(s.takes().length).toBe(0)
-})
-
-test("a PM's mail waits while its prompt box holds text, and goes in once it is empty", async ($, on) => {
-  const s = await mailSession($, on, 'pm')
-  await $.prompt.submit({ text: 'go' } as any)
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  mailFlag = true
-  draft = 'half a sentence'
-  mailText = 'OKe inbox: pm-toy: new instruction (seq 3).'
-  await s.clock.advance(10_000)
-  expect(s.prompts).not.toContain('OKe inbox: pm-toy: new instruction (seq 3).')
-  draft = ''
-  await s.clock.advance(10_000)
-  expect(s.prompts).toContain('OKe inbox: pm-toy: new instruction (seq 3).')
-  mailFlag = false
-})
-
-test('a PM\'s mail goes in while its tick hangs or fails', async ($, on) => {
-  on('fs.read', () => ({ deny: 'missing' }))
-  const s = await mailSession($, on, 'pm')
-  await s.clock.advance(10_000)  // a tick learns its name
-  await $.prompt.submit({ text: 'go' } as any)
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  let release = () => {}
-  tickGate = new Promise<void>(r => { release = r })
-  gatedTick = JSON.stringify(answer(['tick']))
   try {
-    await s.clock.advance(10_000)
-    expect(gateHit).toBe(true)
-    mailFlag = true
-    mailText = 'OKe inbox: orchestrator: Job b: stop, the direction is wrong.'
-    await s.clock.advance(10_000)
-    expect(s.prompts).toContain('OKe inbox: orchestrator: Job b: stop, the direction is wrong.')
-  } finally {
-    tickGate = null
-    gateHit = false
-    release()
-  }
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  failTick = true
-  try {
-    mailText = 'OKe inbox: orchestrator: Job b: and keep the tests.'
-    await s.clock.advance(10_000)
-    expect(s.prompts).toContain('OKe inbox: orchestrator: Job b: and keep the tests.')
-    // mail that comes in during a turn goes in as the turn ends
-    mailText = 'OKe inbox: orchestrator: Job b: one more.'
-    await $.prompt.submit({ text: 'work' } as any)
-    await s.clock.advance(40_000)
+    await $.prompt.submit({ text: 'go' } as any)
+    tickChildren = [GONE]
+    await s.clock.advance(30_000)
+    expect(alerted(s.prompts).length).toBe(0)  // its turn still runs
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts).toContain('OKe inbox: orchestrator: Job b: one more.')
-    mailFlag = false
+    expect(alerted(s.prompts).length).toBe(1)
+    expect(alerted(s.prompts)[0]).toContain('- job fix-a: its worker fix-a-w is gone')
+    expect(alerted(s.prompts)[0]).toContain('never ask the user')
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await s.clock.advance(30_000)
+    expect(alerted(s.prompts).length).toBe(1)  // told once
   } finally {
-    failTick = false
-    mailFlag = false
+    tickChildren = []
   }
 })
 
-test('the orchestrator has no inbox to take', async ($, on) => {
-  const s = await mailSession($, on, 'orchestrator')
-  mailFlag = true
-  await $.prompt.submit({ text: 'hi' } as any)
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  await s.clock.advance(10_000)
-  expect(s.takes().length).toBe(0)
-  mailFlag = false
-  tickRole = 'pm'
+test('an alert goes in beside a draft, after an Esc too', async ($, on) => {
+  const s = await mailSession($, on, 'pm')
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    await $.turn.complete({ ...TURN, reason: 'aborted' } as any)
+    draft = 'half a sentence'
+    tickChildren = [GONE]
+    await s.clock.advance(40_000)
+    expect(alerted(s.prompts).length).toBe(1)
+  } finally {
+    draft = ''
+    tickChildren = []
+  }
+})
+
+test('a refused alert is tried again at the next look', async ($, on) => {
+  const s = await mailSession($, on, 'pm')
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    dropAlert = true
+    tickChildren = [GONE]
+    await s.clock.advance(30_000)
+    expect(alerted(s.prompts).length).toBe(0)
+    dropAlert = false
+    await s.clock.advance(10_000)
+    expect(alerted(s.prompts).length).toBe(1)
+  } finally {
+    dropAlert = false
+    tickChildren = []
+  }
+})
+
+test('no alert while an API-error retry waits', async ($, on) => {
+  const s = await mailSession($, on, 'pm')
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    tickChildren = [GONE]
+    await s.clock.advance(30_000)  // seen three times while the turn runs
+    await $.classic.StopFailure({ error: 'overloaded' } as any)
+    await $.turn.complete({ ...TURN, reason: 'error' } as any)
+    await s.clock.advance(20_000)  // the retry waits 30 s
+    expect(alerted(s.prompts).length).toBe(0)
+  } finally {
+    tickChildren = []
+  }
+})
+
+test('an alert is told once while it lasts, and again when it comes back', () => {
+  const seen = new Map<string, number>()
+  const told = new Set<string>()
+  const a = [{ key: 'k', text: 'gone' }]
+  expect(childrenSeen(a, seen, told)).toEqual([])
+  expect(childrenSeen(a, seen, told)).toEqual([])
+  expect(childrenSeen(a, seen, told)).toEqual(['gone'])
+  expect(childrenSeen(a, seen, told)).toEqual([])
+  expect(childrenSeen([], seen, told)).toEqual([])  // it went away
+  childrenSeen(a, seen, told)
+  childrenSeen(a, seen, told)
+  expect(childrenSeen(a, seen, told)).toEqual(['gone'])
+  expect(childrenSeen([{ key: 1 } as any], seen, told)).toEqual([])  // a malformed entry is skipped
 })
 
 test('the orchestrator waits on each PM tick lists to watch, and gets its report after its turn', async ($, on) => {
@@ -1470,26 +1457,6 @@ test('the orchestrator waits on each PM tick lists to watch, and gets its report
   expect(s.told()).toContain('$OKE wait calc --jobs returned: report done add-mod')
   tickWatch = []
   tickRole = 'pm'
-})
-
-test('mail the mod-run wait took for a background PM goes to the orchestrator to send', async ($, on) => {
-  // the background runtime cannot type: the wait hands the mail out (already moved to read/)
-  const deliver = '{"deliver": {"to": "calc", "text": "OKe inbox: orchestrator: Job b: assignment updated (seq 2)."}}'
-  waitOut = deliver + '\n'
-  try {
-    const s = await mailSession($, on, 'orchestrator')
-    await $.prompt.submit({ text: 'add mod' } as any)
-    tickWatch = ['calc']
-    await s.clock.advance(10_000)
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toContain('🛟 OKe ▸ PM calc: mail to pass on (SendMessage)')
-    expect(s.told()).toContain(`$OKE wait calc --jobs returned: ${deliver}`)
-  } finally {
-    waitOut = 'report done add-mod\n'
-    tickWatch = []
-    tickRole = 'pm'
-  }
 })
 
 test('an item still pending when the orchestrator ends its turn gets it a prompt, once', async ($, on) => {
@@ -1509,89 +1476,6 @@ test('an item still pending when the orchestrator ends its turn gets it a prompt
   expect(s.prompts.length).toBe(n)  // the same item is nudged once
   pendingItems = []
   tickRole = 'pm'
-})
-
-test('a refused mail prompt gives the mail back and the next end of turn tries again', async ($, on) => {
-  const s = await mailSession($, on, 'pm')
-  await $.prompt.submit({ text: 'go' } as any)
-  mailFlag = true
-  mailText = 'OKe inbox: pm-toy: one'
-  dropMail = true
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  await s.clock.advance(1)
-  const back = s.runs.find(r => r.argv.includes('--give-back'))
-  expect(back?.argv.slice(-2)).toEqual(['--give-back', '1.txt'])
-  dropMail = false
-  mailText = 'OKe inbox: pm-toy: one'
-  await s.clock.advance(10_000)  // not stuck: the next look takes it
-  expect(s.prompts).toContain('OKe inbox: pm-toy: one')
-  mailFlag = false
-})
-
-test('after Esc an idle PM takes its mail once the prompt box is empty, and not over a draft', async ($, on) => {
-  const s = await mailSession($, on, 'pm')
-  mailFlag = true
-  mailText = 'OKe inbox: pm-toy: after the Esc'
-  await $.prompt.submit({ text: 'go' } as any)
-  await $.turn.complete({ ...TURN, reason: 'aborted' } as any)
-  draft = 'half a sentence'
-  await s.clock.advance(10_000)
-  expect(s.prompts).not.toContain('OKe inbox: pm-toy: after the Esc')
-  draft = ''
-  await s.clock.advance(10_000)
-  expect(s.prompts).toContain('OKe inbox: pm-toy: after the Esc')
-  mailFlag = false
-})
-
-test('no mail while an API-error retry waits', async ($, on) => {
-  const s = await mailSession($, on, 'pm')
-  mailFlag = true
-  mailText = 'OKe inbox: pm-toy: later'
-  await $.prompt.submit({ text: 'go' } as any)
-  await $.classic.StopFailure({ error: 'overloaded' } as any)
-  await $.turn.complete({ ...TURN, reason: 'error' } as any)
-  await s.clock.advance(10_000)
-  expect(s.takes().length).toBe(0)
-  await $.prompt.submit({ text: 'person: go on' } as any)  // cancels the retry
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  await s.clock.advance(1)
-  expect(s.prompts).toContain('OKe inbox: pm-toy: later')
-  mailFlag = false
-})
-
-test('a compaction at a task boundary runs first, then the mail goes in', async ($, on) => {
-  let compacted = 0
-  const s = await mailSession($, on, 'pm', () => {
-    on('fs.write', () => ({ value: undefined }))
-    on('session.compact', () => {
-      compacted += 1
-      return { skip: 'test' }
-    })
-  })
-  await $.prompt.submit({ text: 'go' } as any)
-  mailFlag = true
-  mailText = 'OKe inbox: pm-toy: after compact'
-  answeredNow = ['calc-sub:2']
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  expect(s.takes().length).toBe(0)
-  await s.clock.advance(1)
-  expect(compacted).toBe(1)
-  expect(s.prompts).toContain('OKe inbox: pm-toy: after compact')
-  answeredNow = []
-  mailFlag = false
-})
-
-test('a PM that spawn recorded only after its first turn began still takes its mail', async ($, on) => {
-  unrecorded = true
-  const s = await mailSession($, on, 'pm')
-  await $.prompt.submit({ text: 'Use the oke:pm skill.' } as any)
-  unrecorded = false  // spawn recorded it meanwhile
-  mailFlag = true
-  mailText = 'OKe inbox: pm-toy: Stop and wait'
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  await s.clock.advance(1)
-  expect(s.prompts).toContain('OKe inbox: pm-toy: Stop and wait')
-  mailFlag = false
 })
 
 test('a PM is refused OKe\'s state file and destructive git itself; its work subagent is refused neither git nor files, its other subagents any git that writes', async ($, on) => {
@@ -2060,61 +1944,6 @@ test('a popup the user dismissed is not "no popup asked": no nudge for what it w
   }
 })
 
-test('what a PM sent comes to the orchestrator after its turn: one short line from that PM, the whole beside it', async ($, on) => {
-  tickMail = [{ name: '1.0-calc.json', from: 'calc', text: 'finished add-mod (an answer: OKe set it done and '
-    + 'archived it; tell the user the answer from its report)\n## Summary\nthe mod adds two numbers' }]
-  try {
-    const s = await mailSession($, on, 'orchestrator')
-    await $.prompt.submit({ text: 'add mod' } as any)
-    const n = s.prompts.length
-    await s.clock.advance(10_000)
-    expect(s.prompts.length).toBe(n)  // its turn still runs
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toBe('📨 PM calc ▸ finished add-mod')
-    const whole = s.told()
-    expect(whole).toContain('Your PMs sent you')
-    expect(whole).toContain('calc: finished add-mod')
-    expect(whole).toContain('the mod adds two numbers')
-    // the same message listed again before oke moved it: not twice
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    await s.clock.advance(10_000)
-    expect(s.prompts.filter(p => p.startsWith('📨')).length).toBe(1)
-  } finally {
-    tickMail = []
-    tickRole = 'pm'
-  }
-})
-
-test('what a PM sent starts an idle orchestrator\'s turn, a draft in its prompt box or not', async ($, on) => {
-  try {
-    const s = await mailSession($, on, 'orchestrator')
-    await $.prompt.submit({ text: 'add mod' } as any)
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    draft = 'and then'
-    tickMail = [{ name: '2.0-calc.json', from: 'calc', text: 'report question add-mod' }]
-    await s.clock.advance(10_000)
-    await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toBe('📨 PM calc ▸ report question add-mod')
-  } finally {
-    draft = ''
-    tickMail = []
-    tickRole = 'pm'
-  }
-})
-
-test('a PM sends its report as its turn ends, never mid-turn', async ($, on) => {
-  const s = await mailSession($, on, 'pm')
-  await $.prompt.submit({ text: 'Use the oke:pm skill.' } as any)
-  await s.clock.advance(10_000)
-  const sends = () => s.runs.filter(r => r.argv[2] === 'tick' && r.argv.includes('--report-out')).length
-  expect(sends()).toBe(0)
-  await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-  await s.clock.advance(1)
-  expect(sends()).toBe(1)
-  tickRole = 'pm'
-})
-
 // the e2e's real reviewer answer (div-valueerror)
 const REVIEW_ANSWER = 'type: done\nseq: 1\n---\nverdict: pass\n## Check command\n`python -m pytest -q`: passed (exit 0).\n'
   + '## Acceptance criteria\n- 1: VERIFIED, div raises.\n## Summary\nas planned\n## Findings\nnone\n## wiki\nnone\n'
@@ -2317,8 +2146,3 @@ test('an OKe subagent is told how to log a problem with OKe itself', () => {
   expect(line).toContain('go on with your work')
 })
 
-test('the job tell lines a PM sent are read from its message', () => {
-  expect(sentTags('[fix-a #3] report done fix-a')).toEqual([['fix-a', 3]])
-  expect(sentTags('[a #1] done a; [b-2 #4] question b-2')).toEqual([['a', 1], ['b-2', 4]])
-  expect(sentTags('report done fix-a')).toEqual([])
-})

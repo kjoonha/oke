@@ -86,6 +86,13 @@
 - 같은 이상은 한 번만 알린다. 조치한 뒤 다시 생기면 다시 알린다.
 - OKe는 알리기만 한다. 다시 띄우기, 재촉, 보고 대신 보내기는 하지 않는다.
 
+> **4단계에서 정한 것 (2026-12-06):**
+> - 메일함, 메일 넣기(mod와 herdr 대체 경로), 입력창 검사, 회색 추천 문구 끄기, `oke send`, `take-mail`, 재촉, PM 보고 대신 보내기(`job tell --flush`), orchestrator 메일함을 없앴다. `job give`, `job cancel`, `pm revive`는 보낼 메시지를 `tell`로 출력하고, orchestrator가 SendMessage로 보낸다.
+> - PM이 보고서를 쓰고 `job tell`을 안 하면(깜빡했거나 orchestrator 세션에 이름이 없으면) job이 조용히 멈춘다. 그래서 orchestrator의 감시는 그런 보고를 2분 뒤 orchestrator에게 알린다(전부터 있던 장치, 남김).
+> - 같은 이상은 mod가 10초 간격으로 세 번 연속 볼 때만 알린다(한 번 못 읽은 것은 죽음이 아니다).
+> - PM의 mod가 받는 것: `oke tick`의 `children`. worker나 reviewer가 죽음 / 대화창에 멈춤 / 둘 다 쉬고 있는데 마지막 `job work` 이후 worker 보고가 없음.
+> - PM이 대화창에 멈추면 orchestrator가 화면을 보고 직접 키로 답한다(자기 폴더의 신뢰 대화창은 승인). 사용자에게 묻지 않는다.
+
 ### 4. 학습
 - 세션 시작 hook이 wiki 요약을 넣는다.
 - 세션 종료 hook과 압축 직전 hook이 배운 것을 wiki에 기록한다.

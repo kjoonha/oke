@@ -200,19 +200,6 @@ class TestTick(AgentBase):
         self.assertEqual((out["board"][0]["pm"]["agent"], out["board"][0]["pm"]["status"]), ("pm-toy", "working"))
         self.assertEqual(out["board"][0]["jobs"][0]["job"], "fix-a")
 
-    def test_a_pm_whose_turn_ended_sends_its_report_and_the_orchestrators_tick_takes_it(self):
-        self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"),
-                        "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n")
-        self.job_report("type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        pm = [AG("pm-toy", pane="w1:p3", session="s-pm", status="idle")]
-        out = self.tick("w1:p3", pm, "--session", "s-pm")
-        self.assertEqual(out["role"], "pm")
-        self.assertNotIn("sent", out)  # mid-turn: nothing goes out
-        out = self.tick("w1:p3", pm, "--session", "s-pm", "--report-out")
-        self.assertEqual(out["sent"], ["report done fix-a"])
-        out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o")])
-        self.assertEqual([(m["from"], m["text"]) for m in out["mail"]], [("pm-toy", "report done fix-a")])
-
     def test_the_job_card_shows_its_subagents(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["subagents"] = {
@@ -279,9 +266,6 @@ class TestBoundary(AgentBase):
         out = self.boundary("w1:p3")
         self.assertEqual(out["min_percent"], 30)
         self.assertIn("job fix-a is open (", out["next"])
-        oke.queue_mail("pm-toy", "orchestrator", "also fix mul")
-        self.assertIn("mail waiting: ", self.boundary("w1:p3")["next"])
-        self.assertIn("also fix mul", self.boundary("w1:p3")["next"])
         self.write_file(os.path.join(self.home, "config.json"), '{"compact_min_percent": 50}')
         self.assertEqual(self.boundary("w1:p3")["min_percent"], 50)
 
@@ -475,8 +459,7 @@ if __name__ == "__main__":
 
 
 class TestDeadPmGetsAFreshSession(AgentBase):
-    def test_work_for_a_dead_pm_resumes_its_conversation_with_its_inbox(self):
-        self.assertEqual(self.cli("send", "pm-toy", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
+    def test_work_for_a_dead_pm_resumes_its_conversation(self):
         self.scenario()
         self.assertEqual(oke.pm_running("pm-toy"), "resumed")  # an open job: its conversation goes on
         start = started(self.calls())
@@ -486,7 +469,6 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         self.assertIn("pm-toy", start[0][start[0].index("--name"):][:30])  # its session's name: SendMessage reaches it
         prompt = self.argv_of("agent", "prompt")[0][3]
         self.assertIn("You are OKe PM pm-toy", prompt)
-        self.assertIn("Job fix-a: assignment updated (seq 2)", prompt)
         self.assertEqual(self.rec()["pane"], "w9:p1")
 
     def test_a_revived_pm_closes_its_dead_tab(self):

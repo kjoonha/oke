@@ -134,6 +134,43 @@ class TestWork(ChildBase):
         self.assertNotIn("name: worker", rules)  # the subagent's frontmatter is not its prompt
 
 
+
+class TestChildAlerts(ChildBase):
+    """What a PM's mod tells it about its workers and reviewers: never by time."""
+
+    def keys(self):
+        return [a["key"].split(":")[0] for a in oke.child_alerts("pm-toy")]
+
+    def test_an_idle_worker_with_no_report_since_its_start_is_named(self):
+        self.run_cli("job", "work", "fix-a")
+        self.assertEqual(self.keys(), ["idle"])
+        report = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w", "report.md")
+        self.put(report, "type: done\nseq: 1\n---\n")
+        os.utime(report, (time.time() + 5, time.time() + 5))
+        self.assertEqual(self.keys(), [])  # it reported: nothing to say
+
+    def test_a_working_worker_is_never_named_however_long_it_runs(self):
+        self.run_cli("job", "work", "fix-a")
+        self.rt.agents = lambda: [{"name": "fix-a", "pane_id": "fix-a-id", "agent_status": "working",
+                                   "agent_session": {"value": "s"}}]
+        self.assertEqual(self.keys(), [])
+
+    def test_a_gone_worker_is_named_with_how_to_start_it_again(self):
+        self.run_cli("job", "work", "fix-a")
+        self.rt.live = []
+        alerts = oke.child_alerts("pm-toy")
+        self.assertEqual([a["key"] for a in alerts], ["gone:fix-a:worker"])
+        self.assertIn("$OKE job work fix-a", alerts[0]["text"])
+
+    def test_a_runtime_that_cannot_answer_says_nothing(self):
+        self.run_cli("job", "work", "fix-a")
+
+        def down():
+            raise oke.HerdrError("herdr_unavailable", "down")
+        self.rt.agents = down
+        self.assertEqual(oke.child_alerts("pm-toy"), [])
+
+
 class TestReview(ChildBase):
     def change(self, text):
         with io.open(os.path.join(self.repo, "README.md"), "a", encoding="utf-8") as f:
@@ -212,14 +249,6 @@ class TestWorked(ChildBase):
         self.assertEqual(code, 0, self.err)
         with io.open(out["report"], encoding="utf-8") as f:
             self.assertTrue(f.read().startswith("type: done"))
-
-    def test_a_pm_flushes_its_untold_lines_by_its_session(self):
-        s = oke.load_state()
-        s["pms"]["pm-toy"]["pm"]["session"] = "s-pm"
-        s["jobs"]["fix-a"]["told"] = {"seq": 2, "text": "[fix-a #2] report done fix-a", "pm": "pm-toy"}
-        oke.save_state(s)
-        code, out = self.run_cli("job", "tell", "--flush", "--session", "s-pm")
-        self.assertEqual((code, out), (0, {"mailed": 1}), self.err)
 
     def test_the_sessions_close_with_the_job(self):
         self.run_cli("job", "work", "fix-a")

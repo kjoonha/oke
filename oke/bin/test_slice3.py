@@ -89,286 +89,23 @@ class InboxBase(S3Base):
         oke.save_state(s)
 
     def texts(self, agent):
-        return [t for _, t in oke.inbox_messages(agent)]
+        """The messages the last command said to send `agent` (its `tell`: the sender sends them itself)."""
+        out = []
+        for line in (self.out or "").splitlines():
+            try:
+                tell = json.loads(line).get("tell")
+            except (ValueError, AttributeError):
+                continue
+            if tell and tell.startswith("SendMessage %s" % agent):
+                out.append(tell.split(": ", 1)[1])
+        return out
 
-
-class TestSend(InboxBase):
-    def test_messages_keep_their_order(self):
-        self.fake({})
-        for word in ("one", "two", "three"):
-            self.assertEqual(self.cli("send", "pm-toy", word), 0)
-        self.assertEqual(self.texts("pm-toy"), ["user: one", "user: two", "user: three"])
-
-    def test_unknown_agent_is_refused(self):
-        self.fake({})
-        self.assertEqual(self.cli("send", "nobody", "hi"), 1)
-
-    def test_the_orchestrator_has_no_inbox(self):
-        self.fake({})
-        self.assertEqual(self.cli("send", "orchestrator", "hi"), 1)
-
-    def test_a_leading_slash_is_refused(self):
-        # Git Bash rewrites such an argument into a Windows path before python sees it
-        self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "/tmp/x"), 1)
-        self.assertEqual(self.texts("pm-toy"), [])
-
-    def test_newlines_become_spaces(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "a\nb")
-        self.assertEqual(self.texts("pm-toy"), ["user: a b"])
-
-    def test_the_sender_is_the_agent_in_this_pane(self):
-        os.environ["HERDR_PANE_ID"] = "w1:p3"
-        self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})
-        self.cli("send", "pm-toy", "URGENT fix-a: the plan misses a file")
-        self.assertEqual(self.texts("pm-toy"), ["pm-toy: URGENT fix-a: the plan misses a file"])
-
-    def test_an_unknown_pane_is_not_the_user(self):
-        os.environ["HERDR_PANE_ID"] = "w1:p9"
-        self.fake({"agent list": [J({"agents": []})]})
-        self.cli("send", "pm-toy", "hi")
-        self.assertEqual(self.texts("pm-toy"), ["unverified (pane w1:p9): hi"])
-
-
-class TestTakeMail(InboxBase):
-    """The agent's own mod takes its inbox after a turn (a background subagent may run)."""
-
-    def flag(self, agent):
-        return os.path.exists(os.path.join(oke.inbox_dir(agent), oke.MAIL_FLAG))
-
-    def take(self, agent, pane, *extra):
-        self.assertEqual(self.cli("take-mail", "--agent", agent, "--pane", pane, *extra), 0)
-        return json.loads(self.out.strip().splitlines()[-1])
-
-    def test_a_send_raises_the_flag_and_a_take_empties_the_inbox(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.cli("send", "pm-toy", "two")
-        self.assertTrue(self.flag("pm-toy"))
-        out = self.take("pm-toy", "w1:p3")
-        self.assertEqual(out["text"], "OKe inbox: user: one | user: two")
-        self.assertEqual(len(out["names"]), 2)
-        self.assertEqual(self.texts("pm-toy"), [])
-        self.assertFalse(self.flag("pm-toy"))
-        self.assertIsNone(self.take("pm-toy", "w1:p3")["text"])
-
-    def test_only_the_agents_own_pane_or_session_takes(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.assertIsNone(self.take("pm-toy", "w1:p5")["text"])  # another pane
-        self.assertIsNone(self.take("nobody", "w1:p3")["text"])
-        self.assertEqual(self.texts("pm-toy"), ["user: one"])
-        self.assertEqual(self.take("pm-toy", "session:s-pm")["text"], "OKe inbox: user: one")
-
-    def test_mail_the_mod_could_not_submit_goes_back(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        names = self.take("pm-toy", "w1:p3")["names"]
-        self.take("pm-toy", "w1:p3", "--give-back", *names)
-        self.assertEqual(self.texts("pm-toy"), ["user: one"])
-        self.assertTrue(self.flag("pm-toy"))
-        outside = os.path.join(oke.inbox_dir("pm-toy"), "x.txt")
-        io.open(os.path.join(oke.oke_home(), "x.txt"), "w").close()
-        self.take("pm-toy", "w1:p3", "--give-back", "../../x.txt", "..\\..\\x.txt")  # names only
-        self.assertFalse(os.path.exists(outside))
-        self.assertTrue(os.path.exists(os.path.join(oke.oke_home(), "x.txt")))
-
-    def test_a_delivery_running_elsewhere_keeps_the_mail(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.assertTrue(oke.try_lock("deliver-pm-toy"))
-        try:
-            self.assertIsNone(self.take("pm-toy", "w1:p3")["text"])
-        finally:
-            oke.unlock("deliver-pm-toy")
-        self.assertEqual(self.texts("pm-toy"), ["user: one"])
-
-    def test_a_wait_delivery_lowers_the_flag_too(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent prompt": [J({"type": "agent_prompted"})]})
-        self.assertTrue(oke.deliver("pm-toy"))
-        self.assertFalse(self.flag("pm-toy"))
-
-    def test_mail_that_lands_while_the_flag_goes_down_raises_it_again(self):
-        self.fake({})
-        os.makedirs(oke.inbox_dir("pm-toy"), exist_ok=True)
-        oke.set_mail_flag("pm-toy", True)
-        real = oke.set_mail_flag
-
-        def send_in_between(agent, on):
-            real(agent, on)
-            if not on:
-                oke.set_mail_flag = real
-                oke.queue_mail("pm-toy", "user", "late")  # writes its message, then the flag
-        oke.set_mail_flag = send_in_between
-        try:
-            oke.lower_mail_flag("pm-toy")
-        finally:
-            oke.set_mail_flag = real
-        self.assertTrue(self.flag("pm-toy"))
-        self.assertEqual(self.texts("pm-toy"), ["user: late"])
-
-    def test_a_stale_flag_goes_away_on_the_next_take(self):
-        self.fake({})
-        os.makedirs(oke.inbox_dir("pm-toy"), exist_ok=True)
-        oke.set_mail_flag("pm-toy", True)
-        self.assertIsNone(self.take("pm-toy", "w1:p3")["text"])
-        self.assertFalse(self.flag("pm-toy"))
-
-
-class TestDeliver(InboxBase):
-    def test_delivery_prompts_once_and_moves_the_messages(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.cli("send", "pm-toy", "two")
-        self.fake({"agent prompt": [J({"type": "agent_prompted"})]})
-        self.assertTrue(oke.deliver("pm-toy"))
-        self.assertEqual(self.calls(), [["agent", "prompt", "pm-toy", "OKe inbox: user: one | user: two",
-                                         "--wait", "--until", "working", "--until", "blocked",
-                                         "--timeout", "20000"]])
-        self.assertEqual(self.texts("pm-toy"), [])
-        self.assertEqual(len(os.listdir(os.path.join(oke.inbox_dir("pm-toy"), "read"))), 2)
-
-    def test_a_delivery_takes_only_what_fits_in_one_command_line(self):
-        for i in range(3):
-            oke.queue_mail("pm-toy", "user", ("m%d " % i) + "x" * 7000)
-        oke.queue_mail("pm-toy", "user", "y" * 20000)
-        self.fake({"agent prompt": [J({"type": "agent_prompted"})]})
-        oke.deliver("pm-toy")
-        self.assertEqual(len(self.texts("pm-toy")), 2)  # m2 and the long one wait
-        oke.deliver("pm-toy")
-        self.assertEqual(len(self.texts("pm-toy")), 1)
-        oke.deliver("pm-toy")  # one too long alone still goes, by itself
-        self.assertEqual(self.texts("pm-toy"), [])
-
-    def test_a_failed_prompt_keeps_the_messages(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent prompt": [E("agent_not_found")]})
-        self.assertFalse(oke.deliver("pm-toy"))
-        self.assertEqual(self.texts("pm-toy"), ["user: one"])
-
-    def test_nothing_to_deliver(self):
-        self.fake({})
-        self.assertFalse(oke.deliver("pm-toy"))
-        self.assertEqual(self.calls(), [])
-
-
-class TestWaitDelivers(InboxBase):
-    """A PM's wait types the PM's mail in once it is idle."""
-
-    def setUp(self):
-        InboxBase.setUp(self)
-        self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n")
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["sent_seq"] = 2
-        oke.save_state(s)
-        self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "report.md"),
-                 "type: waiting\nseq: 2\non: work subagent a1\n---\n")
-
-    def wait(self, polls):
-        return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key="pm-toy")
-
-    def test_an_idle_target_gets_its_mail_and_the_wait_goes_on(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
-        self.assertIsNone(self.wait(5))
-        # a herdr PM's own mod types it once the prompt box is empty: the wait never types over a draft
-        self.assertEqual(self.argv_of("agent", "prompt"), [])
-        self.assertEqual(len(self.texts("pm-toy")), 1)
-
-    def overdue(self, screen):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        marker = os.path.join(oke.pm_dir("pm-toy"), "idle-mail.json")
-        self.put(marker, json.dumps({"since": time.time() - oke.MAIL_FALLBACK - 5}))
-        shown = [{"stdout": screen, "exit": 0}] if screen is not None else [E("pane_not_found")]
-        self.fake({"agent get": [AGENT("idle")], "agent read": shown, "agent prompt": [J({"type": "agent_prompted"})]})
-        self.wait(6)
-        return len(self.argv_of("agent", "prompt"))
-
-    def test_mail_an_idle_pm_never_took_is_typed_in_after_the_fallback_seconds(self):
-        # its mod was not loaded, or an Esc left it waiting for a turn end that never comes
-        self.assertEqual(self.overdue(u"| > |\n"), 1)
-
-    def test_the_fallback_waits_while_the_prompt_box_holds_a_draft(self):
-        self.assertEqual(self.overdue(u"| > half a sentence |\n"), 0)
-
-    def test_the_fallback_delivers_when_the_prompt_box_cannot_be_read(self):
-        self.assertEqual(self.overdue(None), 1)
-
-    def test_mail_is_not_overdue_the_first_time_it_is_seen(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent get": [AGENT("idle")], "agent read": [{"stdout": u"> \n", "exit": 0}]})
-        self.wait(6)
-        self.assertEqual(self.argv_of("agent", "prompt"), [])
-
-    def test_mail_holds_an_idle_verdict(self):
-        # a message still on its way means the PM has work: not "idle, no report"
-        self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 3\n---\n")
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["sent_seq"] = 3
-        oke.save_state(s)
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent get": [AGENT("idle")], "agent prompt": [E("agent_not_idle")]})
-        self.assertIsNone(self.wait(8))
-
-    def test_a_prompt_that_timed_out_after_typing_counts_as_delivered(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent prompt": [E("timeout")], "agent get": [AGENT("working")]})
-        self.assertTrue(oke.deliver("pm-toy"))
-        self.assertEqual(self.texts("pm-toy"), [])
-
-    def test_a_refused_prompt_to_a_busy_target_keeps_the_mail(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent prompt": [E("agent_not_idle")], "agent get": [AGENT("working")]})
-        self.assertFalse(oke.deliver("pm-toy"))
-        self.assertEqual(self.texts("pm-toy"), ["user: one"])
-
-    def test_a_file_error_is_a_passing_outage(self):
-        self.fake({"agent get": [AGENT("working")]})
-        original, calls = oke.check_pm_once, []
-
-        def flaky(*a, **kw):
-            calls.append(1)
-            if len(calls) == 1:
-                raise OSError("file in use")
-            return original(*a, **kw)
-        oke.check_pm_once = flaky
-        try:
-            self.assertIsNone(self.wait(3))
-        finally:
-            oke.check_pm_once = original
-        self.assertEqual(len(calls), 3)
-
-    def test_a_working_target_gets_no_mail(self):
-        self.fake({})
-        self.cli("send", "pm-toy", "one")
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertIsNone(self.wait(5))
-        self.assertEqual(self.argv_of("agent", "prompt"), [])
 
 NL = chr(10)
 
 
 QUESTION_BLOCK = NL.join(["## Questions", "job: add a subtract button", "decide: which sign the button shows",
                           "options:", "- minus: the button shows -", "- word: the button shows sub", ""])
-
-
-def take_nudge(test):
-    """The PM takes OKe's nudge (its inbox typed in) and goes idle again without a report."""
-    test.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
-    oke.deliver("pm-toy")
-    test.fake({"agent get": [AGENT("idle")]})
 
 
 def REPORT(kind, seq):
@@ -431,12 +168,10 @@ class TestPmWait(InboxBase):
         self.fake({"agent get": [AGENT("working")]})
         self.assertTrue(self.wait().startswith("report done fix-b"))
 
-    def test_an_idle_pm_owing_a_report_is_told_by_oke_then_named(self):
+    def test_an_idle_pm_owing_a_report_is_named_to_the_orchestrator(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe nudges the PM itself first
-        self.assertIn("oke: Job fix-a: continue", self.texts("pm-toy"))
-        take_nudge(self)
+        self.assertEqual(self.wait(), "idle_no_report fix-a")  # OKe tells; the orchestrator asks the PM
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
 
     def test_a_job_without_a_pm_assignment_is_not_owed(self):
@@ -456,9 +191,7 @@ class TestPmWait(InboxBase):
     def test_a_bad_report_names_the_job(self):
         self.pm_job("fix-a", 2, "garbage")
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe tells the PM what to rewrite itself first
-        self.assertTrue([t for t in self.texts("pm-toy") if t.startswith("oke: Job fix-a: rewrite ")])
-        take_nudge(self)
+        self.assertTrue(self.wait().startswith("bad_report fix-a "))
         self.assertTrue(self.wait().startswith("bad_report again fix-a "))
 
     def test_the_pm_retry_marker_holds_the_wait(self):
@@ -493,10 +226,10 @@ class TestPmWait(InboxBase):
         self.fake({"agent get": [AGENT("idle")]})
         self.assertIsNone(self.wait())
 
-    def test_send_with_a_job_marks_its_seq_as_sent(self):
+    def test_a_hand_off_marks_its_seq_as_sent(self):
         self.pm_job("fix-a", 3, sent=False)
         self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated"), 0)
+        self.assertEqual(oke.record_handed("fix-a"), 0)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["sent_seq"], 3)
         # the job's assignment carries the wikis' snapshot as it was handed over
         with io.open(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), encoding="utf-8") as f:
@@ -511,14 +244,12 @@ class TestPmWait(InboxBase):
         self.put(os.path.join(folder, "report.md"), REPORT("blocked", 2))
         self.assertEqual(self.wait(), "report blocked fix-a")
 
-    def test_a_pm_with_open_jobs_or_queued_mail_is_watched(self):
+    def test_a_pm_with_open_jobs_is_watched(self):
         # the orchestrator's mod waits on each PM `tick` lists
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
         self.assertEqual(oke.watched_pms(oke.load_state()), ["pm-toy"])
         self.advance("fix-a", "done")
         self.assertEqual(oke.watched_pms(oke.load_state()), [])
-        oke.queue_mail("pm-toy", "orchestrator", "hello")
-        self.assertEqual(oke.watched_pms(oke.load_state()), ["pm-toy"])
 
     def test_a_wait_with_a_time_limit_says_still_when_nothing_came(self):
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
@@ -526,11 +257,10 @@ class TestPmWait(InboxBase):
         self.assertEqual(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=50, jobs_key="pm-toy",
                                        max_seconds=0), "still")
 
-    def test_a_job_still_silent_after_a_nudge_is_reported_again_then_left(self):
+    def test_a_job_still_silent_is_reported_again_then_left(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe nudged the PM itself
-        take_nudge(self)
+        self.assertEqual(self.wait(), "idle_no_report fix-a")
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
         self.assertIsNone(self.wait(8))  # the user was told; no endless wake-ups
 
@@ -555,28 +285,14 @@ class TestPmWait(InboxBase):
         finally:
             oke.load_state = original
 
-    def test_a_nudge_for_the_same_seq_keeps_the_count(self):
-        # the orchestrator's nudge uses send --job too: it must not reset the count
-        self.pm_job("fix-a", 3, REPORT("waiting", 2))
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # OKe's nudge
-        self.fake({})
-        self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: re-read your assignment")
-        self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
-        oke.deliver("pm-toy")
-        self.assertEqual(self.wait(), "idle_no_report again fix-a")
-
-    def test_a_new_send_for_the_job_clears_the_warnings(self):
+    def test_a_new_hand_off_for_the_job_clears_the_warnings(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
         self.wait()
         self.wait()
         self.pm_job("fix-a", 4, REPORT("waiting", 2), sent=False)
-        self.fake({})
-        self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 4)")
-        self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
-        oke.deliver("pm-toy")
-        self.assertIsNone(self.wait())  # counted from one again: OKe nudges first
+        oke.record_handed("fix-a")
+        self.assertEqual(self.wait(), "idle_no_report fix-a")  # counted from one again
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["warned"][0], 4)
 
     def test_a_pm_without_open_jobs_ends_the_wait(self):
@@ -584,106 +300,11 @@ class TestPmWait(InboxBase):
         self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "no_jobs")
 
-    def test_a_cancel_for_the_last_job_of_a_dead_pm_is_dropped(self):
-        # nobody starts a PM without open jobs: the cancel must not wait for the next PM
-        self.pm_job("fix-a", 3, REPORT("waiting", 2))
-        self.fake({})
-        self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 3)")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 0)
-        self.fake({"agent get": [E("agent_not_found")]})
-        self.assertEqual(self.wait(), "no_jobs")
-        self.assertEqual(self.texts("pm-toy"), [])
-
-    def test_mail_for_a_dead_pm_with_a_legacy_job_is_kept(self):
-        # fix-a is open but has no job assignment yet: the PM must come back, not be dropped
-        self.fake({})
-        self.cli("send", "pm-toy", "hello")
-        self.fake({"agent get": [E("agent_not_found")]})
-        self.assertEqual(oke.check_pm_once("pm-toy", "pm-toy"), "gone")
-        self.assertEqual(self.texts("pm-toy"), ["user: hello"])
-
-    def test_a_cancel_for_the_last_job_waits_for_the_pms_mod_before_no_jobs(self):
-        self.pm_job("fix-a", 3, REPORT("waiting", 2))
-        self.fake({})
-        self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 3)")
-        self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 0)
-        self.fake({"agent get": [AGENT("idle")], "agent prompt": [J({"type": "agent_prompted"})]})
-        self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy"))
-        self.assertEqual(self.argv_of("agent", "prompt"), [])  # the PM's mod takes the cancel; then no_jobs
-        self.assertEqual(len(self.texts("pm-toy")), 1)
-
-    def test_send_for_a_job_without_an_assignment_is_refused(self):
-        # seen live: the orchestrator sent "assignment updated (seq 1)" with no assignment written;
-        # the PM's report then matched no seq and the wait never returned it
-        self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
-        self.assertIn("has no assignment", self.err)
-        self.assertIn("assignment.md first", self.err)
-        self.assertEqual(self.texts("pm-toy"), [])
-
-    def test_the_plan_assignment_is_not_sent_again_once_approved(self):
-        # seen live: after approval the plan (seq 1) went out again; the PM's done for it was
-        # already seen, so no wait woke and the job sat in working
-        folder = self.pm_job("fix-a", 1, REPORT("done", 1))
-        self.put(os.path.join(folder, "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: plan\n")
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "working"
-        oke.save_state(s)
-        self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
-        self.assertIn("not `kind: plan`", self.err)
-        self.assertEqual(self.texts("pm-toy"), [])
-        self.put(os.path.join(folder, "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 2\n---\n## Instruction\nkind: answer\n")
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 2)"), 0, self.err)
-
-    def test_a_job_in_intake_is_not_sent(self):
-        # seen live: sent in intake, its PM could not answer it and the job stuck
-        self.pm_job("fix-a", 1, sent=False)
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "intake"
-        oke.save_state(s)
-        self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
-        self.assertIn("job phase fix-a planning", self.err)
-        self.assertEqual(self.texts("pm-toy"), [])
-
-    def test_a_new_jobs_first_assignment_is_a_plan(self):
-        # seen live: a question job's first assignment said `kind: answer`, and the job stuck in planning
-        folder = self.pm_job("fix-a", 1, sent=False)
-        self.put(os.path.join(folder, "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: answer\n")
-        self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 1)
-        self.assertIn("`kind: plan`", self.err)
-        self.put(os.path.join(folder, "assignment.md"),
-                 "agent: pm-toy\nrole: pm\njob: fix-a\nseq: 1\n---\n## Instruction\nkind: plan\n")
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 1)"), 0, self.err)
-
-    def test_send_to_an_unknown_job_queues_nothing(self):
-        self.fake({})
-        self.assertEqual(self.cli("send", "pm-toy", "--job", "nope", "hello"), 1)
-        self.assertEqual(self.texts("pm-toy"), [])
-
     def test_cli_needs_jobs_and_a_pm(self):
         self.fake({})
         self.assertEqual(self.cli("wait", "pm-toy"), 1)
         self.assertIn("--jobs", self.err)
         self.assertEqual(self.cli("wait", "fix-a-w1", "--jobs"), 1)
-
-    def test_a_cancelled_job_drops_its_queued_mail_and_says_how_much(self):
-        self.pm_job("fix-a", 3, REPORT("waiting", 2))
-        self.fake({})
-        self.cli("send", "pm-toy", "--job", "fix-a", "Job fix-a: assignment updated (seq 3)")
-        self.cli("send", "pm-toy", "Job fix-b: something else")
-        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual(out, {"job": "fix-a", "dropped_messages": 1})
-        texts = self.texts("pm-toy")
-        self.assertIn("user: Job fix-b: something else", texts)
-        self.assertFalse(any("assignment updated" in t for t in texts))
-
 
 class TestPmFolderUsers(AgentBase):
     pm_job = S3Base.pm_job
@@ -740,7 +361,6 @@ class TestPendingUnsent(InboxBase):
         self.pm_job("fix-a", 3, REPORT("progress", 3))
         self.fake({"agent get": [AGENT("idle")]})
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
-        take_nudge(self)
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
         self.cli("pending")
         items = json.loads(self.out)["items"]
@@ -750,7 +370,6 @@ class TestPendingUnsent(InboxBase):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
-        take_nudge(self)
         oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
         self.cli("pending")
         items = json.loads(self.out)["items"]

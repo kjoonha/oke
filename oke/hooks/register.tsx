@@ -71,7 +71,7 @@ let job: string | null = null
 let seq: number | null = null
 let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
-// (unknown: the waits deliver as before until the next turn ends)
+// (unknown: nothing is put in until the next turn ends)
 let inTurn: boolean | null = null
 let reviewerModel: string | null = null  // `models.reviewer` (tick): every review subagent runs on it
 // a PM's work and review subagents by id: their job, type and (a reviewer's) review assignment. Kept in
@@ -83,37 +83,6 @@ export type JobInfo = { cwd: string | null, phase: string }
 let jobInfo: Record<string, JobInfo> = {}
 // a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns
 const usageJobs = new Map<string, string>()
-
-/** The `[job #seq]` tags in a message a PM sent: the `oke job tell` lines it carried. */
-export function sentTags(text: string): Array<[string, number]> {
-  return [...text.matchAll(/\[([a-z0-9][a-z0-9-]*) #(\d+)\]/g)].map(m => [m[1], Number(m[2])] as [string, number])
-}
-
-/** A PM's turn ended: OKe mails the orchestrator each `job tell` line the PM never sent itself (it keeps
- * them in state.json until a SendMessage carries them, so a reload or a death loses none). */
-async function flushTold($: any) {
-  if (sessionId) await okeCall($, ['job', 'tell', '--flush', '--session', sessionId])
-}
-
-/** Submit `text` as the PM's prompt. Whether the prompt went in. */
-async function submitPm($: any, text: string): Promise<boolean> {
-  inTurn = true
-  let dropped = true
-  try {
-    // a refused prompt resolves with { drop }
-    dropped = (await $.prompt.submit({ text }))?.drop !== undefined
-  } catch {
-    // dropped stays true
-  }
-  if (dropped) {
-    inTurn = false
-  }
-  return !dropped
-}
-
-let taking = false
-let escaped = false  // the person pressed Esc in this PM: inTurn is null until a turn or an empty prompt box says idle
-let naming = false  // a tick run by takeMail to learn agentName
 
 /** `text` with each real path of `aliases` written as the path OKe names it: a folder reached
  * through a symbolic link has two names, and the state-file guard compares OKe's. */
@@ -375,8 +344,6 @@ async function tick($: any, fresh = false) {
     if (role === null && !(await okeRunning($))) return
     // a plain session asks for the board only while it has opened one
     const args = ['tick', ...here(), ...(role !== null || boardShown ? ['--board'] : [])]
-    // a PM between turns tells the orchestrator itself what it reported
-    if (role === 'pm' && inTurn === false) args.push('--report-out')
     if (eventsOffset !== null) args.push('--events-from', String(eventsOffset))
     const call = await okeCall($, args)
     const out = call.ok ? call.out : null
@@ -413,13 +380,9 @@ async function tick($: any, fresh = false) {
     await keepSubagents($)
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
     eventsOffset = out.events_offset
+    if (role === 'pm') noteChildren(Array.isArray(out.children) ? out.children : [])
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
-      for (const m of (Array.isArray(out.mail) ? out.mail : []) as PmMail[]) {
-        if (!m?.name || mailSeen.has(m.name)) continue
-        mailSeen.add(m.name)
-        pmMail.push({ name: String(m.name), from: String(m.from ?? '?'), text: String(m.text ?? '') })
-      }
     }
     if (out.board) {
       const now = Date.now()
@@ -453,48 +416,55 @@ async function tick($: any, fresh = false) {
   }
 }
 
-/** Type the agent's queued mail in once its turn ended. The runtime may still call the
- * agent working (a background subagent or task runs): the waits then cannot deliver,
- * and a new job would sit until that work is done. */
-async function takeMail($: any) {
-  if (taking || naming || (inTurn !== false && !escaped) || pending || !pane) return
-  if (role !== 'pm') return
-  if ((await $.prompt.read()).text.trim()) return  // the person is typing here: mail waits for the next tick
-  // an Esc ended the turn and no turn ends after it while the PM sits idle: an empty prompt box is idle
-  if (escaped && inTurn === null) {
-    inTurn = false
-    escaped = false
-  }
-  if (inTurn !== false) return
-  if (!agentName) {
-    // a PM's first turn can run before spawn records it: its ticks then knew no name
-    naming = true
-    try {
-      await tick($)
-    } finally {
-      naming = false
+// What a PM's workers and reviewers cannot say themselves (tick's `children`: gone, stopped at a dialog,
+// both idle with no report): told to the PM once each, after it was seen on CHILD_CONFIRM ticks in a row
+// (one look is no death). OKe only tells; the PM acts.
+const CHILD_CONFIRM = 3
+const childSeen = new Map<string, number>()
+const childTold = new Set<string>()
+const childAlerts: string[] = []
+
+export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, seen: Map<string, number>,
+  told: Set<string>): string[] {
+  const now = new Set<string>()
+  const out: string[] = []
+  for (const a of list) {
+    if (typeof a?.key !== 'string' || typeof a?.text !== 'string') continue
+    now.add(a.key)
+    const n = (seen.get(a.key) ?? 0) + 1
+    seen.set(a.key, n)
+    if (n >= CHILD_CONFIRM && !told.has(a.key)) {
+      told.add(a.key)
+      out.push(a.text)
     }
   }
-  if (!home || !agentName || inTurn !== false) return
-  taking = true
+  for (const k of [...seen.keys()]) {
+    if (!now.has(k)) {
+      seen.delete(k)
+      told.delete(k)  // it went away: a new one is told again
+    }
+  }
+  return out
+}
+
+function noteChildren(list: Array<{ key?: unknown, text?: unknown }>) {
+  childAlerts.push(...childrenSeen(list, childSeen, childTold))
+}
+
+/** The PM's alerts as one prompt once its turn ended (a message goes in beside what the person may be
+ * typing: Claude Code keeps their draft). */
+async function flushChildren($: any) {
+  if (role !== 'pm' || !childAlerts.length || inTurn !== false || pending) return
+  const lines = childAlerts.splice(0)
+  inTurn = true
   try {
-    const flag = `${home}/inbox/${agentName}/.new`.replace(/\\/g, '/')
-    if (!(await $.fs.exists(flag))) return
-    const out = await oke($, ['take-mail', '--agent', agentName, '--pane', pane])
-    if (!out?.text) {
-      return
-    }
-    const back = () => oke($, ['take-mail', '--agent', agentName as string, '--pane', pane as string,
-      '--give-back', ...(out.names as string[])])
-    if (inTurn !== false) {
-      await back()  // a turn started while we looked: the next end takes it
-      return
-    }
-    // a refused prompt (or one that throws): the mail goes back
-    if (!(await submitPm($, out.text))) await back()
-  } finally {
-    taking = false
+    if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers and reviewers:\n` + lines.map(l => `- ${l}`).join('\n')
+      + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop === undefined) return
+  } catch {
+    // below
   }
+  childAlerts.unshift(...lines)  // refused: the next turn's end tries again
+  inTurn = false
 }
 
 // The orchestrator's PMs with open work (tick's `watch`): the mod waits on each (seen live: an
@@ -536,15 +506,10 @@ const afterBlocked = new Set<string>()  // its next wait leaves the dialog just 
 const PAUSE = /^(blocked|gone)\b/
 const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no message goes in sooner
 let quietUntil = 0
-// what the PMs' own sessions sent the orchestrator (oke tick's `mail`), not yet submitted
-type PmMail = { name: string, from: string, text: string }
-const pmMail: PmMail[] = []
-const mailSeen = new Set<string>()
-const FROM_PM = '📨 PM'
 const FROM_OKE = '🛟 OKe'
 
 /** The orchestrator's PMs are all watched by the mod, for what a PM cannot say itself: its session died,
- * it sits at a dialog, it stopped without a report. Its own reports its session sends (pmMail). One wait
+ * it sits at a dialog, it stopped without a report. Its own reports it sends with SendMessage. One wait
  * per PM with open jobs, started again on the next tick after one ends. */
 async function watchPms($: any) {
   if (role !== 'orchestrator' || !python) return
@@ -565,8 +530,7 @@ async function watchPms($: any) {
       } finally {
         ownWaits.delete(pm)
       }
-      // no job is left: nothing for the orchestrator to do. A `{"deliver"}` (a background PM) carries
-      // mail already marked read: only the orchestrator's SendMessage sends it
+      // no job is left: nothing for the orchestrator to do
       if (text === 'no_jobs') return
       if (text && text !== 'still') {
         if (PAUSE.test(text)) {
@@ -580,9 +544,9 @@ async function watchPms($: any) {
   }
 }
 
-/** Whether a prompt of its own is due: a PM's message, a wait result or a nudge. */
+/** Whether a prompt of its own is due: a wait result or a nudge. */
 function promptDue(): boolean {
-  return !!(pmMail.length || waitResults.length || nudges.length)
+  return !!(waitResults.length || nudges.length)
 }
 
 /** The short line the person sees for one wait result: who sent it, and what. */
@@ -590,33 +554,22 @@ export function okeLine(result: string): string {
   const m = /^\$OKE wait (\S+) --jobs returned: ([^\n]*)/.exec(result)
   if (!m) return `${FROM_OKE} ▸ ${result.split('\n')[0]}`
   const [, pm, first] = m
-  const what = first!.startsWith('{"deliver"') ? 'mail to pass on (SendMessage)'
-    : first!.startsWith('gone') ? 'its session is gone'
+  const what = first!.startsWith('gone') ? 'its session is gone'
       : first!.startsWith('blocked') ? 'stuck at a dialog'
-        : first!.replace(/^(idle_no_report|bad_report) again (\S+).*/, 'job $2: stopped with no report')
+        : first!.replace(/^(idle_no_report|bad_report)( again)? (\S+).*/, 'job $3: stopped with no report')
   return `${FROM_OKE} ▸ PM ${pm}: ${what}`
 }
 
-/** The short line the person sees for a PM's own message. */
-export function pmLine(mail: { from: string, text: string }): string {
-  return `${FROM_PM} ${mail.from} ▸ ${mail.text.split('\n')[0]!.replace(/ \(.*$/, '')}`
-}
-
-/** PM messages, wait results and nudges as one orchestrator prompt once its turn ended: the person sees
+/** Wait results and nudges as one orchestrator prompt once its turn ended: the person sees
  * one short line for each, who sent it first; the model gets the whole of it beside them. */
 async function flushWaits($: any) {
-  if (!promptDue() || inTurn !== false || pending || taking) return
+  if (!promptDue() || inTurn !== false || pending) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   // what the orchestrator would look up next: the queue, with each item's report
-  const queue = pmMail.length || waitResults.length ? await oke($, ['pending', '--full']) : null
+  const queue = waitResults.length ? await oke($, ['pending', '--full']) : null
   if (inTurn !== false || !promptDue()) return
   const lines: string[] = []
   const parts: string[] = []
-  if (pmMail.length) {
-    lines.push(...pmMail.map(pmLine))
-    parts.push('Your PMs sent you (each line `<PM>: <message>`):\n'
-      + pmMail.map(m => `${m.from}: ${m.text}`).join('\n'))
-  }
   if (waitResults.length) {
     lines.push(...waitResults.map(okeLine))
     parts.push('OKe watches your PMs for what they cannot say themselves (start no `oke wait` yourself). '
@@ -635,7 +588,6 @@ async function flushWaits($: any) {
       : 'The queue is empty: nothing waits for you or the user.')
   }
   const text = lines.join('\n')
-  pmMail.splice(0)
   waitResults.splice(0)
   nudges.splice(0)
   inTurn = true
@@ -722,14 +674,13 @@ async function compactAtBoundary($: any): Promise<boolean> {
   }
   // after this turn has settled, not inside its hook. No mail while it compacts.
   inTurn = null
-  escaped = false
   $.clock.after(0, async () => {
     try {
       await $.session.compact({ instructions: compactNote(done, out.next ?? '') })
     } finally {
       if (inTurn === null) {
         inTurn = false
-        await takeMail($)
+        await flushChildren($)
       }
     }
   })
@@ -1906,8 +1857,8 @@ export const register: Register = on => {
     })
     // a plain session's learned line: now, and after each turn (in turn.complete)
     await refreshLearned($)
-    // a PM's mail on its own timer: a tick that fails or runs long does not hold it
-    $.clock.every(TICK_MS, () => takeMail($))
+    // a PM's alerts on its own timer: a tick that fails or runs long does not hold them
+    $.clock.every(TICK_MS, () => flushChildren($))
     // The conductor moves while there is something to show; rest breathes at half speed.
     $.clock.every(400, () => {
       if (!bandId || mood === 'stop') return
@@ -2013,14 +1964,6 @@ export const register: Register = on => {
       // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
       // so look right after its oke call instead of leaving the band dark for up to a minute
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
-      if (role === 'pm' && !sub && ran.deny === undefined && !ran.isError) {
-        // the PM tells the orchestrator itself: each `job tell` line its SendMessage carried is sent
-        if (e.tool === 'SendMessage' && ran.result?.success !== false) {
-          for (const [job, seq] of sentTags(String(e.message ?? ''))) {
-            void okeCall($, ['job', 'tell', job, '--sent', String(seq)])
-          }
-        }
-      }
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
@@ -2193,7 +2136,6 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     inTurn = true
-    escaped = false
     quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
     // The person typed during a backoff: their turn replaces the retry.
     pending?.cancel()
@@ -2281,15 +2223,13 @@ export const register: Register = on => {
         quietUntil = (await $.clock.now()) + ESC_QUIET_MS
         $.clock.after(ESC_QUIET_MS, () => void flushWaits($))
       } else if (e.reason === 'aborted') {
-        inTurn = null  // the person stepped in (Esc) and may type next: mail waits while the prompt box holds text
-        escaped = true
+        inTurn = false  // the person stepped in (Esc): an alert still goes in, beside their draft
       } else if (!compacting) {
         inTurn = false
-        escaped = false
         for (const [pm, how] of paused) if (how === 'sent') paused.delete(pm)
         // after this turn has settled
         $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($))
-          : role === 'pm' ? void flushTold($).then(() => tick($, true)).then(() => takeMail($)) : takeMail($)))
+          : role === 'pm' ? void tick($, true).then(() => flushChildren($)) : undefined))
       }
       return r
     }

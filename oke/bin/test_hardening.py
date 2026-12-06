@@ -61,22 +61,6 @@ class TestPhaseGates(SpawnBase):
         self.assertEqual(self.cli("job", "phase", "fix-a", "failed"), 0)
 
 
-class TestSender(SpawnBase):
-    def test_an_unknown_pane_is_not_the_user(self):
-        self.job("fix-a", "working")
-        s = oke.load_state()
-        put_pm(s, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "w1:p3"})
-        oke.save_state(s)
-        os.environ["HERDR_PANE_ID"] = "w9:p9"
-        try:
-            self.fake({"agent list": [{"stdout": json.dumps({"result": {"agents": []}})}]})
-            self.assertEqual(self.cli("send", "pm-toy", "hello"), 0, self.err)
-        finally:
-            del os.environ["HERDR_PANE_ID"]
-        texts = [t for _, t in oke.inbox_messages("pm-toy")]
-        self.assertEqual(texts, ["unverified (pane w9:p9): hello"])
-
-
 class TestVerdict(SpawnBase):
     def report(self, text):
         return self.write("rv/report.md", text)

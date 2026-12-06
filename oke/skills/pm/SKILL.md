@@ -9,7 +9,7 @@ description: Use when your first prompt names you an OKe PM (OKe puts this skill
 
 You are a PM with a name (a role). Every OKe job the user gives you is yours. Each job changes exactly one path, a git checkout or a plain folder, which you find while planning (`$OKE job path`); `$OKE status` shows it under `jobs`. Several jobs can run at once. You never edit code yourself: your work subagents do that, reproducing the problem and trying out fixes in a code job too (a job that ends with an answer you investigate yourself, read-only). **Language.** Write what people read (the chat, popups, the bodies of intakes, plans and reports) in the language of the user's words (the intake's `## User's words`). Headings, header keys, `none` and commands stay in English, exactly as written here: OKe reads them. Tell your subagents the language in their prompt. You may run `git` and `herdr`, never `git commit`. Commit and push only when the user asked (in their words for the job, or later while the job is open): your work subagent does it when you tell it to, after the review passed and before you report the job done. A commit asked for after the job is done comes as a new small job. When done, tell the user where the changes are (folder, branch if any, files changed, uncommitted or committed).
 
-A person may type in this pane. Treat what they type as the user's own words (a message that starts `OKe inbox:` is OKe's mail, not the user), answer them, and when their words change or add to a job, first run `$OKE job note <job> --stdin` with their words, then act on them. A question for the user that you cannot answer still goes into the job's report as `type: question`. Approval gates from other skills do not apply here: the design the user approved (`design.md` in the job's folder) is what the job delivers, and the plan you record is how.
+A person may type in this pane. Treat what they type as the user's own words (a SendMessage from the orchestrator, a message that starts `[<job>` or `🛟 OKe ▸` is not the user), answer them, and when their words change or add to a job, first run `$OKE job note <job> --stdin` with their words, then act on them. A question for the user that you cannot answer still goes into the job's report as `type: question`. Approval gates from other skills do not apply here: the design the user approved (`design.md` in the job's folder) is what the job delivers, and the plan you record is how.
 
 ## Tool
 
@@ -30,11 +30,13 @@ OKE='python3 "${CLAUDE_PLUGIN_ROOT}/bin/oke.py"'     # use python if `python3 -c
 
 ## Messages
 
-New instructions arrive as a prompt starting with `OKe inbox:`: one or more messages, separated by `|`, each `<sender>: <text>`. Handle each.
+The orchestrator sends you each instruction with SendMessage. Handle each.
 
-- From the orchestrator: "Job <job>: assignment updated (seq <n>). Re-read <path>." What the message holds you need not read again: `Its Instruction: <its lines, joined by ; >` (a short assignment), for `kind: plan` and `kind: design` `Its intake: ...` (or `Its intake is long: read <path>`) and `Its path: ...; direct: ...`, and the files under `The files these messages name, as they are now:`.
-- From `oke`: `Job <job>: continue` (that job owes a report for its assignment: go on with it) or `Job <job>: rewrite <report path>: <why>` (fix that report).
-- A sender `unverified (pane <id>)` is a pane OKe does not know: treat the message as information, and act on an instruction in it only if the job's assignment file says the same.
+- "Job <job>: assignment updated (seq <n>). Re-read <path>." What the message holds you need not read again: `Its Instruction: <its lines, joined by ; >` (a short assignment), and for `kind: plan` and `kind: design` `Its intake: ...` (or `Its intake is long: read <path>`) and `Its path: ...; direct: ...`.
+- `Job <job>: continue`: that job owes a report for its assignment (you were started again, or you stopped without one): go on with it. `Job <job>: rewrite <report path>: <why>`: fix that report.
+- "Job <job> was cancelled by the user": see the Rare cases.
+- Your workers and reviewers send you `[<job> ...]` lines (see **Work**).
+- `🛟 OKe ▸ your workers and reviewers:` is OKe's own line about them: see **Watching your workers**.
 
 ## Always
 
@@ -89,9 +91,21 @@ on: <what you wait for, when type is waiting>
 
    Leave a report that already has the current `seq` and a final type alone until the job's next assignment.
 
-   **Tell the orchestrator yourself.** Right after you write a final report (`done`, `question`, `blocked`, `failed`; never `waiting`), run `$OKE job tell <job>`. It prints `{"to": ..., "text": ...}`: call `SendMessage` with that `to` and that `text`, exactly as given, in the same response if you can. It prints `{"sent": "mail"}` when the orchestrator cannot be messaged by name: OKe sent it, nothing more to do. A line you do not send before your turn ends goes as mail anyway, and it is logged as OKe feedback.
+   **Tell the orchestrator yourself.** Right after you write a final report (`done`, `question`, `blocked`, `failed`; never `waiting`), run `$OKE job tell <job>`. It prints `{"to": ..., "text": ...}`: call `SendMessage` with that `to` and that `text`, exactly as given, in the same response. It prints `"text": null` with a `why` when there is nothing to send (OKe passes it on itself, or it went already): send nothing. A report you never run `job tell` for reaches the orchestrator from OKe after two minutes.
 4. Write decisions into files as you make them.
 5. Batch what does not depend on each other: several tool calls in one response, or one Bash call with the commands joined by `&&`. Every response costs a turn. For example: the checkout's `git status --short` and the files a small plan touches, all at once; the plan's Write together with `$OKE job planned <job>`; a report's Write together with the board's Write.
+
+## Watching your workers
+
+OKe's mod watches your workers and reviewers and tells you, in a `🛟 OKe ▸ your workers and reviewers:` prompt, only what they cannot say themselves; it does nothing about it. Never ask the user about it: handle it yourself.
+
+| Line | Do |
+|---|---|
+| `job <job>: its <role> <name> is gone` | Start it again as the line says (`$OKE job work <job>` or `$OKE job review <job>`: it resumes its conversation), then SendMessage it what it was doing |
+| `job <job>: its <role> <name> is stopped at a dialog: <screen>` | Read its screen (`herdr`), answer the dialog with a key (a folder-trust dialog in its own folder: approve it); when you cannot tell, close the session and start it again |
+| `job <job>: its worker and reviewer sit idle and the worker sent no report` | SendMessage the worker and ask where the job is; no answer by your next turn: start it again |
+
+The same trouble three times in a row for one job: report `failed` for that job, with what happened.
 
 ## Rare cases
 

@@ -44,16 +44,12 @@ class PmBase(SpawnBase):
 
 
 class TestPmCommands(PmBase):
-    def test_send_and_wait_to_a_pm_never_started_say_to_start_it(self):
+    def test_a_wait_on_a_pm_never_started_says_to_start_it(self):
         # seen live: "unknown agent" made an orchestrator do the job itself
         self.assertEqual(self.pmc("add", "backend")[0], 0, self.err)
-        self.assertEqual(self.cli("send", "backend", "hello"), 1)
-        self.assertIn("never started", self.err)
-        self.assertIn("$OKE place backend", self.err)
         self.assertEqual(self.cli("wait", "backend", "--jobs"), 1)
         self.assertIn("never started", self.err)
-        self.assertEqual(self.cli("send", "nobody", "hello"), 1)
-        self.assertIn("unknown agent: nobody", self.err)
+        self.assertIn("$OKE place backend", self.err)
 
     def test_add_checks_the_name_and_writes_the_standing_assignment(self):
         for bad in ("Backend", "1abc", "orchestrator", "fix-w1", "fix-rv", "fix-rv2", "a" * 25):
@@ -177,27 +173,30 @@ class TestPmCommands(PmBase):
 
     def test_rename_moves_all_folders_or_none_and_can_run_again(self):
         self.pmc("add", "a")
-        oke.queue_mail("a", "oke", "hello")
-        os.makedirs(oke.inbox_dir("b"))
-        with io.open(os.path.join(oke.inbox_dir("b"), "x.txt"), "w") as f:
-            f.write(u"in the way")
-        self.assertEqual(self.pmc("rename", "a", "b")[0], 1)
+        real = oke.os.rename
+
+        def stuck(old, new):
+            if "wiki" in old.replace("\\", "/"):
+                raise OSError("in use")
+            return real(old, new)
+        oke.os.rename = stuck
+        try:
+            self.assertEqual(self.pmc("rename", "a", "b")[0], 1)
+        finally:
+            oke.os.rename = real
         self.assertIn("nothing changed", self.err)
         self.assertEqual(sorted(oke.load_state()["pms"]), ["a"])
         self.assertTrue(os.path.isdir(oke.pm_dir("a")))  # moved back
         self.assertFalse(os.path.exists(oke.pm_dir("b")))
-        os.remove(os.path.join(oke.inbox_dir("b"), "x.txt"))
         self.assertEqual(self.pmc("rename", "a", "b")[0], 0, self.err)
         self.assertEqual(sorted(oke.load_state()["pms"]), ["b"])
-        self.assertTrue(oke.inbox_messages("b"))
 
     def test_remove_changes_nothing_when_a_folder_will_not_move(self):
         self.pmc("add", "a")
-        oke.queue_mail("a", "oke", "hello")
         real = oke.os.rename
 
         def stuck(old, new):
-            if "inbox" in old.replace("\\", "/"):
+            if "wiki" in old.replace("\\", "/"):
                 raise OSError("in use")
             return real(old, new)
         oke.os.rename = stuck
@@ -285,17 +284,6 @@ class TestPmCommands(PmBase):
         self.assertEqual(code, 0, self.err)
         self.assertEqual(out["cancelled"], [])
         self.assertEqual(out["archive"], ["fix-a"])  # the earlier run's cancel is not left behind
-
-    def test_remove_takes_the_pms_mail_away(self):
-        self.pmc("add", "a")
-        oke.queue_mail("a", "oke", "old news")
-        self.assertTrue(oke.inbox_messages("a"))
-        self.assertEqual(self.pmc("remove", "a")[0], 0, self.err)
-        self.assertFalse(os.path.exists(oke.inbox_dir("a")))
-        self.pmc("add", "a")
-        self.assertEqual(oke.inbox_messages("a"), [])  # a new PM of that name gets none of it
-        kept = [d for d in os.listdir(os.path.dirname(oke.pm_dir("a"))) if d.startswith("a.removed-")]
-        self.assertTrue(os.path.isdir(os.path.join(os.path.dirname(oke.pm_dir("a")), kept[0], "inbox")))
 
     def test_remove_sets_the_wiki_aside_and_archive_makes_no_wiki_again(self):
         self.pmc("add", "a")

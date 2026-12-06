@@ -895,7 +895,7 @@ class TestSpawn(SpawnBase):
         other = {"hooks": [{"type": "command", "command": "node caveman.mjs"}]}
         with open(os.path.join(conf, "settings.json"), "w") as f:
             json.dump({"hooks": {"SessionStart": [other, herdr_group], "Stop": [other]},
-                       "env": {"PYTHONUTF8": "1", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "1"},
+                       "env": {"PYTHONUTF8": "1"},
                        "enabledPlugins": {"x@y": True},
                        "autoCompactWindow": 400000, "effortLevel": "high",
                        "modelSettings": {"claude-opus-5-5": {"effortLevel": "medium"}}}, f)
@@ -923,9 +923,7 @@ class TestSpawn(SpawnBase):
         self.assertEqual(args[args.index("--model") + 1], "opus")
         picked = oke.launch_args("pm", c, self.home, "/p", header={"model": "sonnet"})
         self.assertEqual(picked[picked.index("--model") + 1], "sonnet")  # the job's assignment chose it
-        # the user's CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION would beat promptSuggestionEnabled: false
         self.assertEqual(lean["env"], {"PYTHONUTF8": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-                                       "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
                                        "OKE_TEAM": "1", "OKE_HOME": oke.oke_home()})
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
         self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
@@ -937,13 +935,9 @@ class TestSpawn(SpawnBase):
         with open(plain[plain.index("--settings") + 1]) as f:
             ps = json.load(f)
         self.assertEqual(ps["permissions"]["additionalDirectories"], [self.home, c["wiki_path"], "/"])
-        # no grey prompt suggestion in a child's input row: OKe read it as the user's typing (seen live)
-        self.assertIs(ps["promptSuggestionEnabled"], False)
         # a herdr pane does not inherit OKE_HOME: without it the mod read ~/.oke ("unknown job": seen live)
-        # the user's settings still load under it, and the shell's env reaches a herdr pane: false here wins
-        self.assertEqual(ps["env"], {"OKE_HOME": oke.oke_home(), "OKE_TEAM": "1",
-                                     "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false"})
-        self.assertIs(lean["promptSuggestionEnabled"], False)
+        self.assertEqual(ps["env"], {"OKE_HOME": oke.oke_home(), "OKE_TEAM": "1"})
+        self.assertNotIn("promptSuggestionEnabled", lean)  # a message goes in with SendMessage: no typing
         w = oke.launch_args("pm", c, self.home, "/p")
         self.assertTrue({"Agent", "WebFetch", "WebSearch", "TaskGet"} <= set(w[w.index("--tools") + 1].split(",")))
         self.assertEqual("PowerShell" in w[w.index("--tools") + 1].split(","), os.name == "nt")
@@ -1446,9 +1440,6 @@ class TestRepoDir(unittest.TestCase):
             self.assertEqual(oke.repo_dir("C:/x/.git"), "C:/x")
         finally:
             oke.git_out = real
-
-
-
 
 
 class TestFeedback(Base):
