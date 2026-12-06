@@ -133,5 +133,5 @@ Team keys (`models`, `lean_launch`, ...) are in [docs/team-mode.md](docs/team-mo
 
 ```
 cd oke/bin && python -m unittest discover -p "test_*.py"   # CLI and runtime tests
-claude plugin test oke                                     # mod (band, board, git guard) tests
+claude plugin test oke                                     # mod (band, board, watch) tests
 ```

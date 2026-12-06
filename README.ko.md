@@ -133,5 +133,5 @@ GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴�
 
 ```
 cd oke/bin && python -m unittest discover -p "test_*.py"   # CLI 와 runtime 테스트
-claude plugin test oke                                     # mod (띠, 보드, git guard) 테스트
+claude plugin test oke                                     # mod (띠, 보드, 감시) 테스트
 ```
