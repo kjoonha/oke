@@ -2036,9 +2036,9 @@ def check_pm_once(agent, key, with_reports=True):
     jobs, fresh = fresh_reports(state, key)
     unsent = fresh
     if not with_reports:
-        # the PM's own session sends them (`job tell`, then SendMessage): the wait passes on only one it never
-        # told (it forgot, or the orchestrator has no name to message), once it is old enough
-        fresh = [j for j in fresh if time.time() - (j[3] or 0) > REPORT_SEND_GRACE]
+        # the PM's own session tells them (`job tell`, then SendMessage): one it never told (it forgot, or the
+        # orchestrator has no name to message) is passed on once the PM sits idle (below)
+        fresh = []
     look = None
     if not fresh and other_era((state["pms"].get(key) or {}).get("pm") or {}):
         try:
@@ -2059,6 +2059,8 @@ def check_pm_once(agent, key, with_reports=True):
         return pass_on_report(state, name, header)
     if look != "idle":
         return look
+    if unsent and not with_reports:
+        return "?untold %s" % min(unsent, key=lambda j: j[3] or 0)[0]
     for name, seq, header, mtime in jobs:
         if state["jobs"][name].get("sent_seq") != seq:
             continue  # the orchestrator is still handing it over: the message is not sent yet
@@ -2080,9 +2082,6 @@ def check_pm_once(agent, key, with_reports=True):
                 return "?%s %s %s" % (word, name, why)
             return "?idle_no_report %s" % name
     return None
-
-
-REPORT_SEND_GRACE = 120  # seconds a PM's own session has to tell its report before OKe's wait does
 
 
 def fresh_reports(state, key):
@@ -2161,7 +2160,7 @@ def orchestrator_name(state):
 def cmd_job_tell(args):
     """A PM's final report for job `slug`, ready for the PM to send the orchestrator itself: {"to", "text"}
     for its SendMessage. When the orchestrator has no name to message, nothing: OKe's wait passes the report on
-    after REPORT_SEND_GRACE. Once per report: a second call has nothing to send."""
+    once the PM sits idle. Once per report: a second call has nothing to send."""
     state = load_state()
     job = state["jobs"].get(args.slug)
     if not job:
@@ -2634,8 +2633,16 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
         elif result.startswith("?"):
             idle += 1
             if idle >= IDLE_CONFIRMATIONS:
-                # told to the orchestrator, which asks the PM itself (SendMessage)
-                return warn_job(result[1:]) if jobs_key is not None else result[1:]
+                if result.startswith("?untold "):
+                    # the PM sits idle with a final report it never told: OKe passes it on, once
+                    name = result.split(" ", 1)[1]
+                    text = pass_on_report(load_state(), name, pm_job_report(name)[1])
+                    if text:
+                        return text
+                    idle = 0
+                else:
+                    # told to the orchestrator, which asks the PM itself (SendMessage)
+                    return warn_job(result[1:]) if jobs_key is not None else result[1:]
         else:
             return result
         if poll:

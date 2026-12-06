@@ -91,7 +91,7 @@ on: <what you wait for, when type is waiting>
 
    Leave a report that already has the current `seq` and a final type alone until the job's next assignment.
 
-   **Tell the orchestrator yourself.** Right after you write a final report (`done`, `question`, `blocked`, `failed`; never `waiting`), run `$OKE job tell <job>`. It prints `{"to": ..., "text": ...}`: call `SendMessage` with that `to` and that `text`, exactly as given, in the same response. It prints `"text": null` with a `why` when there is nothing to send (OKe passes it on itself, or it went already): send nothing. A report you never run `job tell` for reaches the orchestrator from OKe after two minutes.
+   **Tell the orchestrator yourself.** Right after you write a final report (`done`, `question`, `blocked`, `failed`; never `waiting`), run `$OKE job tell <job>`. It prints `{"to": ..., "text": ...}`: call `SendMessage` with that `to` and that `text`, exactly as given, in the same response. It prints `"text": null` with a `why` when there is nothing to send (OKe passes it on itself, or it went already): send nothing. A report you never run `job tell` for reaches the orchestrator from OKe once you sit idle.
 4. Write decisions into files as you make them.
 5. Batch what does not depend on each other: several tool calls in one response, or one Bash call with the commands joined by `&&`. Every response costs a turn. For example: the checkout's `git status --short` and the files a small plan touches, all at once; the plan's Write together with `$OKE job planned <job>`; a report's Write together with the board's Write.
 

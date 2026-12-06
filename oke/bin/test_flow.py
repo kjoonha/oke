@@ -69,8 +69,8 @@ class TestWaitingOn(FlowWait):
         s["jobs"]["fix-a"]["phase"] = "working"
         oke.save_state(s)
         self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        self.fake({"agent get": [AGENT("idle")] * 5})
-        # the orchestrator's own wait looks only for what the PM cannot say
+        self.fake({"agent get": [AGENT("working")] * 5})
+        # the orchestrator's own wait looks only for what the PM cannot say: a PM at work tells it itself
         self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy",
                                         with_reports=False))
         self.assertNotIn("seen", oke.load_state()["jobs"]["fix-a"])
@@ -78,17 +78,17 @@ class TestWaitingOn(FlowWait):
     def no_reports_wait(self):
         return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy", with_reports=False)
 
-    def test_a_report_the_pm_could_not_send_goes_on_from_okes_wait(self):
+    def test_a_report_an_idle_pm_never_told_goes_on_from_okes_wait(self):
         s = oke.load_state()
         s["jobs"]["fix-a"]["phase"] = "working"
         oke.save_state(s)
         report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
         self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        self.fake({"agent get": [AGENT("idle")] * 5})
-        self.assertIsNone(self.no_reports_wait())  # its own session has a moment to send it
-        old = time.time() - oke.REPORT_SEND_GRACE - 5
-        os.utime(report, (old, old))
+        self.fake({"agent get": [AGENT("idle")] * 8})
+        # the PM sits idle and never told it: OKe passes it on, once
         self.assertEqual(self.no_reports_wait(), "report done fix-a")
+        self.assertIsNone(self.no_reports_wait())
+        self.assertTrue(os.path.exists(report))
 
     def test_a_pm_that_died_right_after_its_report_has_it_passed_on(self):
         s = oke.load_state()
