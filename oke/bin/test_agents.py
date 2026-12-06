@@ -370,6 +370,25 @@ class TestClaimRecordsSession(AgentBase):
         self.assertNotIn("argv", orch)
         self.assertEqual(orch["session"], "s-o9")
 
+    def test_a_new_orchestrator_session_keeps_the_last_ones_cost(self):
+        # seen live: after a restart `oke cost` had lost the first orchestrator's dollars
+        s = oke.load_state()
+        s["orchestrator"] = {"pane": "w7:p1", "session": "s-old"}
+        oke.save_state(s)
+        oke.write_json_atomic(os.path.join(oke.oke_home(), "usage.json"), {"usd": 1.5})
+        os.environ["HERDR_PANE_ID"] = "w7:p1"
+        sc = help_ok()
+        sc["agent list"] = [J({"agents": [AG(None, pane="w7:p1", session="s-new")]})]
+        sc["pane process-info"] = [J({"process_info": {"foreground_processes": []}})]
+        self.fake(sc)
+        self.assertEqual(self.cli("status", "--claim"), 0)
+        self.assertEqual(oke.folder_cost(oke.oke_home()), 1.5)
+        self.assertFalse(os.path.exists(os.path.join(oke.oke_home(), "usage.json")))  # the new one starts at 0
+        oke.write_json_atomic(os.path.join(oke.oke_home(), "usage.json"), {"usd": 0.25})
+        self.fake(sc)
+        self.assertEqual(self.cli("status", "--claim"), 0)  # the same session again: nothing banked twice
+        self.assertEqual(oke.folder_cost(oke.oke_home()), 1.75)
+
 
 class TestSpawnTerminal(AgentBase):
     def spawn_scenario(self):

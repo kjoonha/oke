@@ -3756,10 +3756,15 @@ def status_locked(args, herdr_info):
         if result["orchestrator_conflict"]:
             code = fail("another orchestrator is alive in pane %s" % recorded)
         elif here and result["herdr"]["inside"]:
+            before = state["orchestrator"].get("session")
             state["orchestrator"]["pane"] = here
             state["orchestrator"].update(own_session(here, agents))
             if os.environ.get("CLAUDE_CODE_SESSION_ID"):  # the caller's own session, which herdr may not know yet
                 state["orchestrator"]["session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
+            if before and before != state["orchestrator"].get("session"):
+                # a new orchestrator session counts its cost from zero: keep what the last one cost (seen live:
+                # `oke cost` lost the first orchestrator's dollars after a restart)
+                bank_usage(oke_home())
             if not any(a.get("pane_id") == here and a.get("name") == ORCH_NAME for a in agents):
                 state["orchestrator"]["agent"] = None
             changed = True
