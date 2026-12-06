@@ -2368,10 +2368,11 @@ def cmd_job_tell(args):
     return 0
 
 
-WORKER_PROMPT = ("You are OKe's worker for job {job} (PM {pm}). Your assignment is {path}: read it now and do "
-                 "what it says.")
-REVIEWER_PROMPT = ("You are OKe's reviewer for job {job} (PM {pm}, worker {worker}; the OKe command `{cmd}`). Your "
-                   "review assignment is {path}: read it now and review as your rules say.")
+WORKER_PROMPT = ("You are OKe's worker for job {job} (PM {pm}, reviewer {reviewer}; cwd {cwd}; the job's folder "
+                 "{jobdir}; the OKe command `{cmd}`). Your PM sends you the job with SendMessage: wait for it.")
+REVIEWER_PROMPT = ("You are OKe's reviewer for job {job} (PM {pm}, worker {worker}; cwd {cwd}; the job's folder "
+                   "{jobdir}; the OKe command `{cmd}`). Your worker sends you each round's request with "
+                   "SendMessage: wait for it.")
 REVIEW_ROUNDS = 3  # rounds of changes before the reviewer hands the job to the PM
 
 
@@ -2405,13 +2406,12 @@ def child_place(rt, info, role, label, cwd):
 
 def child_system_prompt(role, pm, folder):
     """The file a worker's or reviewer's session gets as its system prompt, written fresh at each start: a
-    worker's holds what its PM's wikis hold now; a reviewer's holds its rules (agents/reviewer.md) and no wiki,
-    so it judges the code by what it reads, not by what anyone remembers."""
-    if role == "reviewer":
-        with io.open(os.path.join(plugin_root(), "agents", "reviewer.md"), encoding="utf-8") as f:
-            text = re.sub(r"\A---\n.*?\n---\n", u"", f.read().replace(u"\r\n", u"\n"), flags=re.S)
-    else:
-        text = memory_snapshot(pm) if pm else u""
+    worker's holds its rules (agents/worker.md) and what its PM's wikis hold now; a reviewer's holds its rules
+    (agents/reviewer.md) and no wiki, so it judges the code by what it reads, not by what anyone remembers."""
+    with io.open(os.path.join(plugin_root(), "agents", role + ".md"), encoding="utf-8") as f:
+        text = re.sub(r"\A---\n.*?\n---\n", u"", f.read().replace(u"\r\n", u"\n"), flags=re.S)
+    if role == "worker" and pm:
+        text = text.strip() + u"\n\n" + memory_snapshot(pm)
     path = os.path.join(folder, "system.md")
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(text.strip() + u"\n")
@@ -2458,7 +2458,8 @@ def start_child_once(job, role, assignment, label, resume):
         args = ["--session-id", sid] + args
         basic.touch_session(sys.modules[__name__], sid, pm=pm)
     prompt = (WORKER_PROMPT if role == "worker" else REVIEWER_PROMPT).format(
-        job=job, pm=pm, worker=child_name(job, "worker"), path=assignment.replace("\\", "/"),
+        job=job, pm=pm, worker=child_name(job, "worker"), reviewer=child_name(job, "reviewer"),
+        cwd=shown_path(job_cwd(info)), jobdir=os.path.join(oke_home(), "jobs", job).replace("\\", "/"),
         cmd=basic.oke_command(sys.modules[__name__]))
     place = child_place(rt, info, role, label, cwd)
     made = place not in (cwd, (info.get("worktree") or {}).get("place"))  # a tab of its own
@@ -2507,7 +2508,7 @@ def stop_children(job):
 
 
 def worker_assignment(job, info, extras):
-    """The worker's assignment file: who it is, where it works, what to do, how it reports."""
+    """The worker's identity file: who it is, where it works, and the tools its launch adds."""
     folder = os.path.join(oke_home(), "jobs", job, job + "-w")
     if not os.path.isdir(folder):
         os.makedirs(folder)
@@ -2522,65 +2523,9 @@ def worker_assignment(job, info, extras):
     for k in ("tools", "mcp", "plugins"):
         if extras.get(k):
             head.append(u"%s: %s" % (k, extras[k]))
-    lines = head + [
-        u"---",
-        u"## The job",
-        u"- The user's words and the result wanted: %s/intake.md" % jdir,
-        u"- The plan (its Approach, with the size and the mode, and its Steps): %s/plan.md" % jdir,
-        u"- Work in `%s` only. Change nothing outside the job." % shown_path(job_cwd(info)),
-        u"## How you work",
-        u"- Keep your steps as tasks (TaskCreate, then TaskUpdate as each starts and ends): the user's board shows "
-        u"them on the job's card, the one in progress as what the job does now.",
-        u"- Keep `%s/board.md` up to date whenever one of these changes (rewrite the file; `none` when empty): "
-        u"`## Decision needed` (a decision someone must make: who, and the question), `## Blocked` (what stops "
-        u"you), `## To check` (what the user should check before taking the change, and why: a test you could "
-        u"not run, a mock, an assumption). The job's card and its handover question show them; drop a line "
-        u"once it no longer holds." % folder.replace("\\", "/"),
-        u"1. Do the plan's steps. A `normal` or `large` job is test first: for each step that changes "
-        u"behaviour, write the failing test, run it and see it fail as expected, make the change, run it and see "
-        u"it pass. Skip the test first only where the plan says so (a throwaway prototype, generated code, config "
-        u"files, with the user's permission). Mode `subagent-driven`: give each step to a fresh subagent (Agent) "
-        u"with the step, the plan's path and `cwd`, and have each step reviewed before the next (step 2 with "
-        u"`--step <k>/<n>`: that step only); after the last step, the final review (no `--step`) covers the whole "
-        u"change. Mode `native`: do the steps yourself, and one final review covers them all.",
-        u"2. Ask for a review (a `small` job has none: go to step 4): `%s job review %s%s --text -` with your "
-        u"request on stdin: what you changed and why, the tests you ran and their result, and what you want "
-        u"looked at hardest. OKe writes the round's assignment (where the change is, your request) and starts "
-        u"your reviewer `%s`, or says it already runs: then SendMessage it as the output says. Then wait for its "
-        u"message: never review the change yourself or with a subagent of your own. Only a final review's pass "
-        u"(no `--step`) lets the job be done."
-        % (cmd, job, u" --files <each file you changed>" if in_place else u"", reviewer),
-        u"3. The reviewer sends you its findings. Fix each one you agree with, run the tests again, and tell "
-        u"the reviewer what you changed and why you left any finding as it is. Repeat from step 2.",
-        u"4. When the work is done (and its last review passed), run the project's full test suite in `cwd`. "
-        u"Any failure: no done; report `question` with the failures and whether your change caused them (step 5). "
-        u"All pass: write your report: `%s job worked %s` with the report on stdin (`--text -`): `type: done`, "
-        u"`---`, then `## Summary` (what changed, the files) and `## Test output` (the suite's command, the end of "
-        u"its output and a last line `exit code: <n>`, from a run made now: never a claim without that output). "
-        u"Then SendMessage your PM `%s`: `[%s w] done`." % (cmd, job, pm, job),
-        u"5. Only the user can decide something: write the report as `type: question` (the question and 2 to 4 "
-        u"options under `## Question`) the same way, SendMessage `%s` `[%s w] question`, and wait for its "
-        u"answer. Cannot go on at all: `type: failed`, the same way." % (pm, job),
-        u"- Your PM may message you (new words from the user, a change of plan): read them and go on.",
-        u"- Commit only when your PM tells you to. Push only when your PM tells you to (never force).",
-        u"- What you commit is the job's result only: never a cache, build output or log, and never a script, "
-        u"note or scratch file you made for yourself while working. `git status` shows each file: add the job's "
-        u"files by name (never `git add -A` or `.`), and delete your own leftovers instead of committing them.",
-        u"- The user's handover choice comes from your PM as `[%s] handover: <choice>` (with the base branch, and "
-        u"any words of the user's). Deliver it yourself, then write the report as in step 4 (`## Summary`: the "
-        u"merge commit, the pull request's URL or the commit; `## Test output`: the run you made, or `not run: "
-        u"<why>`) and SendMessage your PM `[%s w] done`:" % (job, job),
-        u"  - `merge into <base>`: commit the job's change on its branch, bring it into `<base>` and push `<base>` "
-        u"when it has a remote (a plain push). When `<base>` moved since the job started, merge it into the job's "
-        u"branch first and resolve what conflicts; run the tests again when that brought in others' changes (your "
-        u"judgment: what you tested is not what lands). Never disturb the user's own checkout: their uncommitted "
-        u"files stay as they are, nothing is reset, stashed or forced. When git refuses (their files are in the "
-        u"way, a conflict you cannot settle, a rejected push), stop and report `question` with the options.",
-        u"  - `pr`: commit, push the job's branch and open a pull request into `<base>` (`gh pr create`, its title "
-        u"and body from your report). An open one already: say so with its URL.",
-        u"  - `commit` / `commit-push`: commit the job's files here (and push the current branch, plainly).",
-        u"  - A repository with no git identity for the commit's author: report `question` asking the user for one.",
-        feedback_line(cmd)]
+    # who it is and how it starts, only: its rules are agents/worker.md (its system prompt), and what to do
+    # now its PM sends it with SendMessage
+    lines = head + [u"reviewer: %s" % reviewer, u"jobdir: %s" % jdir, u"oke: %s" % cmd, u"---"]
     path = os.path.join(folder, "assignment.md")
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
@@ -2626,6 +2571,9 @@ def cmd_job_work(args):
     if rec.get("alive"):
         out["alive"] = True
         out["tell"] = "it runs already: SendMessage %s what changed" % rec["agent"]
+    else:
+        out["tell"] = ("it waits for its job: SendMessage %s `[%s] work:` what to do now (do the plan, or what "
+                       "is left of it, and anything the plan does not say)" % (rec["agent"], args.slug))
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -2640,9 +2588,8 @@ def cmd_job_review(args):
     if info.get("phase") in DONE_PHASES:
         return fail("job %s is %s: no review now (a change the user asks for opens it again)"
                     % (args.slug, info.get("phase")))
-    request = (stdin_text() if getattr(args, "text", None) == "-" else getattr(args, "text", None) or "").strip()
     code, out = quietly(cmd_reviewer, argparse.Namespace(slug=args.slug, files=args.files, earlier=None,
-                                                         prompt=None, request=request))
+                                                         prompt=None))
     if code:
         return code
     made = json.loads(out)
@@ -2682,10 +2629,11 @@ def cmd_job_review(args):
     res = {"reviewer": rec["agent"], "round": made["seq"], "assignment": made["assignment"]}
     if rec.get("alive"):
         res["alive"] = True
-        res["tell"] = "SendMessage %s `[%s r%s] ready: %s` and what you changed and ran" % (
-            rec["agent"], args.slug, made["seq"], made["assignment"])
     else:
         res["started"] = True
+    # the request is the worker's own: OKe copies nothing of the change into it
+    res["tell"] = ("SendMessage %s `[%s r%s] ready: %s`, what you changed and why, the tests you ran and their "
+                   "result, and what to look at hardest" % (rec["agent"], args.slug, made["seq"], made["assignment"]))
     # seen live: a worker also ran a review subagent of its own, so the round was reviewed twice
     res["next"] = "wait for the reviewer's findings (it sends them with SendMessage); do not review it yourself"
     print(json.dumps(res, ensure_ascii=False))
@@ -5050,9 +4998,6 @@ def cmd_reviewer(args):
     lines += review_pointers(args.slug, cwd, diff_args,
                              rb.get("commit") or (diff_args[0] if wt.get('path') and diff_args else base),
                              rb.get("prefix") or "")
-    request = (getattr(args, "request", None) or u"").strip()
-    if request:  # the worker's own words: what it changed and what it ran
-        lines += [u"## The worker's request", request]
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)
@@ -6584,7 +6529,6 @@ def build_parser():
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="*", help="a job in place: the files it changed")
     jrv.add_argument("--step", help="k/n: a review of the plan's step k of n only (subagent-driven)")
-    jrv.add_argument("--text", help="the worker's request: what it changed and what it ran (`-`: stdin)")
     jv = job_sub.add_parser("verdict", help="the reviewer: the round's verdict, findings on stdin")
     jv.add_argument("slug")
     jv.add_argument("verdict", choices=("pass", "changes"))

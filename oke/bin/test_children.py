@@ -67,7 +67,8 @@ class TestWork(ChildBase):
         self.assertEqual(code, 0, self.err)
         self.assertEqual(out["worker"], "fix-a")
         name, place, argv, prompt = self.rt.started[0]
-        self.assertIn("worker for job fix-a (PM pm-toy)", prompt)
+        self.assertIn("worker for job fix-a (PM pm-toy, reviewer fix-a-rv;", prompt)
+        self.assertIn("Your PM sends you the job with SendMessage: wait for it.", prompt)
         sid = argv[argv.index("--session-id") + 1]
         self.assertEqual((basic.read_session(oke, sid) or {}).get("pm"), "pm-toy")
         settings = argv[argv.index("--settings") + 1]
@@ -116,15 +117,21 @@ class TestWork(ChildBase):
         self.assertIn("--session-id", self.rt.started[-1][2])
         self.assertIn("dead", [e["kind"] for e in oke.read_feedback()])
 
-    def test_its_assignment_tells_it_how_to_get_a_review_and_report(self):
-        self.run_cli("job", "work", "fix-a", "--mcp", "codegraph")
+    def test_it_starts_empty_with_its_rules_and_waits_for_its_pm(self):
+        code, out = self.run_cli("job", "work", "fix-a", "--mcp", "codegraph")
+        self.assertIn("SendMessage fix-a `[fix-a] work:`", out["tell"])  # the PM sends the job
         path = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w", "assignment.md")
         with io.open(path, encoding="utf-8") as f:
             text = f.read()
         self.assertIn("mcp: codegraph", text)
-        self.assertIn("job review fix-a --files", text)  # in place: it names its files
-        self.assertIn("job worked fix-a", text)
-        self.assertIn("`[fix-a w] done`", text)
+        self.assertNotIn("job review", text)  # who it is only: no rules, no job
+        argv = self.rt.started[0][2]
+        with io.open(argv[argv.index("--append-system-prompt-file") + 1], encoding="utf-8") as f:
+            rules = f.read()
+        self.assertIn("job review <job>` (a job in place adds `--files", rules)
+        self.assertIn("job worked <job>", rules)
+        self.assertIn("never a script, note or scratch file you made for yourself", rules)
+        self.assertNotIn("name: worker", rules)  # the subagent's frontmatter is not its prompt
 
 
 class TestReview(ChildBase):
@@ -139,6 +146,7 @@ class TestReview(ChildBase):
         self.assertEqual((out["reviewer"], out["round"]), ("fix-a-rv", 1))
         self.assertTrue(out["started"])
         self.assertIn("do not review it yourself", out["next"])  # seen live: a worker reviewed it twice
+        self.assertIn("SendMessage fix-a-rv `[fix-a r1] ready: ", out["tell"])  # the request is the worker's
         prompt = self.rt.started[0][3]
         self.assertIn("reviewer for job fix-a (PM pm-toy, worker fix-a;", prompt)
         argv = self.rt.started[0][2]

@@ -56,6 +56,8 @@
 
 ### 2. 세션 명령 (모든 역할이 쓴다)
 
+> **바뀐 결정 (2026-12-06, A안):** `oke start`, `ps`, `screen`, `close`, `keys`는 만들지 않는다. worker는 `oke job work <job>`, 리뷰어는 `oke job review <job>`, PM은 지금처럼 띄운다. 이 명령들은 빈 세션을 띄우고 job 기록(단계, 탭)과 리뷰 회차 파일(seq, 볼 위치)만 만든다. 역할 규칙(`agents/worker.md`, `agents/reviewer.md`)은 시스템 프롬프트로 들어가고, worker는 wiki도 함께 받는다. 첫 일은 띄운 쪽이 SendMessage로 보낸다(PM → worker `[<job>] work:`, worker → 리뷰어 `[<job> rN] ready: <회차 파일>` + 바꾼 것, 돌린 테스트, 중점적으로 볼 곳). 탭 보기, 닫기, 키 보내기는 에이전트가 herdr로 직접 한다. 아래 문서의 `oke start <이름> --resume`은 `job work`/`job review`를 다시 부르는 것으로 읽는다.
+
 | 명령 | 하는 일 |
 |---|---|
 | `oke start <이름> --role <pm\|worker\|reviewer> --cwd <폴더> [--model] [--tools] [--resume]` | 빈 Claude 세션을 herdr 탭으로 띄운다. 탭 위치 정하기, 설정 파일, 권한 모드, 역할별 도구 목록, 이름, 폴더 신뢰 대화창 응답, 재시도를 맡는다. 첫 지시는 띄운 쪽이 SendMessage로 보낸다 |
@@ -179,7 +181,7 @@
 
 1. **인계와 정리**: 선택지 3개, worker가 처리, PM이 정리, base 브랜치 기록, 캐시 지침 삭제. (지금 당장 문제인 "main으로 잘못 merge"를 먼저 없앤다)
 2. **리뷰**: worker가 리뷰어를 띄우고 요청을 보낸다. 리뷰어는 `agents/reviewer.md`를 읽는다. 리뷰 요청문 조립을 삭제한다.
-3. **`oke start`, `ps`, `screen`, `close`, `keys`**: 빈 세션 띄우기로 정리한다. 역할별 도구 목록과 신원 환경 변수를 넣는다. worker, 리뷰어, PM 띄우기를 여기로 옮긴다.
+3. **(A안으로 바뀜: 위 2절의 결정)** ~~`oke start`, `ps`, `screen`, `close`, `keys`~~: 빈 세션 띄우기로 정리한다. 역할별 도구 목록과 신원 환경 변수를 넣는다. worker, 리뷰어, PM 띄우기를 여기로 옮긴다.
 4. **통신과 감시**: orchestrator → PM을 SendMessage로 바꾼다. 메일함, mod의 메일 넣기, 입력창 검사, 추천 문구 끄기, 재촉, 대신 보내기, 시간 기준 조용함을 삭제한다. mod의 감시를 "맡은 세션을 보고 알리기만"으로 줄이고 PM의 mod에도 둔다. orchestrator와 PM 지침에 조치 방법을 넣는다.
 5. **나머지 삭제**: 권한과 MCP 계산, 위험한 git 차단 hook, OKe의 worktree 정리 코드. 남은 테스트를 정리한다.
 
