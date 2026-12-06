@@ -269,9 +269,50 @@ class TestClean(DoneBase):
         with open(os.path.join(self.wt, "notes.txt"), "w") as f:
             f.write("the user's\n")
         self.assertEqual(self.cli("job", "clean", "fix-a"), 1)
-        self.assertIn("contains modified or untracked files", self.err)  # git's own refusal
+        self.assertIn("in no commit", self.err)
+        self.assertIn("notes.txt", self.err)  # the user decides on each file it names
         self.assertTrue(os.path.isdir(self.wt))
         self.assertEqual(self.cli("job", "clean", "fix-a", "--force"), 0, self.err)
+
+    def test_a_cache_counts_unless_the_repository_ignores_it(self):
+        # OKe keeps no list of caches: one git shows is in no commit like any file; .gitignore decides
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        os.makedirs(os.path.join(self.wt, "__pycache__"))
+        with open(os.path.join(self.wt, "__pycache__", "m.cpython-312.pyc"), "w") as f:
+            f.write("x")
+        self.assertEqual(self.cli("job", "clean", "fix-a"), 1)
+        self.assertIn("__pycache__/m.cpython-312.pyc", self.err)
+        self.assertTrue(os.path.isdir(self.wt))
+        with open(os.path.join(self.wt, ".git", "info", "exclude") if os.path.isdir(
+                os.path.join(self.wt, ".git")) else os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("__pycache__/\n")
+        self.assertEqual(self.cli("job", "clean", "fix-a"), 0, self.err)
+        self.assertFalse(os.path.isdir(self.wt))
+
+    def test_a_file_written_while_the_tabs_close_keeps_the_worktree_and_is_named(self):
+        # the check found it clean; a closing process wrote a file before git removed it
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        real = oke.close_worktree_places
+
+        def closing(*a, **k):
+            with open(os.path.join(self.wt, "late.log"), "w") as f:
+                f.write("x")
+            return []
+        oke.close_worktree_places = closing
+        try:
+            self.assertEqual(self.cli("job", "clean", "fix-a"), 1)
+        finally:
+            oke.close_worktree_places = real
+        self.assertIn("late.log", self.err)
+        self.assertTrue(os.path.isdir(self.wt))
+
+    def test_a_non_ascii_file_is_named_as_it_is(self):
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        with io.open(os.path.join(self.wt, u"메모.txt"), "w", encoding="utf-8") as f:
+            f.write(u"x")
+        self.assertEqual(self.cli("job", "clean", "fix-a"), 1)
+        self.assertIn(u"메모.txt", self.err)
+        self.assertEqual(oke.worktree_files(self.wt), [u"메모.txt"])
 
     def test_an_open_job_is_not_cleaned(self):
         self.job("fix-b", "working")

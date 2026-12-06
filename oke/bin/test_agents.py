@@ -506,6 +506,30 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         oke.pm_running("pm-toy")
         self.assertNotIn(["pane", "close", "w1:p3"], self.calls())
 
+    def test_a_pm_that_fails_to_start_leaves_no_tab(self):
+        # seen live: each failed start left a tab with a stuck claude (four calcpm tabs)
+        self.scenario(**{"agent start": [E("unexpected")]})
+        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertIn(["pane", "close", "w9:p1"], self.calls())
+
+    def test_a_failed_start_keeps_its_tab_when_it_may_hold_an_agent(self):
+        # at a dialog: the user answers it there
+        self.scenario(**{"agent start": [E("unexpected", "claude stopped at a dialog")]})
+        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
+        # an agent runs in the new tab after all: the start only looked failed
+        self.scenario(**{"agent start": [E("unexpected")],
+                         # the 5th list is the one after the failed starts (resumed, then fresh)
+                         "agent list": [J({"agents": []})] * 4 + [
+                             J({"agents": [AG("someone", pane="w9:p1", session="s-y")]}), J({"agents": []})]})
+        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
+        # herdr cannot list its agents: unknown, so the tab stays
+        self.scenario(**{"agent start": [E("unexpected")],
+                         "agent list": [J({"agents": []})] * 4 + [E("herdr_unavailable"), J({"agents": []})]})
+        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
+
     def test_a_live_pm_is_left_alone(self):
         self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})
         self.assertEqual(oke.pm_running("pm-toy"), "alive")

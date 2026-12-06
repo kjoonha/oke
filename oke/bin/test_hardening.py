@@ -101,14 +101,14 @@ class TestClaudeDevFixes(unittest.TestCase):
     config = {"models": {}, "wiki_path": "/w", "lean_launch": False}
 
     def denied(self, role, folder=None):
-        args = oke.launch_args(role, self.config, "/h", "/p", folder=folder)
-        return args[args.index("--disallowedTools") + 1:] if "--disallowedTools" in args else []
+        from test_oke import rules
+        return rules(oke.launch_args(role, self.config, "/h", "/p", folder=folder), "deny")
 
     def test_a_pm_gets_no_launch_deny_rules_for_its_subagents_would_get_them(self):
         # a deny rule given at launch reaches the PM's work subagent too: the mod refuses the PM itself
-        self.assertNotIn("--disallowedTools", oke.launch_args("pm", self.config, "/h", "/p"))
+        from test_oke import rules
         self.assertEqual(self.denied("pm"), [])
-        self.assertNotIn("--disallowedTools", oke.launch_args("pm", dict(self.config, lean_launch=True), "/h", "/p"))
+        self.assertEqual(rules(oke.launch_args("pm", dict(self.config, lean_launch=True), "/h", "/p"), "deny"), [])
 
     def test_the_orchestrator_gets_the_git_deny_rules(self):
         for role in ("orchestrator",):
@@ -121,8 +121,7 @@ class TestClaudeDevFixes(unittest.TestCase):
             self.assertNotIn("Bash(git push:*)", self.denied(role))  # a plain push is allowed
             self.assertIn("Bash(git reset --hard:*)", self.denied(role))
             self.assertIn("Bash(git branch --delete --force:*)", self.denied(role))
-        args = oke.launch_args("orchestrator", self.config, "/h", "/p")
-        self.assertIn("Bash(git push --force:*)", args[args.index("--disallowedTools") + 1:])
+
 
     def test_the_orchestrator_keeps_whole_tree_calls(self):
         self.assertNotIn("Bash(git stash:*)", self.denied("orchestrator"))

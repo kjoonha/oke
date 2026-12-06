@@ -139,7 +139,13 @@ class TestReview(ChildBase):
         self.assertNotIn("Edit", tools)
         self.assertNotIn("Write", tools)
         with io.open(os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
-            self.assertIn("Review critically", f.read())
+            how = f.read()
+        self.assertIn("Review critically", how)
+        # the session never reads agents/reviewer.md: its assignment carries the rules on the worker's word
+        self.assertIn("is a claim, never proof", how)
+        self.assertIn("never against the worker's word", how)
+        self.assertIn("not the tests", how)  # read-only: no "run the checks you need" against it
+        self.assertIn("leaving a finding unfixed", how)
         code, out = self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"no findings")
         self.assertEqual(code, 0, self.err)
         self.assertIsNone(oke.review_block("fix-a"))

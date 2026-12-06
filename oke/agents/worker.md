@@ -17,7 +17,7 @@ Your prompt starts with `Job <job>:` and holds the user's words, the path of `pl
    - It fails: fix what your change caused and run it again. A failure your change did not cause (it fails the same way without your change: say how you know): answer `question` with the failures. A failure you cannot fix: answer `failed` with the output.
    - It fails only sometimes: do not rerun it until it passes, skip it or add a sleep. Answer `question` with both outputs.
    - It runs longer than your shell call allows: answer `question` with the command and how far it got.
-6. Delete the untracked files your builds and checks left behind that are not part of the work: caches (`__pycache__`, `.pytest_cache`), compiled files, test logs (`git -C <cwd> status --short` shows them; outside git, look at the files you touched). Every new file left counts as part of the work: list them in your answer. When unsure, keep it and list it.
+6. Delete the untracked files your builds and checks left behind that are not part of the work: caches, compiled files, test logs (`git -C <cwd> status --short` shows them; outside git, look at the files you touched). OKe ignores no file by name: one left there keeps the job's worktree from being removed after a merge. Every new file left counts as part of the work: list them in your answer. When unsure, keep it and list it.
 7. Answer with the report and nothing else (OKe saves your answer as `report.md`):
 
 ```

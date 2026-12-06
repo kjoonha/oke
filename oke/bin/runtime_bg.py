@@ -137,17 +137,14 @@ def as_agent(a):
 
 
 def without_bypass(argv):
-    """bypassPermissions -> dontAsk with the agent's own tools allowed. `--bg` takes
-    bypass only with the user's disclaimer acceptance from user settings, which a lean
-    child does not read (seen live), and a bg session cannot answer a dialog anyway:
-    dontAsk denies anything else instead of asking."""
+    """bypassPermissions -> dontAsk. `--bg` takes bypass only with the user's disclaimer acceptance from
+    user settings, which a lean child does not read (seen live), and a bg session cannot answer a dialog
+    anyway: dontAsk denies anything else instead of asking. The agent's own tools are allowed by its
+    settings file (OKe writes its allow rules there)."""
     argv = list(argv)
-    if "bypassPermissions" not in argv:
-        return argv
-    argv[argv.index("bypassPermissions")] = "dontAsk"
-    tools = argv[argv.index("--tools") + 1].split(",") if "--tools" in argv else ["Bash", "Read", "Edit", "Write"]
-    # --allowedTools takes every word after it: it goes last
-    return argv + ["--allowedTools"] + tools
+    if "bypassPermissions" in argv:
+        argv[argv.index("bypassPermissions")] = "dontAsk"
+    return argv
 
 
 def with_bg_settings(argv, folder):

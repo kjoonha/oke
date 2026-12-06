@@ -620,7 +620,7 @@ def launcher_bypasses():
     return False
 
 
-def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False):
+def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, allow=(), deny=()):
     """Settings for a lean child: only the user's herdr hooks (herdr learns the session
     id from them), PreToolUse guards, deny rules, env, and the plugins
     its assignment asks for.
@@ -634,6 +634,7 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False):
             hooks[event] = kept
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)  # the user's own mods would load in every child
+    env.update(CHILD_ENV)
     # basic mode's hooks skip a team agent; a worker and a reviewer get their PM's memory: empty, over the
     # OKE_TEAM=1 of the PM whose command starts them
     env["OKE_TEAM"] = "1" if team else ""
@@ -653,12 +654,16 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False):
     # the user's deny rules and PreToolUse guards hold in a lean child too; `ask` rules
     # are left out: under dontAsk they would refuse silently what the user only wanted to see
     perms = user.get("permissions") if isinstance(user.get("permissions"), dict) else {}
-    deny = [r for r in perms.get("deny") or [] if isinstance(r, str)]
+    own = [r for r in perms.get("deny") or [] if isinstance(r, str)]
+    deny = own + [r for r in deny if r not in own]
     guards = [g for g in (user.get("hooks") or {}).get("PreToolUse") or [] if isinstance(g, dict)]
     if guards:
         hooks["PreToolUse"] = guards  # the herdr groups of this event are among them
-    if deny or dirs:
+    settings.update(CHILD_SETTINGS)
+    if deny or dirs or allow:
         settings["permissions"] = {}
+    if allow:
+        settings["permissions"]["allow"] = list(allow)
     if deny:
         settings["permissions"]["deny"] = deny
     if dirs:
@@ -676,13 +681,29 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False):
 ICON_SETS = ("emoji", "nerd", "plain")
 
 
-def write_dirs_settings(folder, dirs, child=False):
-    """Settings for a child started without lean_launch: only the folders it may read beyond its own,
-    laid over the user's settings (which it reads as usual). Returns the file path, or None if unwritable."""
+# Every child: no grey prompt suggestion in its input row (OKe would read it as text the user is typing
+# there and hold the agent's mail: seen live)
+CHILD_SETTINGS = {"promptSuggestionEnabled": False}
+# ... and in its env: CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION beats promptSuggestionEnabled, and the user's settings
+# or shell (a herdr pane inherits it) may set it true; a flag settings file's env comes last
+CHILD_ENV = {"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false"}
+
+
+def write_dirs_settings(folder, dirs, child=False, allow=(), deny=()):
+    """Settings for a child started without lean_launch: the folders it may read beyond its own and its
+    allow and deny rules, laid over the user's settings (which it reads as usual). Returns the file path,
+    or None if unwritable."""
     path = os.path.join(folder, "dirs-settings.json")
-    settings = {"permissions": {"additionalDirectories": list(dirs)}}
+    settings = dict(CHILD_SETTINGS, permissions={"additionalDirectories": list(dirs)})
+    if allow:
+        settings["permissions"]["allow"] = list(allow)
+    if deny:
+        settings["permissions"]["deny"] = list(deny)
+    # as a lean child's: a herdr pane does not inherit OKE_HOME, and without it the agent's mod looked
+    # its job up in ~/.oke ("unknown job": seen live); basic mode's hooks skip a team agent
+    settings["env"] = dict(CHILD_ENV, OKE_HOME=oke_home(), OKE_TEAM="" if child else "1")
     if child:
-        settings["env"] = {"OKE_FOLDER": folder}  # its mod keeps its task list there, for the board
+        settings["env"]["OKE_FOLDER"] = folder  # its mod keeps its task list there, for the board
     try:
         write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
     except (IOError, OSError):
@@ -1049,26 +1070,32 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     if effort in EFFORTS:
         args += ["--effort", effort]  # config.json `effort`; a role left out keeps the user's setting
     bypass = launcher_bypasses()
-    settings = config.get("lean_launch", True) and write_lean_settings(folder, header_list(header, "plugins"), dirs,
-                                                                      team=role not in CHILD_ROLES, bypass=bypass)
-    if not settings:
-        # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
-        # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
-        plain = write_dirs_settings(folder, dirs, child=role in CHILD_ROLES)
-        if plain:
-            args += ["--settings", plain]
-        else:
-            for d in dirs:
-                args += ["--add-dir", d]
-    if settings:
-        args += ["--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings]
-        tools = ROLE_TOOLS.get(role, ROLE_TOOLS["pm"])
-        tools = tools + [t for t in header_list(header, "tools") if t not in tools]
-        args += ["--tools", ",".join(tools)]
+    lean = config.get("lean_launch", True)
+    tools = ROLE_TOOLS.get(role, ROLE_TOOLS["pm"])
+    tools = tools + [t for t in header_list(header, "tools") if t not in tools]
+    servers = {}
+    if lean:
         known = user_mcp_servers()
         servers = dict((n, known[n]) for n in header_list(header, "mcp") if n in known)
         # the servers it gets, its own and its plugins', are allowed by name: dontAsk refuses the rest
-        tools = tools + ["mcp__" + mcp_rule_name(n) for n in sorted(servers)]             + plugin_mcp_rules(header_list(header, "plugins"))
+        allow = tools + ["mcp__" + mcp_rule_name(n) for n in sorted(servers)]             + plugin_mcp_rules(header_list(header, "plugins"))
+    else:
+        # the user's settings load too: its skills, the user's MCP servers and enabled plugins' servers
+        # (an allow rule names each server: Claude Code takes no mcp__* there)
+        allow = tools + ["Skill"] + ["mcp__" + mcp_rule_name(n) for n in sorted(user_mcp_servers())]             + plugin_mcp_rules(user_plugins())
+    allow = sorted(set(allow), key=allow.index)
+    # deny rules beat allow rules and bypass mode, and reach the session's subagents too: only a role
+    # with none that need git gets them. A PM's work subagent runs destructive git when the job needs
+    # it, so the mod's gitDenied refuses it to the PM itself instead (never to its subagents).
+    deny = GIT_DENY_RULES if role != "pm" else []
+    # The rules go in the settings file, not on the command line: herdr types the command into the pane,
+    # and 40 rules took minutes to type on a busy machine (agents timed out starting: seen live)
+    plain = None
+    settings = lean and write_lean_settings(folder, header_list(header, "plugins"), dirs,
+                                            team=role not in CHILD_ROLES, bypass=bypass, allow=allow, deny=deny)
+    if settings:
+        args += ["--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings,
+                 "--tools", ",".join(tools)]
         if servers:
             path = os.path.join(folder, "mcp.json")
             try:
@@ -1076,30 +1103,24 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
                 args += ["--mcp-config", path]
             except (IOError, OSError):
                 pass  # the child starts without them
+    else:
+        # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
+        # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
+        plain = write_dirs_settings(folder, dirs, child=role in CHILD_ROLES, allow=allow, deny=deny)
+        if plain:
+            args += ["--settings", plain]
+        else:  # unwritable: on the command line
+            for d in dirs:
+                args += ["--add-dir", d]
     if resume:
         args += ["--resume", resume]
-    if settings and bypass:
-        # in the orchestrator's class, or each message between them waits for the user's approval (seen
-        # live); its settings skip bypass mode's warning dialog
-        args += ["--permission-mode", "bypassPermissions", "--allowedTools"] + tools
-    elif settings:
-        # dontAsk with the agent's own tools allowed: the prompting class, as the orchestrator's
-        # session; --allowedTools goes last
-        args += ["--permission-mode", "dontAsk", "--allowedTools"] + tools
-    elif bypass:
-        args += ["--permission-mode", "bypassPermissions"]
-    else:
-        # without lean settings, in the prompting class too: dontAsk with the role's tools, the PM's extras,
-        # skills and the user's MCP servers allowed (the user's own allow rules hold as well)
-        # (an allow rule names each server: Claude Code takes no mcp__* there)
-        allowed = ROLE_TOOLS.get(role, ROLE_TOOLS["pm"]) + ["Skill"] + header_list(header, "tools")
-        allowed += ["mcp__" + mcp_rule_name(n) for n in sorted(user_mcp_servers())] + plugin_mcp_rules(user_plugins())
-        args += ["--permission-mode", "dontAsk", "--allowedTools"] + sorted(set(allowed), key=allowed.index)
-    # deny rules beat allow rules and bypass mode, and reach the session's subagents too: only a role
-    # with none that need git gets them. A PM's work subagent runs destructive git when the job needs
-    # it, so the mod's gitDenied refuses it to the PM itself instead (never to its subagents).
-    if role != "pm":
-        args += ["--disallowedTools"] + GIT_DENY_RULES
+    # in the starting session's permission class, or each message between them waits for the user's
+    # approval (seen live): bypass (its settings skip bypass mode's warning dialog), else dontAsk with
+    # the agent's own tools allowed
+    args += ["--permission-mode", "bypassPermissions" if bypass else "dontAsk"]
+    if not settings and not plain:
+        # these take every argument after them: last
+        args += (["--disallowedTools"] + list(deny) if deny else []) + ["--allowedTools"] + allow
     return args
 
 
@@ -1436,6 +1457,14 @@ def agent_named(name):
         return any(a.get("name") == name for a in list_agents())
     except HerdrError:
         return False
+
+
+def place_holds_agent(place, name):
+    """Does an agent run in `place` or under `name`? None when the runtime cannot say."""
+    try:
+        return any(a.get("pane_id") == place or a.get("name") == name for a in runtime().agents())
+    except HerdrError:
+        return None
 
 
 def pm_alive(state, name):
@@ -2633,8 +2662,13 @@ def review_how(job, info, failed, step=None):
     return u"\n".join([
         u"", u"## How you review (OKe)"] + scope + [
         u"- Review critically: look for what is wrong, missing or unproven, not for reasons to pass. Check the "
-        u"change against the user's words and the plan (%s). Run the checks you need." % (
+        u"change against the user's words and the plan (%s)." % (
             os.path.join(oke_home(), "jobs", job).replace("\\", "/") + "/intake.md and plan.md"),
+        u"- What the worker says is a claim, never proof: its Test output (nobody ran it again: check that it fits "
+        u"the diff), its report and its messages. Check each acceptance criterion against the code you read "
+        u"(name the file:line), never against the worker's word.",
+        u"- Run read-only commands to look (git diff, git log, git show, grep); not the tests: their result is the "
+        u"worker's Test output above.",
         u"- Read only: change no file, commit nothing.",
         u"- Keep the review's steps as tasks (TaskCreate, TaskUpdate): the user's board shows them on the job's card.",
         u"- What the user should check before taking the change (what you could not verify, and why): end your "
@@ -2644,7 +2678,9 @@ def review_how(job, info, failed, step=None):
         u"findings on stdin (`--text -`: numbered, each with file:line and why)." % (cmd, job, cmd, job),
         tell,
         u"- The worker answers with what it changed: review the new diff (run `%s job review %s` is the "
-        u"worker's; you get its message) and record the next round." % (cmd, job),
+        u"worker's; you get its message) and record the next round. A reason it gives for leaving a finding "
+        u"unfixed (not a problem, out of scope, not worth it) is a claim too: keep the finding unless the code "
+        u"or the plan shows the reason holds." % (cmd, job),
         u"- %d rounds of changes and no pass: SendMessage the PM `%s` `[%s] review stuck: <what is left>` and "
         u"stop. Rounds of changes so far: %d." % (REVIEW_ROUNDS, pm, job, failed),
         feedback_line(cmd), u""])
@@ -4226,6 +4262,17 @@ def pm_running(pm):
                 assignment=os.path.join(pm_dir(pm), "assignment.md"), pane=place, split_from=None, resume=None))
         resume = None
     if code:
+        said = err.getvalue()
+        held = place_holds_agent(place, ((load_state()["pms"].get(pm) or {}).get("pm") or {}).get("agent") or pm)
+        if "stopped at a dialog" not in said and "removed while it started" not in said and held is False:
+            # the place was made for this start (place_for_pm makes a new tab, pane or workspace every
+            # time): a failed claude left in it piles up tabs (seen live: four calcpm tabs). It stays at a
+            # dialog, for the user to answer, and when an agent runs there or under the PM's name (the start
+            # only looked failed) or the runtime cannot say (a closed PM is worse than a spare tab)
+            try:
+                runtime().close(place)
+            except HerdrError:
+                pass
         if pm_alive(load_state(), pm):  # another hand-off started it meanwhile
             return "alive"
         raise StateError("PM %s could not be started: %s" % (pm, err.getvalue().strip() or "spawn failed"))
@@ -4503,8 +4550,8 @@ def branch_state(job, info):
         return out
     files = [] if wt else (info.get("review_files") or [])
     code, st = git_out(cwd, "status", "--porcelain", "--", *files) if files else git_out(cwd, "status", "--porcelain")
-    # untracked byproducts (Python caches) are never the job's work
-    out["uncommitted"] = code == 0 and any(line.strip() and not byproduct(line) for line in st.splitlines())
+    # every file git shows counts: what is no work belongs in the repository's .gitignore, never in a list here
+    out["uncommitted"] = code == 0 and any(line.strip() for line in st.splitlines())
     if not wt:
         return out
     branch = "oke/%s" % job
@@ -4880,7 +4927,7 @@ def new_with_intake(args):
 
 
 def untracked_files(cwd, below=False):
-    """The untracked files of a checkout that can be work (no caches, nothing config ignores), as
+    """The untracked files of a checkout (nothing git ignores), as
     paths from its top; with `below`, only those under `cwd`, as paths from `cwd`."""
     code, out = git_out(cwd, "status", "--porcelain", "-z", "--untracked-files=all")
     if code != 0:
@@ -4888,14 +4935,14 @@ def untracked_files(cwd, below=False):
     prefix = git_out(cwd, "rev-parse", "--show-prefix")[1] if below else ""
     found = []
     for e in out.split("\0"):
-        if e.startswith("?? ") and not byproduct(e) and e[3:].startswith(prefix):
+        if e.startswith("?? ") and e[3:].startswith(prefix):
             found.append(e[3:][len(prefix):])
     return found
 
 
 def changed_files(cwd):
-    """The files under `cwd` that differ from HEAD (changed, staged, deleted or untracked; no caches, nothing
-    config ignores), as paths from `cwd`."""
+    """The files under `cwd` that differ from HEAD (changed, staged, deleted or untracked; nothing git
+    ignores), as paths from `cwd`."""
     # not git_out: its strip would cut the first entry's leading status space
     p = run_timed(["git", "-C", cwd, "status", "--porcelain", "-z", "--untracked-files=all"],
                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -4911,7 +4958,7 @@ def changed_files(cwd):
             continue
         if e[0] in "RC":
             i += 1  # a rename's or copy's source path follows
-        if not byproduct(e) and e[3:].startswith(prefix):
+        if e[3:].startswith(prefix):
             found.append(e[3:][len(prefix):])
     return found
 
@@ -5329,15 +5376,6 @@ def job_record(job):
     return (kept, folder) if isinstance(kept, dict) and kept else (None, None)
 
 
-# An untracked byproduct line of `git status --porcelain`: Python caches only.
-# a cache folder, also each file in it (`git status -uall` lists files, not the folder)
-BYPRODUCT = re.compile(r"^\?\? (.*/)?(?:(?:__pycache__|\.pytest_cache)(?:/.*)?|[^/]*\.py[co])$")
-
-def byproduct(line):
-    """An untracked line of `git status --porcelain` that is never the job's work: Python caches."""
-    return line.startswith("?? ") and bool(BYPRODUCT.match(line))
-
-
 def kill_tree(p):
     """Stop a process and everything it started."""
     try:
@@ -5544,58 +5582,59 @@ def close_worktree_places(rt, main, wt, own=()):
     return closed
 
 
-def remove_byproducts(wt):
-    """Delete the untracked files of the worktree at `wt` that are never a job's work (byproduct)."""
+def worktree_files(wt):
+    """The files of the worktree at `wt` that are in no commit (changed, staged, deleted or untracked;
+    nothing git ignores), as git names them; None when git cannot tell."""
     code, out = git_out(wt, "-c", "core.quotepath=off", "status", "--porcelain", "-uall", keep_lead=True)
     if code != 0:
-        return
-    for line in out.splitlines():
-        if byproduct(line):
-            try:
-                os.remove(os.path.join(wt, line[3:].strip('"')))
-            except OSError:
-                pass
+        return None
+    return [line[3:] for line in out.splitlines() if len(line) > 3]
 
 
 def worktree_changed(wt):
-    """Does the worktree at `wt` hold work of its own: a status line that is not a byproduct?"""
-    code, out = git_out(wt, "status", "--porcelain", "-uall", keep_lead=True)
-    return code != 0 or any(line and not byproduct(line) for line in out.splitlines())
+    """Does the worktree at `wt` hold files in no commit (or can git not tell)?"""
+    return worktree_files(wt) != []
+
+
+def kept_files_error(wt, files):
+    """Why a worktree stays: the files in it that are in no commit, for the user to decide on."""
+    if files is None:
+        return "git cannot read %s: it stays" % wt
+    shown = files[:20] + (["... %d more" % (len(files) - 20)] if len(files) > 20 else [])
+    return ("%s holds files that are in no commit, so it stays: %s. Commit them, move them out, or delete "
+            "them (`--force` deletes them with the worktree)" % (wt, ", ".join(shown)))
 
 
 def remove_kept_worktree(job, kept, force):
     """Remove a finished job's worktree (when it is still there) and its branch, by git's own
     rules: without force `git worktree remove` and `git branch -d` refuse what they refuse (a
     changed worktree, an unmerged branch); with force (the user said to throw it away) both
-    go. Returns (removed, branch_left, error): git's last refusal text, else ""."""
+    go. Returns (removed, branch_left, error): why it stays (the files in no commit, or git's last
+    refusal text), else ""."""
     wt = native_path(kept["worktree"]["path"]) if (kept.get("worktree") or {}).get("path") else None
     main = native_path(repo_dir(kept["git_key"]))
     branch = job_branch(job, kept)
     error = ""
     if wt and os.path.isdir(wt):
-        # git decides: it refuses a changed worktree, whose tabs then stay open. Untracked byproducts
-        # (Python caches) are never the job's work and do not stop it
+        # a worktree with files in no commit stays, with its tabs, and the error names those files for
+        # the user to decide on. What is no work (a cache) belongs in the repository's .gitignore
         if force or not worktree_changed(wt):
-            # nothing in it is the job's work (or force): its places close first, as a shell sitting in the
-            # folder keeps Windows from deleting it (seen live: git's first try left a half-deleted folder
-            # git no longer knew), then the caches (a closing process may write them again) and the
-            # checkout go, again for a while while a file stays locked. Places are found by their paths,
-            # never by a stored id: herdr reuses ids
+            # its places close first, as a shell sitting in the folder keeps Windows from deleting it (seen
+            # live: git's first try left a half-deleted folder git no longer knew), then the checkout goes,
+            # again for a while while a file stays locked. Places are found by their paths, never by a
+            # stored id: herdr reuses ids
             try:
                 close_worktree_places(places(), main, wt, own=own_places(kept))
             except HerdrError:
                 pass
-            if not force:
-                remove_byproducts(wt)
             try:
                 runtime_herdr.remove_checkout(wt, main, force)
             except HerdrError as e:
-                error = e.message
+                # a process that was still closing may have written a file into it after the check above
+                left = None if force or not os.path.isdir(wt) else worktree_files(wt)
+                error = kept_files_error(wt, left) if left else e.message
         else:
-            try:
-                runtime_bg.git_worktree_remove(wt, main, force=False)  # git refuses the changed worktree
-            except HerdrError as e:
-                error = e.message
+            error = kept_files_error(wt, worktree_files(wt))
     if wt:
         forget_worktree(wt, worktree_admins(main))
     if wt and os.path.isdir(wt):

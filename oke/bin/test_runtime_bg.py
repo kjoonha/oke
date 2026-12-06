@@ -109,8 +109,7 @@ class TestBgRuntime(BgBase):
 
     def test_bypass_becomes_dont_ask_with_the_role_tools(self):
         argv = runtime_bg.without_bypass(["--tools", "Bash,Edit", "--permission-mode", "bypassPermissions"])
-        self.assertEqual(argv, ["--tools", "Bash,Edit", "--permission-mode", "dontAsk",
-                                "--allowedTools", "Bash", "Edit"])
+        self.assertEqual(argv, ["--tools", "Bash,Edit", "--permission-mode", "dontAsk"])
         self.assertEqual(runtime_bg.without_bypass(["--permission-mode", "dontAsk"]),
                          ["--permission-mode", "dontAsk"])
 

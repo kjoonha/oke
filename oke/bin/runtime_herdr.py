@@ -150,7 +150,9 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
         herdr("agent", "start", agent, "--kind", "claude", "--pane", pane, "--timeout", str(START_TIMEOUT_MS),
               "--", *claude_args)
     except HerdrError as e:
-        if e.code != "agent_not_ready":
+        # herdr says agent_not_ready at a dialog, or only timeout when claude sat at the trust dialog of a
+        # new worktree the whole time (seen live): look at the screen either way
+        if e.code not in ("agent_not_ready", "timeout") or (e.code == "timeout" and not at_trust_dialog(agent)):
             raise
         registered()  # herdr keeps the name even though the agent is not ready
         answer_startup_dialogs(agent, trusted)
@@ -216,6 +218,14 @@ def prompt_seen(agent, prompt, shown=0):
     worse than a retry missed."""
     count = prompt_count(agent, prompt)
     return count is None or count > shown
+
+
+def at_trust_dialog(agent):
+    """Whether the agent's screen shows the folder-trust dialog (False when it cannot be read)."""
+    try:
+        return TRUST_MARKER in herdr_text("agent", "read", agent, "--source", "visible", "--lines", "40").lower()
+    except HerdrError:
+        return False
 
 
 def startup_keys(screen, trusted):

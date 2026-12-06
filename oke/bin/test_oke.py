@@ -20,6 +20,18 @@ import testutil  # noqa: E402
 oke.build_parser = testutil.built_once(oke.build_parser)
 
 
+def rules(args, kind="allow"):
+    """The allow or deny rules a child was started with: from its settings file, else its command line."""
+    if "--settings" in args:
+        with io.open(args[args.index("--settings") + 1], encoding="utf-8") as f:
+            return (json.load(f).get("permissions") or {}).get(kind, [])
+    flag = "--allowedTools" if kind == "allow" else "--disallowedTools"
+    if flag not in args:
+        return []
+    rest = args[args.index(flag) + 1:]
+    return [a for a in rest[:next((k for k, a in enumerate(rest) if a.startswith("--")), len(rest))]]
+
+
 def put_pm(s, key, record):
     """In state `s`: make record's agent a PM with that record, and give it the jobs whose
     git key is `key` (tests). A PM left with no job and no record goes."""
@@ -728,6 +740,29 @@ class TestSpawn(SpawnBase):
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "pm-toy", "down", "enter"]])
 
+    def test_a_start_timeout_at_the_trust_dialog_is_answered(self):
+        # seen live: herdr only timed out while claude sat at a new worktree's trust dialog
+        a = self.assignment("pm-toy", "pm")
+        s = spawn_ok()
+        s["agent start"] = [E("timeout")]
+        trust = {"stdout": " ❯ No, exit\n   Yes, I trust this folder and its repository\n", "exit": 0}
+        s["agent read"] = [trust, trust]
+        s["agent send-keys"] = [J({"type": "ok"})]
+        s["agent wait"] = [AGENT()]
+        s["pane get"] = [PANE(oke.pm_dir("pm-toy"))]
+        self.fake(s)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
+        self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "pm-toy", "down", "enter"]])
+
+    def test_a_start_timeout_elsewhere_still_fails(self):
+        a = self.assignment("pm-toy", "pm")
+        s = spawn_ok()
+        s["agent start"] = [E("timeout")]
+        s["agent read"] = [{"stdout": "PS C:/x> claude --model sonnet\n", "exit": 0}]
+        self.fake(s)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
+        self.assertEqual(self.argv_of("agent", "send-keys"), [])
+
     def test_spawn_waits_for_trust_dialog_to_render(self):
         a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
@@ -860,7 +895,8 @@ class TestSpawn(SpawnBase):
         other = {"hooks": [{"type": "command", "command": "node caveman.mjs"}]}
         with open(os.path.join(conf, "settings.json"), "w") as f:
             json.dump({"hooks": {"SessionStart": [other, herdr_group], "Stop": [other]},
-                       "env": {"PYTHONUTF8": "1"}, "enabledPlugins": {"x@y": True},
+                       "env": {"PYTHONUTF8": "1", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "1"},
+                       "enabledPlugins": {"x@y": True},
                        "autoCompactWindow": 400000, "effortLevel": "high",
                        "modelSettings": {"claude-opus-5-5": {"effortLevel": "medium"}}}, f)
         old = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -875,8 +911,8 @@ class TestSpawn(SpawnBase):
                 os.environ["CLAUDE_CONFIG_DIR"] = old
         self.assertEqual(args[args.index("--setting-sources") + 1], "project,local")
         self.assertIn("--strict-mcp-config", args)
-        # before --allowedTools, which takes every argument after it
-        self.assertLess(args.index("--settings"), args.index("--allowedTools"))
+        # the rules are in the settings file: a long command line took minutes to type (seen live)
+        self.assertNotIn("--allowedTools", args)
         with open(args[args.index("--settings") + 1]) as f:
             lean = json.load(f)
         self.assertEqual(lean["hooks"], {"SessionStart": [herdr_group]})
@@ -887,7 +923,9 @@ class TestSpawn(SpawnBase):
         self.assertEqual(args[args.index("--model") + 1], "opus")
         picked = oke.launch_args("pm", c, self.home, "/p", header={"model": "sonnet"})
         self.assertEqual(picked[picked.index("--model") + 1], "sonnet")  # the job's assignment chose it
+        # the user's CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION would beat promptSuggestionEnabled: false
         self.assertEqual(lean["env"], {"PYTHONUTF8": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+                                       "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false",
                                        "OKE_TEAM": "1", "OKE_HOME": oke.oke_home()})
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
         self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
@@ -897,18 +935,29 @@ class TestSpawn(SpawnBase):
         # no --add-dir: it stops a new session at the folder-trust dialog (Esc there ends the session)
         self.assertNotIn("--add-dir", plain)
         with open(plain[plain.index("--settings") + 1]) as f:
-            self.assertEqual(json.load(f), {"permissions": {"additionalDirectories": [self.home, c["wiki_path"], "/"]}})
+            ps = json.load(f)
+        self.assertEqual(ps["permissions"]["additionalDirectories"], [self.home, c["wiki_path"], "/"])
+        # no grey prompt suggestion in a child's input row: OKe read it as the user's typing (seen live)
+        self.assertIs(ps["promptSuggestionEnabled"], False)
+        # a herdr pane does not inherit OKE_HOME: without it the mod read ~/.oke ("unknown job": seen live)
+        # the user's settings still load under it, and the shell's env reaches a herdr pane: false here wins
+        self.assertEqual(ps["env"], {"OKE_HOME": oke.oke_home(), "OKE_TEAM": "1",
+                                     "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false"})
+        self.assertIs(lean["promptSuggestionEnabled"], False)
         w = oke.launch_args("pm", c, self.home, "/p")
         self.assertTrue({"Agent", "WebFetch", "WebSearch", "TaskGet"} <= set(w[w.index("--tools") + 1].split(",")))
         self.assertEqual("PowerShell" in w[w.index("--tools") + 1].split(","), os.name == "nt")
         # a lean child does not see the user's bypass acceptance: no warning dialog
         self.assertNotIn("bypassPermissions", w)
         self.assertEqual(w[w.index("--permission-mode") + 1], "dontAsk")
-        self.assertEqual(w[w.index("--allowedTools") + 1:], w[w.index("--tools") + 1].split(","))
+        self.assertEqual(rules(w), w[w.index("--tools") + 1].split(","))
         full = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p")
         # without lean settings too, the starting session's class: dontAsk with the role's tools allowed
         self.assertEqual(full[full.index("--permission-mode") + 1], "dontAsk")
-        self.assertIn("Skill", full[full.index("--allowedTools") + 1:])
+        self.assertIn("Skill", rules(full))
+        wf = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
+        self.assertIn("Bash(git push --force:*)", rules(wf, "deny"))
+        self.assertNotIn("--disallowedTools", wf)
         # an orchestrator in bypass mode: its children in that class too (else each message between them
         # waits for the user), with the warning dialog skipped
         state = oke.load_state()
@@ -918,7 +967,7 @@ class TestSpawn(SpawnBase):
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         b = oke.launch_args("pm", c, self.home, "/p")
         self.assertEqual(b[b.index("--permission-mode") + 1], "bypassPermissions")
-        self.assertEqual(b[b.index("--allowedTools") + 1:], b[b.index("--tools") + 1].split(","))
+        self.assertEqual(rules(b), b[b.index("--tools") + 1].split(","))
         with open(b[b.index("--settings") + 1]) as f:
             self.assertTrue(json.load(f)["skipDangerousModePermissionPrompt"])
         basic.touch_session(oke, "orch-sid", permission_mode="auto")
@@ -934,6 +983,7 @@ class TestSpawn(SpawnBase):
         self.assertEqual(w2[w2.index("--permission-mode") + 1], "bypassPermissions")
         w3 = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
         self.assertEqual(w3[w3.index("--permission-mode") + 1], "bypassPermissions")
+        self.assertNotIn("--disallowedTools", oke.launch_args("worker", c, self.home, "/p"))
 
     def test_assignment_header_switches_on_tools_mcp_and_plugins(self):
         conf = os.path.join(self.home, "claude-conf")
@@ -980,12 +1030,12 @@ class TestSpawn(SpawnBase):
             self.assertEqual(json.load(f)["enabledPlugins"], {"sp@m": True})
         # dontAsk refuses a tool no rule allows: the servers it gets are allowed by name (seen live: a
         # plugin's server is `plugin_<plugin>_<server>`)
-        allowed = args[args.index("--allowedTools") + 1:]
+        allowed = rules(args)
         self.assertIn("mcp__codegraph", allowed)
         self.assertIn("mcp__plugin_sp_db_tools__*", allowed)
         self.assertIn("mcp__plugin_sp_search__*", allowed)
         self.assertNotIn("mcp__big", allowed)
-        allowed = plain[plain.index("--allowedTools") + 1:plain.index("--disallowedTools")]
+        allowed = rules(plain)
         self.assertTrue({"mcp__codegraph", "mcp__big", "mcp__plugin_sp_db_tools__*"} <= set(allowed))
 
     def test_spawn_resume_passes_session(self):

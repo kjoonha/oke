@@ -8,8 +8,10 @@ Team mode is experimental and frozen: it is kept working, but it is not where OK
 
 Team mode starts its agents with bypass or dontAsk permissions, so that many background agents do not flood you with prompts: bypass when the session that starts one (your orchestrator for a PM, a PM for its worker) runs in bypass mode, else dontAsk with the agent's own tools allowed, because Claude Code holds a message between sessions of different permission classes until you approve it. Without herdr (background sessions) agents always run dontAsk, so an orchestrator in bypass mode gets its PMs' messages held. Under dontAsk an agent can use only its own tools and MCP servers: its role's tools, the tools and MCP servers its PM added for the job and the MCP servers of the plugins its PM added; with `lean_launch` off, also your user-scope MCP servers and the servers of the plugins your user settings enable. Tools of project or claude.ai MCP servers need an allow rule in your settings, and your `ask` rules refuse there without asking. In return its hooks keep two safety blocks (a session with no role is never refused anything by OKe):
 
-- **Destructive git.** Force, delete, mirror and prune pushes, `reset --hard` and `--merge`, forced `clean`, `checkout -f`, `switch -f`, `branch -D`, `stash drop` and `stash clear`, `update-ref -d`, `filter-branch`, `filter-repo` and `worktree remove --force` are refused to the orchestrator and to a PM's own session (and to a session OKe started that has no role yet), in Bash and in PowerShell. A PM's own session also never switches a branch (`switch`, `checkout -b`). Workers and reviewers are refused no git; their agent files say what they do.
+- **Destructive git.** Force, delete, mirror and prune pushes, `reset --hard` and `--merge`, forced `clean`, `checkout -f`, `switch -f`, `branch -D`, `stash drop` and `stash clear`, `update-ref -d`, `filter-branch`, `filter-repo` and `worktree remove --force` are refused to the orchestrator and to a PM's own session (and to a session OKe started that has no role yet), in Bash and in PowerShell. A PM's own session also never switches a branch (`switch`, `checkout -b`). Workers and reviewers are refused no git by these hooks (their launch still denies the destructive git commands above); their agent files say what they do.
 - **OKe's state file.** An Edit or Write of OKe's `state.json` (or its lock) is refused in every team-mode session, subagents included: use the `oke` command.
+
+An agent works in a folder Claude Code may never have trusted, such as a new worktree of your repository: OKe answers that folder-trust dialog itself, so trusting a repository is implied by giving OKe a job in it. OKe also starts its agents with Claude Code's grey prompt suggestions off.
 
 Nothing else is refused. By convention, and as the skills and agent files say, the orchestrator and the PM never edit a repository or commit (the worker commits when you asked), the wikis change through `oke wiki`, and the reviewer only reads.
 
@@ -29,7 +31,7 @@ Things you can say along the way:
 
 - `cancel <job>`: drop it.
 - A new request that goes on from an earlier job: the orchestrator offers to continue it (`continue <job> (branch oke/<job>)`). An open job takes the request as new requirements; a finished job whose branch is still there gets a new job whose branch starts from that branch, so merging the new branch brings both.
-- Remove a finished job's worktree and branch: `oke job clean <job>` (it runs `git worktree remove` and `git branch -d` and passes git's refusal on, for a changed worktree or an unmerged branch; `--force` maps to git's `--force` and `-D`).
+- Remove a finished job's worktree and branch: `oke job clean <job>` (it runs `git worktree remove` and `git branch -d`; a worktree with files in no commit stays, and the error names each file, as no file is ignored by name (what is never work belongs in `.gitignore`); an unmerged branch passes git's refusal on; `--force` maps to git's `--force` and `-D`).
 
 ## How it is organised
 
