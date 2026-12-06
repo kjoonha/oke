@@ -373,7 +373,8 @@ def kill_pane_claude(pane):
     got = herdr("pane", "process-info", "--pane", pane, check=False)
     procs = ((got or {}).get("process_info") or {}).get("foreground_processes") if isinstance(got, dict) else []
     for p in procs or []:
-        if str(p.get("name", "")).lower().startswith("claude"):
+        exe = p.get("name") or os.path.basename(str((p.get("argv") or [""])[0]))
+        if str(exe).lower().startswith("claude"):
             if os.name == "nt":
                 subprocess.run(["taskkill", "/F", "/PID", str(p["pid"])], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
