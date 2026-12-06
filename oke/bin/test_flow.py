@@ -403,6 +403,34 @@ class TestWarnings(FlowWait):
         self.assertTrue(self.wait().startswith("bad_report again fix-a"))
 
 
+class TestUnheard(FlowWait):
+    """A PM that sits idle with something its mod found about its worker: told after a grace, never at once."""
+
+    def setUp(self):
+        FlowWait.setUp(self)
+        self.alerts, self.after = oke.child_alerts, oke.UNHEARD_AFTER
+        oke.child_alerts = lambda key: [{"key": "gone:fix-a:worker", "text": "job fix-a: its worker fix-a is gone"}]
+
+    def tearDown(self):
+        oke.child_alerts, oke.UNHEARD_AFTER = self.alerts, self.after
+        FlowWait.tearDown(self)
+
+    def test_its_own_mod_gets_the_first_chance(self):
+        self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
+        self.fake({"agent get": [AGENT("idle")]})
+        self.assertIsNone(self.wait())  # within the grace: its mod tells it
+        oke.UNHEARD_AFTER = 0
+        self.assertEqual(self.wait(), "unheard fix-a job fix-a: its worker fix-a is gone")
+        oke.child_alerts = lambda key: []
+        self.assertIsNone(self.wait())  # it acted: nothing to say
+
+    def test_a_working_pm_is_never_told(self):
+        oke.UNHEARD_AFTER = 0
+        self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
+        self.fake({"agent get": [AGENT("working")]})
+        self.assertIsNone(self.wait())
+
+
 class TestNoteThenReport(FlowWait):
     """A note makes the PM's next report at the same seq count as new (the orchestrator waits on it)."""
 

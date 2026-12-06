@@ -184,13 +184,31 @@ class TestChildAlerts(ChildBase):
     def keys(self):
         return [a["key"].split(":")[0] for a in oke.child_alerts("pm-toy")]
 
-    def test_an_idle_worker_with_no_report_since_its_start_is_named(self):
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def pm_report(self, kind, on="worker fix-a"):
+        folder = oke.pm_job_dir("fix-a")
+        self.put(os.path.join(folder, "assignment.md"), "seq: 2\n---\n")
+        self.put(os.path.join(folder, "report.md"), "type: %s\nseq: 2\non: %s\n---\n" % (kind, on))
+
+    def test_an_idle_worker_its_pm_waits_on_is_named(self):
         self.run_cli("job", "work", "fix-a")
+        self.assertEqual(self.keys(), [])  # no PM report waits on it
+        self.pm_report("waiting")
         self.assertEqual(self.keys(), ["idle"])
-        report = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w", "report.md")
-        self.put(report, "type: done\nseq: 1\n---\n")
-        os.utime(report, (time.time() + 5, time.time() + 5))
-        self.assertEqual(self.keys(), [])  # it reported: nothing to say
+        # a report of its own from earlier changes nothing: the PM sent it new work since (seen live)
+        worker = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w", "report.md")
+        self.put(worker, "type: done\nseq: 1\n---\n")
+        self.assertEqual(self.keys(), ["idle"])
+        self.pm_report("done")
+        self.assertEqual(self.keys(), [])  # the PM went on: nothing waits
+        self.pm_report("waiting", on="work subagent a1")
+        self.assertEqual(self.keys(), [])  # a subagent: the orchestrator's watch has it
+        self.pm_report("waiting", on="job fix-b")
+        self.assertEqual(self.keys(), [])  # another job, not this worker
 
     def test_a_working_worker_is_never_named_however_long_it_runs(self):
         self.run_cli("job", "work", "fix-a")

@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childrenSeen, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childrenSeen, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -2020,3 +2020,9 @@ test('an OKe subagent is told how to log a problem with OKe itself', () => {
   expect(line).toContain('go on with your work')
 })
 
+
+test('the person sees which job a PM does not act on', () => {
+  expect(okeLine('$OKE wait shop --jobs returned: unheard fix-a job fix-a: its worker fix-a is gone'))
+    .toBe('🛟 OKe ▸ PM shop: job fix-a: not acting on its worker')
+  expect(okeLine('$OKE wait shop --jobs returned: idle_no_report fix-a')).toBe('🛟 OKe ▸ PM shop: job fix-a: stopped with no report')
+})

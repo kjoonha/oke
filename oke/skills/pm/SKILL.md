@@ -105,7 +105,7 @@ A tool call of yours that was cut off (interrupted, "the user doesn't want to pr
 |---|---|
 | `job <job>: its <role> <name> is gone` | Start it again as the line says (`$OKE job work <job>` or `$OKE job review <job>`: it resumes its conversation), then SendMessage it what it was doing |
 | `job <job>: its <role> <name> is stopped at a dialog: <screen>` | Read its screen (`herdr`), answer the dialog with a key (a folder-trust dialog in its own folder: approve it); when you cannot tell, close the session and start it again |
-| `job <job>: its worker and reviewer sit idle and the worker sent no report` | SendMessage the worker and ask where the job is; no answer by your next turn: start it again |
+| `job <job>: you wait on its worker, but the worker and its reviewer sit idle` | SendMessage the worker and ask where the job is; no answer by your next turn: start it again |
 
 The same trouble three times in a row for one job: report `failed` for that job, with what happened.
 

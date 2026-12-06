@@ -557,7 +557,8 @@ export function okeLine(result: string): string {
   const [, pm, first] = m
   const what = first!.startsWith('gone') ? 'its session is gone'
       : first!.startsWith('blocked') ? 'stuck at a dialog'
-        : first!.replace(/^(idle_no_report|bad_report)( again)? (\S+).*/, 'job $3: stopped with no report')
+        : first!.startsWith('unheard ') ? first!.replace(/^unheard (\S+).*/, 'job $1: not acting on its worker')
+          : first!.replace(/^(idle_no_report|bad_report)( again)? (\S+).*/, 'job $3: stopped with no report')
   return `${FROM_OKE} ▸ PM ${pm}: ${what}`
 }
 

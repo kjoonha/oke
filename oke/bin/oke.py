@@ -2037,6 +2037,11 @@ def check_pm_once(agent, key, with_reports=True):
                 word, why = problem.split(" ", 1)
                 return "?%s %s %s" % (word, name, why)
             return "?idle_no_report %s" % name
+    # what its own mod tells it about its workers and reviewers, still there while it sits idle: told, it
+    # would act. Its mod's prompt can be refused (after an Esc, until someone types there), so the
+    # orchestrator tells it with SendMessage (wait_loop gives its mod UNHEARD_AFTER first)
+    for alert in child_alerts(key):
+        return "?unheard %s %s" % (alert["key"].split(":")[1], alert["text"])
     return None
 
 
@@ -2362,7 +2367,6 @@ def cmd_job_work(args):
     with locked():
         state = load_state()
         if args.slug in state["jobs"]:
-            state["jobs"][args.slug]["work_at"] = time.time()  # a worker report after this answers it
             if state["jobs"][args.slug].get("phase") in ("intake", "planning"):
                 state["jobs"][args.slug]["phase"] = "working"
             save_state(state)
@@ -2559,6 +2563,7 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
     right after input can be stale and a report can be mid-write, so an idle
     verdict needs IDLE_CONFIRMATIONS consecutive polls."""
     idle = gone = 0
+    unheard_since = None
     polls = 0
     outage = 0
     # after_blocked: a key was just sent to a dialog the caller already reported. Do not
@@ -2605,8 +2610,16 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
             # the dialog is at the bottom of the screen; the lines above it change from one look to the next
             bottom = [l.strip() for l in result[len("blocked"):].splitlines() if l.strip()][-3:]
             log_feedback("blocked", "PM %s stopped at a dialog: %s" % (agent, " / ".join(bottom)[:200]), agent)
+        if result is not None and result.startswith("?unheard "):
+            unheard_since = unheard_since or time.time()
+            if time.time() - unheard_since < UNHEARD_AFTER:
+                result = None  # its own mod tells it first
+        else:
+            unheard_since = None
         if result is None:
             idle = 0
+        elif result.startswith("?unheard "):
+            return result[1:]
         elif result.startswith("?"):
             idle += 1
             if idle >= IDLE_CONFIRMATIONS:
@@ -2645,6 +2658,7 @@ def cmd_wait(args):
 
 DONE_PHASES = ("done", "failed")
 GONE_CONFIRMATIONS = 3  # one failed look (a CLI hiccup) is not a death
+UNHEARD_AFTER = 90  # seconds a PM's own mod has to tell it about a worker (it waits three 10 s ticks)
 ORCH_NAME = "oke-orch"
 ORCH_TAB = "oke"  # the herdr tab of the orchestrator; PM tabs beside it carry the PM names
 
@@ -5737,8 +5751,8 @@ CHILD_WATCH_PHASES = ("working", "reviewing")
 
 def child_alerts(key):
     """What PM `key`'s workers and reviewers cannot say themselves, for its mod to tell it: [{"key", "text"}].
-    A session that died, one stopped at a dialog, and a job whose worker and reviewer both sit idle with no
-    worker report since its last `job work`. Never by time: a long run is a run. The mod tells the PM only a
+    A session that died, one stopped at a dialog, and a job whose worker and reviewer both sit idle while
+    the PM's report says it waits on them. Never by time: a long run is a run. The mod tells the PM only a
     key it sees on several ticks in a row, once."""
     out = []
     state = load_state()
@@ -5779,15 +5793,13 @@ def child_alerts(key):
             elif status in ("idle", "done"):
                 idle.append(role)
         if idle is not None and len(idle) == len(CHILD_ROLES) and (info.get("worker") or {}).get("agent"):
-            report = os.path.join(oke_home(), "jobs", name, name + "-w", "report.md")
-            try:
-                reported = os.path.getmtime(report) >= (info.get("work_at") or 0)
-            except OSError:
-                reported = False
-            if not reported:
-                out.append({"key": "idle:%s:%s" % (name, info.get("work_at") or 0),
-                            "text": "job %s: its worker and reviewer sit idle and the worker sent no report since "
-                                    "you started it: SendMessage %s and ask where it is"
+            # the PM still waits on them: had the worker ended, it would have told the PM, and the PM's report
+            # would say what came next
+            seq, header, _ = pm_job_report(name)
+            if header.get("type") == "waiting" and header.get("seq") == seq and wait_target(header).startswith("worker"):
+                out.append({"key": "idle:%s:%s" % (name, seq),
+                            "text": "job %s: you wait on its worker, but the worker and its reviewer sit idle: "
+                                    "SendMessage %s and ask where it is"
                                     % (name, (info.get("worker") or {}).get("agent"))})
     return out
 
