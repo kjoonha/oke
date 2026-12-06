@@ -2,6 +2,7 @@
 a request may end as an answer, a plan may have no Check command, reviews grade each criterion,
 and the board speaks the user's words."""
 import contextlib
+import glob
 import io
 import json
 import os
@@ -268,6 +269,17 @@ class TestBoardWords(S3Base):
         nothing_cut = [t for _, t in oke.board_lines([])]
         self.assertNotIn(oke.FULL_HINT, nothing_cut)
 
+    def test_a_done_job_waiting_for_its_handover_is_said_and_counted(self):
+        card = {"job": "fix-a", "phase": "done", "agents": [], "pending": None, "words": "", "step": "done",
+                "summary": "", "steps": ["plan", "work", "review", "done"], "at": 3, "handover": "waiting"}
+        lines = [t for _, t in oke.board_lines([{"name": "toy", "key": "toy", "pm": None, "jobs": [card]}])]
+        self.assertEqual(lines[0], u"To do for you: 1 question")
+        self.assertIn("job fix-a: done, waiting for your handover choice (merge, PR or later)", lines)
+        card["handover"] = "later"
+        lines = [t for _, t in oke.board_lines([{"name": "toy", "key": "toy", "pm": None, "jobs": [card]}])]
+        self.assertEqual(lines[0], u"To do for you: 0 questions")
+        self.assertTrue(any(t.startswith("job fix-a: done, handover later") for t in lines), lines)
+
 
 class TestPlanned(S3Base):
     def test_planned_on_auto_moves_planning_to_working_and_writes_no_report(self):
@@ -300,7 +312,8 @@ class TestPlanned(S3Base):
     def test_the_orchestrator_cancels_a_working_job(self):
         self.job("fix-a", "working")
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
+        self.assertTrue(glob.glob(os.path.join(self.home, "archive", "fix-a-*")))  # its folder is archived
 
 
 class TestReviewRound1(S3Base):

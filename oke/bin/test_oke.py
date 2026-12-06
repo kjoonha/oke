@@ -519,15 +519,21 @@ class TestCost(Base):
         self.csv("archive/fix-a-20261122-101010/fix-a-w1/usage.csv", "t,opus,5,5,5,5")
         self.csv("pms/backend/usage.csv", "t,opus,7,7,7,7")
         self.csv("usage.csv", "t,opus,9,9,9,9")
+        # dollars: each session's own figure, and what earlier sessions in the same folder banked
+        oke.write_json_atomic(os.path.join(self.home, "jobs", "fix-a", "fix-a-w1", "usage.json"), {"usd": 0.5})
+        oke.write_json_atomic(os.path.join(self.home, "jobs", "fix-a", "fix-a-w1", "usage-prev.json"), {"usd": 0.25})
+        oke.write_json_atomic(os.path.join(self.home, "usage.json"), {"usd": 1.0})
         self.assertEqual(self.cli("cost"), 0)
         out = json.loads(self.out)
         job = out["jobs/fix-a"]
         self.assertEqual(sorted(job.pop("models")), ["opus", "sonnet"])
-        self.assertEqual(job, {"turns": 3, "input": 111, "output": 22, "cache_read": 33, "cache_write": 44})
+        self.assertEqual(job, {"turns": 3, "input": 111, "output": 22, "cache_read": 33, "cache_write": 44,
+                               "usd": 0.75})
         self.assertEqual(out["pms/backend"]["turns"], 1)
-        self.assertEqual(out["orchestrator"]["input"], 9)
+        self.assertEqual((out["orchestrator"]["input"], out["orchestrator"]["usd"]), (9, 1.0))
+        self.assertEqual((out["total"]["turns"], out["total"]["usd"]), (6, 1.75))
         self.assertEqual(self.cli("cost", "fix-a"), 0)
-        self.assertEqual(sorted(json.loads(self.out)), ["archive/fix-a-20261122-101010", "jobs/fix-a"])
+        self.assertEqual(sorted(json.loads(self.out)), ["archive/fix-a-20261122-101010", "jobs/fix-a", "total"])
 
 
 class TestHerdr(Base):

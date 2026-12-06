@@ -700,21 +700,35 @@ CHILD_ROLES = ("worker", "reviewer")
 USAGE_FIELDS = ("input", "output", "cache_read", "cache_write")
 
 
+def usage_place(home, path):
+    parts = os.path.relpath(path, home).replace("\\", "/").split("/")
+    if parts[0] in ("jobs", "archive", "pms"):
+        return "/".join(parts[:2])
+    if parts[0] == "repos":
+        return "old PMs"  # never the orchestrator's
+    return "orchestrator"
+
+
 def usage_totals(home):
     """Token totals per place from every usage.csv under `home` (the mod adds a line per
-    turn): {place: {"turns", "input", "output", "cache_read", "cache_write", "models"}}.
-    A place is a job (jobs/<job>, archive/<job>-<time>), a PM (pms/<name>), `old PMs` (an
-    OKe with one PM per repository kept them under repos/) or the orchestrator."""
+    turn), and dollars from the sessions' own figures (usage.json, usage-prev.json):
+    {place: {"turns", "input", "output", "cache_read", "cache_write", "models", "usd"}}.
+    A place is a job (jobs/<job>, archive/<job>-<time>: its worker, reviewer and subagents), a PM
+    (pms/<name>), `old PMs` (an OKe with one PM per repository kept them under repos/) or the orchestrator."""
     out = {}
+
+    def row_of(place):
+        return out.setdefault(place, dict([("turns", 0), ("models", []), ("usd", 0.0)] +
+                                          [(f, 0) for f in USAGE_FIELDS]))
+    folders = set()
+    for name in ("usage.json", "usage-prev.json"):
+        for path in glob.glob(os.path.join(glob.escape(home), "**", name), recursive=True):
+            folders.add(os.path.dirname(path))
+    for folder in folders:
+        row = row_of(usage_place(home, os.path.join(folder, "usage.json")))
+        row["usd"] = round(row["usd"] + folder_cost(folder), 4)
     for path in glob.glob(os.path.join(glob.escape(home), "**", "usage.csv"), recursive=True):
-        parts = os.path.relpath(path, home).replace("\\", "/").split("/")
-        if parts[0] in ("jobs", "archive", "pms"):
-            place = "/".join(parts[:2])
-        elif parts[0] == "repos":
-            place = "old PMs"  # never the orchestrator's
-        else:
-            place = "orchestrator"
-        row = out.setdefault(place, dict([("turns", 0), ("models", [])] + [(f, 0) for f in USAGE_FIELDS]))
+        row = row_of(usage_place(home, path))
         try:
             with io.open(path, encoding="utf-8") as f:
                 lines = f.read().splitlines()
@@ -742,6 +756,12 @@ def cmd_cost(args):
     if args.job:
         totals = dict((p, r) for p, r in totals.items() if p == "jobs/" + args.job
                       or re.match(r"archive/%s-\d{8}-\d{6}$" % re.escape(args.job), p))
+    total = dict([("turns", 0), ("usd", 0.0)] + [(f, 0) for f in USAGE_FIELDS])
+    for row in totals.values():
+        for name in total:
+            total[name] += row.get(name) or 0
+    total["usd"] = round(total["usd"], 2)
+    totals["total"] = total
     print(json.dumps(totals, ensure_ascii=False, sort_keys=True))
     return 0
 
@@ -3263,7 +3283,9 @@ def board_lines(tree, full=False, learned=None):
             out.append((depth + 1, "%s %s" % (TODO_MARKS.get(t["status"], "o"), t["content"])))
 
     jobs = [j for repo in tree for j in repo["jobs"] if j["phase"] not in DONE_PHASES]
-    questions = len([j for j in jobs if j.get("pending") in QUESTION_KINDS])
+    # a done job waiting for the user's handover choice waits on the user too (the mod counts it the same)
+    questions = len([j for j in jobs if j.get("pending") in QUESTION_KINDS]) + len(
+        [j for repo in tree for j in repo["jobs"] if j.get("handover") == "waiting"])
     out.append((0, u"To do for you: %d question%s" % (questions, "" if questions == 1 else "s")))
     for repo in tree:
         shown = [j for j in repo["jobs"] if j["phase"] != "failed"]  # a done job until the user clears it
@@ -3284,6 +3306,10 @@ def board_lines(tree, full=False, learned=None):
                 now += ", blocked by an OKe rule"  # not a dialog: the orchestrator reports it
             elif job.get("pending") in WAITING_WORDS:
                 now += ", waiting for %s" % WAITING_WORDS[job["pending"]]
+            if job.get("handover") == "waiting":
+                now += ", waiting for your handover choice (merge, PR or later)"
+            elif job.get("handover") == "later":
+                now += ", handover later: its change waits for you to say what to do with it"
             out.append((1, "job %s: %s" % (job["job"], now)))
             if job.get("summary"):
                 out.append((2, job["summary"]))
@@ -3801,9 +3827,18 @@ def cmd_job(args):
             return code
         key = load_state()["jobs"][args.slug].get("pm")
         agent = ((load_state()["pms"].get(key) or {}).get("pm") or {}).get("agent") or key
-        print(json.dumps({"job": args.slug, "cancelled": True,
-                          "tell": "SendMessage %s: Job %s was cancelled by the user. Forget it, close what is left "
-                                  "of it, and write no report for it." % (agent, args.slug)}))
+        # closed for good: its worker and reviewer stop and its folder goes to the archive (seen live: a
+        # cancelled job stayed open, and the orchestrator brought it up at every start). Its worktree stays.
+        code, text = quietly(move_job, argparse.Namespace(action="archive", slug=args.slug))
+        out = {"job": args.slug, "cancelled": True,
+               "tell": "SendMessage %s: Job %s was cancelled by the user. Forget it, close what is left "
+                       "of it, and write no report for it." % (agent, args.slug)}
+        if code:
+            out["archive_failed"] = "run `$OKE job archive %s` again later" % args.slug
+        for line in text.splitlines():
+            if line.startswith("kept_worktree: "):
+                out["kept_worktree"] = line[len("kept_worktree: "):]
+        print(json.dumps(out))
         return 0
     return move_job(args)
 
@@ -4163,7 +4198,9 @@ def branch_state(job, info):
     files = [] if wt else (info.get("review_files") or [])
     code, st = git_out(cwd, "status", "--porcelain", "--", *files) if files else git_out(cwd, "status", "--porcelain")
     # every file git shows counts: what is no work belongs in the repository's .gitignore, never in a list here
-    out["uncommitted"] = code == 0 and any(line.strip() for line in st.splitlines())
+    changed = [line[3:].strip().strip('"') for line in st.splitlines() if line.strip()] if code == 0 else []
+    out["uncommitted"] = bool(changed)
+    out["changed"] = changed  # the handover line names them: what "uncommitted" means is then plain
     if not wt:
         return out
     branch = "oke/%s" % job
@@ -4185,9 +4222,15 @@ def branch_state(job, info):
     return out
 
 
+def uncommitted_words(st):
+    names = st.get("changed") or []
+    shown = ", ".join(names[:3]) + (" and %d more" % (len(names) - 3) if len(names) > 3 else "")
+    return "uncommitted changes (%s)" % shown if names else "uncommitted changes"
+
+
 def handover_line(st):
     if st["in_place"]:
-        return "in place: %s" % ("uncommitted changes" if st["uncommitted"] else "nothing left to commit")
+        return "in place: %s" % (uncommitted_words(st) if st["uncommitted"] else "nothing left to commit")
     if st["pr"]:
         return "branch %s: pull request open (%s)" % (st["branch"], st["pr"])
     if st["merged"]:
@@ -4195,8 +4238,8 @@ def handover_line(st):
     bits = ["%d commit%s ahead of %s" % (st["ahead"], "" if st["ahead"] == 1 else "s", st["base"])
             if st["ahead"] is not None else "no branch %s to compare with" % st["base"]]
     if st["uncommitted"]:
-        bits.append("uncommitted changes")
-    bits.append("pushed" if st["pushed"] else "not pushed")
+        bits.append(uncommitted_words(st))
+    bits.append("branch pushed" if st["pushed"] else "branch not pushed")
     return "branch %s: %s" % (st["branch"], ", ".join(bits))
 
 

@@ -127,7 +127,7 @@ class TestCancel(SpawnBase):
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
         del os.environ["CLAUDE_CODE_SESSION_ID"]  # the user's own terminal
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])  # closed and archived
 
 
 class TestInPlaceStaysInPlace(SpawnBase):

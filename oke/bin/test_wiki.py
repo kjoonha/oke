@@ -465,13 +465,12 @@ class TestWiki(SpawnBase):
         self.fake({})
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "failed")
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])  # closed and archived
         # the orchestrator tells the PM itself
         self.assertTrue(out["tell"].startswith("SendMessage %s: Job fix-a was cancelled" % pm), out)
 
     def test_cancel_never_ends_a_done_job(self):
         self.fake({})
-        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
         state = oke.load_state()
         state["jobs"]["fix-a"]["phase"] = "done"
         oke.save_state(state)

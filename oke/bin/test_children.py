@@ -410,7 +410,12 @@ class TestHandover(ChildBase):
         keys, line = self.keys()
         self.assertEqual(keys, ["revise", "merge", "pr", "later"])
         self.assertIn("1 commit ahead", line)
-        self.assertIn("not pushed", line)
+        self.assertIn("branch not pushed", line)
+        self.assertNotIn("uncommitted", line)
+        with io.open(os.path.join(wt, "left.txt"), "w", encoding="utf-8") as f:
+            f.write(u"x")
+        self.assertIn("uncommitted changes (left.txt)", self.keys()[1])  # it says which file
+        os.remove(os.path.join(wt, "left.txt"))
         main = oke.default_branch(self.repo)
         subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "oke/fix-a"])
         keys, line = self.keys()

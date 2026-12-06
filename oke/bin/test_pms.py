@@ -91,8 +91,7 @@ class TestPmCommands(PmBase):
         self.assertEqual(self.new("fix-a", "a"), 0, self.err)
         self.assertEqual(self.pmc("rename", "a", "b")[0], 1)
         self.assertIn("fix-a", self.err)
-        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)  # it archives the job too
         os.makedirs(os.path.join(oke.wiki_dir("a"), "pages"))
         with io.open(os.path.join(oke.wiki_dir("a"), "pages", "build.md"), "w", encoding="utf-8") as f:
             f.write(u"when: x\n- make\n")

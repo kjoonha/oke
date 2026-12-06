@@ -705,7 +705,8 @@ async function logUsage($: any, e: any) {
   const u = e.usage
   const sub = e.agentId !== undefined ? String(e.agentId) : null
   const forJob = sub ? jobSubagents.get(sub)?.job ?? usageJobs.get(sub) ?? null : null
-  let dir = folder ?? (role === 'orchestrator' ? home : null)
+  // a worker's or reviewer's session: its folder in the job's (OKE_FOLDER), which the tick does not name
+  let dir = folder ?? childFolder ?? (role === 'orchestrator' ? home : null)
   // an open job only (tick): an archived job's folder is gone, and a write would make it again
   if (forJob && home && forJob in jobInfo) dir = `${home}/jobs/${forJob}`
   if (!pane || !u || !dir) return
@@ -2099,12 +2100,13 @@ export const register: Register = on => {
       inTurn = false
       return r
     }
-    if (folder) {
-      // the job's cost on the PM's and the orchestrator's status line
+    const costDir = folder ?? childFolder ?? (role === 'orchestrator' ? home : null)
+    if (costDir) {
+      // the job's cost on the PM's and the orchestrator's status line, and `oke cost`'s dollars
       const self = await selfUsage($)
       if (self.cost !== undefined) {
         try {
-          await $.fs.write(`${folder}/usage.json`.replace(/\\/g, '/'), JSON.stringify({ usd: self.cost }))
+          await $.fs.write(`${costDir}/usage.json`.replace(/\\/g, '/'), JSON.stringify({ usd: self.cost }))
         } catch {
           // the job's cost just lags
         }

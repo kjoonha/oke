@@ -197,9 +197,8 @@ class TestCancelledKept(DoneBase):
     def test_a_cancelled_jobs_worktree_is_not_for_merging(self):
         os.environ["OKE_RUNTIME"] = "bg"
         self.worktree()
-        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
-        self.assertIn("kept_worktree", self.out)
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)  # it archives the job too
+        self.assertIn("kept_worktree", json.loads(self.out.strip().splitlines()[-1]))
         self.assertNotIn("for the user to merge", self.out)
         self.assertEqual([k["done"] for k in oke.kept_worktrees()], [False])
         self.assertFalse([j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"]])  # no done card

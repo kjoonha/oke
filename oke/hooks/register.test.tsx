@@ -553,6 +553,35 @@ test('a worker session keeps its task list in the job folder its launch named', 
   }
 })
 
+test('a worker session logs its turns and cost in its own folder, so `oke cost` counts its job', async ($, on) => {
+  // seen live: a worker's and a reviewer's turns were never logged; `oke cost` showed no job at all
+  mock.clock(on)
+  mock.env(on, { OKE_FOLDER: '/h/jobs/fix-a/fix-a-w', HERDR_PANE_ID: 'w3:p2' })
+  const was = tickRole
+  const wasFolder = tickFolder
+  tickRole = null as any
+  tickFolder = null as any  // oke tick names no folder for a worker: only its launch's OKE_FOLDER does
+  try {
+    engine(on, [], [])
+    const files: Record<string, string> = {}
+    on('fs.read', (_: any, e: any) => (e.path in files ? { value: files[e.path] } : { deny: 'missing' }))
+    on('fs.write', (_: any, e: any) => {
+      files[e.path.split(String.fromCharCode(92)).join('/')] = e.text
+      return { value: undefined }
+    })
+    const usage = { model: 'claude-sonnet-5-5', input_tokens: 1, output_tokens: 2,
+      cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.turn.complete({ ...TURN, reason: 'answer', usage } as any)
+    const csv = Object.keys(files).find(p => p.endsWith('/jobs/fix-a/fix-a-w/usage.csv'))
+    expect(csv).toBeTruthy()
+    expect(files[csv!]!.trim().split(String.fromCharCode(10)).length).toBe(2)
+  } finally {
+    tickRole = was
+    tickFolder = wasFolder
+  }
+})
+
 test('the status line icons: emoji, Nerd Font glyphs or plain characters', () => {
   const b = { who: 'OKe', orchestrator: true, ctx: 40, waits: 1, pms: [{ name: 'calc', on: true }], cost: 1.5 }
   expect(statusBits(b, 'emoji').map(x => x.text)).toEqual(['🎼 OKe', '🙋 1', '💬 40%', 'calc🟢', '💲1.50'])
