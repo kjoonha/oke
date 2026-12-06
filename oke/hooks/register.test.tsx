@@ -1282,6 +1282,25 @@ test('an alert goes in beside a draft, after an Esc too', async ($, on) => {
   }
 })
 
+test('a boundary compaction that never comes holds the alerts only a while', async ($, on) => {
+  // seen live: the compaction neither ran nor answered, and a dead worker was never told
+  on('session.compact', () => new Promise(() => {}))
+  const s = await mailSession($, on, 'pm')
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    answeredNow = ['fix-a:1']
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    tickChildren = [GONE]
+    await s.clock.advance(60_000)
+    expect(alerted(s.prompts).length).toBe(0)  // it may still be compacting
+    await s.clock.advance(70_000)
+    expect(alerted(s.prompts).length).toBe(1)
+  } finally {
+    answeredNow = []
+    tickChildren = []
+  }
+})
+
 test('a refused alert is tried again at the next look', async ($, on) => {
   const s = await mailSession($, on, 'pm')
   try {

@@ -99,6 +99,8 @@ on: <what you wait for, when type is waiting>
 
 OKe's mod watches your workers and reviewers and tells you, in a `🛟 OKe ▸ your workers and reviewers:` prompt, only what they cannot say themselves; it does nothing about it. Never ask the user about it: handle it yourself.
 
+A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it.
+
 | Line | Do |
 |---|---|
 | `job <job>: its <role> <name> is gone` | Start it again as the line says (`$OKE job work <job>` or `$OKE job review <job>`: it resumes its conversation), then SendMessage it what it was doing |

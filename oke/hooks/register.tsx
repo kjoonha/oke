@@ -10,6 +10,7 @@ import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
+const COMPACT_HOLD_MS = 120_000  // the longest a PM's boundary compaction holds its alerts
 const UNKNOWN_EVERY = 6 // ticks: a session that is not (yet) an OKe agent is checked every 60 s
 // a plain session opened the board: it looks every tick and asks for every PM's jobs
 let boardShown = false
@@ -672,8 +673,15 @@ async function compactAtBoundary($: any): Promise<boolean> {
   } catch {
     return false
   }
-  // after this turn has settled, not inside its hook. No mail while it compacts.
+  // after this turn has settled, not inside its hook. No mail while it compacts, but not for good: seen live, a
+  // PM's compaction never came and never answered, and every alert after it waited forever
   inTurn = null
+  $.clock.after(COMPACT_HOLD_MS, async () => {
+    if (inTurn === null) {
+      inTurn = false
+      await flushChildren($)
+    }
+  })
   $.clock.after(0, async () => {
     try {
       await $.session.compact({ instructions: compactNote(done, out.next ?? '') })

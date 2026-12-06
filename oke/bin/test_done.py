@@ -277,6 +277,15 @@ class TestClean(DoneBase):
         self.assertFalse(os.path.isdir(self.wt))
         self.assertFalse(self.has_branch())
 
+    def test_an_empty_folder_an_earlier_removal_left_goes_too(self):
+        # seen live: git deleted the checkout but Windows kept the folder; the next clean said git cannot read it
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        self.git(self.repo, "worktree", "remove", "--force", self.wt)
+        os.makedirs(self.wt)
+        self.assertEqual(self.cli("job", "clean", "fix-a"), 0, self.err)
+        self.assertFalse(os.path.isdir(self.wt))
+        self.assertFalse(self.has_branch())
+
     def test_what_the_user_removed_already_is_clean(self):
         self.git(self.repo, "worktree", "remove", "--force", self.wt)
         self.git(self.repo, "branch", "-q", "-D", "oke/fix-a")

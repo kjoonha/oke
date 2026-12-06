@@ -117,6 +117,49 @@ class TestWork(ChildBase):
         self.assertIn("--session-id", self.rt.started[-1][2])
         self.assertIn("dead", [e["kind"] for e in oke.read_feedback()])
 
+    def test_its_record_is_saved_before_the_start_so_a_cut_off_start_leaves_it_known(self):
+        start = self.rt.start
+        seen = []
+
+        def look(name, place, argv, prompt, trusted, registered=lambda: None):
+            seen.append((oke.load_state()["jobs"]["fix-a"].get("worker") or {}).get("agent"))
+            return start(name, place, argv, prompt, trusted, registered)
+        self.rt.start = look
+        self.run_cli("job", "work", "fix-a")
+        self.assertEqual(seen, ["fix-a"])
+
+    def test_a_running_session_of_its_name_that_oke_lost_is_adopted(self):
+        # seen live: an Esc in the PM's `job work` after the session came up and before its record was saved
+        self.rt.live = [("fix-a", "s-orphan")]
+        code, out = self.run_cli("job", "work", "fix-a")
+        self.assertEqual((code, out.get("alive"), self.rt.started), (0, True, []), self.err)
+        rec = oke.load_state()["jobs"]["fix-a"]["worker"]
+        self.assertEqual((rec["agent"], rec["pane"], rec["session"]), ("fix-a", "fix-a-id", "s-orphan"))
+
+    def test_a_restart_never_types_into_the_tab_its_dead_session_ran_in(self):
+        # seen live: a claude killed in a pane garbles its shell; the start typed there never ran
+        self.rt.name = "herdr"
+        self.rt.place_exists = lambda place: True
+        tabs = []
+        self.rt.new_tab = lambda cwd, label, near=None: tabs.append(label) or "w9:p%d" % len(tabs)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worktree"] = {"path": self.repo, "place": "w9:p0"}
+        oke.save_state(s)
+        self.run_cli("job", "work", "fix-a")
+        self.assertEqual(self.rt.started[0][1], "w9:p0")  # the first start: the worktree's own pane
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worker"]["pane"] = "w9:p0"  # where herdr ran it
+        oke.save_state(s)
+        self.rt.live = []
+        self.run_cli("job", "work", "fix-a")
+        self.assertEqual(self.rt.started[1][1], "w9:p1")  # the restart: a new tab
+        self.assertNotIn("w9:p0", self.rt.closed)  # the worktree's own pane stays (it roots the worktree)
+        rec = oke.load_state()["jobs"]["fix-a"]["worker"]
+        self.assertEqual(rec["pane"], "fix-a-id")
+        self.rt.live = []
+        self.run_cli("job", "work", "fix-a")
+        self.assertIn("fix-a-id", self.rt.closed)  # a dead session's own tab closes before the next start
+
     def test_it_starts_empty_with_its_rules_and_waits_for_its_pm(self):
         code, out = self.run_cli("job", "work", "fix-a", "--mcp", "codegraph")
         self.assertIn("SendMessage fix-a `[fix-a] work:`", out["tell"])  # the PM sends the job

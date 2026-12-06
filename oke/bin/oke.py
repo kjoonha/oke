@@ -2166,14 +2166,16 @@ def child_alive(rec):
         return None
 
 
-def child_place(rt, info, role, label, cwd):
+def child_place(rt, info, role, label, cwd, avoid=None):
     """Where a job's worker or reviewer starts. herdr: the worker in its worktree's first pane (when no agent
-    runs there), else a new tab named `label` next to the worker's (the reviewer) or in the workspace of a
-    pane in the job's folder; a background session: the folder."""
+    runs there and it is not `avoid`), else a new tab named `label` next to the worker's (the reviewer) or in
+    the workspace of a pane in the job's folder; a background session: the folder. `avoid`: the pane a dead
+    session of this child ran in: a claude killed there leaves its shell garbled, and the start command
+    typed into it never runs (seen live: a resumed worker stuck at PowerShell's `>>`)."""
     if rt.name != "herdr":
         return cwd
     wt = info.get("worktree") or {}
-    if role == "worker" and wt.get("place") and rt.place_exists(wt["place"]) \
+    if role == "worker" and wt.get("place") and wt["place"] != avoid and rt.place_exists(wt["place"]) \
             and not any(a.get("pane_id") == wt["place"] for a in rt.agents()):
         return wt["place"]
     near = (info.get("worker") or {}).get("pane") if role == "reviewer" else wt.get("place")
@@ -2199,9 +2201,19 @@ def start_child(job, role, assignment, label):
     """Start job `job`'s worker or reviewer session (or resume its last one), with its PM's soul and memory.
     Returns its record, with "alive": True when it already runs. One start at a time per child."""
     with locked("child-%s-%s" % (job, role), timeout=120):
-        rec = (load_state()["jobs"].get(job) or {}).get(role) or {}
+        info = load_state()["jobs"].get(job) or {}
+        rec = info.get(role) or {}
         if child_alive(rec):
             return dict(rec, alive=True)
+        if rec.get("pane") and rec.get("runtime") == "herdr" and rec["pane"] != (info.get("worktree") or {}).get("place"):
+            # the dead session's own tab: its shell is no place to start again, and it would stay behind
+            try:
+                rt = places()
+                if rt.name == "herdr" and rt.place_exists(rec["pane"]) \
+                        and not any(a.get("pane_id") == rec["pane"] for a in rt.agents()):
+                    rt.close(rec["pane"])
+            except (HerdrError, StateError):
+                pass
         if rec.get("session"):
             try:
                 return start_child_once(job, role, assignment, label, rec["session"])
@@ -2221,8 +2233,19 @@ def start_child_once(job, role, assignment, label, resume):
     name = child_name(job, role)
     if not AGENT_NAME.match(name):
         raise StateError("job name %s does not make an agent name" % job)
-    if any(a.get("name") == name for a in rt.agents()):
-        raise StateError("agent name in use: %s" % name)
+    same = [a for a in rt.agents() if a.get("name") == name]
+    if same:
+        # a session of this name runs, though OKe has no record of it: a start cut off after the session came
+        # up and before its record was saved (seen live: an Esc in the PM's `job work`). It is this child:
+        # adopt it, so the PM reaches it and its watch sees it
+        record = {"agent": name, "pane": same[0].get("pane_id"), "session": session_of(same[0]) or resume,
+                  "runtime": rt.name, "role": role}
+        with locked():
+            current = load_state()
+            if job in current["jobs"]:
+                current["jobs"][job][role] = record
+                save_state(current)
+        return dict(record, alive=True)
     folder = os.path.dirname(assignment)
     header = read_header(assignment) or {}
     config = load_config()
@@ -2237,7 +2260,7 @@ def start_child_once(job, role, assignment, label, resume):
         job=job, pm=pm, worker=child_name(job, "worker"), reviewer=child_name(job, "reviewer"),
         cwd=shown_path(job_cwd(info)), jobdir=os.path.join(oke_home(), "jobs", job).replace("\\", "/"),
         cmd=basic.oke_command(sys.modules[__name__]))
-    place = child_place(rt, info, role, label, cwd)
+    place = child_place(rt, info, role, label, cwd, avoid=(info.get(role) or {}).get("pane") if resume else None)
     made = place not in (cwd, (info.get("worktree") or {}).get("place"))  # a tab of its own
     if rt.name != "bg":
         args = ["--name", name] + args  # the name the PM, the worker and the reviewer SendMessage to (bg adds it)
@@ -2250,6 +2273,9 @@ def start_child_once(job, role, assignment, label, resume):
                 current["jobs"][job][role] = record
                 save_state(current)
 
+    # saved before the start: a caller cut off while it starts (an Esc in the PM's turn) leaves a record of the
+    # session, so its watch sees it and the next `job work` finds it, never a session OKe does not know
+    save_record()
     try:
         got = rt.start(name, place, args, prompt, lambda: True, save_record)
     except DialogError as e:
@@ -5105,6 +5131,15 @@ def remove_kept_worktree(job, kept, force, branch_force=False):
     main = native_path(repo_dir(kept["git_key"]))
     branch = job_branch(job, kept)
     error = ""
+    if wt and os.path.isdir(wt) and not os.listdir(wt):
+        # an empty folder an earlier removal left (git deleted the checkout, Windows kept the folder a while
+        # longer, seen live): nothing in it to keep, only the folder to take away
+        for attempt in range(runtime_herdr.REMOVE_TRIES):
+            try:
+                os.rmdir(wt)
+                break
+            except OSError:
+                time.sleep(runtime_herdr.REMOVE_POLL)
     if wt and os.path.isdir(wt):
         # a worktree with files in no commit stays, with its tabs, and the error names those files for
         # the user to decide on. What is no work (a cache) belongs in the repository's .gitignore

@@ -280,7 +280,7 @@ WORKTREES_ROOT = os.path.join(os.path.expanduser("~"), ".herdr", "worktrees")
 
 
 CLOSE_WAIT = 10.0  # seconds a closed tab's processes get to leave the worktree folder
-REMOVE_TRIES = 5  # git worktree remove, again while Windows still locks the folder
+REMOVE_TRIES = 20  # git worktree remove, again while Windows still locks the folder (a closed tab's processes take seconds to go: seen live)
 REMOVE_POLL = 0.5
 
 
