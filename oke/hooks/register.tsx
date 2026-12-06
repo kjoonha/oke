@@ -815,65 +815,6 @@ export function todoLine(jobs: { pending: string | null, phase: string, handover
   return `${k} question${k === 1 ? '' : 's'} for you`
 }
 
-/** Git commands no OKe agent runs, the orchestrator included: they lose work, here or on the
- * remote. A plain `git push` is allowed; a force, delete, mirror or prune push is not. `git -C <dir>`,
- * `-c k=v` and `--git-dir <dir>` may come first, and a wrapper word (`time`, `command`, ...) or a path. */
-// only where git starts a command: not inside a commit message or a grep pattern
-// a wrapper word or VAR=x counts only right where a command starts
-// (`timeout` takes its duration, `sudo -u <user>` its user; an option may take a number: `nice -n 5`)
-const GIT_PRE = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:(?:then|do|else|elif|if|while|until|time|command|env|exec|nohup|xargs|nice|sudo)`
-  + String.raw`(?:\s+-[ugCDhpRrT]\s+[^\s-]\S*|\s+-\S+(?:\s+\d+)?)*\s+|timeout(?:\s+-\S+(?:\s+\w+)?)*\s+\S+\s+|[!{]\s*|\w+=\S*\s+)*`
-  + String.raw`(?:\S*[\\/])?git(?:\.exe)?`
-const GIT_OPTS = String.raw`(?:\s+(?:-C\s+\S+|-c\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|--[\w-]+(?:=\S+)?))*`
-const GIT_START = GIT_PRE + GIT_OPTS + String.raw`\s+`
-// a push that forces (`--force`, `-f`, `+ref`), deletes (`--delete`, `-d`, `:ref`), mirrors or prunes
-const PUSH = String.raw`push\b(?=[^;&|\n]*(?:\s--(?:force|delete|mirror|prune)\b|\s-[a-zA-Z0-9]*[fd][a-zA-Z0-9]*(?![\w-])|\s[+:]\S))`
-const PUSH_DENIED = new RegExp(GIT_START + `(${PUSH})`)
-const GIT_DENIED = new RegExp(
-  GIT_START
-  + `(${PUSH}`
-  + String.raw`|reset\s[^;&|\n]*--(?:hard|merge)\b|clean\s[^;&|\n]*(?:-\w*f|--force)`
-  + String.raw`|branch\s[^;&|\n]*(?:-D\b|--delete\s+--force|--force\s+--delete|-d\s+-f\b)`
-  + String.raw`|checkout\s[^;&|\n]*(?:-f\b|--force)|switch\s[^;&|\n]*(?:-f\b|--force|--discard-changes)`
-  + String.raw`|stash\s+(?:drop|clear)\b|update-ref\s[^;&|\n]*-d\b`
-  + String.raw`|filter-(?:branch|repo)\b|worktree\s+remove\s[^;&|\n]*--force)`,
-)
-
-// a shell started with a command string: `cmd /c ...`, `bash -c '...'`, `powershell -Command "..."`
-const SHELL_C = new RegExp(String.raw`(?:^|[;&|(\n]\s*)(?:\S*[\\/])?(?:cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/[ck]`
-  + String.raw`|(?:ba|z|da)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c|(?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-(?:c|command))`
-  + String.raw`\s+("(?:\\.|[^"\\])*"|'[^']*'|[^\n]*)`, 'gi')
-
-/** The command with the command strings of the shells it starts (`bash -c '...'`) added as lines of
- * their own, so a check for git or an install reads them as commands. */
-function withInner(command: string, depth = 0): string {
-  let out = command
-  if (depth > 3) return out
-  for (const m of command.matchAll(SHELL_C)) {
-    out += '\n' + withInner(m[1]!.replace(/^(["'])([\s\S]*)\1$/, '$2'), depth + 1)
-  }
-  return out
-}
-
-/** The command with quoted text and heredoc bodies blanked: what git would see as words. A
- * quoted pathspec that names the whole tree (`'*'`, `":/"`) stays, unquoted. */
-function unquoted(command: string): string {
-  return command
-    .replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\b/g, '<<_')
-    .replace(/(['"])(\*|\.[\\/]?|:\/[*.]?|:\(top\)[*.]?)\1/g, '$2')
-    .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
-}
-
-/** The command as the push check reads it: heredoc bodies blanked, quote characters taken off but
- * their content kept (git gets `"+main"` as `+main`). Inside quotes, spaces and the characters that
- * start a command become `_`: a quoted word stays one word, and a commit message that names a push
- * is no push. */
-function pushText(command: string): string {
-  return command
-    .replace(/<<-?\s*['"]?(\w+)['"]?[^\n]*\n[\s\S]*?\n\s*\1\b/g, '<<_')
-    .replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/g, (_, d, q) => String(d ?? q).replace(/[\s;&|()$\x60]/g, '_'))
-}
-
 /** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
  * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
 export function reviewJob(e: any): string | null {
@@ -919,44 +860,6 @@ async function assignmentSeq($: any, path: string): Promise<number | null> {
   }
 }
 
-// seen live: a planning PM ran `git checkout -b` in the user's checkout: OKe makes a job's branch and worktree
-const PM_BRANCH_DENIED = new RegExp(GIT_START + String.raw`(switch|checkout\s+(?:-[bB]|--orphan))(?![\w-])`)
-
-// git that makes or moves commits, and git that changes the checkout's files or refs: a PM's read-only
-// subagent (a fork, researcher, explore) runs none of it (the user's own uncommitted lines are there)
-const COMMIT_DENIED = new RegExp(GIT_START + String.raw`(commit|revert|cherry-pick|merge|am|rebase)(?![\w-])`)
-// git that changes the checkout's files: a PM's read-only subagent runs none of it (the user's own
-// uncommitted lines are there)
-// and git that pushes, moves, deletes or drops refs and commits (`branch -f`, `update-ref`, `reflog expire`, `gc`,
-// `prune`, `tag -d`) or stages files (`add`)
-const READ_ONLY_GIT_DENIED = new RegExp(GIT_START + String.raw`(push|checkout|switch|restore|reset|rm|mv|apply|pull|checkout-index|read-tree|update-index`
-  + String.raw`|worktree\s+(?:add|remove|move|prune)|submodule\s+(?:update|add|deinit)|sparse-checkout(?!\s+list(?![\w-]))`
-  + String.raw`|config(?![^;&|\n]*\s(?:--get|--get-all|--get-regexp|--list|-l)(?![\w-]))|notes(?!\s*(?:$|[;&|\n]|(?:list|show)(?![\w-])))`
-  + String.raw`|add|bisect|stash(?![\w-])(?!\s+(?:list|show)(?![\w-]))|update-ref|gc|prune|reflog(?=\s+(?:expire|delete)\b)`
-  + String.raw`|branch(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[fdDmMcC](?![\w-])|--(?:force|delete|move|copy|set-upstream-to|unset-upstream|edit-description)\b))`
-  + String.raw`|tag(?=[^;&|\n]*?\s(?:-[a-zA-Z]*[df](?![\w-])|--(?:delete|force)\b)))(?![\w-])`)
-
-/** The refusal for a git command the orchestrator or a PM's main loop must not run, else null: destructive
- * git (GIT_DENIED, PUSH_DENIED), and for a PM a branch switch. A subagent is refused none of it; a session
- * with no team-mode role is never refused (the user owns its safety net). */
-export function gitDenied(command: string, role?: string | null, readOnly?: boolean): string | null {
-  if (!role || !['orchestrator', 'pm', 'team'].includes(role)) return null
-  const text = unquoted(withInner(command))
-  const m = GIT_DENIED.exec(text) ?? PUSH_DENIED.exec(pushText(withInner(command)))
-  if (m) {
-    return `OKe blocks \`git ${m[1]!.split(/\s/)[0]}\` here: it can lose work, in the checkout or on the remote. `
-      + (role === 'orchestrator' ? 'Tell the user to run it themselves if they want it.'
-        : 'If you really need it, report a question instead.')
-  }
-  const c = readOnly ? COMMIT_DENIED.exec(text) ?? READ_ONLY_GIT_DENIED.exec(text) : null
-  if (c) {
-    return `OKe blocks \`git ${c[1]}\` here: only the job's work subagent commits, switches a branch or changes `
-      + 'files and refs through git; this subagent reads. Report what you found; the PM tells the work subagent.'
-  }
-  const b = role === 'pm' ? PM_BRANCH_DENIED.exec(text) : null
-  return b ? `OKe blocks \`git ${b[1]!.split(/\s/)[0]}\` here: a PM never switches the user's branch. `
-    + "OKe makes a job's branch and worktree when its plan is recorded." : null
-}
 
 export const WORKER_IS_A_SESSION = (job: string) => `OKe: a job's worker is a session of its own: run \`$OKE job work ${job}\` `
   + `(its output names the worker). A work subagent is only for a job whose \`job work\` failed.`
@@ -1893,20 +1796,6 @@ export const register: Register = on => {
         }
       }
       const sub = loopId(e)
-      // still no role: a session OKe started carries OKE_TEAM in its env, and its guards stay on
-      const team = role === null && (e.tool === 'Bash' || e.tool === 'PowerShell')
-        && (await $.env.get('OKE_TEAM')) === '1'
-      // destructive git is refused to the main loops; a PM's work and review subagents run any git, its other
-      // subagents (a fork, researcher, explore) read only
-      const readOnly = role === 'pm' && sub !== undefined && !['oke:worker', 'oke:reviewer'].includes(jobSubagents.get(sub)?.type ?? '')
-      if ((e.tool === 'Bash' || e.tool === 'PowerShell')
-        && (sub === undefined && (role === 'orchestrator' || role === 'pm' || team) || readOnly)) {
-        const denied = gitDenied(String(e.command ?? ''), role ?? 'team', readOnly)
-        if (denied) {
-          logFeedback($, 'deny', `${e.tool} refused to ${role ?? 'team'}${readOnly ? ' (read-only subagent)' : ''}: ${denied}`, agentName ?? undefined)
-          return { deny: denied }
-        }
-      }
       if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
         && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
         logFeedback($, 'deny', `a PM subagent tried to start ${e.subagent_type}`, agentName ?? undefined)
@@ -2463,9 +2352,6 @@ export const register: Register = on => {
             </Text>
             {pmActive(repo) ? [<Text> </Text>, spinner(`spin-pm-${repo.name}`)] : []}
           </Box>
-          {pm?.quiet
-            ? <Text color={INK.yellow} wrap="truncate-end">{`  quiet ${pm.quiet}m`}</Text>
-            : []}
           {pm && !running.length && !isShut ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
         </Box>,
       )

@@ -950,7 +950,7 @@ class TestSpawn(SpawnBase):
         self.assertEqual(full[full.index("--permission-mode") + 1], "dontAsk")
         self.assertIn("Skill", rules(full))
         wf = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
-        self.assertIn("Bash(git push --force:*)", rules(wf, "deny"))
+        self.assertEqual(rules(wf, "deny"), [])
         self.assertNotIn("--disallowedTools", wf)
         # an orchestrator in bypass mode: its children in that class too (else each message between them
         # waits for the user), with the warning dialog skipped
@@ -1095,33 +1095,6 @@ class TestStatus(SpawnBase):
 
     def pm_record(self):
         return oke.load_state()["pms"][self.pm]["pm"]
-
-    def test_pm_quiet_counts_minutes_without_a_sign_of_life_while_a_job_is_open(self):
-        self.set_pm()
-        state = oke.load_state()
-        self.assertIsNone(oke.pm_quiet(state, self.key))  # no open job: nothing to be quiet about
-        self.job("fix-a", "working")
-        state = oke.load_state()
-        state["jobs"]["fix-a"]["pm"] = self.key
-        oke.save_state(state)
-        state = oke.load_state()
-        folder = oke.pm_dir(self.key)
-        os.makedirs(folder, exist_ok=True)
-        board = os.path.join(folder, "board.md")
-        with open(board, "w") as f:
-            f.write("x")
-        now = time.time()
-        os.utime(board, (now - 12 * 60, now - 12 * 60))
-        for path in (os.path.join(oke.pm_job_dir("fix-a"), "report.md"),):
-            if os.path.exists(path):
-                os.utime(path, (now - 12 * 60, now - 12 * 60))
-        self.assertEqual(oke.pm_quiet(state, self.key, now=now), 12)
-        self.assertIsNone(oke.pm_quiet(state, self.key, now=now - 3 * 60))  # under the 10 minutes
-        with io.open(os.path.join(self.home, "config.json"), "w") as f:
-            f.write(u'{"quiet_minutes": 15}')
-        self.assertIsNone(oke.pm_quiet(state, self.key, now=now))
-        self.assertEqual(oke.quiet_words(12), ", quiet 12m")
-        self.assertEqual(oke.quiet_words(None), "")
 
     def test_outside_herdr(self):
         os.environ.pop("HERDR_ENV", None)

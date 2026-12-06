@@ -88,24 +88,13 @@ class TestClaudeDevFixes(unittest.TestCase):
         from test_oke import rules
         return rules(oke.launch_args(role, self.config, "/h", "/p", folder=folder), "deny")
 
-    def test_a_pm_gets_no_launch_deny_rules_for_its_subagents_would_get_them(self):
-        # a deny rule given at launch reaches the PM's work subagent too: the mod refuses the PM itself
+    def test_no_role_gets_git_deny_rules_from_oke(self):
+        # the model judges its git; the user's own deny rules are the safety net
         from test_oke import rules
-        self.assertEqual(self.denied("pm"), [])
-        self.assertEqual(rules(oke.launch_args("pm", dict(self.config, lean_launch=True), "/h", "/p"), "deny"), [])
-
-    def test_the_orchestrator_gets_the_git_deny_rules(self):
-        for role in ("orchestrator",):
-            self.assertIn("Bash(git push --force:*)", self.denied(role))
-            self.assertIn("Bash(git push * --delete*)", self.denied(role))
-            self.assertIn("Bash(git push * +*)", self.denied(role))
-            # a rule ending in `:*` is a prefix rule: `* :*` would never match; the mod denies `:ref`
-            self.assertFalse([r for r in self.denied(role) if r.startswith("Bash(") and "*" in r[5:-3]
-                              and r.endswith(":*)")])
-            self.assertNotIn("Bash(git push:*)", self.denied(role))  # a plain push is allowed
-            self.assertIn("Bash(git reset --hard:*)", self.denied(role))
-            self.assertIn("Bash(git branch --delete --force:*)", self.denied(role))
-
+        for role in ("orchestrator", "pm", "worker", "reviewer"):
+            self.assertEqual(self.denied(role), [], role)
+            self.assertEqual(rules(oke.launch_args(role, dict(self.config, lean_launch=True), "/h", "/p"), "deny"),
+                             [], role)
 
     def test_the_orchestrator_keeps_whole_tree_calls(self):
         self.assertNotIn("Bash(git stash:*)", self.denied("orchestrator"))

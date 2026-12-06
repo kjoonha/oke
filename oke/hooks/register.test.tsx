@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childrenSeen, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, gitDenied, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childrenSeen, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -325,28 +325,6 @@ test('a PM section folds to one line, stays folded, and its spinners show while 
     expect(await ui.find({ key: 'open-job:calc-sub' })).toBeFalsy()  // the fold is kept
     await ui.press({ key: 'fold-toy' })
     expect(await ui.find({ key: 'open-job:calc-sub' })).toBeTruthy()
-    await ui.unmount()
-  } finally {
-    tickBoard = BOARD
-    tickRole = 'pm'
-  }
-})
-
-test('a quiet PM shows quiet Nm under its name, folded or not', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '',
-    todos: [], quiet: 12 } }]
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const late = { type: 'Text', text: /quiet 12m/ }
-    expect(await ui.find(late)).toBeTruthy()
-    await ui.press({ key: 'fold-toy' })
-    expect(await ui.find(late)).toBeTruthy()
-    await ui.press({ key: 'fold-toy' })
     await ui.unmount()
   } finally {
     tickBoard = BOARD
@@ -1108,42 +1086,6 @@ test('a PM\'s work subagent runs git commands that lose or publish work, and swi
   tickSubagents = {}
 })
 
-test('another role runs any git; the PM itself cleans up its worktrees and commits, rebases and merges freely', () => {
-  const free = ['git stash', 'git checkout -- .', 'git checkout .', 'git restore .', 'git add a.py', 'git commit -m x',
-    'git merge x', 'git rebase main', 'git status']
-  for (const ok of free) expect([ok, gitDenied(ok, 'pm')]).toEqual([ok, null])
-  for (const role of ['worker', 'reviewer']) {
-    for (const ok of [...free, 'git reset --hard', 'git push --force', 'git branch -D x']) {
-      expect([ok, gitDenied(ok, role)]).toEqual([ok, null])
-    }
-  }
-  expect(gitDenied('git commit -m x', 'orchestrator')).toBeNull()
-  expect(gitDenied('git -C r commit -am x', 'pm')).toBeNull()
-  // a PM's branch -D of an unmerged branch stays the user's to run
-  expect(gitDenied('git branch -D oke/j', 'pm')).toMatch(/^OKe blocks `git branch`/)
-})
-
-test('a PM itself never switches a branch, forced or not; the orchestrator may switch one unforced', () => {
-  for (const bad of ['git switch -f main', 'git switch --discard-changes main', 'git switch --force main', 'git switch main',
-    'git checkout -b x', 'git checkout -B x', 'git checkout --orphan x']) {
-    expect([bad, gitDenied(bad, 'pm')]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
-    // the orchestrator is refused a forced switch as destructive git, not a plain one
-    if (!/-f|--force|--discard/.test(bad)) expect([bad, gitDenied(bad, 'orchestrator')]).toEqual([bad, null])
-  }
-  expect(gitDenied('cd /c/r && git checkout -b oke/fix-a', 'pm')).toMatch(/never switches the user's branch/)
-  expect(gitDenied('git checkout -- calc.py', 'pm')).toBeNull()
-})
-
-test('the guards are the destructive-git list for the orchestrator, plus a branch switch for a PM', () => {
-  for (const role of ['orchestrator', 'pm']) {
-    for (const bad of ['git reset --hard', 'git clean -fd', 'git stash drop', 'git checkout -f main', 'git filter-repo']) {
-      expect([role, bad, gitDenied(bad, role)]).toEqual([role, bad, expect.stringMatching(/^OKe blocks `git /)])
-    }
-  }
-  expect(gitDenied('grep -n "git commit" notes.md', 'orchestrator')).toBeNull()
-  expect(gitDenied('git log --oneline', 'orchestrator')).toBeNull()
-})
-
 test('the board reads a rule block plainly and counts what waits for the user', () => {
   expect(pendingWords({ pending: 'blocked', oke_rule: true })).toBe('blocked by an OKe rule')
 
@@ -1153,30 +1095,6 @@ test('the board reads a rule block plainly and counts what waits for the user', 
   expect(todoLine([{ pending: 'report_done', phase: 'working' }, { pending: 'question', phase: 'working' },
     { pending: 'blocked', phase: 'working' }, { pending: 'question', phase: 'done' }]))
     .toBe('2 questions for you')
-})
-
-test('a plain git push is allowed; a force or delete push is not, for the orchestrator and a PM', () => {
-  for (const role of ['orchestrator', 'pm']) {
-    expect(gitDenied('git push origin oke/fix-a', role)).toBeNull()
-    expect(gitDenied('git push --force origin oke/fix-a', role)).toMatch(/^OKe blocks `git push`/)
-  }
-  expect(gitDenied('git push -f origin oke/fix-a', 'orchestrator')).toContain('Tell the user')
-  expect(gitDenied('git push origin --delete oke/fix-a', 'pm')).toContain('report a question')
-})
-
-test('a quoted refspec or flag is what git gets: a quoted force or delete push is denied', () => {
-  for (const bad of ['git push origin "+main"', "git push origin '+main'", 'git push "--force" origin main',
-    "git push origin '--delete' x", 'git push origin ":old"', 'git push origin "+main:main"',
-    'git -C "C:/a b/r" push origin "+main"', 'git push "-f" origin x', 'echo "a; b" && git push origin "+x"']) {
-    for (const role of ['orchestrator', 'pm', 'team']) {
-      expect(gitDenied(bad, role)).toMatch(/^OKe blocks `git push`/)
-    }
-  }
-  for (const ok of ['git push origin "main"', "git push origin 'oke/fix-a'", 'git push "origin" "HEAD:refs/heads/x"',
-    'git commit -m "x; git push --force"', "git commit -m 'then git push -f origin +main'",
-    'git commit -m "(git push -f)"', 'git commit -m "a | git push origin :old"']) {
-    expect(gitDenied(ok, 'pm')).toBeNull()
-  }
 })
 
 test('the review subagent is refused nothing: it is read-only by its instructions only', async ($, on) => {
@@ -1203,7 +1121,7 @@ test('the review subagent is refused nothing: it is read-only by its instruction
   }
 })
 
-test('the orchestrator is refused destructive git and OKe\'s state file, nothing else', async ($, on) => {
+test('the orchestrator is refused OKe\'s state file, nothing else, git included', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p1' })
   tickRole = 'orchestrator'
@@ -1211,8 +1129,6 @@ test('the orchestrator is refused destructive git and OKe\'s state file, nothing
   on('tool.call', () => ({ result: { stdout: '' } }))
   await $.session.start({ cwd: 'C:/work/toy', surface: 'terminal', isInteractive: true })
   const call = (e: any) => $.tool.call(e as any) as Promise<any>
-  expect((await call({ tool: 'Bash', command: 'git -C C:/repo reset --hard' })).deny).toMatch(/^OKe blocks `git reset/)
-  expect((await call({ tool: 'Bash', command: 'git push --force' })).deny).toMatch(/Tell the user to run it themselves if they want it\.$/)
   for (const bad of [{ tool: 'Write', file_path: 'C:/oke/state.json' }, { tool: 'Edit', file_path: 'C:\\oke\\state.json' },
     { tool: 'Write', file_path: '/c/oke/state.json.lock' }]) {
     expect([bad, (await call(bad)).deny]).toEqual([bad, expect.stringMatching(/^OKe's state file is OKe's/)])
@@ -1220,40 +1136,11 @@ test('the orchestrator is refused destructive git and OKe\'s state file, nothing
   for (const ok of [{ tool: 'Write', file_path: 'C:/oke/jobs/j/pm/assignment.md' }, { tool: 'Edit', file_path: 'C:/repo/calc.py' },
     { tool: 'Write', file_path: 'C:/oke/config.json' }, { tool: 'Agent', prompt: 'x' }, { tool: 'Read', file_path: 'C:/oke/state.json' },
     { tool: 'Bash', command: 'rm -rf C:/oke/jobs/x' }, { tool: 'Bash', command: 'python oke.py job answer fix-a' },
-    { tool: 'Bash', command: 'git commit -m x' }]) {
-    expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])
+    { tool: 'Bash', command: 'git commit -m x' }, { tool: 'Bash', command: 'git -C C:/repo reset --hard' },
+    { tool: 'Bash', command: 'git push --force' }]) {
+    expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])  // the model judges its git
   }
   tickRole = 'pm'
-})
-
-test('a session with no team-mode role is refused nothing; a team session with no role yet is refused as a PM', () => {
-  for (const c of ['git reset --hard', 'git push --force origin main', 'git clean -fd']) {
-    expect([c, gitDenied(c, null)]).toEqual([c, null])
-    expect([c, gitDenied(c, undefined)]).toEqual([c, null])
-    expect([c, gitDenied(c, 'pm')]).toEqual([c, expect.stringMatching(/^OKe blocks `git /)])
-  }
-  // a team agent whose role the mod has not learned yet (OKE_TEAM in its env) is guarded as 'team'
-  expect(gitDenied('git reset --hard', 'pm')).toMatch(/^OKe blocks `git /)
-  expect(gitDenied('git reset --hard', 'team')).toMatch(/^OKe blocks `git /)
-})
-
-test('a session OKe started (OKE_TEAM) with no role yet is refused destructive git', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5', OKE_TEAM: '1' })
-  tickRole = null as any
-  engine(on, [], [])
-  on('tool.call', () => ({ result: { stdout: 'ran' } }))
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    for (const command of ['git push --force origin main', 'git reset --hard', 'git clean -fd']) {
-      for (const tool of ['Bash', 'PowerShell']) {
-        const r: any = await $.tool.call({ tool, command } as any)
-        expect([tool, command, r.deny]).toEqual([tool, command, expect.stringMatching(/^OKe blocks `git /)])
-      }
-    }
-  } finally {
-    tickRole = 'pm'
-  }
 })
 
 test('after a reload with a role kept in the who atom, a call before session.start is still guarded', async ($, on) => {
@@ -1268,8 +1155,8 @@ test('after a reload with a role kept in the who atom, a call before session.sta
     // the module holds no role; what an earlier copy kept is in the atom
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     kept = true
-    const r: any = await $.tool.call({ tool: 'Bash', command: 'git push --force origin main' } as any)
-    expect(r.deny).toMatch(/^OKe blocks `git /)
+    const r: any = await $.tool.call({ tool: 'Write', file_path: 'C:/oke/state.json', content: 'x' } as any)
+    expect(r.deny).toMatch(/^OKe's state file is OKe's/)
   } finally {
     tickRole = 'pm'
   }
@@ -1478,7 +1365,7 @@ test('an item still pending when the orchestrator ends its turn gets it a prompt
   tickRole = 'pm'
 })
 
-test('a PM is refused OKe\'s state file and destructive git itself; its work subagent is refused neither git nor files, its other subagents any git that writes', async ($, on) => {
+test('a PM and every subagent of it are refused OKe\'s state file; git is never refused', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickJobs = { 'fix-typo': { cwd: 'C:/repo', phase: 'working', check: null } }
@@ -1502,20 +1389,10 @@ test('a PM is refused OKe\'s state file and destructive git itself; its work sub
       { tool: 'Bash', command: 'git checkout -- .' }]) {
       expect([ok, (await call(ok)).deny]).toEqual([ok, undefined])
     }
-    for (const bad of ['git reset --hard', 'git push --force origin x', 'git checkout -b x', 'git switch main']) {
-      expect([bad, (await call({ tool: 'Bash', command: bad })).deny]).toEqual([bad, expect.stringMatching(/^OKe blocks/)])
-      expect([bad, (await call({ tool: 'Bash', command: bad, agentId: 'a1' })).deny]).toEqual([bad, undefined])  // the work subagent
-    }
-    // a PM's other subagents (a fork, researcher, explore) read only: no destructive git, commit or switch
-    for (const bad of ['git reset --hard', 'git push --force origin x', 'git checkout -b x', 'git switch main', 'git commit -m x',
-      'git merge x', 'git checkout -- .']) {
-      for (const agentId of ['f1', 'x9']) {
-        expect([bad, agentId, (await call({ tool: 'Bash', command: bad, agentId })).deny])
-          .toEqual([bad, agentId, expect.stringMatching(/^OKe blocks/)])
+    for (const ok of ['git reset --hard', 'git push --force origin x', 'git switch main', 'git commit -m x']) {
+      for (const agentId of [undefined, 'a1', 'f1']) {
+        expect([ok, agentId, (await call({ tool: 'Bash', command: ok, agentId })).deny]).toEqual([ok, agentId, undefined])
       }
-    }
-    for (const ok of ['git status', 'git log --oneline', 'git diff main...HEAD']) {
-      expect([ok, (await call({ tool: 'Bash', command: ok, agentId: 'x9' })).deny]).toEqual([ok, undefined])
     }
     // only the PM itself starts a job's work or review subagent
     for (const subagent_type of ['oke:worker', 'oke:reviewer']) {
@@ -1671,28 +1548,6 @@ test('withReviewerModel sets the configured model, or drops the PM\'s when Agent
   expect(withReviewerModel(call, 'sonnet')).toEqual({ ...call, model: 'sonnet' })
   expect(withReviewerModel(call, 'claude-opus-4-1')).toEqual({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'Review: x' })
   expect(withReviewerModel(call, null)).not.toHaveProperty('model')
-})
-
-test('the start words count for the lists every role has', () => {
-  for (const bad of ['if true; then git push --force; fi', 'timeout 60 git reset --hard', '! git clean -fd',
-    '{ git push -f; }', 'sudo -u me git push --delete origin x', 'while :; do git stash drop; done']) {
-    expect([bad, gitDenied(bad, 'pm')]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
-  }
-  expect(gitDenied('git checkout other.py', 'pm')).toBeNull()
-})
-
-test('git in PowerShell keeps the same rules', async ($, on) => {
-  // the hook reads PowerShell calls as it reads Bash
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  engine(on, [], [])
-  on('tool.call', () => ({ result: { stdout: '' } }))
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  for (const bad of ['git push --force origin main', 'Set-Location r; git reset --hard', '& git push -f']) {
-    const out: any = await $.tool.call({ tool: 'PowerShell', command: bad } as any)
-    expect([bad, out.deny]).toEqual([bad, expect.stringMatching(/^OKe blocks `git /)])
-  }
-  expect(((await $.tool.call({ tool: 'PowerShell', command: 'git status' } as any)) as any).deny).toBeUndefined()
 })
 
 test('a PM\'s work and review subagents get the wikis\' snapshot in their prompt', () => {

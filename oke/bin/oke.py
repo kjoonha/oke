@@ -124,7 +124,6 @@ def load_config():
         # a PM, worker or reviewer compacts at a task boundary only from this much context used
         "compact_min_percent": 30,
         # the board says `quiet Nm` for a PM with open work and no sign of life for this many minutes
-        "quiet_minutes": 10,
         "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
         # basic mode's learning: the model that reads a session at compact and end, and the KB a
         # transcript grows by before the Stop hook extracts mid-session
@@ -500,27 +499,6 @@ def agent_command(role, config, home, plugin_dir, folder, resume=None):
     return args
 
 
-# The mod's GIT_DENIED as permission rules, which Claude Code enforces itself (the mod's
-# check reads the command text only). Only the orchestrator is launched with them (see launch_args).
-# shortcut: prefix rules miss `git -C <dir> push` and
-# git run from a script; the mod's regex still catches the first.
-# a plain `git push` is allowed; a push that rewrites or deletes what the remote has is not.
-# A rule cannot name a `:ref` delete push (a rule ending in `:*` is a prefix rule, so `* :*`
-# never matches): the mod's check denies it.
-PUSH_DENY_RULES = ["Bash(git push %s:*)" % f for f in ("--force", "-f", "--force-with-lease", "--delete", "-d",
-                                                      "--mirror", "--prune")] + \
-                  ["Bash(git push *%s*)" % f for f in (" --force", " -f", " --delete", " -d", " --mirror", " --prune",
-                                                      " +")]
-GIT_DENY_RULES = PUSH_DENY_RULES + ["Bash(git reset --hard:*)", "Bash(git reset --merge:*)",
-                  "Bash(git clean -f:*)", "Bash(git clean --force:*)", "Bash(git branch -D:*)",
-                  "Bash(git branch --delete --force:*)", "Bash(git branch --force --delete:*)",
-                  "Bash(git branch -d -f:*)",
-                  "Bash(git checkout -f:*)", "Bash(git checkout --force:*)", "Bash(git stash drop:*)",
-                  "Bash(git stash clear:*)", "Bash(git update-ref -d:*)", "Bash(git filter-branch:*)",
-                  "Bash(git filter-repo:*)", "Bash(git worktree remove --force:*)", "Bash(git switch -f:*)",
-                  "Bash(git switch --force:*)", "Bash(git switch --discard-changes:*)"]
-
-
 def plugin_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -620,7 +598,7 @@ def launcher_bypasses():
     return False
 
 
-def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, allow=(), deny=()):
+def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, allow=()):
     """Settings for a lean child: only the user's herdr hooks (herdr learns the session
     id from them), PreToolUse guards, deny rules, env, and the plugins
     its assignment asks for.
@@ -654,7 +632,7 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, al
     # are left out: under dontAsk they would refuse silently what the user only wanted to see
     perms = user.get("permissions") if isinstance(user.get("permissions"), dict) else {}
     own = [r for r in perms.get("deny") or [] if isinstance(r, str)]
-    deny = own + [r for r in deny if r not in own]
+    deny = own
     guards = [g for g in (user.get("hooks") or {}).get("PreToolUse") or [] if isinstance(g, dict)]
     if guards:
         hooks["PreToolUse"] = guards  # the herdr groups of this event are among them
@@ -679,16 +657,14 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, al
 ICON_SETS = ("emoji", "nerd", "plain")
 
 
-def write_dirs_settings(folder, dirs, child=False, allow=(), deny=()):
+def write_dirs_settings(folder, dirs, child=False, allow=()):
     """Settings for a child started without lean_launch: the folders it may read beyond its own and its
-    allow and deny rules, laid over the user's settings (which it reads as usual). Returns the file path,
+    allow rules, laid over the user's settings (which it reads as usual). Returns the file path,
     or None if unwritable."""
     path = os.path.join(folder, "dirs-settings.json")
     settings = {"permissions": {"additionalDirectories": list(dirs)}}
     if allow:
         settings["permissions"]["allow"] = list(allow)
-    if deny:
-        settings["permissions"]["deny"] = list(deny)
     # as a lean child's: a herdr pane does not inherit OKE_HOME, and without it the agent's mod looked
     # its job up in ~/.oke ("unknown job": seen live); basic mode's hooks skip a team agent
     settings["env"] = dict(OKE_HOME=oke_home(), OKE_TEAM="" if child else "1")
@@ -1084,15 +1060,11 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
         # (an allow rule names each server: Claude Code takes no mcp__* there)
         allow = tools + ["Skill"] + ["mcp__" + mcp_rule_name(n) for n in sorted(user_mcp_servers())]             + plugin_mcp_rules(user_plugins())
     allow = sorted(set(allow), key=allow.index)
-    # deny rules beat allow rules and bypass mode, and reach the session's subagents too: only a role
-    # with none that need git gets them. A PM's work subagent runs destructive git when the job needs
-    # it, so the mod's gitDenied refuses it to the PM itself instead (never to its subagents).
-    deny = GIT_DENY_RULES if role != "pm" else []
     # The rules go in the settings file, not on the command line: herdr types the command into the pane,
     # and 40 rules took minutes to type on a busy machine (agents timed out starting: seen live)
     plain = None
     settings = lean and write_lean_settings(folder, header_list(header, "plugins"), dirs,
-                                            team=role not in CHILD_ROLES, bypass=bypass, allow=allow, deny=deny)
+                                            team=role not in CHILD_ROLES, bypass=bypass, allow=allow)
     if settings:
         args += ["--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings,
                  "--tools", ",".join(tools)]
@@ -1106,7 +1078,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     else:
         # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
         # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
-        plain = write_dirs_settings(folder, dirs, child=role in CHILD_ROLES, allow=allow, deny=deny)
+        plain = write_dirs_settings(folder, dirs, child=role in CHILD_ROLES, allow=allow)
         if plain:
             args += ["--settings", plain]
         else:  # unwritable: on the command line
@@ -1120,7 +1092,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     args += ["--permission-mode", "bypassPermissions" if bypass else "dontAsk"]
     if not settings and not plain:
         # these take every argument after them: last
-        args += (["--disallowedTools"] + list(deny) if deny else []) + ["--allowedTools"] + allow
+        args += ["--allowedTools"] + allow
     return args
 
 
@@ -1324,14 +1296,6 @@ def path_clash(state, name, folder, direct, branch_taken=None):
     return None
 
 
-def pm_fields(pm, job):
-    """What a job's PM assignment header needs, as `job new` prints it."""
-    return {"pm_agent": pm, "pm_dir": pm_dir(pm).replace("\\", "/"),
-            "pm_job_dir": pm_job_dir(job).replace("\\", "/"),
-            "wiki": wiki_dir(pm).replace("\\", "/"),
-            "shared_wiki": shared_wiki().replace("\\", "/")}
-
-
 def no_path(name, info):
     """The refusal for a job that has no path yet, else None."""
     if info.get("path") and info.get("git_key"):
@@ -1345,11 +1309,6 @@ def fs_roots():
     if os.name != "nt":
         return ["/"]
     return [d + ":/" for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(d + ":/")]
-
-
-def agent_cwd(me):
-    folder = agent_folder(*me)
-    return (read_header(os.path.join(folder, "assignment.md")) or {}).get("cwd") if folder else None
 
 
 def memory_snapshot(pm, soul=False, orchestrator=False):
@@ -1948,9 +1907,6 @@ def parse_questions(text):
     return out
 
 
-RECOMMENDED = re.compile(r"\(recommended\)", re.I)
-
-
 def question_problem(report):
     """Why a PM's `question` report does not ask the user in the required form, or None."""
     text = text_section(report_body(report), "Questions")
@@ -2351,11 +2307,6 @@ def worker_assignment(job, info, extras):
         f.write(u"\n".join(lines) + u"\n")
     replace_file(path + ".tmp", path)
     return path
-
-
-def feedback_line(cmd):
-    return (u"- OKe itself got in your way (a command that failed, a tool you needed and lacked)? Log it in one "
-            u"line with `%s feedback --from <your role> --job <job> \"<what happened>\"` and go on." % cmd)
 
 
 def cmd_job_work(args):
@@ -3042,37 +2993,6 @@ def job_step(job, info, pm_report):
     return step
 
 
-def pm_quiet(state, key, now=None):
-    """Whole minutes PM `key` has made no sign of life while it has an open job (the newest change of its
-    report, board, usage and todo files, and its open jobs' reports), once that reaches the config's
-    `quiet_minutes` (default 10); else None."""
-    jobs = open_jobs(state, key)
-    if not jobs:
-        return None
-    folder = pm_dir(key)
-    paths = [os.path.join(folder, n) for n in ("report.md", "board.md", "usage.csv", "todos.json")]
-    paths += [os.path.join(pm_job_dir(j), "report.md") for j in jobs]
-    newest = 0
-    for p in paths:
-        try:
-            newest = max(newest, os.path.getmtime(p))
-        except OSError:
-            pass
-    if not newest:
-        return None
-    try:
-        limit = float(load_config()["quiet_minutes"])
-    except (TypeError, ValueError):
-        limit = 10
-    age = (time.time() if now is None else now) - newest
-    return int(age // 60) if age >= limit * 60 else None
-
-
-def quiet_words(minutes):
-    """A quiet PM in the status text."""
-    return ", quiet %dm" % minutes if minutes else ""
-
-
 def board_node(role, name, key, record, agents, state=None):
     folder = agent_folder(role, name, key, record)
     a = live_agent(record, agents)
@@ -3093,7 +3013,6 @@ def board_node(role, name, key, record, agents, state=None):
             "pane": (a or {}).get("pane_id") or record.get("pane"),
             "report": (report or {}).get("type"), "board": board,
             "overdue": overdue(os.path.join(folder, "report.md"), report) if report else None,
-            "quiet": pm_quiet(state or load_state(), key) if role == "pm" else None,
             "cost": cost if isinstance(cost, (int, float)) else None,
             "todos": [{"content": str(t.get("content", "")), "status": str(t.get("status", "pending"))}
                       for t in todos]}
@@ -3296,10 +3215,9 @@ def board_lines(tree, full=False, learned=None):
         return SAID + shown
 
     def agent(n, depth):
-        out.append((depth, "%s %s: %s%s%s%s%s" % (
+        out.append((depth, "%s %s: %s%s%s%s" % (
             n["role"], n["agent"], n["status"], ", report " + n["report"] if n.get("report") else "",
             ", waiting past its expected %s" % n["overdue"] if n.get("overdue") else "",
-            quiet_words(n.get("quiet")),
             ", $%.2f" % n["cost"] if n.get("cost") else "")))
         for t in n.get("todos") or []:
             out.append((depth + 1, "%s %s" % (TODO_MARKS.get(t["status"], "o"), t["content"])))
@@ -4159,7 +4077,6 @@ def hands_over(info):
     return bool(info.get("git_key")) and not info.get("direct") and not is_answer(info)
 
 
-HANDOVER_KEYS = ("revise", "merge", "pr", "commit", "commit-push", "later")
 # what the worker delivers for the user (its own instructions say how: worker_assignment)
 DELIVERIES = ("merge", "pr", "commit", "commit-push")
 HANDOVER_LABELS = {
@@ -5059,7 +4976,6 @@ def forget_worktree(where, admins):
 
 
 # Job sizes, which the PM decides while planning: how deep it plans and how much the review reads
-SIZES = ("small", "normal", "large")
 
 
 def no_change_plan(path):
@@ -5740,28 +5656,6 @@ SEND_KINDS = {
 def send_kinds(phase, seq, sent_seq):
     """The assignment kinds a job's message carries at `seq` in `phase` (None: any)."""
     return SEND_KINDS.get("new" if seq == 1 and phase != "intake" and sent_seq != 1 else phase)
-
-
-def sender_name(state, session=None):
-    """Who sends mail from here: the OKe agent of this Claude session (`session`, which the mod passes for its
-    own runs, else the session this command runs in), else of this runtime place; the orchestrator also when
-    herdr knows no session for its pane (a clean config), as `job give` takes it; `user` outside any place.
-    A place OKe does not know is not proof of the user: `unverified (pane <id>)`, never `user`."""
-    sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if sid:
-        for r in records(state):
-            if r[3].get("session") == sid or r[3].get("pane") == "session:" + sid:
-                return r[1]
-    pane = runtime().whoami()
-    if not pane:
-        return "user"
-    try:
-        me, _ = whoami(state, pane, sid)
-        if me is None and caller_is_orchestrator(state, save=False):
-            me = records(state)[0]
-    except HerdrError:
-        me = None
-    return me[1] if me else "unverified (pane %s)" % pane
 
 
 def record_handed(job):
