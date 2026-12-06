@@ -357,12 +357,18 @@ def cmd_part(args):
     out_path = os.path.join(run, "logs", "driver-part%s.json" % n)
     env = clean_env()
     env["OKE_HOME"] = os.path.join(run, "home")  # its own `oke.py status|board|cost` calls
-    with io.open(out_path, "wb") as out:
-        got = subprocess.run(
-            ["claude", "-p", prompt, "--model", info.get("driver_model", "sonnet"),
-             "--permission-mode", "bypassPermissions", "--append-system-prompt", system,
-             "--output-format", "json", "--max-turns", str(args.max_turns)],
-            cwd=run, stdout=out, stderr=subprocess.STDOUT, env=env, timeout=args.hours * 3600)
+    env["OKE_HERDR"] = json.dumps(["herdr", "--session", SESSION])
+    try:
+        with io.open(out_path, "wb") as out:
+            got = subprocess.run(
+                ["claude", "-p", prompt, "--model", info.get("driver_model", "sonnet"),
+                 "--permission-mode", "bypassPermissions", "--append-system-prompt", system,
+                 "--output-format", "json", "--max-turns", str(args.max_turns)],
+                cwd=run, stdout=out, stderr=subprocess.STDOUT, env=env, timeout=args.hours * 3600)
+    except subprocess.TimeoutExpired:
+        log(run, "part %s: the driver ran out of its %s hours" % (n, args.hours))
+        write(os.path.join(run, "logs", "driver-part%s.md" % n), "| %s | NOT RUN | the driver ran out of time | |" % n)
+        return 0
     result = read_json(out_path, {}) or {}
     write(os.path.join(run, "logs", "driver-part%s.md" % n), str(result.get("result") or read(out_path)))
     log(run, "part %s: the driver ended (exit %s)" % (n, got.returncode))

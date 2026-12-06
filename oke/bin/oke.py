@@ -1501,6 +1501,21 @@ def cancel_problem(state, job):
     return None
 
 
+def rename_when_free(src, dst, seconds=12.0):
+    """os.rename `src` to `dst`, tried again while Windows says a process holds a file in it (seen live: a
+    just-closed session's folder held for a few seconds, and `job finish` crashed). Never a copy and delete:
+    one that fails halfway leaves the job in two places."""
+    end = time.time() + seconds
+    while True:
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError:
+            if time.time() >= end:
+                raise
+            time.sleep(0.5)
+
+
 def move_folders(pairs):
     """Rename each (old, new) folder; an `old` already gone was moved by an earlier try.
     All or nothing: on a failure the ones moved here go back, and OSError names the folder."""
@@ -1515,7 +1530,7 @@ def move_folders(pairs):
                 raise OSError("%s exists already" % new.replace("\\", "/"))
             if not os.path.isdir(os.path.dirname(new)):
                 os.makedirs(os.path.dirname(new))
-            os.rename(old, new)
+            rename_when_free(old, new)
             done.append((old, new))
     except OSError as e:
         failed = old
@@ -2361,6 +2376,16 @@ def worker_assignment(job, info, extras):
 
 
 def cmd_job_work(args):
+    try:
+        return job_work(args)
+    except (IOError, OSError):
+        if args.slug not in load_state()["jobs"]:
+            # cancelled while its worker started (seen live): its folder went to the archive
+            return fail("job %s is gone (the user cancelled it): forget it and write no report for it" % args.slug)
+        raise
+
+
+def job_work(args):
     """`job work <job>` (the PM): start the job's worker session (or resume it), which works, gets its own
     reviewer and reports back to the PM with SendMessage."""
     state = load_state()
@@ -5439,7 +5464,7 @@ def job_locked(args):
         if os.path.isdir(src):
             if not os.path.isdir(os.path.dirname(dst)):
                 os.makedirs(os.path.dirname(dst))
-            shutil.move(src, dst)
+            rename_when_free(src, dst)
             # the children's settings copies hold the user's env tokens: no need to keep them
             for name in ("lean-settings.json", "dirs-settings.json", "bg-settings.json", "mcp.json"):
                 for path in glob.glob(os.path.join(glob.escape(dst), "**", name), recursive=True):

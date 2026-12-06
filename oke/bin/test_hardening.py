@@ -137,3 +137,34 @@ class TestInPlaceStaysInPlace(SpawnBase):
         self.write("home/jobs/fix-a/fix-a-w/report.md", "type: done" + chr(10) + "seq: 1" + chr(10) + "---" + chr(10))
         self.assertEqual(self.cli("worktree", "fix-a"), 1)
         self.assertIn("works in place", self.err)
+
+
+class TestRenameWhenFree(unittest.TestCase):
+    """Windows holds a just-closed session's folder for a few seconds: the archive move waits for it."""
+
+    def test_a_held_folder_is_tried_again_and_never_copied(self):
+        calls = []
+        real = os.rename
+
+        def held_twice(src, dst):
+            calls.append((src, dst))
+            if len(calls) < 3:
+                raise PermissionError(32, "used by another process")
+        os.rename = held_twice
+        try:
+            oke.rename_when_free("a", "b", seconds=5)
+        finally:
+            os.rename = real
+        self.assertEqual(len(calls), 3)
+
+    def test_it_gives_up_in_the_end(self):
+        real = os.rename
+
+        def held(src, dst):
+            raise PermissionError(32, "used by another process")
+        os.rename = held
+        try:
+            with self.assertRaises(PermissionError):
+                oke.rename_when_free("a", "b", seconds=0.6)
+        finally:
+            os.rename = real
