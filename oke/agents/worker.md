@@ -49,6 +49,7 @@ Your first prompt says `You are OKe's worker for job` and names the job, your PM
   - `pr`: commit, push the job's branch and open a pull request into `<base>` (`gh pr create`, its title and body from your report). An open one already: say so with its URL.
   - `commit` / `commit-push`: commit the job's files here (and push the current branch, plainly).
   - A repository with no git identity for the commit's author: report `question` asking the user for one.
+- A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything, and nobody watches your tab. When your PM then asks where you are or tells you to go on, run that call again and go on; never report a question about it.
 - OKe itself got in your way (a command that failed, a tool you needed and lacked)? Log it in one line with `<oke> feedback --from worker --job <job> "<what happened>"` and go on.
 
 ## As a PM's work subagent

@@ -99,7 +99,7 @@ on: <what you wait for, when type is waiting>
 
 OKe's mod watches your workers and reviewers and tells you, in a `🛟 OKe ▸ your workers and reviewers:` prompt, only what they cannot say themselves; it does nothing about it. Never ask the user about it: handle it yourself.
 
-A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it.
+A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it. The same holds for your worker and reviewer: when one says its call was cut off or refused by the user, tell it that was no answer of the user's and to run it again; never turn it into a question for the user.
 
 | Line | Do |
 |---|---|
