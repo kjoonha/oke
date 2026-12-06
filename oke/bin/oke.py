@@ -4196,7 +4196,8 @@ def branch_state(job, info):
     if not cwd or not os.path.isdir(cwd):
         return out
     files = [] if wt else (info.get("review_files") or [])
-    code, st = git_out(cwd, "status", "--porcelain", "--", *files) if files else git_out(cwd, "status", "--porcelain")
+    code, st = (git_out(cwd, "status", "--porcelain", "--", *files, keep_lead=True) if files
+                else git_out(cwd, "status", "--porcelain", keep_lead=True))
     # every file git shows counts: what is no work belongs in the repository's .gitignore, never in a list here
     changed = [line[3:].strip().strip('"') for line in st.splitlines() if line.strip()] if code == 0 else []
     out["uncommitted"] = bool(changed)

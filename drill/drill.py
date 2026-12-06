@@ -209,8 +209,10 @@ def start_server(run):
         kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         kw["start_new_session"] = True
+    # every pane gets the server's env: a worker's commit in a toy repository needs an author even on a machine
+    # with no git identity (seen in a test run: the worker asked the user for one)
     subprocess.Popen(["herdr", "--session", SESSION, "server"], stdout=out, stderr=out, stdin=subprocess.DEVNULL,
-                     env=clean_env(), **kw)
+                     env=dict(clean_env(), **GIT_ENV), **kw)
     for _ in range(60):
         if server_up():
             return

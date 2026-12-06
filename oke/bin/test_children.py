@@ -416,6 +416,10 @@ class TestHandover(ChildBase):
             f.write(u"x")
         self.assertIn("uncommitted changes (left.txt)", self.keys()[1])  # it says which file
         os.remove(os.path.join(wt, "left.txt"))
+        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
+            f.write(u"y")  # a tracked file changed: its status line starts with a space
+        self.assertIn("uncommitted changes (new.txt)", self.keys()[1])
+        subprocess.check_call(["git", "-C", wt, "checkout", "-q", "--", "new.txt"])
         main = oke.default_branch(self.repo)
         subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "oke/fix-a"])
         keys, line = self.keys()
