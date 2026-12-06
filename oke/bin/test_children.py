@@ -462,6 +462,23 @@ class TestHandover(ChildBase):
         self.assertTrue(oke.squash_merged(self.repo, main, "oke/fix-a"))
 
 
+    def test_a_change_after_the_pass_is_named(self):
+        # seen live: a test run after the pass left cache files, and the refusal named none of them
+        wt, g = self.worktree()
+        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
+            f.write(u"x")
+        self.run_cli("job", "review", "fix-a")
+        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
+        os.makedirs(os.path.join(wt, "cache"))
+        with io.open(os.path.join(wt, "cache", "run.bin"), "w", encoding="utf-8") as f:
+            f.write(u"made by a test run")
+        block = oke.review_block("fix-a")
+        self.assertIn("changed after its review passed: cache/run.bin.", block)
+        self.assertIn("delete them and try again", block)
+        import shutil
+        shutil.rmtree(os.path.join(wt, "cache"))
+        self.assertIsNone(oke.review_block("fix-a"))  # the run's files gone: the pass holds again
+
     def test_names_with_spaces_and_korean_are_compared_as_they_are(self):
         import subprocess
         wt, g = self.worktree()

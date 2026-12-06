@@ -2490,6 +2490,18 @@ def cmd_job_review(args):
 
 def job_diff_hash(info):
     """A fingerprint of the job's change as it is now (its diff and its new files), or None."""
+    files = job_diff_files(info)
+    if not files:
+        return None
+    h = hashlib.sha1()
+    for name in sorted(files):
+        h.update(b"\n--file--\n" + name.encode("utf-8", "replace") + b"\n" + files[name].encode("ascii"))
+    return h.hexdigest()
+
+
+def job_diff_files(info):
+    """{file: its content's fingerprint} of the job's change as it is now (its diff and its new files), or
+    None."""
     cwd = native_path(job_cwd(info) or "")
     if not cwd or info.get("direct") or not os.path.isdir(cwd):
         return None
@@ -2508,15 +2520,22 @@ def job_diff_hash(info):
     files = sorted(f for f in files if f.strip())
     if not files:
         return None
-    h = hashlib.sha1()
+    out = {}
     for name in files:
-        h.update(b"\n--file--\n" + name.encode("utf-8", "replace") + b"\n")
+        h = hashlib.sha1()
         try:
             with open(os.path.join(cwd, native_path(name)), "rb") as f:
                 h.update(f.read(8 * 1024 * 1024))
         except (IOError, OSError):
             h.update(b"(missing)")
-    return h.hexdigest()
+        out[name] = h.hexdigest()
+    return out
+
+
+def files_changed_since(seen, now):
+    """The files of a change that differ between two `job_diff_files` results: changed, new or gone."""
+    seen, now = seen or {}, now or {}
+    return sorted(n for n in set(seen) | set(now) if seen.get(n) != now.get(n))
 
 
 def cmd_job_verdict(args):
@@ -2537,13 +2556,14 @@ def cmd_job_verdict(args):
     with io.open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write(report)
     replace_file(path + ".tmp", path)
+    stamp_files = job_diff_files(info)
     stamp = job_diff_hash(info)
     failed = 0
     with locked():
         state = load_state()
         j = state["jobs"].get(args.slug)
         if j is not None:
-            j["reviewed"] = {"round": round_, "verdict": args.verdict, "hash": stamp}
+            j["reviewed"] = {"round": round_, "verdict": args.verdict, "hash": stamp, "files": stamp_files}
             if j.get("review_step"):
                 j["reviewed"]["step"] = j["review_step"]  # one step's pass is not the job's
             if args.verdict == "changes":
@@ -4866,7 +4886,13 @@ def review_block(job):
                 "the whole change" % (job, reviewed["step"], job))
     seen = reviewed.get("hash") if reviewed.get("verdict") == "pass" and str(reviewed.get("round")) == newest else None
     if seen and job_diff_hash(info) not in (None, seen):
-        return ("job %s changed after its review passed: the worker runs `job review %s` again" % (job, job))
+        # name the files (seen live: with no names the PM and the orchestrator went round a second review that
+        # passed and was refused again, as the tests the PM ran had left new cache files)
+        changed = files_changed_since(reviewed.get("files"), job_diff_files(info)) if reviewed.get("files") else []
+        shown = ", ".join(changed[:8]) + (" and %d more" % (len(changed) - 8) if len(changed) > 8 else "")
+        return ("job %s changed after its review passed%s. Files a run made that are no work (caches, logs, "
+                "output): delete them and try again; anything else: the worker runs `job review %s` again"
+                % (job, ": " + shown if shown else "", job))
     if info.get("note_at") and review[0] < info["note_at"] - FS_CLOCK_SLACK:
         return ("the user added words to job %s after its last review passed: the PM must have it reviewed "
                 "again" % job)
