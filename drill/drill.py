@@ -274,9 +274,21 @@ def answer_start_dialogs(pane, run):
     """A first run in a new folder asks to trust it, and bypass mode asks once to accept it: answer both."""
     for _ in range(30):
         s = screen(pane)
-        if re.search(r"trust (this|the files in this) folder|Do you trust", s, re.I):
-            herdr("pane", "send-keys", pane, "enter")  # 1. Yes, proceed
+        quit_at, dialog_at = s.rfind("didn't start because this folder"), s.rfind("trust this folder")
+        if quit_at > dialog_at:  # the newest thing on screen is Claude Code quitting
+            raise RuntimeError("Claude Code quit at the folder trust dialog in %s" % pane)
+        s = s[max(quit_at, 0):]  # what an earlier run left above is no dialog of this one
+        ready = [m.start() for m in re.finditer(
+            r"permissions on|manual mode on|auto mode on|accept edits on|\? for shortcuts", s)]
+        if ready and ready[-1] > max(s.rfind("trust this folder"), s.rfind("Yes, I accept")):
+            return  # its prompt came after every dialog
+        if dialog_at >= 0 and "Enter to confirm" in s[s.rfind("trust this folder"):]:
+            # Claude Code preselects "No, exit": the second option trusts the folder (as OKe answers it)
+            herdr("pane", "send-keys", pane, "down")
+            time.sleep(0.5)
+            herdr("pane", "send-keys", pane, "enter")
             log(run, "answered the folder trust dialog")
+            time.sleep(3)
         elif re.search(r"Bypass Permissions mode", s) and re.search(r"Yes, I accept", s):
             herdr("pane", "send-keys", pane, "down")
             herdr("pane", "send-keys", pane, "enter")

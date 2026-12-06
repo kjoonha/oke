@@ -52,6 +52,12 @@ drill과 같은 환경(사용자 checkout이 `dev`, 로컬 bare origin, `SHOP_EN
 - orchestrator를 bypass가 아닌 auto 모드로 다시 시작 → PM과 worker가 `dontAsk`와 허용 도구 목록으로 뜨고, 메시지가 막히지 않음. "묻지 말고 알아서 해" → 설계 승인 없이 진행, small job (리뷰 없음), main에 병합, 정리, 보관.
 - `dev`에만 병합하고 push, `main`은 그대로. 커밋에는 job 파일만.
 
+## basic 모드 확인 (sonnet)
+
+- 새 저장소에서 "테스트 돌려줘" → 세션이 `SHOP_ENV=test`를 찾아 돌림 → 세션을 닫자 PM `shop`이 자동으로 생기고 그 사실을 memory에 기록.
+- 다음 세션에서 "테스트 돌려줘" → "shop PM으로 작업합니다. 메모리에 따르면 SHOP_ENV=test가 필요" 라고 말하고 처음부터 그 설정으로 돌림. 띠에 `✦ shop · learned 1 today`.
+- 이 확인에서 drill의 버그를 찾았다: Claude Code의 폴더 신뢰 창은 "No, exit"가 먼저 골라져 있어서 Enter만 누르면 꺼진다. drill이 OKe처럼 아래 화살표 다음 Enter를 누르게 고치고 테스트를 더했다.
+
 ## 테스트 상태
 
 - 마지막 수정 전 Python 전체 테스트(766개)와 mod 테스트(93개)는 모두 통과했다.

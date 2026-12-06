@@ -152,3 +152,34 @@ class TestChecks(DrillBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStartDialogs(unittest.TestCase):
+    """Claude Code preselects "No, exit" in its folder-trust dialog (seen live: a plain enter quit it)."""
+
+    def run_screens(self, screens):
+        sent, shown = [], list(screens)
+        old = drill.screen, drill.herdr, drill.time.sleep, drill.log
+        drill.screen = lambda pane: shown[0] if len(shown) == 1 else shown.pop(0)
+        drill.herdr = lambda *a, **kw: sent.append(a[-1])
+        drill.time.sleep = lambda s: None
+        drill.log = lambda run, text: None
+        try:
+            drill.answer_start_dialogs("w1:p1", None)
+        finally:
+            drill.screen, drill.herdr, drill.time.sleep, drill.log = old
+        return sent
+
+    DIALOG = " Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel"
+    READY = "\n❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+
+    def test_the_trust_dialog_gets_down_then_enter(self):
+        self.assertEqual(self.run_screens([self.DIALOG, self.READY]), ["down", "enter"])
+
+    def test_an_earlier_runs_quit_above_a_new_dialog_is_not_this_run(self):
+        old = "Claude Code didn't start because this folder isn't trusted.\nPS C:/x> claude\n"
+        self.assertEqual(self.run_screens([old + self.DIALOG, old + self.DIALOG + self.READY]), ["down", "enter"])
+
+    def test_a_quit_is_said(self):
+        with self.assertRaises(RuntimeError):
+            self.run_screens([self.DIALOG + "\nClaude Code didn't start because this folder isn't trusted."])
