@@ -639,10 +639,11 @@ class HerdrRuntime(object):
                 pass  # herdr gone: the next call says so
         return pane
 
-    def repo_space(self, repo, workspaces=None):
+    def repo_space(self, repo, workspaces=None, made=None):
         """The workspace of repository `repo`'s own checkout (its top folder): the one herdr knows as that
         checkout, else the workspace of a pane in that folder; a new workspace named after the folder when
-        there is none."""
+        there is none. herdr starts a new workspace with a shell pane: its id goes into list `made`, for the
+        caller to use or to close (seen live: an empty shell left in the repository after its job ended)."""
         want = norm_path(repo)
         for w in workspaces if workspaces is not None else herdr("workspace", "list").get("workspaces", []):
             path = (w.get("worktree") or {}).get("checkout_path")
@@ -652,17 +653,24 @@ class HerdrRuntime(object):
             if p.get("workspace_id") and p.get("cwd") and norm_path(p["cwd"]) == want:
                 return p["workspace_id"]
         name = os.path.basename(os.path.normpath(repo)) or "repo"
-        made = herdr("workspace", "create", "--cwd", repo, "--label", name, "--no-focus")
-        return reply_field(made, "workspace", "workspace_id")
+        got = herdr("workspace", "create", "--cwd", repo, "--label", name, "--no-focus")
+        if made is not None:
+            pane = (got.get("root_pane") or {}).get("pane_id") if isinstance(got, dict) else None
+            if pane:
+                made.append(pane)
+        return reply_field(got, "workspace", "workspace_id")
 
     def open_worktree(self, root, path, label):
         """Show the linked worktree at `path` of the repository at `root` under the repository's workspace:
         a new tab named `label` in the workspace already showing it (the user's, maybe: `worktree open`
         would rename it), else its own worktree workspace named `label`, which herdr shows under the
         repository's. A herdr without worktree workspaces: a tab in the repository's workspace.
-        Returns id (that tab or workspace: what OKe closes with the job), place (its first pane)."""
+        Returns id (that tab or workspace: what OKe closes with the job), place (its first pane), and spare:
+        the shell pane of a repository workspace opened for it, which OKe closes with the job (close_spare)."""
         workspaces = herdr("workspace", "list").get("workspaces", [])
-        ws = self.repo_space(root, workspaces)
+        fresh = []
+        ws = self.repo_space(root, workspaces, fresh)
+        spare = {"spare": fresh[0]} if fresh else {}
         want = norm_path(path)
         open_ws = next((w["workspace_id"] for w in workspaces
                         if (w.get("worktree") or {}).get("checkout_path")
@@ -684,11 +692,32 @@ class HerdrRuntime(object):
                         raise
                     made = None  # herdr refused it there: a tab in the repository's workspace
                 if made and not made.get("already_open"):
-                    return {"id": reply_field(made, "workspace", "workspace_id"),
-                            "place": self.first_tab(made, label)}
+                    return dict({"id": reply_field(made, "workspace", "workspace_id"),
+                                 "place": self.first_tab(made, label)}, **spare)
                 open_ws = (made or {}).get("workspace", {}).get("workspace_id")
         made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", path, "--label", label, "--no-focus")
-        return {"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")}
+        return dict({"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")},
+                    **spare)
+
+    def close_spare(self, pane, folder):
+        """Close `pane`, a repository workspace's first shell (open_worktree's spare), when it is still that:
+        open, in `folder`, with no agent in it. A pane the user took over stays."""
+        try:
+            got = herdr("pane", "get", pane).get("pane", {})
+        except HerdrError as e:
+            if e.code == "herdr_unavailable":
+                raise
+            return False  # gone already
+        if norm_path(got.get("cwd") or "") != norm_path(folder) or any(
+                a.get("pane_id") == pane for a in self.agents()):
+            return False
+        try:
+            herdr("pane", "close", pane)
+        except HerdrError as e:
+            if e.code == "herdr_unavailable":
+                raise
+            return False
+        return True
 
     def worktree_create(self, repo, branch, label, start=None, near=None):
         """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch
@@ -728,7 +757,18 @@ class HerdrRuntime(object):
         if main and norm_path(main) != norm_path(top) and norm_path(top) == norm_path(cwd):
             return self.open_worktree(main, top, label)["place"]  # a linked worktree: its own workspace
         if main:  # the main checkout, or a subfolder of a linked worktree: a tab in the repository's
-            ws = self.repo_space(main)
+            fresh = []
+            ws = self.repo_space(main, made=fresh)
+            if fresh and norm_path(cwd) == norm_path(main):
+                # a workspace opened just now, its shell in this very folder: that shell is the place (a
+                # second tab would leave the shell behind, empty, once the job ended)
+                tab = herdr("pane", "get", fresh[0]).get("pane", {}).get("tab_id")
+                if tab:
+                    try:
+                        herdr("tab", "rename", tab, label)
+                    except HerdrError:
+                        pass  # only a name
+                return fresh[0]
         if ws:
             return reply_field(herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label,
                                      "--no-focus"), "root_pane", "pane_id")

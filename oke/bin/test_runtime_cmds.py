@@ -155,6 +155,29 @@ class TestRuntimeCommands(SpawnBase):
         self.assertFalse(os.path.exists(wt))
         self.assertEqual(oke.git_out(self.repo, "rev-parse", "-q", "--verify", "oke/fix-a")[0], 0)
 
+    def test_the_shell_of_a_repository_workspace_opened_for_a_job_closes_with_it(self):
+        # seen live: the repository's workspace, opened for a job's worktree, kept its first shell after the job
+        self.job("fix-a", "working")
+        wt = self.wt_path("fix-a")
+        self.fake({"workspace list": [J({"workspaces": []})], "pane list": [J({"panes": []})],
+                   "workspace create": [J({"workspace": {"workspace_id": "w8"}, "root_pane": {"pane_id": "w8:p1"}})],
+                   "worktree list": [J({"worktrees": []})], "worktree open": [self.WT_OPENED]})
+        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["worktree"]["spare"], "w8:p1")
+        shell = J({"pane": {"pane_id": "w8:p1", "workspace_id": "w8", "cwd": self.repo}})
+        self.fake({"pane list": [self.panes(("w7:t1", wt))], "workspace close": [J({"type": "ok"})], "pane get": [shell],
+                   "agent list": [J({"agents": []})], "pane close": [J({"type": "ok"})]})
+        self.assertEqual(self.cli("worktree", "--remove", "w7", "--job", "fix-a"), 0, self.err)
+        self.assertEqual(self.closes(), [["workspace", "close", "w7"], ["pane", "close", "w8:p1"]])
+        # a shell the user took over stays: an agent runs in it, or it moved to another folder
+        rt = runtime_herdr.HerdrRuntime()
+        self.fake({"pane get": [shell], "agent list": [J({"agents": [{"pane_id": "w8:p1", "name": "mine"}]})]})
+        self.assertFalse(rt.close_spare("w8:p1", self.repo))
+        moved = J({"pane": {"pane_id": "w8:p1", "cwd": os.path.join(self.repo, "pkg")}})
+        self.fake({"pane get": [moved], "agent list": [J({"agents": []})]})
+        self.assertFalse(rt.close_spare("w8:p1", self.repo))
+        self.assertFalse(self.closes())
+
     def test_the_repositorys_workspace_is_found_by_a_pane_else_opened_first(self):
         self.job("fix-a", "working")
         wt = self.wt_path("fix-a")
@@ -267,13 +290,20 @@ class TestRuntimeCommands(SpawnBase):
 
     def test_a_worker_in_place_opens_under_its_repositorys_workspace(self):
         rt = runtime_herdr.HerdrRuntime()
-        # the repository's own checkout: a tab in its workspace, opened first when there is none
+        # the repository's own checkout: a tab in its workspace
+        self.fake({"workspace list": [self.root_ws()], "pane list": [J({"panes": []})],
+                   "tab create": [J({"tab": {"tab_id": "w3:t2"}, "root_pane": {"pane_id": "w3:p2"}})]})
+        self.assertEqual(rt.new_tab(self.repo, "fix-a"), "w3:p2")
+        made = self.argv_of("tab", "create")[0]
+        self.assertEqual(made[made.index("--workspace") + 1], "w3")
+        # none yet: its workspace opens, and the shell herdr starts it with is the place, its tab named for the
+        # job (a second tab left that shell behind, empty, after the job: seen live)
         self.fake({"workspace list": [J({"workspaces": []})], "pane list": [J({"panes": []})],
                    "workspace create": [J({"workspace": {"workspace_id": "w8"}, "root_pane": {"pane_id": "w8:p1"}})],
-                   "tab create": [J({"tab": {"tab_id": "w8:t2"}, "root_pane": {"pane_id": "w8:p2"}})]})
-        self.assertEqual(rt.new_tab(self.repo, "fix-a"), "w8:p2")
-        made = self.argv_of("tab", "create")[0]
-        self.assertEqual(made[made.index("--workspace") + 1], "w8")
+                   "pane get": [J({"pane": {"pane_id": "w8:p1", "tab_id": "w8:t1"}})], "tab rename": [OK]})
+        self.assertEqual(rt.new_tab(self.repo, "fix-a"), "w8:p1")
+        self.assertFalse(self.argv_of("tab", "create"))
+        self.assertEqual(self.argv_of("tab", "rename"), [["tab", "rename", "w8:t1", "fix-a"]])
         # a linked worktree of it (the user's): its own worktree workspace under the repository's
         wt = self.path("user-wt")
         self.git(self.repo, "worktree", "add", "-q", wt, "-b", "feature")

@@ -951,7 +951,7 @@ def cmd_rt(args):
                 job, info = found[0]
                 path = native_path(info["worktree"]["path"])
                 repo = checkout_dir(info)
-                close_worktree_places(rt, repo, path, own=own_places(info))
+                close_worktree_places(rt, repo, path, own=own_places(info), spare=info["worktree"].get("spare"))
                 rt.worktree_remove(path=path, repo=repo)
                 left = path
             elif rt.name == "bg":
@@ -1047,6 +1047,9 @@ def cmd_rt(args):
                             tabs.append(t)
                     mine["worktree"] = {"id": out["id"], "path": out["path"], "tabs": tabs,
                                         "place": out.get("place")}
+                    spare = out.get("spare") or (before.get("spare") if same else None)
+                    if spare:  # the repository's workspace was opened for it: its first shell closes with it
+                        mine["worktree"]["spare"] = spare
                     if base:  # the job's own work begins there: its reviews diff from it
                         mine["worktree"]["start"] = base
                     if same and before.get("base_branch"):
@@ -5157,13 +5160,16 @@ def own_places(info):
     return [t for t in wt.get("tabs") or [] if t] + ([wt["id"]] if wt.get("id") and ":t" not in wt["id"] else [])
 
 
-def close_worktree_places(rt, main, wt, own=()):
+def close_worktree_places(rt, main, wt, own=(), spare=None):
     """Close the tabs and the workspace OKe opened for the worktree at `wt` (ids in `own`, see
     own_places) whose panes all sit in it: a tab the user opened there stays, and so does one
-    whose id herdr gave to another tab after a restart. The folder stays."""
+    whose id herdr gave to another tab after a restart. Then `spare`, the first shell of the repository's
+    workspace OKe opened for it, while it is still an empty shell in `main`. The folder stays."""
     closed = rt.worktree_places(main, wt, own)
     for wid in closed:
         rt.worktree_remove(wid)
+    if spare and hasattr(rt, "close_spare"):
+        rt.close_spare(spare, main)
     return closed
 
 
@@ -5218,7 +5224,8 @@ def remove_kept_worktree(job, kept, force, branch_force=False):
             # again for a while while a file stays locked. Places are found by their paths, never by a
             # stored id: herdr reuses ids
             try:
-                close_worktree_places(places(), main, wt, own=own_places(kept))
+                close_worktree_places(places(), main, wt, own=own_places(kept),
+                                      spare=(kept.get("worktree") or {}).get("spare"))
             except HerdrError:
                 pass
             try:
