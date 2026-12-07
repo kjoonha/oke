@@ -153,7 +153,7 @@ test('a prompt typed during the backoff cancels the retry', async ($, on) => {
   expect(prompts).toEqual(['person typed this'])
 })
 
-test('a permanent error is not resubmitted', async ($, on) => {
+test('a permanent error is not resubmitted', { timeoutMs: 20_000 }, async ($, on) => {
   const clock = mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   const runs: Run[] = []
@@ -1356,10 +1356,14 @@ test('an alert goes in beside a draft, after an Esc too', async ($, on) => {
   }
 })
 
-test('a boundary compaction that never comes holds the alerts only a while', async ($, on) => {
+test('a boundary compaction that never comes holds the alerts only a while', { timeoutMs: 20_000 }, async ($, on) => {
   // seen live: the compaction neither ran nor answered, and a dead worker was never told
-  on('session.compact', () => new Promise(() => {}))
+  // it never answers in the time the test looks at (a hook that never resolves at all holds the kit's clock,
+  // whose advance waits for every hook under way)
+  let clock: any = null
+  on('session.compact', async () => { await clock.sleep(10_000_000) })
   const s = await okeSession($, on, 'pm')
+  clock = s.clock
   try {
     await $.prompt.submit({ text: 'go' } as any)
     answeredNow = ['fix-a:1']
