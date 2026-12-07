@@ -419,36 +419,46 @@ async function tick($: any, fresh = false) {
 // gone, stopped at a dialog, both idle with no report) and the orchestrator's PMs (`pms`). Each alert is told
 // after it was seen on its `confirm` ticks in a row (CHILD_CONFIRM when it names none): one look is no death.
 // Then once while it lasts, or with `again` once more each `confirm` ticks it still lasts. OKe only tells; the
-// one told acts.
+// one told acts. An alert with `rearm` is told again only after it was gone on that many ticks in a row.
 const CHILD_CONFIRM = 3
 const childSeen = new Map<string, number>()
 const childTold = new Set<string>()
+const childAway: Away = new Map()
 const childAlerts: Alert[] = []
 // the keys the last tick listed: an alert that waited out a long turn is told only while it still holds
 let childNow = new Set<string>()
 
-export type Alert = { key: string, text: string, confirm?: number, again?: boolean, pm?: string }
+export type Alert = { key: string, text: string, confirm?: number, again?: boolean, rearm?: number, pm?: string }
+/** Told alerts with a `rearm`: the ticks in a row each must be gone before it is told again, and how many it was. */
+export type Away = Map<string, { need: number, ticks: number }>
 
-/** The alerts of `list` to tell now (seen on enough ticks in a row); an alert no longer listed starts over. */
-export function confirmed(list: Array<Partial<Alert>>, seen: Map<string, number>, told: Set<string>): Alert[] {
+/** The alerts of `list` to tell now (seen on enough ticks in a row); an alert no longer listed starts over,
+ * one told with a `rearm` once it was gone that many ticks in a row (`away` keeps the count). */
+export function confirmed(list: Array<Partial<Alert>>, seen: Map<string, number>, told: Set<string>,
+  away: Away = new Map()): Alert[] {
   const now = new Set<string>()
   const out: Alert[] = []
   for (const a of list) {
     if (typeof a?.key !== 'string' || typeof a?.text !== 'string') continue
     now.add(a.key)
+    const back = away.get(a.key)
+    if (back) back.ticks = 0  // back before it was gone long enough: still told
     const n = (seen.get(a.key) ?? 0) + 1
     seen.set(a.key, n)
     if (n >= (typeof a.confirm === 'number' ? a.confirm : CHILD_CONFIRM) && !told.has(a.key)) {
       if (a.again) seen.set(a.key, 0)  // told, and counted again from now
       else told.add(a.key)
+      if (!a.again && typeof a.rearm === 'number' && a.rearm > 1) away.set(a.key, { need: a.rearm, ticks: 0 })
       out.push(a as Alert)
     }
   }
-  for (const k of [...seen.keys()]) {
-    if (!now.has(k)) {
-      seen.delete(k)
-      told.delete(k)  // it went away: a new one is told again
-    }
+  for (const k of new Set([...seen.keys(), ...told.keys()])) {
+    if (now.has(k)) continue
+    seen.delete(k)
+    const w = away.get(k)
+    if (w && ++w.ticks < w.need) continue
+    away.delete(k)
+    told.delete(k)  // it went away: a new one is told again
   }
   return out
 }
@@ -460,7 +470,7 @@ export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, see
 
 function noteChildren(list: Array<{ key?: unknown, text?: unknown }>) {
   childNow = new Set(list.map(a => a?.key).filter((k): k is string => typeof k === 'string'))
-  for (const a of confirmed(list as Array<Partial<Alert>>, childSeen, childTold)) {
+  for (const a of confirmed(list as Array<Partial<Alert>>, childSeen, childTold, childAway)) {
     if (!childAlerts.some(b => b.key === a.key)) childAlerts.push(a)
   }
 }

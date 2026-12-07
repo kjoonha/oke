@@ -210,6 +210,12 @@ class TestChildAlerts(ChildBase):
         self.pm_report("waiting", on="job fix-b")
         self.assertEqual(self.keys(), [])  # another job, not this worker
 
+    def test_the_idle_alert_is_told_again_only_after_the_worker_worked_a_while(self):
+        self.run_cli("job", "work", "fix-a")
+        self.pm_report("waiting")
+        alerts = oke.child_alerts("pm-toy")
+        self.assertEqual([(a["key"], a.get("rearm")) for a in alerts], [("idle:fix-a:2", oke.IDLE_REARM)])
+
     def test_a_working_worker_is_never_named_however_long_it_runs(self):
         self.run_cli("job", "work", "fix-a")
         self.rt.agents = lambda: [{"name": "fix-a", "pane_id": "fix-a-id", "agent_status": "working",

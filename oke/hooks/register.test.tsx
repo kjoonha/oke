@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childOf, childrenSeen, stillHeld, confirmed, type Alert, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childOf, childrenSeen, stillHeld, confirmed, type Alert, type Away, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1421,6 +1421,44 @@ test('an alert is told once while it lasts, and again when it comes back', () =>
   childrenSeen(a, seen, told)
   expect(childrenSeen(a, seen, told)).toEqual(['gone'])
   expect(childrenSeen([{ key: 1 } as any], seen, told)).toEqual([])  // a malformed entry is skipped
+})
+
+test('an alert with rearm is told again only once it was gone that many ticks in a row', () => {
+  const seen = new Map<string, number>()
+  const told = new Set<string>()
+  const away: Away = new Map()
+  const a = [{ key: 'idle:fix-a:2', text: 'idle', rearm: 3 }]
+  const look = (l: any[]) => confirmed(l, seen, told, away).map(x => x.text)
+  look(a); look(a)
+  expect(look(a)).toEqual(['idle'])
+  // the worker answers its PM: gone a tick or two, then idle again: not told again
+  look([]); look([])
+  look(a); look(a); look(a)
+  expect(look(a)).toEqual([])
+  // the worker worked a while (gone three ticks in a row), then sat idle: told again
+  look([]); look([]); look([])
+  look(a); look(a)
+  expect(look(a)).toEqual(['idle'])
+})
+
+test('a PM asked once about its idle worker is not asked again when the worker only answered it', async ($, on) => {
+  const IDLE = { key: 'idle:fix-a:2', text: 'job fix-a: you wait on its worker, but the worker and its reviewer sit idle', rearm: 3 }
+  const s = await okeSession($, on, 'pm')
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    tickChildren = [IDLE]
+    await s.clock.advance(30_000)
+    expect(alerted(s.prompts).length).toBe(1)
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    tickChildren = []
+    await s.clock.advance(10_000)  // it answered the PM
+    tickChildren = [IDLE]
+    await s.clock.advance(60_000)
+    expect(alerted(s.prompts).length).toBe(1)
+  } finally {
+    tickChildren = []
+  }
 })
 
 const UNTOLD = { pm: 'calc', key: 'untold:calc:add-mod:done:2', text: 'untold add-mod', confirm: 3, again: true }

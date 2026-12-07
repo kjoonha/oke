@@ -5772,13 +5772,16 @@ def other_open_jobs(pm, job):
 
 
 CHILD_WATCH_PHASES = ("working", "reviewing")
+# ticks (10 s each) in a row a told idle alert must be gone before it is told again: the worker worked a while
+IDLE_REARM = 3
 
 
 def child_alerts(key):
     """What PM `key`'s workers and reviewers cannot say themselves, for its mod to tell it: [{"key", "text"}].
     A session that died, one stopped at a dialog, and a job whose worker and reviewer both sit idle while
     the PM's report says it waits on them. Never by time: a long run is a run. The mod tells the PM only a
-    key it sees on several ticks in a row, once."""
+    key it sees on several ticks in a row, once; an idle one again only after it was gone for its `rearm`
+    ticks in a row."""
     out = []
     state = load_state()
     for name in sorted(open_jobs(state, key)):
@@ -5822,7 +5825,10 @@ def child_alerts(key):
             # would say what came next
             seq, header, _ = pm_job_report(name)
             if header.get("type") == "waiting" and header.get("seq") == seq and wait_target(header).startswith("worker"):
-                out.append({"key": "idle:%s:%s" % (name, seq),
+                # told again only once it was gone for IDLE_REARM ticks in a row: the worker woke to work, not
+                # just to answer the PM's question (a worker waiting on its simulation in the background answers
+                # the PM and sits idle again: told again, the PM would ask again, and count it as a third trouble)
+                out.append({"key": "idle:%s:%s" % (name, seq), "rearm": IDLE_REARM,
                             "text": "job %s: you wait on its worker, but the worker and its reviewer sit idle: "
                                     "SendMessage %s and ask where it is"
                                     % (name, (info.get("worker") or {}).get("agent"))})
