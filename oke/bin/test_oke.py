@@ -843,6 +843,17 @@ class TestSpawn(SpawnBase):
         self.assertTrue(runtime_herdr.first_turn_taken("s-9", "You are OKe's worker for job fix-a"))
         self.assertTrue(runtime_herdr.wait_first_turn("s-9", "You are OKe's worker for job fix-a", wait=0))
         self.assertFalse(runtime_herdr.wait_first_turn("s-9", "You are OKe's reviewer", wait=0))
+        # typed, its Enter lost (seen live): an idle session gets Enter while OKe waits
+        old = runtime_herdr.FIRST_TURN_ENTER, runtime_herdr.FIRST_TURN_POLL
+        runtime_herdr.FIRST_TURN_ENTER, runtime_herdr.FIRST_TURN_POLL = 0, 0.01
+        self.addCleanup(setattr, runtime_herdr, "FIRST_TURN_ENTER", old[0])
+        self.addCleanup(setattr, runtime_herdr, "FIRST_TURN_POLL", old[1])
+        self.fake({"agent get": [AGENT("idle")], "agent send-keys": [J({"type": "ok"})]})
+        self.assertFalse(runtime_herdr.wait_first_turn("s-9", "You are OKe's reviewer", wait=0.05, agent="fix-a-rv"))
+        self.assertIn(["agent", "send-keys", "fix-a-rv", "enter"], self.argv_of("agent", "send-keys"))
+        self.fake({"agent get": [AGENT("working")]})
+        runtime_herdr.wait_first_turn("s-9", "You are OKe's reviewer", wait=0.05, agent="fix-a-rv")
+        self.assertFalse(self.argv_of("agent", "send-keys"))  # busy: never into a running turn
 
     def test_spawn_survives_a_stalled_first_prompt(self):
         a = self.assignment("pm-toy", "pm")

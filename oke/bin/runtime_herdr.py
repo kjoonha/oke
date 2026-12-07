@@ -143,8 +143,9 @@ PROMPT_TRIES = 3  # looks for the first prompt on screen, typing it again after 
 PROMPT_POLL = 3.0  # seconds claude gets to finish starting before the next look
 START_TIMEOUT_MS = 90000
 READY_TIMEOUT_MS = 60000  # how long a started claude may stay busy before its first prompt is typed anyway
-FIRST_TURN_WAIT = 90.0  # seconds a new session gets to record its first prompt (first_turn_taken)
+FIRST_TURN_WAIT = 60.0  # seconds a new session gets to record its first prompt: under the 120 s a shell call has
 FIRST_TURN_POLL = 1.0
+FIRST_TURN_ENTER = 10.0  # seconds between Enters for a typed prompt that is not taken (its Enter lost: seen live)
 
 
 def session_of(agent):
@@ -266,15 +267,26 @@ def first_turn_taken(session, start):
     return False
 
 
-def wait_first_turn(session, start, wait=None):
+def wait_first_turn(session, start, wait=None, agent=None):
     """Wait until session `session` took its first prompt (first_turn_taken), at most FIRST_TURN_WAIT
-    seconds. Returns whether it did."""
-    deadline = time.time() + (FIRST_TURN_WAIT if wait is None else wait)
+    seconds. Every FIRST_TURN_ENTER seconds that `agent` sits idle meanwhile, press Enter: seen live, the typed
+    prompt stayed in the input with its Enter lost (Enter on an empty input does nothing). Returns whether it
+    took it."""
+    now = time.time()
+    deadline = now + (FIRST_TURN_WAIT if wait is None else wait)
+    enter_at = now + FIRST_TURN_ENTER
     while True:
         if first_turn_taken(session, start):
             return True
         if time.time() >= deadline:
             return False
+        if agent and time.time() >= enter_at:
+            enter_at = time.time() + FIRST_TURN_ENTER
+            try:
+                if herdr("agent", "get", agent).get("agent", {}).get("agent_status") in ("idle", "done"):
+                    herdr("agent", "send-keys", agent, "enter")
+            except HerdrError:
+                pass  # the session runs: only its first turn is late
         time.sleep(FIRST_TURN_POLL)
 
 
@@ -616,8 +628,8 @@ class HerdrRuntime(object):
     def agent(self, name):
         return herdr("agent", "get", name).get("agent", {})
 
-    def wait_first_turn(self, session, start):
-        return wait_first_turn(session, start)
+    def wait_first_turn(self, session, start, agent=None):
+        return wait_first_turn(session, start, agent=agent)
 
     def screen(self, name):
         return herdr_text("agent", "read", name, "--source", "visible", "--lines", "40")
