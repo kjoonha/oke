@@ -407,6 +407,21 @@ def list_agents():
     return places().agents()
 
 
+def name_taken_problem(name):
+    """Why a new PM cannot be named `name`: a live session has that name already, and a PM's session is named
+    after it (seen live: `pm add shop` beside a session named shop, then `job give` could not start the PM).
+    None when the name is free or the runtime cannot say."""
+    try:
+        taken = [a for a in list_agents() if a.get("name") == name]
+    except (HerdrError, OSError):
+        return None
+    if not taken:
+        return None
+    where = taken[0].get("pane_id")
+    return ("a session named %s runs already%s, and a PM's session takes its name: pick another name, or close "
+            "that session" % (name, " (in %s)" % where if where else ""))
+
+
 # ---------------------------------------------------------------- spawn
 
 AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -1614,6 +1629,9 @@ def cmd_pm(args):
                 return fail(problem)
             if args.name in state["pms"]:
                 return fail("PM %s exists already" % args.name)
+            problem = name_taken_problem(args.name)
+            if problem:
+                return fail(problem)
             problem = about_problem(args.about)
             if problem:
                 return fail(problem)
@@ -1650,6 +1668,9 @@ def cmd_pm(args):
             # a folder of the new name left by an earlier try is fine while the old one is gone
             if args.new in state["pms"] or (os.path.exists(pm_dir(args.new)) and os.path.exists(pm_dir(args.name))):
                 return fail("PM %s exists already" % args.new)
+            problem = name_taken_problem(args.new)
+            if problem:
+                return fail(problem)
             busy = pm_jobs(state, args.name)  # only team-mode jobs hold a rename; a basic-mode PM has none
             if busy:
                 return fail("PM %s has open jobs: %s. Rename it when they are done or cancelled"

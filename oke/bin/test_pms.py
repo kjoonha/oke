@@ -55,6 +55,16 @@ class TestPmCommands(PmBase):
                          ("backend", "pm", oke.pm_dir("backend").replace("\\", "/")))
         self.assertEqual(head["wiki"], oke.wiki_dir("backend").replace("\\", "/"))
 
+    def test_a_name_a_live_session_has_is_refused(self):
+        # seen live: `pm add shop` beside a session named shop, and the PM could then not start
+        self.fake({"agent list": [J({"agents": [AG(name="shop", pane="w3:p2")]})]})
+        self.assertEqual(self.pmc("add", "shop")[0], 1)
+        self.assertIn("a session named shop runs already (in w3:p2)", self.err)
+        self.assertNotIn("shop", oke.load_state()["pms"])
+        self.assertEqual(self.pmc("add", "web")[0], 0, self.err)
+        self.assertEqual(self.cli("pm", "rename", "web", "shop"), 1)
+        self.assertIn("a session named shop runs already", self.err)
+
     def test_list_shows_places_and_recommends_the_pm_whose_places_hold_the_path(self):
         self.pmc("add", "a")
         self.pmc("add", "b")
