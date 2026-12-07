@@ -93,6 +93,10 @@
 > - PM의 mod가 받는 것: `oke tick`의 `children`. worker나 reviewer가 죽음 / 대화창에 멈춤 / 둘 다 쉬고 있는데 마지막 `job work` 이후 worker 보고가 없음.
 > - PM이 대화창에 멈추면 orchestrator가 화면을 보고 직접 키로 답한다(자기 폴더의 신뢰 대화창은 승인). 사용자에게 묻지 않는다.
 
+> **정리하며 정한 것 (2026-12-07):**
+> - orchestrator의 PM 감시도 PM의 mod와 같은 방식이 됐다. PM마다 띄우던 `oke wait` 프로세스(최대 9분, 시간 기준 30초 유예 포함)를 없앴다. `oke tick`이 `pms`로 PM마다 한 번 본 결과를 주고, mod가 같은 이상을 정해진 횟수만큼 연속으로 보면 `oke alert`를 부른다. `oke alert`가 보고 전달, 경고 횟수, 죽음과 대화창 기록을 하고 orchestrator에게 갈 줄을 돌려준다. 보통 세 번, 대화창은 두 번이다. worker 일을 PM이 처리하지 않는 경우(`unheard`)는 PM의 mod가 먼저 알릴 수 있도록 아홉 번이다.
+> - 사용자 결정을 기다리는 항목이 남은 채 orchestrator가 차례를 끝내면 OKe가 한 번 다시 알린다. 이 재알림은 남긴다. orchestrator가 사용자에게 묻는 것을 잊으면 job이 조용히 멈추고, 이를 막는 비용이 작기 때문이다. 같은 항목은 한 번만 알리고, 사용자가 팝업을 닫았으면 알리지 않는다.
+
 ### 4. 학습
 - 세션 시작 hook이 wiki 요약을 넣는다.
 - 세션 종료 hook과 압축 직전 hook이 배운 것을 wiki에 기록한다.

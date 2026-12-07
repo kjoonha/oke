@@ -2,13 +2,10 @@
 verified-only writes, usage and archiving; and job cancels and archives."""
 import io
 import json
-import glob
 import os
-import shutil
 
-from test_oke import put_pm, J, SpawnBase, help_ok, spawn_ok  # noqa: F401
+from test_oke import put_pm, J, SpawnBase, help_ok  # noqa: F401
 import oke
-import runtime_herdr
 import wiki
 
 

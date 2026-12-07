@@ -4,7 +4,7 @@ import json
 import time
 import os
 
-from test_slice3 import InboxBase
+from test_pm_jobs import PmJobBase
 import basic
 import oke
 
@@ -36,9 +36,9 @@ class FakeRuntime(object):
         return cwd
 
 
-class ChildBase(InboxBase):
+class ChildBase(PmJobBase):
     def setUp(self):
-        InboxBase.setUp(self)
+        PmJobBase.setUp(self)
         self.rt = FakeRuntime()
         was_places, was_named = oke.places, oke.runtime_named
         self.addCleanup(setattr, oke, "places", was_places)
@@ -531,7 +531,7 @@ class TestMovedPm(ChildBase):
         self.assertTrue(oke.other_era({"pane": "22113347"}))
         self.assertFalse(oke.other_era({"pane": "w1:p3"}))
 
-    def test_a_wait_moves_a_pm_from_the_other_runtime_instead_of_calling_it_dead(self):
+    def test_okes_watch_moves_a_pm_from_the_other_runtime_instead_of_calling_it_dead(self):
         self.rt.name = "herdr"
         s = oke.load_state()
         s["pms"]["pm-toy"]["pm"]["pane"] = "22113347"  # a background session from before
@@ -540,7 +540,7 @@ class TestMovedPm(ChildBase):
         was = oke.pm_running
         self.addCleanup(setattr, oke, "pm_running", was)
         oke.pm_running = lambda key: moved.append(key) or "resumed"
-        self.assertIsNone(oke.check_pm_once("pm-toy", "pm-toy"))
+        self.assertIsNone(oke.pm_look("pm-toy", "pm-toy"))
         self.assertEqual(moved, ["pm-toy"])
         self.assertNotIn("dead", [e["kind"] for e in oke.read_feedback()])
 

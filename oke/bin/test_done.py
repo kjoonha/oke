@@ -144,11 +144,11 @@ class TestDone(DoneBase):
         self.job("fix-b", "planning")
         self.assertEqual(self.done("fix-b"), 1)
 
-    def test_an_old_state_with_merge_phases_reads_as_reviewing(self):
+    def test_a_plan_waiting_for_approval_in_an_older_state_reads_as_planning(self):
         st = oke.load_state()
-        st["jobs"]["fix-a"]["phase"] = "awaiting_merge"
+        st["jobs"]["fix-a"]["phase"] = "awaiting_approval"
         oke.write_json_atomic(oke.state_path(), st)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "reviewing")
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "planning")
 
     def test_job_new_records_the_base_branch(self):
         current = self.git_out(self.repo, "symbolic-ref", "--short", "HEAD").strip()
@@ -442,6 +442,11 @@ class TestRunTimed(unittest.TestCase):
         r = oke.run_timed([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"],
                           input=b"abc", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"ABC", b""))
+
+    @unittest.skipIf(os.name == "nt", "process groups are POSIX")
+    def test_a_command_runs_in_its_own_session(self):
+        p = oke.run_timed([sys.executable, "-c", "import os; print(os.getsid(0))"], stdout=subprocess.PIPE)
+        self.assertNotEqual(int(p.stdout.decode().strip()), os.getsid(0))
 
 
 if __name__ == "__main__":

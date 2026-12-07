@@ -28,6 +28,21 @@ def replace_file(src, dst):
             time.sleep(0.05)
 
 
+def write_text_atomic(path, text, fsync=False):
+    """Write `text` to `path` whole or not at all: through a temporary file beside it (named with the pid: two
+    processes may write the same file), its folder made when missing. `fsync`: on disk before the swap."""
+    folder = os.path.dirname(path)
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+        if fsync:
+            f.flush()
+            os.fsync(f.fileno())
+    replace_file(tmp, path)
+
+
 def write_private(path, text):
     """Write a file only its owner can read: it may hold the user's env tokens.
     Windows ignores the mode; the user's profile folder already guards it there."""
@@ -546,45 +561,10 @@ class HerdrRuntime(object):
     def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
         return start_agent(name, place, argv, prompt, trusted, registered)
 
-    def prompt(self, name, text):
-        """Type `text` into an idle agent. True when it took it, False when it surely
-        did not; raises when herdr is unreachable."""
-        try:
-            herdr("agent", "prompt", name, text, "--wait", "--until", "working",
-                  "--until", "blocked", "--timeout", "20000")
-        except HerdrError as e:
-            if e.code == "herdr_unavailable":
-                raise
-            # After a stall or timeout the text may be in although the wait for
-            # "working" failed: typing it again would give the same instruction twice.
-            # Any other error (a refusal) typed nothing.
-            if e.code not in ("agent_prompt_stalled", "timeout"):
-                return False
-            try:
-                status = self.agent(name).get("agent_status")
-            except HerdrError:
-                status = None
-            if status not in ("working", "blocked"):
-                return False
-        return True
-
     def split(self, near, cwd):
-        """A new pane right of `near`; without `near`, right of the caller's own pane."""
-        near = near or os.environ.get("HERDR_PANE_ID")
-        if not near:
-            raise HerdrError("no_place", "not inside a herdr pane: give --pane or --split-from")
+        """A new pane right of pane `near`."""
         return herdr("pane", "split", "--pane", near, "--direction", "right",
                      "--cwd", cwd, "--no-focus")["pane"]["pane_id"]
-
-    def new_place(self, near, cwd):
-        """A pane next to the first of `near` that still exists, else a new workspace."""
-        for parent in [p for p in near if p]:
-            try:
-                return self.split(parent, cwd)
-            except HerdrError as e:
-                if e.code == "herdr_unavailable":
-                    raise
-        return herdr("workspace", "create", "--cwd", cwd, "--label", "oke", "--no-focus")["root_pane"]["pane_id"]
 
     def place_cwd(self, place):
         return herdr("pane", "get", place).get("pane", {}).get("cwd") or ""
@@ -594,14 +574,6 @@ class HerdrRuntime(object):
 
     def place_id(self, place):
         return terminal_of(place)
-
-    def processes(self, place):
-        """Foreground processes in a place (name, argv, cwd); [] when unknown."""
-        try:
-            info = herdr("pane", "process-info", "--pane", place).get("process_info", {})
-        except HerdrError:
-            return []
-        return info.get("foreground_processes") or []
 
     def close(self, place):
         herdr("pane", "close", place)

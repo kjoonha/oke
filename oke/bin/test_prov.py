@@ -613,7 +613,6 @@ class TestFreshnessAfterTheWorktreeIsGone(Base):
         k = self.add(long_line)
         self.assertGreater(len(long_line), prov.MAX_TEXT)
         put(self.path("tests", "conftest.py"), "x = 1\n")
-        shared = os.path.join(self.tmp, "shared")
         snap = wiki.snapshot(self.wiki)
         self.assertEqual(snap.count("[verify first:"), 2)  # the line's own mark, and the header's explanation
         self.assertIn(k.split("#")[0], "memory.md")

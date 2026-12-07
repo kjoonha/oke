@@ -7,8 +7,7 @@ import unittest
 
 import oke
 import runtime_herdr
-from test_oke import put_pm, AGENT, SpawnBase
-from test_agents import E, AgentBase
+from test_oke import put_pm, SpawnBase
 
 
 class TestHerdrTimeout(SpawnBase):
@@ -18,7 +17,7 @@ class TestHerdrTimeout(SpawnBase):
         runtime_herdr.HERDR_TIMEOUT = 1
         try:
             with self.assertRaises(oke.HerdrError) as e:
-                oke.herdr("agent", "list")
+                runtime_herdr.herdr("agent", "list")
             self.assertEqual(e.exception.code, "herdr_unavailable")
             self.assertIn("did not answer", e.exception.message)
         finally:

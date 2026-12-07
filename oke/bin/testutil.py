@@ -187,3 +187,35 @@ def in_process_herdr(original, herdr_argv):
                 out.buffer.getvalue().decode("utf-8", "replace").replace("\r\n", "\n"),
                 err.buffer.getvalue().decode("utf-8", "replace").replace("\r\n", "\n"))
     return run_herdr
+
+
+def watch(oke, agent, polls=3, seen=None):
+    """As the orchestrator's mod watches PM agent `agent`: `polls` ticks of `pm_alerts`, each alert seen on its
+    `confirm` ticks in a row passed to `oke alert`. The lines the first one gave, joined; None when none did.
+    `seen`: the counts (and, at None, the alerts told) to go on from: the mod keeps them between ticks."""
+    import argparse
+    import contextlib
+    import json
+    seen = {} if seen is None else seen
+    told = seen.setdefault(None, set())
+    for _ in range(polls):
+        now = [a for a in oke.pm_alerts(oke.load_state()) if a["pm"] == agent]
+        for a in now:
+            n = seen.get(a["key"], 0) + 1
+            seen[a["key"]] = n
+            if n < a["confirm"] or a["key"] in told:
+                continue
+            if a["again"]:
+                seen[a["key"]] = 0
+            else:
+                told.add(a["key"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                oke.cmd_alert(argparse.Namespace(pm=agent, key=a["key"], text=a["text"]))
+            lines = json.loads(out.getvalue())["lines"]
+            if lines:
+                return "\n".join(lines)
+        for k in [k for k in seen if k is not None and k not in {a["key"] for a in now}]:
+            del seen[k]
+            told.discard(k)
+    return None

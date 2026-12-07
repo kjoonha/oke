@@ -14,7 +14,7 @@ import re
 import shutil
 import time
 
-from runtime_herdr import replace_file
+from runtime_herdr import write_text_atomic
 
 PAGE_CHARS = 6000
 MEMORY_CHARS = 2200
@@ -52,13 +52,7 @@ def _read(path):
 
 
 def _write(path, text):
-    folder = os.path.dirname(path)
-    if not os.path.isdir(folder):
-        os.makedirs(folder)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    replace_file(tmp, path)
+    write_text_atomic(path, text)
 
 
 def sha(text):
@@ -258,7 +252,6 @@ def _when_or(text):
 
 def check_page(wiki, page, text, old, dup_ok, merging=()):
     when_of(text)
-    rows = text.lstrip("\ufeff").split("\n", 2)
     if len(text) > PAGE_CHARS:
         raise over_page(wiki, page, text)
     scan(text)

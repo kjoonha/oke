@@ -1,13 +1,14 @@
-"""Slice 3: several jobs per PM, inbox, per-PM wait, user queue."""
+"""Several jobs per PM: their state, OKe's watch of the PM, and the user's queue."""
 import io
 import json
 import os
 import time
 import unittest
 
-from test_oke import put_pm, AG, AGENT, E, J, OK, SpawnBase
-from test_agents import PANE_OK, AgentBase, started
+from test_oke import put_pm, AG, AGENT, J, OK, SpawnBase
+from test_agents import AgentBase
 import oke
+import testutil
 
 
 class S3Base(SpawnBase):
@@ -79,7 +80,7 @@ class TestJobState(S3Base):
         self.assertEqual(self.cli("job", "phase", "fix-a", "reviewing"), 1)
         self.assertIn("cannot go from planning to reviewing", self.err)
 
-class InboxBase(S3Base):
+class PmJobBase(S3Base):
     def setUp(self):
         S3Base.setUp(self)
         self.job("fix-a", "working")
@@ -116,17 +117,16 @@ def REPORT(kind, seq):
     return "type: %s%sseq: %d%s%s---%s%s" % (kind, NL, seq, NL, on, NL, body)
 
 
-class TestPmWait(InboxBase):
-    def setUp(self):
-        InboxBase.setUp(self)
-        # fix-a works: no review yet, so its done report stays with the PM
+class TestPmWatch(PmJobBase):
+    """The orchestrator's mod watching its PM (pm_alerts, then `oke alert`): a PM sends its own reports; one it
+    never told goes on once it sits idle."""
 
     def wait(self, polls=5):
-        return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key="pm-toy")
+        return testutil.watch(oke, "pm-toy", polls)
 
-    def test_a_final_report_names_its_job_and_is_returned_once(self):
+    def test_an_untold_final_report_names_its_job_and_is_returned_once(self):
         self.pm_job("fix-a", 2, REPORT("done", 2))
-        self.fake({"agent get": [AGENT("working")]})
+        self.fake({"agent get": [AGENT("idle")]})
         self.assertTrue(self.wait().startswith("report done fix-a"))
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["seen"], "done:2")
         self.assertIsNone(self.wait())
@@ -138,8 +138,8 @@ class TestPmWait(InboxBase):
         with io.open(plan, "w", encoding="utf-8") as f:
             f.write(u"change: none — explanation only\n---\n## Approach\nsize: small\n")
         self.pm_job("fix-b", 1, REPORT("done", 1))
-        self.fake({"agent get": [AGENT("working")]})
-        said = oke.check_pm_once("pm-toy", "pm-toy")
+        self.fake({"agent get": [AGENT("idle")]})
+        said = self.wait()
         self.assertTrue(said.startswith("finished fix-b (an answer"), said)  # OKe finished it as an answer
         self.assertNotIn("fix-b", oke.load_state()["jobs"])
         self.assertTrue(oke.archived_dir("fix-b"))
@@ -148,16 +148,17 @@ class TestPmWait(InboxBase):
         self.job("fix-b", "planning")
         self.planned("fix-b")
         self.pm_job("fix-b", 1, REPORT("done", 1))
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertTrue(oke.check_pm_once("pm-toy", "pm-toy").startswith("report done fix-b"))
+        self.fake({"agent get": [AGENT("idle")]})
+        self.assertTrue(self.wait().startswith("report done fix-b"))
         self.assertFalse(oke.load_state()["jobs"]["fix-b"].get("answer"))
 
     def test_a_job_added_later_is_seen(self):
         self.fake({"agent get": [AGENT("working")]})
-        self.assertIsNone(oke.check_pm_once("pm-toy", "pm-toy"))
+        self.assertIsNone(self.wait())
         self.job("fix-b", "planning")
         self.pm_job("fix-b", 1, REPORT("question", 1))
-        self.assertEqual(oke.check_pm_once("pm-toy", "pm-toy"), "report question fix-b")
+        self.fake({"agent get": [AGENT("idle")]})
+        self.assertEqual(self.wait(), "report question fix-b")
 
     def test_the_oldest_report_comes_first(self):
         self.job("fix-b", "planning")
@@ -165,7 +166,7 @@ class TestPmWait(InboxBase):
         old = self.pm_job("fix-b", 1, REPORT("done", 1))
         self.pm_job("fix-a", 1, REPORT("done", 1))
         os.utime(os.path.join(old, "report.md"), (1, 1))
-        self.fake({"agent get": [AGENT("working")]})
+        self.fake({"agent get": [AGENT("idle")]})
         self.assertTrue(self.wait().startswith("report done fix-b"))
 
     def test_an_idle_pm_owing_a_report_is_named_to_the_orchestrator(self):
@@ -177,10 +178,10 @@ class TestPmWait(InboxBase):
     def test_a_pm_idle_only_between_two_turns_owes_nothing_yet(self):
         # seen live: herdr shows `done` between a PM's turns, and the next message woke it again
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
+        self.fake({"agent get": [AGENT("idle"), AGENT("idle"), AGENT("working"), AGENT("idle"), AGENT("idle"),
+                                 AGENT("working")]})
+        self.assertIsNone(self.wait(6))  # never three idle looks in a row
         self.fake({"agent get": [AGENT("idle")]})
-        oke.NO_REPORT_AFTER = 60
-        self.assertIsNone(self.wait())
-        oke.NO_REPORT_AFTER = 0
         self.assertEqual(self.wait(), "idle_no_report fix-a")
 
     def test_a_job_whose_subagent_runs_owes_nothing(self):
@@ -263,19 +264,15 @@ class TestPmWait(InboxBase):
         self.fake({"agent get": [AGENT("blocked")], "agent read": [{"stdout": "Allow? 1. Yes", "exit": 0}]})
         self.assertEqual(self.wait(), "blocked" + NL + "Allow? 1. Yes")
 
-    def test_a_report_written_while_the_pm_read_blocked_comes_first(self):
-        # a PM reads blocked, then writes its report meanwhile
-        folder = self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        original = oke.look_at
-
-        def blocked_then_report(*a, **kw):
-            self.put(os.path.join(folder, "report.md"), REPORT("done", 2))
-            return "blocked" + NL + "Allow? 1. Yes"
-        oke.look_at = blocked_then_report
-        try:
-            self.assertTrue(oke.check_pm_once("pm-toy", "pm-toy").startswith("report done fix-a"))
-        finally:
-            oke.look_at = original
+    def test_a_dialog_is_told_once_and_the_next_one_again(self):
+        # one answered stays on herdr's screen a moment: it is not told again, a new dialog is
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.fake({"agent get": [AGENT("blocked")], "agent read": [{"stdout": "Allow? 1. Yes", "exit": 0}]})
+        seen = {}
+        self.assertTrue(testutil.watch(oke, "pm-toy", 3, seen))
+        self.assertIsNone(testutil.watch(oke, "pm-toy", 5, seen))
+        self.fake({"agent get": [AGENT("blocked")], "agent read": [{"stdout": "Run git push? 1. Yes", "exit": 0}]})
+        self.assertEqual(testutil.watch(oke, "pm-toy", 3, seen), "blocked" + NL + "Run git push? 1. Yes")
 
     def test_a_job_whose_message_is_not_sent_yet_is_not_owed(self):
         # the orchestrator writes the assignment, then sets the phase, then maybe starts the PM
@@ -297,23 +294,18 @@ class TestPmWait(InboxBase):
 
     def test_a_blocked_report_after_a_question_at_the_same_seq_comes_through(self):
         folder = self.pm_job("fix-a", 2, REPORT("question", 2))
-        self.fake({"agent get": [AGENT("working")]})
+        self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "report question fix-a")
         self.put(os.path.join(folder, "report.md"), REPORT("blocked", 2))
         self.assertEqual(self.wait(), "report blocked fix-a")
 
     def test_a_pm_with_open_jobs_is_watched(self):
-        # the orchestrator's mod waits on each PM `tick` lists
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.assertEqual(oke.watched_pms(oke.load_state()), ["pm-toy"])
+        # the orchestrator's mod looks at each PM with an open job on every tick
+        self.pm_job("fix-a", 3, REPORT("waiting", 2))
+        self.fake({"agent get": [AGENT("idle")]})
+        self.assertEqual([a["pm"] for a in oke.pm_alerts(oke.load_state())], ["pm-toy"])
         self.advance("fix-a", "done")
-        self.assertEqual(oke.watched_pms(oke.load_state()), [])
-
-    def test_a_wait_with_a_time_limit_says_still_when_nothing_came(self):
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertEqual(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=50, jobs_key="pm-toy",
-                                       max_seconds=0), "still")
+        self.assertEqual(oke.pm_alerts(oke.load_state()), [])
 
     def test_a_job_still_silent_is_reported_again_then_left(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
@@ -321,27 +313,6 @@ class TestPmWait(InboxBase):
         self.assertEqual(self.wait(), "idle_no_report fix-a")
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
         self.assertIsNone(self.wait(8))  # the user was told; no endless wake-ups
-
-    def test_two_waits_at_once_return_a_report_only_once(self):
-        self.pm_job("fix-a", 2, REPORT("done", 2))
-        self.fake({"agent get": [AGENT("working")]})
-        original = oke.load_state
-
-        def other_wait_marks_it_meanwhile():
-            # the first unlocked read sees the report fresh; the other wait then marks it
-            s = original()
-            if not calls:
-                calls.append(1)
-                marked = original()
-                marked["jobs"]["fix-a"]["seen"] = "done:2"
-                oke.save_state(marked)
-            return s
-        calls = []
-        oke.load_state = other_wait_marks_it_meanwhile
-        try:
-            self.assertIsNone(oke.check_pm_once("pm-toy", "pm-toy"))
-        finally:
-            oke.load_state = original
 
     def test_a_new_hand_off_for_the_job_clears_the_warnings(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
@@ -353,16 +324,19 @@ class TestPmWait(InboxBase):
         self.assertEqual(self.wait(), "idle_no_report fix-a")  # counted from one again
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["warned"][0], 4)
 
-    def test_a_pm_without_open_jobs_ends_the_wait(self):
+    def test_a_pm_without_open_jobs_is_not_looked_at(self):
         self.advance("fix-a", "done")
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "no_jobs")
+        self.assertIsNone(self.wait())
+        self.assertEqual(self.argv_of("agent", "get"), [])
 
-    def test_cli_needs_jobs_and_a_pm(self):
+    def test_an_alert_gone_moot_says_nothing(self):
+        # the mod confirmed it, but the job closed meanwhile
+        self.advance("fix-a", "done")
         self.fake({})
-        self.assertEqual(self.cli("wait", "pm-toy"), 1)
-        self.assertIn("--jobs", self.err)
-        self.assertEqual(self.cli("wait", "fix-a-w1", "--jobs"), 1)
+        self.assertEqual(self.cli("alert", "pm-toy", "idle_no_report:pm-toy:fix-a:2", "--text", "idle_no_report fix-a"),
+                         0, self.err)
+        self.assertEqual(json.loads(self.out), {"pm": "pm-toy", "lines": []})
 
 class TestPmFolderUsers(AgentBase):
     pm_job = S3Base.pm_job
@@ -406,7 +380,7 @@ class TestPmFolderUsers(AgentBase):
         self.assertNotIn("seq", out["pms"][self.pm])
 
 
-class TestPendingUnsent(InboxBase):
+class TestPendingUnsent(PmJobBase):
     def test_an_assignment_written_but_not_sent_is_pending(self):
         # the orchestrator was compacted between writing seq 3 and oke send --job
         self.pm_job("fix-a", 3, REPORT("waiting", 2), sent=False)
@@ -418,8 +392,8 @@ class TestPendingUnsent(InboxBase):
     def test_a_report_of_unknown_type_after_two_warnings_is_pending(self):
         self.pm_job("fix-a", 3, REPORT("progress", 3))
         self.fake({"agent get": [AGENT("idle")]})
-        oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
-        oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
+        testutil.watch(oke, "pm-toy", 5)
+        testutil.watch(oke, "pm-toy", 5)
         self.cli("pending")
         items = json.loads(self.out)["items"]
         self.assertEqual([(i["job"], i["kind"]) for i in items], [("fix-a", "silent")])
@@ -427,8 +401,8 @@ class TestPendingUnsent(InboxBase):
     def test_a_silent_job_after_two_warnings_is_pending(self):
         self.pm_job("fix-a", 3, REPORT("waiting", 2))
         self.fake({"agent get": [AGENT("idle")]})
-        oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
-        oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, jobs_key="pm-toy")
+        testutil.watch(oke, "pm-toy", 5)
+        testutil.watch(oke, "pm-toy", 5)
         self.cli("pending")
         items = json.loads(self.out)["items"]
         self.assertEqual([(i["job"], i["kind"]) for i in items], [("fix-a", "silent")])

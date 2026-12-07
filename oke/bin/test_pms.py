@@ -1,7 +1,6 @@
 """Role PMs: `oke pm`, `job new --pm`, `job path`, the migration."""
 import io
 import json
-import re
 import os
 import subprocess
 import unittest
@@ -44,13 +43,6 @@ class PmBase(SpawnBase):
 
 
 class TestPmCommands(PmBase):
-    def test_a_wait_on_a_pm_never_started_says_to_start_it(self):
-        # seen live: "unknown agent" made an orchestrator do the job itself
-        self.assertEqual(self.pmc("add", "backend")[0], 0, self.err)
-        self.assertEqual(self.cli("wait", "backend", "--jobs"), 1)
-        self.assertIn("never started", self.err)
-        self.assertIn("$OKE place backend", self.err)
-
     def test_add_checks_the_name_and_writes_the_standing_assignment(self):
         for bad in ("Backend", "1abc", "orchestrator", "fix-w1", "fix-rv", "fix-rv2", "a" * 25):
             self.assertEqual(self.pmc("add", bad)[0], 1, bad)
@@ -316,19 +308,6 @@ class TestPmCommands(PmBase):
         self.assertEqual([(c["steps"], c["at"]) for c in cards], [(["plan", "answer", "done"], 2)])
         self.assertEqual(oke.board_done_jobs("a", {"why-a"}, {"why-a": {"pm": "a", "folder": folder}}), [])
 
-    def test_remove_cancel_cancels_nothing_when_one_job_cannot_be_cancelled(self):
-        self.pmc("add", "a")
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        self.assertEqual(self.new("fix-b", "a"), 0, self.err)
-        real = oke.cancel_problem
-        oke.cancel_problem = lambda state, job: "job fix-b refuses" if job == "fix-b" else real(state, job)
-        self.addCleanup(setattr, oke, "cancel_problem", real)
-        self.assertEqual(self.pmc("remove", "a", "--cancel")[0], 1)
-        self.assertIn("fix-b", self.err)
-        st = oke.load_state()
-        self.assertIn("a", st["pms"])
-        self.assertEqual((st["jobs"]["fix-a"]["phase"], st["jobs"]["fix-b"]["phase"]), ("intake", "intake"))
-
 
 class TestJobPath(PmBase):
     def setUp(self):
@@ -383,27 +362,23 @@ class TestJobPath(PmBase):
         self.planned("calc2")
         self.assertEqual(self.cli("job", "phase", "calc2", "working"), 0, self.err)
 
-    def launch(self, role, folder):
-        """The added folders an agent of `role` starting in `folder` gets."""
-        args = oke.agent_command(role, oke.load_config(), oke.oke_home(), oke.plugin_root(), folder)
+    def launch(self, folder):
+        """The added folders a PM starting in `folder` gets (spawn starts only PMs)."""
+        header = oke.read_header(os.path.join(folder, "assignment.md"))
+        args = oke.launch_args("pm", oke.load_config(), oke.oke_home(), oke.plugin_root(), None, folder, header,
+                               oke.fs_roots())
         if "--settings" in args:
             with io.open(args[args.index("--settings") + 1], encoding="utf-8") as f:
                 return json.load(f)["permissions"]["additionalDirectories"]
         return [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
 
-    def test_a_pm_reads_the_whole_file_system_and_a_worker_only_its_job(self):
+    def test_a_pm_reads_the_whole_file_system(self):
         roots = oke.fs_roots()
         self.assertEqual(roots, ["/"] if os.name != "nt" else
                          [d + ":/" for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(d + ":/")])
         self.assertIn(os.path.splitdrive(self.home)[0].upper() + "/" if os.name == "nt" else "/", roots)
-        pm = self.launch("pm", oke.pm_dir("a"))
+        pm = self.launch(oke.pm_dir("a"))
         self.assertTrue(set(roots) <= set(pm), pm)
-        self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
-        worker = os.path.join(self.home, "jobs", "fix-a", "fix-a-w1")
-        os.makedirs(worker)
-        with io.open(os.path.join(worker, "assignment.md"), "w", encoding="utf-8") as f:
-            f.write(u"agent: fix-a-w1\nrole: worker\njob: fix-a\ncwd: %s\nseq: 1\n---\n" % self.repo)
-        self.assertFalse(set(roots) & set(self.launch("worker", worker)))
 
     def test_no_command_mentions_restart(self):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
@@ -659,21 +634,6 @@ class TestPendingStart(PmBase):
         self.write("home/jobs/fix-a/plan.md", "path: x\n---\n## Goal\nx\n")
         self.assertEqual(self.kinds()["fix-a"]["kind"], "report_done")
 
-class TestCost(PmBase):
-    def test_old_pms_usage_is_its_own_place(self):
-        line = u"2026-01-01T00:00:00,opus," + ",".join(["1"] * len(oke.USAGE_FIELDS))
-        for rel in ("repos/toy-1234/pm", "pms/a", ""):
-            folder = os.path.join(self.home, rel)
-            if not os.path.isdir(folder):
-                os.makedirs(folder)
-            with io.open(os.path.join(folder, "usage.csv"), "w", encoding="utf-8") as f:
-                f.write(u"time,model\n" + line + u"\n")
-        totals = oke.usage_totals(self.home)
-        self.assertEqual(sorted(totals), ["old PMs", "orchestrator", "pms/a"])
-        self.assertEqual(totals["orchestrator"]["turns"], 1)
-        self.assertEqual(totals["old PMs"]["turns"], 1)
-
-
 class TestClosedJobs(PmBase):
     def test_a_finished_job_of_a_gone_pm_is_closed_and_has_no_board_line(self):
         self.pmc("add", "a")
@@ -686,39 +646,6 @@ class TestClosedJobs(PmBase):
         jobs = json.loads(self.out)["jobs"]
         self.assertEqual((jobs["fix-a"]["class"], jobs["old"]["class"]), ("closed", "closed"))
         self.assertEqual(oke.board_tree(oke.load_state(), []), [])
-
-
-class TestMigration(SpawnBase):
-    def old_state(self, phase, pm=False):
-        job = {"repo": oke.repo_key(self.repo), "phase": phase}
-        if pm:
-            job["pm"] = "a"
-        with io.open(oke.state_path(), "w", encoding="utf-8") as f:
-            json.dump({"orchestrator": {}, "repos": {oke.repo_key(self.repo): {"pm": {"agent": "pm-toy"}}},
-                       "jobs": {"fix-a": job}}, f)
-
-    def test_an_old_state_with_open_jobs_is_refused(self):
-        self.old_state("working")
-        with self.assertRaises(oke.StateError) as e:
-            oke.load_state()
-        self.assertIn("fix-a", str(e.exception))
-
-    def test_an_open_old_job_is_refused_even_without_repositories(self):
-        with io.open(oke.state_path(), "w", encoding="utf-8") as f:
-            json.dump({"orchestrator": {}, "jobs": {"fix-a": {"repo": oke.repo_key(self.repo), "phase": "planning"},
-                                                    "new": {"pm": "a", "path": None, "phase": "intake"}}}, f)
-        with self.assertRaises(oke.StateError) as e:
-            oke.load_state()
-        self.assertIn("fix-a", str(e.exception))
-        self.assertNotIn("new", str(e.exception))
-
-    def test_an_old_state_without_open_jobs_drops_the_repositories(self):
-        self.old_state("done")
-        st = oke.load_state()
-        self.assertNotIn("repos", st)
-        self.assertEqual(st["pms"], {})
-        self.assertEqual(st["jobs"]["fix-a"]["git_key"], oke.repo_key(self.repo))
-        self.assertNotIn("repo", st["jobs"]["fix-a"])
 
 
 class TestWorkplace(PmBase):

@@ -44,7 +44,7 @@ If OKe itself gets in your way (an OKe command or rule that blocks or misleads y
 5. `state_recovered` true: tell the user state.json was unreadable and saved as `state.json.bad`.
 6. A job with class `disconnected` (its PM is gone): tell the user once, in one line. Giving that job work again starts a fresh PM; nothing is restored. Jobs with class `closed` are not mentioned.
 7. Run `$OKE wiki snapshot --orchestrator` and keep its `text`: the shared wiki (your own: the user's preferences, what holds beyond one PM) and every PM's soul line and page index. It tells you which PM knows what. Open a page (Read) only when brainstorming needs it; a fact about a job's code you still ask its PM.
-8. OKe waits on every PM with open jobs for you (see "Wait"): start no `oke wait` yourself.
+8. OKe watches every PM with open jobs for you (see "Wait"): there is nothing to start.
 9. Run the queue (see "Queue").
 
 ## Watching
@@ -111,7 +111,7 @@ $OKE job give <job> <design|plan|answer|curate> [--text "<details>"]
 
 ## Wait
 
-OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself. It only tells you what a PM cannot say itself (it died, it sits at a dialog, it stopped without a report, or a report it never sent you); acting on it is yours, never the user's: do not ask the user about a PM that misbehaves. A long run is not a problem: OKe never judges by time. The user may type into a PM pane; you do not. Each PM messages you its own reports with SendMessage: a message whose text starts `[<job> #<seq>]` (for example `[fix-a #3] report done fix-a`) is that PM's line, read the same as a wait's output once the tag is dropped; you need not answer it. OKe's lines come as one prompt once your turn has ended: a short line for the user (`🛟 OKe ▸ ...`) and, for you, `These waits returned:` (one line per wait, `$OKE wait <pm> --jobs returned: <output>`), then the queue as it is now (see "Queue"). Run `$OKE pending --full` first when the prompt does not hold the queue. If the user speaks first, answer them; the waits keep running.
+OKe's mod watches every PM with open jobs for you. It only tells you what a PM cannot say itself (it died, it sits at a dialog, it stopped without a report, or a report it never sent you), and only once it saw it on several looks in a row; acting on it is yours, never the user's: do not ask the user about a PM that misbehaves. A long run is not a problem: OKe never judges by time. The user may type into a PM pane; you do not. Each PM messages you its own reports with SendMessage: a message whose text starts `[<job> #<seq>]` (for example `[fix-a #3] report done fix-a`) is that PM's line, read the same as OKe's once the tag is dropped; you need not answer it. OKe's lines come as one prompt once your turn has ended: a short line for the user (`🛟 OKe ▸ ...`) and, for you, `It found:` (one line per finding, `PM <pm>: <line>`), then the queue as it is now (see "Queue"). Run `$OKE pending --full` first when the prompt does not hold the queue. If the user speaks first, answer them; OKe keeps watching.
 
 | First line | Do |
 |---|---|
@@ -127,9 +127,9 @@ OKe's mod waits on every PM with open jobs for you: start no `oke wait` yourself
 
 The queue (`$OKE pending`) lists what waits for you and the user, in the order to handle it; within a kind, the oldest first. It is computed from the files, so it survives compaction. An item still listed when your turn ends comes back to you once as a prompt from OKe.
 
-Run the queue after every wait result, after the start procedure, and after each answer. Act on an answer the moment it comes (`$OKE job give`), before you look at the queue again.
+Run the queue after every line from OKe, after the start procedure, and after each answer. Act on an answer the moment it comes (`$OKE job give`), before you look at the queue again.
 
-1. A prompt from OKe with PM messages or wait results holds the queue as `$OKE pending --full` prints it (each item with the PM's `report`). Use it; do not run it again for that prompt. Otherwise run `$OKE pending --full`.
+1. A prompt from OKe with lines about PMs holds the queue as `$OKE pending --full` prints it (each item with the PM's `report`). Use it; do not run it again for that prompt. Otherwise run `$OKE pending --full`.
 2. Take the first item. An `AskUserQuestion` popup holds one question (a brainstorming popup: up to 4 of one job): one question of a PM, one line about PMs that did not answer. An item with several questions asks them one after another, each in its own popup. Never put several jobs into one popup. Before you ask the user, say in one line how many other items wait.
 3. Handle it by `kind`:
    - `report_done`: no question. Act on its `report` as in "Flow" (`<pm_job_dir>/report.md` when the item has none).
@@ -169,7 +169,7 @@ When the user gives a job up: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orch
 | PM reports the plan (a `plan` item: the user asked to see it) | Plan approval (below). Otherwise there is no plan report: its PM goes on with the work | `planning` |
 | User approves the plan | `$OKE job approve <job>` | `working` |
 | User wants changes to the plan (the ask-for-changes option, or the chat) | `$OKE job give <job> plan --text -` with their words as the changes | `planning` |
-| PM answers (`answer`: the `done` report of a job its PM ended with `job answer`) | Nothing changed. OKe finishes the job itself (done, then archive): the wait says `finished <job> (an answer...)` followed by the report. Tell the user the report's Summary in plain words. A wait that says `report done <job> (an answer...: run `$OKE job finish <job>` now...)` instead: OKe could not, so run it yourself first | `done` |
+| PM answers (`answer`: the `done` report of a job its PM ended with `job answer`) | Nothing changed. OKe finishes the job itself (done, then archive): OKe says `finished <job> (an answer...)` followed by the report. Tell the user the report's Summary in plain words. A wait that says `report done <job> (an answer...: run `$OKE job finish <job>` now...)` instead: OKe could not, so run it yourself first | `done` |
 | PM reports a job done (`report_done`, phase `working` or `reviewing`) | The wait says `report done <job>`: `$OKE job finish <job>` (refused because the job's last review did not pass: `$OKE job give <job> answer --text -` with the message). Then the done report (below). When its output has `handover`, ask the handover question (below) | |
 
 
@@ -192,7 +192,7 @@ OKe archives pages nobody read for 30 days by itself. When the user asks to clea
 
 ## Progress
 
-When the user asks how a job goes, or a wait result comes while a job's step has run more than 10 minutes, run `$OKE board` and say it in one line in the user's language: the job, its step and how long it runs (the `now:` line, for example `now: planning · 12 min`). Say it once per step, not at every wait.
+When the user asks how a job goes, or a line from OKe comes while a job's step has run more than 10 minutes, run `$OKE board` and say it in one line in the user's language: the job, its step and how long it runs (the `now:` line, for example `now: planning · 12 min`). Say it once per step, not at every wait.
 
 ## Rules
 

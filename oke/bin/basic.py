@@ -33,12 +33,7 @@ def read_session(oke, session):
 def write_session(oke, session, rec):
     """Atomic, like the wikis' files: a hook and a command may write at the same time."""
     path = session_path(oke, session)
-    if not os.path.isdir(os.path.dirname(path)):
-        os.makedirs(os.path.dirname(path))
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(rec, ensure_ascii=False, indent=2) + "\n")
-    oke.replace_file(tmp, path)
+    oke.write_text_atomic(path, json.dumps(rec, ensure_ascii=False, indent=2) + "\n")
 
 
 # subprocess.DETACHED_PROCESS is Python 3.7+
@@ -280,12 +275,7 @@ def read_seen(oke, session):
 
 def write_seen(oke, session, offset):
     path = seen_path(oke, session)
-    if not os.path.isdir(os.path.dirname(path)):
-        os.makedirs(os.path.dirname(path))
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write("%d\n" % offset)
-    oke.replace_file(tmp, path)
+    oke.write_text_atomic(path, "%d\n" % offset)
 
 
 def prompt_context(oke, session):

@@ -1,14 +1,12 @@
 """Basic mode's learning: `oke learn extract` reads what a session did and asks a small model what
 is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki from it.
 `oke` is the oke module itself (passed in: this file is imported by basic.py)."""
-import argparse
 import calendar
 import difflib
 import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -16,6 +14,7 @@ import time
 import basic
 import prov
 import recall
+import runtime_bg
 
 OPENED_CHARS = 12000  # of the pages the session opened that one extraction shows
 OPENED_TOOLS = ("Read", "Bash", "PowerShell")
@@ -158,11 +157,13 @@ def read_new(path, offset):
 # ---------------------------------------------------------------- the model call
 
 def claude_command():
-    """OKE_CLAUDE_BIN (a JSON list or one path; tests point it at fake/claude.py), else `claude`."""
+    """OKE_CLAUDE_BIN (a JSON list or one path; tests point it at fake/claude.py), else `claude`, found as
+    the bg runtime finds it (npm's claude.cmd shim resolved to claude.exe, so a kill at the time limit
+    reaches the model call and no cmd.exe re-parses its arguments)."""
     raw = os.environ.get("OKE_CLAUDE_BIN") or "claude"
     if raw.startswith("["):
         return [str(x) for x in json.loads(raw)]
-    return [shutil.which(raw) or raw]
+    return [runtime_bg.find_claude(raw)]
 
 
 def opened_pages(oke, pm, text, cap=OPENED_CHARS):

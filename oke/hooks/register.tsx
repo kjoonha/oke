@@ -1,8 +1,8 @@
 // OKe mod: a thin shell around bin/oke.py. It ticks the watcher every 10 s
-// (orchestrator and PM only), resubmits a turn that ended on an API error after
-// the delay oke.py decides, types the agent's own inbox in once its turn ended,
-// and draws the /oke:board pane. All decisions live in oke.py, where they are
-// tested against a fake herdr.
+// (orchestrator and PM only), tells the agent once its turn ended what the
+// sessions it watches cannot say themselves, resubmits a turn that ended on an
+// API error after the delay oke.py decides, and draws the /oke:board pane. All
+// decisions live in oke.py, where they are tested against a fake herdr.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -39,7 +39,6 @@ const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string,
 // a PM's work and review subagents (jobSubagents), kept across a hot reload so its guards hold before the first tick
 const subagentsKept = atom({ plugin: 'oke', key: 'subagents' } as const, {} as Record<string, JobSubagent>,
   { shape: 'subagents-1' })
-// the module that runs now: a wait an older copy started (before a hot reload) hands its result to the file
 
 // Module state starts over on a reload; session.start runs again then.
 let pane: string | undefined
@@ -68,8 +67,6 @@ let ticking: Promise<void> | null = null  // the tick in flight
 let attempt = 0
 let lastError = ''
 let pending: { cancel: () => void } | null = null
-let job: string | null = null
-let seq: number | null = null
 let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
@@ -207,20 +204,26 @@ function runInit(mine?: { stdin?: string }): any {
   return init
 }
 
-/** Run `oke.py <args>` and parse its JSON line; null when it failed. */
+/** The path of `oke.py`, with forward slashes. */
+function okeScript($: any): string {
+  return `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
+}
+
+/** A Git Bash style /c/x path as c:/x (as oke.py's native_path reads it), with forward slashes. */
+export function nativePath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
+}
+
+/** OKe's home: the one tick named, else $OKE_HOME, else ~/.oke. */
+async function okeBase($: any): Promise<string> {
+  return home || (await $.env.get('OKE_HOME'))
+    || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
+}
+
+/** Run `oke.py <args>` and parse its JSON line; null when it failed (a timeout, an exit, output that is no JSON). */
 async function oke($: any, args: string[], mine?: { stdin?: string }): Promise<any> {
-  const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
-  // the name that runs `-c 1`: seen live, the Windows Store's python3 stub exited 1, so a name
-  // taken from oke.py's own exit made every call fail and no session knew its role
-  const py = await findPython($)
-  if (!py) return null
-  try {
-    const r = await $.process.run([py, script, ...args], runInit(mine))
-    if (r.exitCode !== 0) return null
-    return lastJson(r.stdout)
-  } catch {
-    return null  // a timeout, or output that is no JSON
-  }
+  const r = await okeCall($, args, mine)
+  return r.ok ? r.out : null
 }
 
 /** The JSON a command printed last: its last line, or all of its output when that is one indented JSON
@@ -237,11 +240,12 @@ export function lastJson(stdout: string): any {
 
 /** Run `oke.py <args>`: its exit code, last stdout line parsed (null when no JSON) and stderr. */
 async function okeCall($: any, args: string[], mine?: { stdin?: string }): Promise<{ ok: boolean, out: any, err: string }> {
-  const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
+  // the name that runs `-c 1`: seen live, the Windows Store's python3 stub exited 1, so a name
+  // taken from oke.py's own exit made every call fail and no session knew its role
   const py = await findPython($)
   if (!py) return { ok: false, out: null, err: 'no python' }
   try {
-    const r = await $.process.run([py, script, ...args], runInit(mine))
+    const r = await $.process.run([py, okeScript($), ...args], runInit(mine))
     let out: any = null
     try {
       out = lastJson(r.stdout)
@@ -310,10 +314,8 @@ function memoryOf(m: any): Memory | null {
 
 /** Whether this session's record in OKe's home names a PM: read directly, so an unbound session runs no python. */
 async function sessionBound($: any): Promise<boolean> {
-  const base = home || (await $.env.get('OKE_HOME'))
-    || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
   try {
-    const path = `${base}/sessions/${sessionId}.json`.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
+    const path = nativePath(`${await okeBase($)}/sessions/${sessionId}.json`)
     return Boolean(JSON.parse(String(await $.fs.read(path)))?.pm)
   } catch {
     return false  // no record yet: not bound
@@ -323,11 +325,8 @@ async function sessionBound($: any): Promise<boolean> {
 /** Whether OKe runs on this machine at all: without its state.json no session is an
  * OKe agent, and the many plain sessions need not run python. */
 async function okeRunning($: any): Promise<boolean> {
-  const base = home || (await $.env.get('OKE_HOME'))
-    || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
   try {
-    // a Git Bash style /c/x home, as oke.py's native_path reads it
-    return await $.fs.exists(`${base}/state.json`.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'))
+    return await $.fs.exists(nativePath(`${await okeBase($)}/state.json`))
   } catch {
     return true  // unsure: look as before
   }
@@ -363,14 +362,11 @@ async function tick($: any, fresh = false) {
     statusOn = out.statusline ?? statusOn
     icons = typeof out.icons === 'string' ? out.icons : icons
     pmStats = out.self && typeof out.self === 'object' ? out.self : null
-    job = out.job ?? null
-    seq = out.seq ?? null
     agentName = out.agent ?? null
     // every folder in the names the guards compare (the tool call's paths are rewritten to them):
     // oke.py resolves some through their links (seen live: a PM refused its own job folder)
     if (folder) folder = canonPaths(folder, aliases)
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
-    watchList = role === 'orchestrator' && Array.isArray(out.watch) ? out.watch.filter((a: unknown) => typeof a === 'string') : []
     for (const [id, s] of Object.entries((out.subagents ?? {}) as Record<string, any>)) {
       // ended: as OKe's state says, or as this mod saw it end before its `--ended` reached OKe
       if (s?.job && s?.type) {
@@ -382,6 +378,7 @@ async function tick($: any, fresh = false) {
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
     eventsOffset = out.events_offset
     if (role === 'pm') noteChildren(Array.isArray(out.children) ? out.children : [])
+    if (role === 'orchestrator') await notePms($, Array.isArray(out.pms) ? out.pms : [])
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
     }
@@ -417,26 +414,31 @@ async function tick($: any, fresh = false) {
   }
 }
 
-// What a PM's workers and reviewers cannot say themselves (tick's `children`: gone, stopped at a dialog,
-// both idle with no report): told to the PM once each, after it was seen on CHILD_CONFIRM ticks in a row
-// (one look is no death). OKe only tells; the PM acts.
+// What the sessions an agent watches cannot say themselves, from tick: a PM's workers and reviewers (`children`:
+// gone, stopped at a dialog, both idle with no report) and the orchestrator's PMs (`pms`). Each alert is told
+// after it was seen on its `confirm` ticks in a row (CHILD_CONFIRM when it names none): one look is no death.
+// Then once while it lasts, or with `again` once more each `confirm` ticks it still lasts. OKe only tells; the
+// one told acts.
 const CHILD_CONFIRM = 3
 const childSeen = new Map<string, number>()
 const childTold = new Set<string>()
 const childAlerts: string[] = []
 
-export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, seen: Map<string, number>,
-  told: Set<string>): string[] {
+export type Alert = { key: string, text: string, confirm?: number, again?: boolean, pm?: string }
+
+/** The alerts of `list` to tell now (seen on enough ticks in a row); an alert no longer listed starts over. */
+export function confirmed(list: Array<Partial<Alert>>, seen: Map<string, number>, told: Set<string>): Alert[] {
   const now = new Set<string>()
-  const out: string[] = []
+  const out: Alert[] = []
   for (const a of list) {
     if (typeof a?.key !== 'string' || typeof a?.text !== 'string') continue
     now.add(a.key)
     const n = (seen.get(a.key) ?? 0) + 1
     seen.set(a.key, n)
-    if (n >= CHILD_CONFIRM && !told.has(a.key)) {
-      told.add(a.key)
-      out.push(a.text)
+    if (n >= (typeof a.confirm === 'number' ? a.confirm : CHILD_CONFIRM) && !told.has(a.key)) {
+      if (a.again) seen.set(a.key, 0)  // told, and counted again from now
+      else told.add(a.key)
+      out.push(a as Alert)
     }
   }
   for (const k of [...seen.keys()]) {
@@ -446,6 +448,11 @@ export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, see
     }
   }
   return out
+}
+
+export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, seen: Map<string, number>,
+  told: Set<string>): string[] {
+  return confirmed(list as Array<Partial<Alert>>, seen, told).map(a => a.text)
 }
 
 function noteChildren(list: Array<{ key?: unknown, text?: unknown }>) {
@@ -468,11 +475,11 @@ async function flushChildren($: any) {
   inTurn = false
 }
 
-// The orchestrator's PMs with open work (tick's `watch`): the mod waits on each (seen live: an
-// orchestrator ended its turns without `oke wait`, and an idle PM was never nudged).
-let watchList: string[] = []
-const ownWaits = new Set<string>()
-const waitResults: string[] = []
+// The orchestrator's PMs with open work (tick's `pms`): what each cannot say itself, confirmed as above, then
+// `oke alert` says what the orchestrator hears (`PM <pm>: <line>`) and records what goes with it
+const pmSeen = new Map<string, number>()
+const pmTold = new Set<string>()
+const pmLines: string[] = []
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
 // no popup asked the user (seen live: a question shown in chat and no popup). Once each.
 const nudged = new Set<string>()
@@ -500,59 +507,27 @@ async function checkPending($: any) {
   }
 }
 
-// A PM whose wait returned what the orchestrator settles with the user first (a dialog, a dead PM, mail
-// that cannot go in): its next wait starts once the orchestrator's turn that got it has ended ('sent').
-const paused = new Map<string, 'waiting' | 'sent'>()
-const afterBlocked = new Set<string>()  // its next wait leaves the dialog just answered alone
-const PAUSE = /^(blocked|gone)\b/
 const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no message goes in sooner
 let quietUntil = 0
 const FROM_OKE = '🛟 OKe'
 
-/** The orchestrator's PMs are all watched by the mod, for what a PM cannot say itself: its session died,
- * it sits at a dialog, it stopped without a report. Its own reports it sends with SendMessage. One wait
- * per PM with open jobs, started again on the next tick after one ends. */
-async function watchPms($: any) {
-  if (role !== 'orchestrator' || !python) return
-  for (const pm of watchList) {
-    if (ownWaits.has(pm) || paused.has(pm)) continue
-    ownWaits.add(pm)
-    void (async () => {
-      let text = ''
-      try {
-        // a run lasts ten minutes at most: the wait ends before, and the next tick starts another
-        const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
-        const args = ['wait', pm, '--jobs', '--for', '540', '--no-reports']
-        if (afterBlocked.delete(pm)) args.push('--after-blocked')
-        const r = await $.process.run([python as string, script, ...args], { timeoutMs: 600_000 })
-        text = r.exitCode === 0 ? r.stdout.trim() : ''
-      } catch {
-        text = ''
-      } finally {
-        ownWaits.delete(pm)
-      }
-      // no job is left: nothing for the orchestrator to do
-      if (text === 'no_jobs') return
-      if (text && text !== 'still') {
-        if (PAUSE.test(text)) {
-          paused.set(pm, 'waiting')
-          if (text.startsWith('blocked')) afterBlocked.add(pm)
-        }
-        waitResults.push(`$OKE wait ${pm} --jobs returned: ${text}`)
-        await flushWaits($)
-      }
-    })()
+/** The orchestrator's PMs (tick's `pms`, a look at each PM with open jobs): each alert seen on enough ticks goes
+ * to `oke alert`, whose lines the orchestrator gets once its turn ended. Its own reports a PM sends itself. */
+async function notePms($: any, list: Array<Partial<Alert>>) {
+  for (const a of confirmed(list, pmSeen, pmTold)) {
+    const out = await oke($, ['alert', String(a.pm), a.key, '--text', '-'], { stdin: a.text })
+    for (const line of (out?.lines ?? []) as string[]) pmLines.push(`PM ${a.pm}: ${line}`)
   }
 }
 
-/** Whether a prompt of its own is due: a wait result or a nudge. */
+/** Whether a prompt of its own is due: a PM's alert or a nudge. */
 function promptDue(): boolean {
-  return !!(waitResults.length || nudges.length)
+  return !!(pmLines.length || nudges.length)
 }
 
-/** The short line the person sees for one wait result: who sent it, and what. */
+/** The short line the person sees for one PM alert (`PM <pm>: <line>`): who sent it, and what. */
 export function okeLine(result: string): string {
-  const m = /^\$OKE wait (\S+) --jobs returned: ([^\n]*)/.exec(result)
+  const m = /^PM (\S+): ([^\n]*)/.exec(result)
   if (!m) return `${FROM_OKE} ▸ ${result.split('\n')[0]}`
   const [, pm, first] = m
   const what = first!.startsWith('gone') ? 'its session is gone'
@@ -562,20 +537,19 @@ export function okeLine(result: string): string {
   return `${FROM_OKE} ▸ PM ${pm}: ${what}`
 }
 
-/** Wait results and nudges as one orchestrator prompt once its turn ended: the person sees
+/** PM alerts and nudges as one orchestrator prompt once its turn ended: the person sees
  * one short line for each, who sent it first; the model gets the whole of it beside them. */
 async function flushWaits($: any) {
   if (!promptDue() || inTurn !== false || pending) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   // what the orchestrator would look up next: the queue, with each item's report
-  const queue = waitResults.length ? await oke($, ['pending', '--full']) : null
+  const queue = pmLines.length ? await oke($, ['pending', '--full']) : null
   if (inTurn !== false || !promptDue()) return
   const lines: string[] = []
   const parts: string[] = []
-  if (waitResults.length) {
-    lines.push(...waitResults.map(okeLine))
-    parts.push('OKe watches your PMs for what they cannot say themselves (start no `oke wait` yourself). '
-      + 'These waits returned:\n' + waitResults.join('\n'))
+  if (pmLines.length) {
+    lines.push(...pmLines.map(okeLine))
+    parts.push('OKe watches your PMs for what they cannot say themselves. It found:\n' + pmLines.join('\n'))
   }
   if (nudges.length) {
     lines.push(`${FROM_OKE} ▸ ${nudges.length} item${nudges.length === 1 ? '' : 's'} still wait for the user`)
@@ -590,17 +564,14 @@ async function flushWaits($: any) {
       : 'The queue is empty: nothing waits for you or the user.')
   }
   const text = lines.join('\n')
-  waitResults.splice(0)
+  pmLines.splice(0)
   nudges.splice(0)
   inTurn = true
   try {
     // the whole message as a row the model reads with this prompt's turn; the person sees the short lines
     await $.session.append({ message: { type: 'user', content: [{ type: 'text',
       text: parts.join('\n\n') + '\nAct on each as the oke:orchestrator skill says.' }] } })
-    if ((await $.prompt.submit({ text }))?.drop === undefined) {
-      for (const [pm, how] of paused) if (how === 'waiting') paused.set(pm, 'sent')
-      return
-    }
+    if ((await $.prompt.submit({ text }))?.drop === undefined) return
   } catch {
     // below
   }
@@ -631,13 +602,11 @@ async function notifyAsks($: any, tree: BoardPm[]) {
       words.set(`${j.job}:${j.pending}`, pendingWords(j))
       return `${j.job}:${j.pending}`
     }))
-  // a wait past 1.5x its expected time: told once, nothing is stopped
-  for (const j of jobs) for (const n of j.agents) if (n.overdue) now.add(`${n.agent}:overdue:${n.overdue}`)
   const fresh = asked ? [...now].filter(k => !asked!.has(k)) : []
   asked = now
   for (const k of fresh) {
-    const [jobName, kind, expect] = k.split(':') as [string, string, string?]
-    const text = kind === 'overdue' ? `waiting longer than expected (${expect})` : words.get(k) ?? PENDING[kind] ?? kind
+    const [jobName, kind] = k.split(':') as [string, string]
+    const text = words.get(k) ?? PENDING[kind] ?? kind
     try {
       await $.ui.notify(`${jobName}: ${text}`, { title: 'OKe', key: `oke-${jobName}` })
     } catch {
@@ -674,7 +643,7 @@ async function compactAtBoundary($: any): Promise<boolean> {
   } catch {
     return false
   }
-  // after this turn has settled, not inside its hook. No mail while it compacts, but not for good: seen live, a
+  // after this turn has settled, not inside its hook. No alert goes in while it compacts, but not for good: seen live, a
   // PM's compaction never came and never answered, and every alert after it waited forever
   inTurn = null
   $.clock.after(COMPACT_HOLD_MS, async () => {
@@ -763,14 +732,15 @@ const INK_HOVER = '#3a3152'
 const ORCH_AGENT = 'oke-orch'
 let tinted: string | null = null  // the theme INK was last made for
 
-/** herdr agent status: mark, word, color. */
-const STATUS: Record<string, [string, string, string | undefined]> = {
+/** herdr agent status: mark, word, color (from INK: retint makes them again for a theme). */
+const statusMarks = (): Record<string, [string, string, string | undefined]> => ({
   working: ['●', 'working', INK.green],
   idle: ['○', 'idle', INK.dim],
   blocked: ['!', 'blocked', INK.yellow],
   dead: ['✗', 'dead', INK.red],
   off: ['–', 'off', INK.dim],
-}
+})
+const STATUS = statusMarks()
 
 /** `oke pending` kinds, as the person reads them. */
 const PENDING: Record<string, string> = {
@@ -805,15 +775,6 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 const ASKS_USER = ['question', 'blocked', 'failed']
 /** The board's "To do for you" count: every decision the person makes. */
 const QUESTIONS = ['question', 'blocked', 'failed', 'silent', 'handover', 'plan', 'design']
-/** Characters of the user's words a folded job shows. */
-const WORDS_SHORT = 100
-
-/** The user's words for a job, cut at WORDS_SHORT unless the job is open. */
-export function jobWords(job: { job: string, words?: string }, full = false): string {
-  const words = job.words || `job ${job.job}`  // no intake yet: its name is all there is
-  return full || words.length <= WORDS_SHORT ? words : `${words.slice(0, WORDS_SHORT).trimEnd()}…`
-}
-
 /** The frame's label for the user's own words (none before intake: the job's name is not theirs). */
 export const SAID = 'You said: '
 
@@ -862,7 +823,7 @@ export function reviewReport(answer: string, seq?: number | null): string | null
 /** The `seq:` of a review assignment (the round a reviewer reviewed), or null. */
 async function assignmentSeq($: any, path: string): Promise<number | null> {
   try {
-    const text = String(await $.fs.read(path.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')))
+    const text = String(await $.fs.read(nativePath(path)))
     const m = /^seq:\s*(\d+)\s*$/m.exec(text.split(/^---\s*$/m)[0] ?? '')
     return m ? Number(m[1]) : null
   } catch {
@@ -880,10 +841,7 @@ export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s wor
 export function stateDenied(tool: string, input: any, dir: string | null): string | null {
   if (!dir || !['Edit', 'Write', 'NotebookEdit'].includes(tool)) return null
   const win = /^[a-z]:/i.test(dir)
-  const norm = (p: string) => {
-    const out = p.replace(/\\/g, '/').replace(/^\/([a-z])\//i, '$1:/')
-    return win ? out.toLowerCase() : out
-  }
+  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
   const file = norm(String(input.file_path ?? input.notebook_path ?? ''))
   const state = norm(dir).replace(/\/+$/, '') + '/state.json'
   return file === state || file === state + '.lock'
@@ -934,11 +892,12 @@ function elapsed(ms: number): string {
 }
 
 /** How a todo shows on the board: mark and color by status. */
-const TODO: Record<string, [string, string | undefined]> = {
+const todoMarks = (): Record<string, [string, string | undefined]> => ({
   completed: ['✓', INK.green],
   in_progress: ['▸', INK.pink],
   pending: ['○', INK.white],
-}
+})
+const TODO = todoMarks()
 
 const TODO_ORDER = ['in_progress', 'pending', 'completed']
 
@@ -954,12 +913,14 @@ function section(board: string, title: string, max: number): string[] {
     .slice(0, max)
 }
 
-/** board.md sections shown under an agent's todos: title, mark, label, color. */
-const NOTES: [string, string, string, string][] = [
+/** board.md sections shown under an agent's todos: title, mark, label, color. Decisions (made already) asks
+ * nothing of the person: it shows only in the opened board.md. */
+const noteMarks = (): [string, string, string, string][] => [
   ['Decision needed', '?', 'decide', INK.yellow],
   ['Blocked', '✗', 'blocked', INK.red],
   ['To check', '!', 'check', INK.magenta],
-]  // Decisions (made already) asks nothing of the person: it shows only in the opened board.md
+]
+const NOTES = noteMarks()
 
 const TASK_TOOLS = ['TaskCreate', 'TaskUpdate', 'TodoWrite']
 
@@ -998,16 +959,22 @@ function cellWidth(s: string): number {
 
 const SEP = ' · '
 
-/** The parts in their order, the least needed dropped until the line fits `width`. */
-function fit(parts: Part[], width: number | undefined): string {
+/** `parts` in their order, the least needed (highest `drop`, the last of those first) dropped until they fit
+ * `width` cells joined by `sep`. */
+function dropToFit<T extends Part>(parts: T[], width: number | undefined, sep: string): T[] {
   let kept = parts
-  const len = (list: Part[]) => cellWidth(list.map(p => p.text).join(SEP))
+  const len = (list: T[]) => cellWidth(list.map(p => p.text).join(sep))
   while (width && kept.length > 1 && len(kept) > width) {
     const worst = Math.max(...kept.map(p => p.drop))
     const at = kept.map(p => p.drop).lastIndexOf(worst)
     kept = kept.filter((_, i) => i !== at)
   }
-  return kept.map(p => p.text).join(SEP)
+  return kept
+}
+
+/** The parts in their order, the least needed dropped until the line fits `width`. */
+function fit(parts: Part[], width: number | undefined): string {
+  return dropToFit(parts, width, SEP).map(p => p.text).join(SEP)
 }
 
 const usd = (n: number) => `$${n.toFixed(2)}`
@@ -1075,13 +1042,7 @@ const ROW_SEP = '  '
 
 /** The row as the status line draws it: the parts that fit `width`, each in its color (SGR). */
 export function statusRow(bits: Bit[], width?: number): string {
-  let kept = bits
-  const len = (list: Bit[]) => cellWidth(list.map(p => p.text).join(ROW_SEP))
-  while (width && kept.length > 1 && len(kept) > width) {
-    const worst = Math.max(...kept.map(p => p.drop))
-    const at = kept.map(p => p.drop).lastIndexOf(worst)
-    kept = kept.filter((_, i) => i !== at)
-  }
+  const kept = dropToFit(bits, width, ROW_SEP)
   const sgr = (color: string) => {
     const n = parseInt(color.slice(1), 16)
     return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`
@@ -1641,13 +1602,9 @@ function retint(name: string | null) {
   if (tinted === known(name)) return
   tinted = known(name)
   Object.assign(INK, inkOf(name))
-  Object.assign(STATUS, {
-    working: ['●', 'working', INK.green], idle: ['○', 'idle', INK.dim], blocked: ['!', 'blocked', INK.yellow],
-    dead: ['✗', 'dead', INK.red], off: ['–', 'off', INK.dim],
-  })
-  Object.assign(TODO, { completed: ['✓', INK.green], in_progress: ['▸', INK.pink], pending: ['○', INK.white] })
-  NOTES.splice(0, NOTES.length, ['Decision needed', '?', 'decide', INK.yellow], ['Blocked', '✗', 'blocked', INK.red],
-    ['To check', '!', 'check', INK.magenta])
+  Object.assign(STATUS, statusMarks())
+  Object.assign(TODO, todoMarks())
+  NOTES.splice(0, NOTES.length, ...noteMarks())
 }
 
 /** A PM's color on the board: its place among the board's PMs picks a coat. */
@@ -1739,7 +1696,7 @@ export const register: Register = on => {
         role = was.role
         folder = was.folder
         named = was.named  // a role oke recorded clears again when oke stops naming it
-        // the agent was at work before the reload: an idle one never ends a turn again, so its mail
+        // the agent was at work before the reload: an idle one never ends a turn again, so its alerts
         // would wait for good (seen live: a PM reloaded at a turn's end got no job for an hour). A
         // turn still running takes a submitted prompt after it ends.
         if (inTurn === null) inTurn = false
@@ -1749,9 +1706,7 @@ export const register: Register = on => {
       }
     }
     await tick($)
-    if (role === 'orchestrator') {
-      void watchPms($).then(() => flushWaits($))
-    }
+    if (role === 'orchestrator') void flushWaits($)
     if (role === 'orchestrator') {
       const opened = await openBoard($)
       if (!opened.isPlaced) $.ui.status('OKe: /oke:board opens the board')
@@ -1766,7 +1721,7 @@ export const register: Register = on => {
       if (role === null && !boardShown && --early < 0 && ++skipped < UNKNOWN_EVERY) return
       skipped = 0
       if (role !== 'orchestrator') return tick($)
-      return tick($).then(() => watchPms($)).then(() => flushWaits($))
+      return tick($).then(() => flushWaits($))
     })
     // a plain session's learned line: now, and after each turn (in turn.complete)
     await refreshLearned($)
@@ -1849,8 +1804,7 @@ export const register: Register = on => {
         if (agentName && wantsSnapshot(e)) {
           const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
           const py = await findPython($)
-          const script = `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
-          const cmd = py ? `"${py}" "${script}"` : ''
+          const cmd = py ? `"${py}" "${okeScript($)}"` : ''
           if (typeof snap?.text === 'string') {
             const text = cmd ? `${snap.text.trim()}\n\n${feedbackLine(cmd)}` : snap.text
             e = { ...e, prompt: withSnapshot(String(e.prompt ?? ''), text) }
@@ -2083,7 +2037,7 @@ export const register: Register = on => {
         saved = (async () => {
           if (!report || !file) return false
           try {
-            await $.fs.write(file.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/'), report)
+            await $.fs.write(nativePath(file), report)
           } catch {
             // the PM has the answer all the same
           }
@@ -2114,10 +2068,10 @@ export const register: Register = on => {
     }
     if (e.reason !== 'error') {
       if (attempt > 0 || e.reason === 'aborted') await clearRetry($)
-      // a compaction about to run goes first; it takes the mail when it is done
+      // a compaction about to run goes first; its alerts go in when it is done
       const compacting = e.reason !== 'aborted' && await compactAtBoundary($)
       if (e.reason === 'aborted' && role === 'orchestrator') {
-        // the person stepped in (Esc) and may type next: the waits' results go in once the prompt box has
+        // the person stepped in (Esc) and may type next: OKe's alerts go in once the prompt box has
         // stayed empty for a while (a tick looks again), never right away
         inTurn = false
         quietUntil = (await $.clock.now()) + ESC_QUIET_MS
@@ -2126,7 +2080,6 @@ export const register: Register = on => {
         inTurn = false  // the person stepped in (Esc): an alert still goes in, beside their draft
       } else if (!compacting) {
         inTurn = false
-        for (const [pm, how] of paused) if (how === 'sent') paused.delete(pm)
         // after this turn has settled
         $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($))
           : role === 'pm' ? void tick($, true).then(() => flushChildren($)) : undefined))
@@ -2148,7 +2101,7 @@ export const register: Register = on => {
     } else {
       attempt = 0  // not an OKe session
     }
-    inTurn = false  // a retry armed above holds the mail (pending)
+    inTurn = false  // a retry armed above holds the alerts (pending)
     return r
   })
 
@@ -2236,7 +2189,7 @@ export const register: Register = on => {
     const agentBlock = (n: BoardNode, name: string) => {
       const t = times[n.agent]
       const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, INK.dim]
-      const extra = [n.report ? `report ${n.report}` : '', n.overdue ? `over expected ${n.overdue}` : ''].filter(Boolean)
+      const extra = n.report ? [`report ${n.report}`] : []
       const isOpen = open.includes(n.agent)
       const notes = NOTES.flatMap(([title, mark, label, noteColor]) =>
         section(n.board, title, 100).filter(line => n.role !== 'pm' || label === 'decide' || namesJob(line)).slice(0, 5).map(line => (

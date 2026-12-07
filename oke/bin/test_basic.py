@@ -5,7 +5,7 @@ import os
 import sys
 import unittest
 
-from test_oke import put_pm, SpawnBase  # noqa: F401
+from test_oke import SpawnBase  # noqa: F401
 import basic
 import oke
 

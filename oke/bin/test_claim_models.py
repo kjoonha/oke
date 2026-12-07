@@ -1,17 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Round 3: the orchestrator gate after a restart, the model allowlist, the in-place queue, a
-command run in its own session."""
+"""The orchestrator's claim of where it runs, and the models an assignment may pick."""
 import contextlib
 import io
-import json
 import os
-import subprocess
-import sys
 import unittest
 
 import oke
-from test_oke import AG, J, SpawnBase, help_ok, put_pm
-from test_pms import PmBase
+from test_oke import J, SpawnBase, help_ok, put_pm
 
 
 def run_main(argv):
@@ -21,7 +16,7 @@ def run_main(argv):
     return code, out.getvalue(), err.getvalue()
 
 
-class TestOrchestratorAfterRestart(SpawnBase):
+class TestClaim(SpawnBase):
     def setUp(self):
         SpawnBase.setUp(self)
         os.environ["HERDR_ENV"] = "1"
@@ -35,29 +30,6 @@ class TestOrchestratorAfterRestart(SpawnBase):
         s = help_ok()
         s["agent list"] = [J({"agents": list(agents)})]
         self.fake(s)
-
-    def test_a_new_session_in_the_recorded_pane_is_the_orchestrator(self):
-        os.environ.update(HERDR_PANE_ID="w7:p1", CLAUDE_CODE_SESSION_ID="s-new")
-        self.agents(AG(name=None, pane="w7:p1", session="s-new"))
-        self.assertTrue(oke.caller_is_orchestrator(oke.load_state()))
-        self.assertEqual(oke.load_state()["orchestrator"]["session"], "s-new")
-        # herdr gone now: the recorded session alone still says who it is
-        self.fake({})
-        self.assertTrue(oke.caller_is_orchestrator(oke.load_state()))
-
-    def test_a_pm_pane_is_still_refused(self):
-        os.environ.update(HERDR_PANE_ID="w2:p1", CLAUDE_CODE_SESSION_ID="s-w")
-        self.agents(AG(name="pm-toy", pane="w2:p1", session="s-w"), AG(name=None, pane="w7:p1", session="s-old"))
-        self.assertFalse(oke.caller_is_orchestrator(oke.load_state()))
-        self.assertEqual(oke.load_state()["orchestrator"]["session"], "s-old")
-
-    def test_a_pm_in_a_pane_id_that_came_back_is_refused(self):
-        os.environ.update(HERDR_PANE_ID="w7:p1", CLAUDE_CODE_SESSION_ID="s-w")
-        self.agents(AG(name="pm-toy", pane="w7:p1", session="s-w"))
-        self.assertFalse(oke.caller_is_orchestrator(oke.load_state()))
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-other"
-        self.agents(AG(name="some-agent", pane="w7:p1", session="s-other"))
-        self.assertFalse(oke.caller_is_orchestrator(oke.load_state()))
 
     def test_the_claim_records_the_callers_session(self):
         os.environ.update(HERDR_PANE_ID="w5:p1", CLAUDE_CODE_SESSION_ID="s-claim")
@@ -90,13 +62,6 @@ class TestAllowedModels(SpawnBase):
         models = oke.load_config()["models"]
         self.assertEqual(models["reviewer"], "opus")
         self.assertNotIn("worker", models)
-
-
-class TestRunTimed(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "process groups are POSIX")
-    def test_a_command_runs_in_its_own_session(self):
-        p = oke.run_timed([sys.executable, "-c", "import os; print(os.getsid(0))"], stdout=subprocess.PIPE)
-        self.assertNotEqual(int(p.stdout.decode().strip()), os.getsid(0))
 
 
 if __name__ == "__main__":

@@ -61,9 +61,6 @@ class Base(unittest.TestCase):
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
         self._env = dict(os.environ)
-        self._grace = oke.BLOCKED_GRACE
-        self.addCleanup(setattr, oke, "NO_REPORT_AFTER", oke.NO_REPORT_AFTER)
-        oke.NO_REPORT_AFTER = 0  # polls run with no sleep: only the poll count confirms
         self.addCleanup(setattr, oke, "UNSTARTED_AFTER", oke.UNSTARTED_AFTER)
         oke.UNSTARTED_AFTER = 0  # a fake PM need not be seen working after a hand-off
         self._worktrees = runtime_herdr.WORKTREES_ROOT
@@ -83,7 +80,6 @@ class Base(unittest.TestCase):
         self.err = ""
 
     def tearDown(self):
-        oke.BLOCKED_GRACE = self._grace
         runtime_herdr.WORKTREES_ROOT = self._worktrees
         runtime_herdr.CLOSE_WAIT, runtime_herdr.REMOVE_POLL = self._waits
         os.environ.clear()
@@ -339,15 +335,6 @@ class TestState(Base):
         self.assertEqual(os.path.normcase(path), os.path.normcase(os.path.join(root, "pms", "backend")))
         self.assertTrue(os.path.isdir(path))
         self.assertEqual(oke.wiki_dir("backend"), path)
-    def test_an_old_lane_in_state_json_is_dropped(self):
-        jobs = {"a": {"phase": "working", "lane": "trivial"}, "b": {"phase": "working", "lane": "small"},
-                "c": {"phase": "working", "lane": "normal"}, "d": {"phase": "intake", "lane": "research"}}
-        with io.open(oke.state_path(), "w", encoding="utf-8") as f:
-            f.write(json.dumps({"jobs": jobs}))
-        got = oke.load_state()["jobs"]
-        self.assertEqual(set(got), set("abcd"))
-        self.assertFalse(any("lane" in v for v in got.values()))
-
     def test_a_job_records_its_work_and_review_subagents(self):
         repo = self.git_repo("r")
         self.assertEqual(self.cli("job", "new", "j", "--repo", repo), 0)
@@ -543,41 +530,41 @@ class TestCost(Base):
 class TestHerdr(Base):
     def test_herdr_returns_result(self):
         self.fake({"agent list": [J({"agents": []})]})
-        self.assertEqual(oke.herdr("agent", "list"), {"agents": []})
+        self.assertEqual(runtime_herdr.herdr("agent", "list"), {"agents": []})
 
     def test_herdr_error_code(self):
         self.fake({"agent get": [E("agent_not_found")]})
         with self.assertRaises(oke.HerdrError) as c:
-            oke.herdr("agent", "get", "x")
+            runtime_herdr.herdr("agent", "get", "x")
         self.assertEqual(c.exception.code, "agent_not_found")
 
     def test_herdr_error_on_stdout_also_parsed(self):
         self.fake({"agent get": [{"stdout": json.dumps({"error": {"code": "agent_not_found", "message": "m"}}), "exit": 1}]})
         with self.assertRaises(oke.HerdrError) as c:
-            oke.herdr("agent", "get", "x")
+            runtime_herdr.herdr("agent", "get", "x")
         self.assertEqual(c.exception.code, "agent_not_found")
 
     def test_herdr_text_error_on_stderr(self):
         self.fake({"agent read": [E("agent_not_idle")]})
         with self.assertRaises(oke.HerdrError) as c:
-            oke.herdr_text("agent", "read", "x")
+            runtime_herdr.herdr_text("agent", "read", "x")
         self.assertEqual(c.exception.code, "agent_not_idle")
 
     def test_herdr_garbage_is_unavailable(self):
         self.fake({"agent list": [{"stdout": "connection refused", "exit": 1}]})
         with self.assertRaises(oke.HerdrError) as c:
-            oke.herdr("agent", "list")
+            runtime_herdr.herdr("agent", "list")
         self.assertEqual(c.exception.code, "herdr_unavailable")
 
     def test_herdr_missing_binary_is_unavailable(self):
         os.environ["OKE_HERDR"] = json.dumps([self.path("no-such-herdr")])
         with self.assertRaises(oke.HerdrError) as c:
-            oke.herdr("agent", "list")
+            runtime_herdr.herdr("agent", "list")
         self.assertEqual(c.exception.code, "herdr_unavailable")
 
     def test_herdr_text(self):
         self.fake({"agent read": [{"stdout": "line one\nline two\n", "exit": 0}]})
-        self.assertEqual(oke.herdr_text("agent", "read", "a"), "line one\nline two\n")
+        self.assertEqual(runtime_herdr.herdr_text("agent", "read", "a"), "line one\nline two\n")
 
     def test_missing_commands(self):
         self.fake({"agent start --help": [OK], "agent prompt --help": [OK],
@@ -652,15 +639,15 @@ class TestSpawn(SpawnBase):
         sc["agent send-keys"] = [J({"type": "ok"})]
         sc["agent wait"] = [AGENT("working")]
         self.fake(sc)
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "pm-toy", "enter"]])
 
     def test_spawn_order_and_record(self):
         a = self.assignment("pm-toy", "pm", seq=4)
         self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual([c[:2] for c in self.calls()],
-                         [["agent", "list"], ["pane", "split"], ["agent", "start"], ["agent", "read"],
+                         [["agent", "list"], ["agent", "start"], ["agent", "read"],
                           ["agent", "prompt"], ["agent", "get"], ["agent", "read"], ["pane", "get"]])
         rec = self.pm_record()
         self.assertEqual((rec["session"], rec["pane"], rec["seq"], rec["role"]), ("s-1", "w1:p9", 4, "pm"))
@@ -687,7 +674,7 @@ class TestSpawn(SpawnBase):
     def test_a_pm_removed_while_it_starts_has_its_pane_closed(self):
         a = self.assignment("pm-toy", "pm")
         self.fake(dict(spawn_ok(), **{"pane close": [J({"type": "ok"})]}))
-        cls = type(oke.runtime())
+        cls = type(oke.places())
         real = cls.start
 
         def start(rt, *args, **kw):
@@ -703,13 +690,6 @@ class TestSpawn(SpawnBase):
         self.assertIn("was removed while it started: closed it", self.err)
         self.assertEqual(self.argv_of("pane", "close"), [["pane", "close", "w1:p9"]])
 
-    def test_spawn_pm_refuses_an_old_per_job_assignment(self):
-        # before slice 3 the PM folder held one job's instruction; it is no standing assignment
-        a = self.assignment("pm-toy", "pm", job="fix-a")
-        self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
-        self.assertEqual(self.argv_of("agent", "start"), [])
-
     def test_spawn_name_in_use(self):
         a = self.assignment("pm-toy", "pm")
         self.fake(spawn_ok(agents=[AG(name="pm-toy")]))
@@ -722,7 +702,7 @@ class TestSpawn(SpawnBase):
         for role in ("worker", "reviewer"):
             a = self.assignment("fix-a-%s" % role[0], role, "fix-a")
             self.fake(spawn_ok())
-            self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 1)
+            self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
             self.assertIn("OKe starts only PMs in panes", self.err)
             self.assertEqual(self.calls(), [])
 
@@ -868,9 +848,9 @@ class TestSpawn(SpawnBase):
     def test_spawn_reports_herdr_error_as_exit_1(self):
         a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
-        s["pane split"] = [E("pane_not_found", "pane w1:p1 not found")]
+        s["agent start"] = [E("pane_not_found", "pane w1:p9 not found")]
         self.fake(s)
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 1)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
         self.assertIn("pane_not_found", self.err)
 
     def test_lean_launch_keeps_the_users_deny_rules_and_guard_hooks(self):
@@ -1049,36 +1029,6 @@ class TestSpawn(SpawnBase):
         start = self.argv_of("agent", "start")[0]
         self.assertEqual(start[start.index("--resume") + 1], "s-9")
         self.assertLess(start.index("--"), start.index("--resume"))
-
-    def test_spawn_cwd_with_space_is_one_argv(self):
-        repo = self.git_repo("a b 한글")
-        a = self.assignment("pm-toy", "pm", cwd=repo)
-        self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 0)
-        split = self.argv_of("pane", "split")[0]
-        self.assertEqual(split[split.index("--cwd") + 1], repo)
-
-
-class TestWait(Base):
-    def test_a_wait_is_on_a_pms_jobs(self):
-        self.fake({})
-        self.assertEqual(self.cli("wait", "a"), 1)
-        self.assertIn("wait needs --jobs", self.err)
-        self.assertEqual(self.cli("wait", "a", "--jobs"), 1)  # no PM a
-
-    def test_bg_waits_look_every_10_s(self):
-        # each bg look runs a node program; herdr's is cheap
-        s = oke.load_state()
-        put_pm(s, "k", {"agent": "a"})
-        oke.save_state(s)
-        polls = []
-        self.addCleanup(setattr, oke, "wait_loop", oke.wait_loop)
-        oke.wait_loop = lambda *a, **k: polls.append(k["poll"])
-        for runtime, extra in (("herdr", []), ("bg", []), ("bg", ["--poll", "3"])):
-            os.environ["OKE_RUNTIME"] = runtime
-            self.assertEqual(self.cli("wait", "a", "--jobs", *extra), 0, self.err)
-        self.assertEqual(polls, [2, 10, 3])
-
 
 def help_ok():
     return dict((c + " --help", [OK]) for c in runtime_herdr.REQUIRED_COMMANDS)
@@ -1289,45 +1239,13 @@ class TestReviewFixes(SpawnBase):
         self.assertTrue(os.path.exists(os.path.join(self.home, "state.json")))
         self.assertFalse(os.path.exists(os.path.join(self.home, "state.json.bad")))
 
-    # 3. blocked loop
+    # 3. a PM at work
     def pm_with_a_job(self):
-        """PM pm-toy with job fix-a working: what a wait watches."""
+        """PM pm-toy with job fix-a working: what OKe watches."""
         self.job("fix-a", "working")
         s = oke.load_state()
         put_pm(s, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "w1:p3"})
         oke.save_state(s)
-
-    def test_after_blocked_ignores_the_dialog_until_status_changes(self):
-        self.pm_with_a_job()
-        self.fake({"agent get": [AGENT("blocked"), AGENT("blocked"), AGENT("working"), AGENT("blocked"),
-                                 AGENT("blocked")],
-                   "agent read": [{"stdout": "Do you want to proceed?\n", "exit": 0}]})
-        oke.BLOCKED_GRACE = 100
-        out = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, after_blocked=True, jobs_key="pm-toy")
-        self.assertEqual(out.splitlines()[0], "blocked")
-        self.assertEqual(len(self.argv_of("agent", "get")), 5)  # the new dialog, seen twice in a row
-
-    def test_after_blocked_reports_a_dialog_that_outlives_the_grace_period(self):
-        # a second dialog can already be up when the wait starts: it must not be ignored forever
-        # fake clock: each time.time() call advances 1s, so the result does not depend on machine speed
-        self.pm_with_a_job()
-        oke.BLOCKED_GRACE = 3
-        ticks = iter(range(1000))
-        real_time = oke.time.time
-        oke.time.time = lambda: float(next(ticks))
-        self.addCleanup(setattr, oke.time, "time", real_time)
-        self.fake({"agent get": [AGENT("blocked")],
-                   "agent read": [{"stdout": "Do you want to proceed?", "exit": 0}]})
-        out = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=200, after_blocked=True, jobs_key="pm-toy")
-        self.assertEqual(out.splitlines()[0], "blocked")
-        self.assertGreater(len(self.argv_of("agent", "get")), 1)
-
-    def test_after_blocked_cli_flag(self):
-        self.pm_with_a_job()
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertEqual(self.cli("wait", "pm-toy", "--jobs", "--after-blocked", "--for", "0.01", "--poll", "0"),
-                         0, self.err)
-        self.assertEqual(self.out.strip(), "still")
 
     # 4. folder and name collisions
     def test_same_basename_repos_get_different_pm_folders(self):
@@ -1335,17 +1253,10 @@ class TestReviewFixes(SpawnBase):
         two = self.git_repo("b/proj")
         k1, k2 = oke.repo_key(one), oke.repo_key(two)
         self.assertNotEqual(oke.pm_dir(k1), oke.pm_dir(k2))
-        self.assertNotEqual(oke.repo_name(k1), oke.repo_name(k2))
-        self.assertTrue(oke.repo_name(k1).startswith("proj-"))
 
     def test_non_ascii_repo_names_do_not_collide(self):
         k1, k2 = oke.repo_key(self.git_repo("한글")), oke.repo_key(self.git_repo("회사"))
-        self.assertNotEqual(oke.repo_name(k1), oke.repo_name(k2))
-        self.assertTrue(oke.AGENT_NAME.match("pm-" + oke.repo_name(k1)))
-
-    def test_long_repo_name_still_gives_a_valid_agent_name(self):
-        k = oke.repo_key(self.git_repo("My.Very_Long.Repository_Name-With.Many.Parts"))
-        self.assertTrue(oke.AGENT_NAME.match("pm-" + oke.repo_name(k)))
+        self.assertNotEqual(oke.pm_dir(k1), oke.pm_dir(k2))
 
     # 5. stale report beside a new assignment
     def test_spawn_removes_a_stale_report(self):
@@ -1358,13 +1269,11 @@ class TestReviewFixes(SpawnBase):
     # 6. stdout encoding
     def test_cli_prints_non_ascii_screen_text_under_a_legacy_locale(self):
         self.pm_with_a_job()
-        self.fake({"agent get": [AGENT("blocked")],
-                   "agent read": [{"stdout": u" ❯ 1. Yes 한글\n", "exit": 0}]})
         env = dict(os.environ, PYTHONUTF8="0", PYTHONIOENCODING="ascii")
-        p = subprocess.Popen([sys.executable, os.path.join(HERE, "oke.py"), "wait", "pm-toy", "--jobs",
-                              "--poll", "0"],
-                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        out, err = p.communicate()
+        p = subprocess.Popen([sys.executable, os.path.join(HERE, "oke.py"), "alert", "pm-toy", "blocked:pm-toy:x",
+                              "--text", "-"],
+                             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = p.communicate(u"blocked\n ❯ 1. Yes 한글\n".encode("utf-8"))
         self.assertEqual(p.returncode, 0, err)
         self.assertIn(u"❯ 1. Yes 한글", out.decode("utf-8"))
 
@@ -1384,7 +1293,7 @@ class TestReviewFixes(SpawnBase):
         s = spawn_ok()
         s["agent prompt"] = [E("agent_blocked")]
         self.fake(s)
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 1)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
         self.assertIn("w1:p9", self.err)
         self.assertEqual(self.pm_record()["pane"], "w1:p9")
 
@@ -1393,7 +1302,7 @@ class TestReviewFixes(SpawnBase):
         s = spawn_ok()
         s["agent start"] = [E("timeout")]
         self.fake(s)
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p1"), 1)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
         self.assertIn("w1:p9", self.err)
 
     # 9. status gives the orchestrator what its skill needs

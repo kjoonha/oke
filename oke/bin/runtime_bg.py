@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import time
 
-from runtime_herdr import HerdrError, write_private
+from runtime_herdr import HerdrError, git_worktree_add, write_private
 
 # terminal escapes in `claude logs`: CSI, OSC (ended by BEL or ST), and two-byte ones
 ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")
@@ -104,13 +104,17 @@ def run_claude(args, cwd=None):
     return out
 
 
+def claude_json_path():
+    """Claude Code's own state file: ~/.claude.json, or .claude.json in $CLAUDE_CONFIG_DIR."""
+    conf = os.environ.get("CLAUDE_CONFIG_DIR")
+    return os.path.join(conf, ".claude.json") if conf else os.path.join(os.path.expanduser("~"), ".claude.json")
+
+
 def trusted_by_claude(folder):
     """Has the user accepted Claude Code's trust dialog for `folder` or a folder above it
     (the home folder itself does not count)? None when ~/.claude.json cannot be read."""
-    conf = os.environ.get("CLAUDE_CONFIG_DIR")
-    path = os.path.join(conf, ".claude.json") if conf else os.path.join(os.path.expanduser("~"), ".claude.json")
     try:
-        with io.open(path, encoding="utf-8") as f:
+        with io.open(claude_json_path(), encoding="utf-8") as f:
             projects = json.load(f).get("projects") or {}
     except (IOError, OSError, ValueError, AttributeError):
         return None
@@ -229,12 +233,6 @@ class BgRuntime(object):
                                  "above it) once, accept, and try again" % (e.message, place))
             raise
 
-    def prompt(self, name, text):
-        """No documented way for a script to type into a bg session: the Claude session
-        that waits on `name` sends the text itself (SendMessage)."""
-        self.agent(name)  # gone: agent_not_found, like herdr
-        return "ask_caller"
-
     def keys(self, name, keys):
         raise HerdrError("unsupported", "a background session takes no keys: claude attach %s"
                          % self.agent(name)["pane_id"])
@@ -242,12 +240,6 @@ class BgRuntime(object):
     def attach(self, name):
         """A person attaches with `claude attach <id>`; a script cannot do it for them."""
         return "claude attach %s" % self.agent(name)["pane_id"]
-
-    def split(self, near, cwd):
-        return cwd
-
-    def new_place(self, near, cwd):
-        return cwd
 
     def place_for_repo(self, repo, label):
         return repo
@@ -270,9 +262,6 @@ class BgRuntime(object):
     def place_exists(self, place):
         return any(a.get("id") == place and status_of(a) for a in self.rows())
 
-    def processes(self, place):
-        return []
-
     def close(self, place):
         if os.path.isdir(place):
             return  # never started: nothing to close
@@ -291,14 +280,7 @@ class BgRuntime(object):
         so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD).
         `near` is for the herdr runtime: here there are no tabs to place."""
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
-        exists = subprocess.call(["git", "-C", repo, "rev-parse", "--verify", "--quiet", branch],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
-        args = ["git", "-C", repo, "worktree", "add"] + (
-            [path, branch] if exists else ["-b", branch, path] + ([start] if start else []))
-        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        out, err = p.communicate()
-        if p.returncode != 0:
-            raise HerdrError("worktree_failed", err.decode("utf-8", "replace").strip())
+        git_worktree_add(repo, path, branch, start)  # one way to make a job's worktree, herdr's too
         # main's `git status` must not list the worktree: it is not the user's change
         exclude = subprocess.check_output(["git", "-C", repo, "rev-parse", "--git-path", "info/exclude"])
         exclude = os.path.join(repo, exclude.decode("utf-8").strip())

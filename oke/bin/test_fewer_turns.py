@@ -5,11 +5,9 @@ carries the files it names, and the nudges a wait sends itself."""
 import io
 import json
 import os
-import re
 import unittest
 
-from test_slice3 import InboxBase, REPORT
-from test_oke import AG, AGENT, J
+from test_pm_jobs import PmJobBase, REPORT
 import oke
 
 
@@ -28,9 +26,9 @@ none
 """
 
 
-class FewerTurnsBase(InboxBase):
+class FewerTurnsBase(PmJobBase):
     def setUp(self):
-        InboxBase.setUp(self)
+        PmJobBase.setUp(self)
         was = oke.pm_running
         self.addCleanup(setattr, oke, "pm_running", was)
         oke.pm_running = lambda pm: "alive"

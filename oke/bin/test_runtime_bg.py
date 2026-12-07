@@ -4,10 +4,9 @@ import io
 import json
 import os
 import subprocess
-import sys
 import unittest
 
-from test_oke import put_pm, SpawnBase, HERE, spawn_ok  # noqa: F401
+from test_oke import put_pm, SpawnBase
 import oke
 import runtime_bg
 
@@ -191,7 +190,7 @@ class TestSpawnInBg(BgBase):
         prompt = oke.FIRST_PROMPT.format(agent="pm-toy", role="pm", path=a.replace("\\", "/"))
         self.fake({"agents --json": [OUT("[]"), OUT("[]"), OUT(json.dumps(ROWS))],
                    prompt: [OUT("started")]})
-        self.assertEqual(self.cli("spawn", a), 0, self.err)
+        self.assertEqual(self.cli("spawn", a, "--pane", oke.pm_dir("pm-toy")), 0, self.err)  # as pm_running gives it
         self.assertEqual(json.loads(self.out), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
         rec = self.pm_record()
         self.assertEqual((rec["pane"], rec["terminal"]), ("a2", "a2"))
@@ -278,10 +277,9 @@ class TestSpawnInBg(BgBase):
 
     def test_pms_run_in_herdr_tabs_inside_herdr(self):
         del os.environ["OKE_RUNTIME"]
-        self.assertEqual(oke.runtime().name, "bg")
+        self.assertEqual(oke.places().name, "bg")
         os.environ["HERDR_ENV"] = "1"
-        self.assertEqual(oke.runtime().name, "herdr")  # tabs beside the orchestrator's
-        self.assertEqual(oke.places().name, "herdr")
+        self.assertEqual(oke.places().name, "herdr")  # tabs beside the orchestrator's
 
     def test_places_named_in_state(self):
         del os.environ["OKE_RUNTIME"]
@@ -289,7 +287,6 @@ class TestSpawnInBg(BgBase):
         st["runtime"] = "herdr"
         oke.save_state(st)
         self.assertEqual(oke.places().name, "herdr")
-        self.assertEqual(oke.runtime().name, "herdr")
         os.environ["OKE_PLACES"] = "bg"
         self.assertEqual(oke.places().name, "bg")
         del os.environ["OKE_PLACES"]

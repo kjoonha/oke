@@ -6,15 +6,13 @@ import glob
 import io
 import json
 import os
-import re
 import time
 import unittest
-from contextlib import redirect_stdout
 
 from test_oke import AGENT
-from test_slice3 import InboxBase, REPORT, S3Base, NL
-from test_done import DoneBase
+from test_pm_jobs import PmJobBase, REPORT, S3Base, NL
 import oke
+import testutil
 
 
 def WAITING(seq, on=None):
@@ -29,17 +27,17 @@ GOOD_Q = NL.join(["job: add a subtract button", "decide: which sign the button s
                   "- minus: the button shows -", "- word: the button shows sub"])
 
 
-class FlowWait(InboxBase):
+class FlowWait(PmJobBase):
     def setUp(self):
-        InboxBase.setUp(self)
+        PmJobBase.setUp(self)
         self.look = oke.look_at
 
     def tearDown(self):
         oke.look_at = self.look
-        InboxBase.tearDown(self)
+        PmJobBase.tearDown(self)
 
     def wait(self, polls=5):
-        return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key="pm-toy")
+        return testutil.watch(oke, "pm-toy", polls)
 
     def subagent(self, sid, type_="oke:worker", ended=False, at=1):
         s = oke.load_state()
@@ -71,13 +69,9 @@ class TestWaitingOn(FlowWait):
         oke.save_state(s)
         self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
         self.fake({"agent get": [AGENT("working")] * 5})
-        # the orchestrator's own wait looks only for what the PM cannot say: a PM at work tells it itself
-        self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy",
-                                        with_reports=False))
+        # OKe looks only for what the PM cannot say: a PM at work tells it itself
+        self.assertIsNone(self.wait(3))
         self.assertNotIn("seen", oke.load_state()["jobs"]["fix-a"])
-
-    def no_reports_wait(self):
-        return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=3, jobs_key="pm-toy", with_reports=False)
 
     def test_a_report_an_idle_pm_never_told_goes_on_from_okes_wait(self):
         s = oke.load_state()
@@ -87,8 +81,8 @@ class TestWaitingOn(FlowWait):
         self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
         self.fake({"agent get": [AGENT("idle")] * 8})
         # the PM sits idle and never told it: OKe passes it on, once
-        self.assertEqual(self.no_reports_wait(), "report done fix-a")
-        self.assertIsNone(self.no_reports_wait())
+        self.assertEqual(self.wait(3), "report done fix-a")
+        self.assertIsNone(self.wait(3))
         self.assertTrue(os.path.exists(report))
 
     def test_a_pm_that_died_right_after_its_report_has_it_passed_on(self):
@@ -99,7 +93,7 @@ class TestWaitingOn(FlowWait):
         look = oke.look_at
         oke.look_at = lambda agent, folder: "gone"
         try:
-            self.assertEqual(self.no_reports_wait(), "report done fix-a")
+            self.assertEqual(self.wait(3), "report done fix-a" + NL + "gone")  # the report first, the death after it
         finally:
             oke.look_at = look
 
@@ -356,20 +350,6 @@ class TestReviewRound1(S3Base):
         self.assertEqual(self.cli("job", "answer", "look", "--undo"), 1)
 
 
-class TestOlderInstructions(S3Base):
-    def test_research_on_job_new_is_ignored_and_working_says_what_to_do(self):
-        self.job("fix-a", "working")
-        pm = oke.load_state()["jobs"]["fix-a"]["pm"]
-        self.assertEqual(self.cli("job", "new", "look", "--pm", pm, "--research"), 0, self.err)
-        self.assertIn("job answer", json.loads(self.out)["note"])
-        self.assertFalse(oke.is_answer(oke.load_state()["jobs"]["look"]))
-        self.assertEqual(self.cli("job", "phase", "look", "working"), 1)  # the older flow's next step
-        self.assertIn("allowed only from planning", self.err)
-        with redirect_stdout(io.StringIO()) as shown:
-            self.assertEqual(oke.main(["job", "new", "--help"]), 0)
-        self.assertNotIn("--research", shown.getvalue())  # hidden from help
-
-
 class TestLenientForms(S3Base):
     def q(self, body):
         return self.put(os.path.join(self.path("q"), "report.md"), QUESTION(1, body))
@@ -417,31 +397,31 @@ class TestWarnings(FlowWait):
 
 
 class TestUnheard(FlowWait):
-    """A PM that sits idle with something its mod found about its worker: told after a grace, never at once."""
+    """A PM that sits idle with something its mod found about its worker: told after its own mod had the time
+    to tell it (UNHEARD_CONFIRMATIONS ticks), never at once."""
 
     def setUp(self):
         FlowWait.setUp(self)
-        self.alerts, self.after = oke.child_alerts, oke.UNHEARD_AFTER
+        self.alerts = oke.child_alerts
         oke.child_alerts = lambda key: [{"key": "gone:fix-a:worker", "text": "job fix-a: its worker fix-a is gone"}]
 
     def tearDown(self):
-        oke.child_alerts, oke.UNHEARD_AFTER = self.alerts, self.after
+        oke.child_alerts = self.alerts
         FlowWait.tearDown(self)
 
     def test_its_own_mod_gets_the_first_chance(self):
         self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
         self.fake({"agent get": [AGENT("idle")]})
-        self.assertIsNone(self.wait())  # within the grace: its mod tells it
-        oke.UNHEARD_AFTER = 0
-        self.assertEqual(self.wait(), "unheard fix-a job fix-a: its worker fix-a is gone")
+        seen = {}
+        self.assertIsNone(testutil.watch(oke, "pm-toy", oke.UNHEARD_CONFIRMATIONS - 1, seen))  # its mod tells it
+        self.assertEqual(testutil.watch(oke, "pm-toy", 1, seen), "unheard fix-a job fix-a: its worker fix-a is gone")
         oke.child_alerts = lambda key: []
-        self.assertIsNone(self.wait())  # it acted: nothing to say
+        self.assertIsNone(self.wait(oke.UNHEARD_CONFIRMATIONS))  # it acted: nothing to say
 
     def test_a_working_pm_is_never_told(self):
-        oke.UNHEARD_AFTER = 0
         self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
         self.fake({"agent get": [AGENT("working")]})
-        self.assertIsNone(self.wait())
+        self.assertIsNone(self.wait(oke.UNHEARD_CONFIRMATIONS))
 
 
 class TestNoteThenReport(FlowWait):

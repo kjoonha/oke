@@ -7,9 +7,9 @@ import sys
 import time
 import unittest
 
-from test_oke import put_pm, AG, AGENT, E, J, OK, SpawnBase, help_ok
+from test_oke import put_pm, AG, AGENT, E, J, SpawnBase, help_ok
 import oke
-import runtime_herdr
+import testutil
 
 
 def PINFO(*names):
@@ -82,9 +82,9 @@ class AgentBase(SpawnBase):
         self.fake(s)
 
 
-class TestWait(AgentBase):
+class TestWatch(AgentBase):
     def wait(self, polls):
-        return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key=self.pm)
+        return testutil.watch(oke, "pm-toy", polls)
 
     def test_one_blocked_read_is_not_a_dialog(self):
         # seen live: a PM at its start, its screen only the mascot, read once as stopped at a dialog
@@ -93,7 +93,7 @@ class TestWait(AgentBase):
         self.fake({"agent get": [AGENT("blocked")], "agent read": [{"stdout": "Do you trust?\n", "exit": 0}]})
         self.assertTrue(self.wait(4).startswith("blocked"))
 
-    def test_a_gone_pm_ends_the_wait(self):
+    def test_a_gone_pm_is_told(self):
         self.fake({"agent get": [E("agent_not_found")], "agent list": [J({"agents": []})]})
         self.assertEqual(self.wait(4), "gone")
 
@@ -228,10 +228,6 @@ class TestTick(AgentBase):
         self.assertEqual((nodes["fix-a-reviewer-r1dddd"]["status"], nodes["fix-a-reviewer-r1dddd"]["report"]),
                          ("off", "done"))
         self.assertTrue(out["board"][0]["jobs"][0]["subagent"])
-
-    def test_duration_seconds(self):
-        self.assertEqual([oke.duration_seconds(t) for t in ("2h", "40m", "1h30m", "90s", "soon", "")],
-                         [7200, 2400, 5400, 90, None, None])
 
     def test_board_shows_the_pms_todos_and_cost_and_tick_names_its_folder(self):
         todos = [{"content": "write test", "status": "completed"}, {"content": "fix", "status": "in_progress"},
@@ -407,7 +403,7 @@ class TestSpawnTerminal(AgentBase):
     def test_spawn_records_the_terminal_of_its_pane(self):
         a = self.assignment("pm-toy", "pm")
         self.spawn_scenario()
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w7:p1"), 0, self.err)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
         self.assertEqual(self.rec()["terminal"], "term-9")
 
     def test_a_new_pm_session_ends_the_subagents_of_the_old_one(self):
@@ -416,17 +412,11 @@ class TestSpawnTerminal(AgentBase):
         oke.save_state(s)
         a = self.assignment("pm-toy", "pm")
         self.spawn_scenario()
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w7:p1"), 0, self.err)
+        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
         rec = oke.load_state()["jobs"]["fix-a"]["subagents"]["a1"]
         self.assertTrue(rec["ended"])
         self.assertTrue(rec["gone"])
 
-    def test_spawn_starts_only_pms(self):
-        a = self.assignment("fix-a-w1", "worker", "fix-a")
-        self.fake({})
-        self.assertEqual(self.cli("spawn", a, "--split-from", "w1:p3"), 1)
-        self.assertIn("OKe starts only PMs in panes", self.err)
-        self.assertEqual(self.calls(), [])
 
 
 class TestLock(AgentBase):
@@ -533,16 +523,16 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         self.assertEqual(len(start), 1)
         self.assertNotIn("--resume", start[0])
 
-    def test_a_wait_does_not_call_a_pm_revived_fresh_gone(self):
-        # found in review: the orchestrator's wait saw the closed PM gone and revived it a second time
+    def test_okes_watch_does_not_call_a_pm_revived_fresh_gone(self):
+        # found in review: the orchestrator's mod saw the closed PM gone and revived it a second time
         s = oke.load_state()
         s["pms"][self.pm]["fresh_at"] = time.time()
         oke.save_state(s)
         self.fake({"agent get": [E("agent_not_found")], "agent list": [J({"agents": []})]})
-        self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=4, jobs_key=self.pm))
+        self.assertIsNone(testutil.watch(oke, "pm-toy", 4))
         s["pms"][self.pm]["fresh_at"] = time.time() - 120
         oke.save_state(s)
-        self.assertEqual(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=4, jobs_key=self.pm), "gone")
+        self.assertEqual(testutil.watch(oke, "pm-toy", 4), "gone")
 
     def test_revive_fresh_stops_when_the_pm_will_not_close(self):
         self.scenario(**{"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})

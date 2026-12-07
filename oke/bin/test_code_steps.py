@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Fewer model turns, round 2: steps OKe now takes in code so the PM and the orchestrator wake less."""
+"""Steps OKe takes in code so the PM and the orchestrator wake less (fewer model turns)."""
 import io
 import json
 import os
@@ -7,7 +7,6 @@ import unittest
 
 from test_fewer_turns import FewerTurnsBase
 from test_oke import SpawnBase, spawn_ok
-from test_slice3 import REPORT
 from test_flow import FlowWait
 from test_oke import AGENT
 import oke

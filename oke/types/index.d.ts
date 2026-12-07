@@ -4,11 +4,7 @@ export type BoardNode = {
   status: string
   pane: string | null
   report: string | null
-  /** The `expect:` of a waiting report whose wait ran past 1.5x it; null otherwise. */
-  overdue?: string | null
   board: string
-  /** Minutes a PM with an open job has shown no sign of life, once past `quiet_minutes`. */
-  quiet?: number | null
   /** US dollars the agent's session has cost, from its usage.json; null before its first turn. */
   cost?: number | null
   /** The agent's own task list (TaskCreate/TaskUpdate/TodoWrite), from its todos.json. */
@@ -83,13 +79,8 @@ declare module 'claude-code' {
       answered: Shaped<string[]>
       /** This agent's role and folder, kept across a hot reload so the guards hold before the first tick. */
       who: Shaped<{ role: string, folder: string | null, named: boolean } | null>
-      /** The secret the mod passes to the oke calls that record the user's own decisions (in memory only), and
-       * whether oke.py holds it. */
-      token: Shaped<{ token: string, held: boolean } | null>
       /** A PM's work and review subagents by id, kept across a hot reload. */
-      subagents: Shaped<Record<string, { job: string, type: string, target?: string | null }>>
-      /** The id of the module copy that runs now: an older copy's wait hands its result over. */
-      live: Shaped<string>
+      subagents: Shaped<Record<string, { job: string, type: string, target?: string | null, ended?: boolean }>>
       /** Done jobs whose sparks still fly on the board, by when they stop (epoch ms). */
       cheer: Shaped<Record<string, number>>
       /** What a plain session's PM learned (`oke learned --session <id> --json`); null: not bound. */

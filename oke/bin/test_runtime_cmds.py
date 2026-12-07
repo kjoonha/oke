@@ -8,7 +8,7 @@ import unittest
 
 import oke
 import runtime_herdr
-from test_oke import Base, J, E, OK, spawn_ok, SpawnBase  # noqa: F401
+from test_oke import J, E, OK, SpawnBase  # noqa: F401
 
 
 class TestRuntimeCommands(SpawnBase):
@@ -555,7 +555,7 @@ class TestRuntimeCommands(SpawnBase):
     def test_with_job_a_workspace_id_of_another_open_job_is_never_removed(self):
         self.job("fix-b", "reviewing")  # approved while the PM still finishes fix-a
         state = oke.load_state()
-        state["jobs"]["fix-b"]["worktree"] = {"id": "w1:t3", "path": self.path("wt-fix-b")}
+        state["jobs"]["fix-b"]["worktree"] = {"id": "w1:t3", "path": self.path("wt-fix-b"), "tabs": ["w1:t3"]}
         oke.save_state(state)
         self.fake({"tab close": [J({})], "pane list": [self.panes(("w1:t3", self.path("wt-fix-b")))]})
         self.assertEqual(self.cli("worktree", "--remove", "w1:t3", "--job", "fix-a"), 1)
@@ -624,23 +624,6 @@ class TestRuntimeCommands(SpawnBase):
     def test_herdr_refusal_is_exit_1(self):
         self.fake({"agent focus": [E("agent_not_found")]})
         self.assertEqual(self.cli("attach", "nobody"), 1)
-
-
-class TestSpawnNextToCaller(SpawnBase):
-    def test_spawn_without_place_splits_from_own_pane(self):
-        a = self.assignment("pm-toy", "pm")
-        self.fake(spawn_ok())
-        os.environ["HERDR_PANE_ID"] = "w1:p2"
-        self.assertEqual(self.cli("spawn", a), 0)
-        self.assertIn(["pane", "split", "--pane", "w1:p2"], [c[:4] for c in self.argv()])
-
-    def test_spawn_without_place_outside_herdr_fails(self):
-        a = self.assignment("pm-toy", "pm")
-        self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a), 1)
-        self.assertIn("give --pane or --split-from", self.err)
-
-    argv = TestRuntimeCommands.argv
 
 
 if __name__ == "__main__":
