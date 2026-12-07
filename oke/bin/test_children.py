@@ -235,7 +235,8 @@ class TestChildAlerts(ChildBase):
         def down():
             raise oke.HerdrError("herdr_unavailable", "down")
         self.rt.agents = down
-        self.assertEqual(oke.child_alerts("pm-toy"), [])
+        # nothing to tell, and the tick holds the job: not read is neither there nor gone
+        self.assertEqual(oke.child_alerts("pm-toy"), [{"key": "hold:fix-a", "hold": True}])
 
 
 class TestReview(ChildBase):

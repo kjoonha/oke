@@ -2192,7 +2192,7 @@ def pm_look(agent, key):
     # holds back on purpose (heard.json: an idle worker the PM asked, which only answered it)
     heard = pm_heard(key)
     for a in child_alerts(key):
-        if a["key"] in heard:
+        if a.get("hold") or a["key"] in heard:
             continue
         return alert("unheard:%s:%s" % (agent, a["key"]), "unheard %s %s" % (a["key"].split(":")[1], a["text"]),
                      UNHEARD_CONFIRMATIONS, again=True)
@@ -5824,7 +5824,8 @@ def child_alerts(key):
     A session that died, one stopped at a dialog, and a job whose worker and reviewer both sit idle while
     the PM's report says it waits on them. Never by time: a long run is a run. The mod tells the PM only a
     key it sees on several ticks in a row, once; an idle one again only after it was gone for its `rearm`
-    ticks in a row."""
+    ticks in a row. A job whose sessions could not be read this tick gets {"key": "hold:<job>", "hold": true}
+    and no text: the mod counts that tick as neither there nor gone (a herdr hiccup is no worker at work)."""
     out = []
     state = load_state()
     for name in sorted(open_jobs(state, key)):
@@ -5844,6 +5845,7 @@ def child_alerts(key):
                 agent = live_agent(rec, runtime_named(rec.get("runtime") or "bg").agents())
             except (HerdrError, StateError):
                 idle = None  # not known this tick: nothing to say about this job
+                out.append({"key": "hold:%s" % name, "hold": True})
                 break
             if not agent:
                 out.append({"key": "gone:%s:%s" % (name, role),

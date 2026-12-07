@@ -432,7 +432,8 @@ const childAlerts: Alert[] = []
 // the keys the last tick listed: an alert that waited out a long turn is told only while it still holds
 let childNow = new Set<string>()
 
-export type Alert = { key: string, text: string, confirm?: number, again?: boolean, rearm?: number, pm?: string }
+export type Alert = { key: string, text: string, confirm?: number, again?: boolean, rearm?: number, pm?: string,
+  hold?: boolean }
 /** Told alerts with a `rearm`: the ticks in a row each must be gone before it is told again, and how many it was. */
 export type Away = Map<string, { need: number, ticks: number }>
 
@@ -442,8 +443,10 @@ export function confirmed(list: Array<Partial<Alert>>, seen: Map<string, number>
   away: Away = new Map()): Alert[] {
   const now = new Set<string>()
   const out: Alert[] = []
+  // `hold:<job>`: that job's sessions could not be read this tick; its keys are neither there nor gone
+  const held = new Set(list.filter(a => a?.hold && typeof a.key === 'string').map(a => jobOfKey(a.key!)))
   for (const a of list) {
-    if (typeof a?.key !== 'string' || typeof a?.text !== 'string') continue
+    if (typeof a?.key !== 'string' || typeof a?.text !== 'string' || a.hold) continue
     now.add(a.key)
     const back = away.get(a.key)
     if (back) back.ticks = 0  // back before it was gone long enough: still told
@@ -457,7 +460,7 @@ export function confirmed(list: Array<Partial<Alert>>, seen: Map<string, number>
     }
   }
   for (const k of new Set([...seen.keys(), ...told.keys()])) {
-    if (now.has(k)) continue
+    if (now.has(k) || held.has(jobOfKey(k))) continue
     seen.delete(k)
     const w = away.get(k)
     if (w && ++w.ticks < w.need) continue
@@ -467,13 +470,21 @@ export function confirmed(list: Array<Partial<Alert>>, seen: Map<string, number>
   return out
 }
 
+/** The job a child alert's key names (`idle:<job>:<seq>`, `gone:<job>:<role>`, `hold:<job>`). */
+export function jobOfKey(key: string): string {
+  return key.split(':')[1] ?? ''
+}
+
 export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, seen: Map<string, number>,
   told: Set<string>): string[] {
   return confirmed(list as Array<Partial<Alert>>, seen, told).map(a => a.text)
 }
 
-function noteChildren($: any, list: Array<{ key?: unknown, text?: unknown }>) {
-  childNow = new Set(list.map(a => a?.key).filter((k): k is string => typeof k === 'string'))
+function noteChildren($: any, list: Array<{ key?: unknown, text?: unknown, hold?: unknown }>) {
+  // a job not read this tick keeps the keys it had: an alert queued for it is not stale for that
+  const held = new Set(list.filter(a => a?.hold && typeof a.key === 'string').map(a => jobOfKey(a.key as string)))
+  childNow = new Set([...list.filter(a => !a?.hold).map(a => a?.key).filter((k): k is string => typeof k === 'string'),
+    ...[...childNow].filter(k => held.has(jobOfKey(k)))])
   for (const a of confirmed(list as Array<Partial<Alert>>, childSeen, childTold, childAway)) {
     if (!childAlerts.some(b => b.key === a.key)) childAlerts.push(a)
   }

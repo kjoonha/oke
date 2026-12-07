@@ -1441,6 +1441,27 @@ test('an alert with rearm is told again only once it was gone that many ticks in
   expect(look(a)).toEqual(['idle'])
 })
 
+test('a tick that could not read a job counts as neither there nor gone', () => {
+  const seen = new Map<string, number>()
+  const told = new Set<string>()
+  const away: Away = new Map()
+  const a = [{ key: 'idle:fix-a:2', text: 'idle', rearm: 3 }]
+  const hold = [{ key: 'hold:fix-a', hold: true }]
+  const look = (l: any[]) => confirmed(l, seen, told, away).map(x => x.text)
+  look(a); look(a)
+  expect(look(a)).toEqual(['idle'])
+  // herdr did not answer for three ticks: no worker at work, so not told again
+  look(hold); look(hold); look(hold)
+  look(a); look(a)
+  expect(look(a)).toEqual([])
+  // nor does a hold break a streak: two looks, a hold, one look is three
+  const b = [{ key: 'gone:fix-b:worker', text: 'gone' }]
+  look(b); look(b)
+  look([{ key: 'hold:fix-b', hold: true }])
+  expect(look(b)).toEqual(['gone'])
+  expect(look(hold)).toEqual([])  // a hold is never told
+})
+
 test('a PM asked once about its idle worker is not asked again when the worker only answered it', async ($, on) => {
   const IDLE = { key: 'idle:fix-a:2', text: 'job fix-a: you wait on its worker, but the worker and its reviewer sit idle', rearm: 3 }
   const writes: { path: string, text: string }[] = []
