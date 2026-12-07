@@ -853,6 +853,54 @@ test('a job worker or reviewer session draws the band: its own character and its
   }
 })
 
+test('a worker session keeps what it leaves running in the background at each turn end, for its PM watch', async ($, on) => {
+  // seen live: a worker ran its simulation in the background and sat idle, and its PM was told it stopped
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p3', OKE_FOLDER: 'C:/oke/jobs/fix-a/fix-a-w' })
+  tickRole = null as any
+  engine(on, [], [])
+  const writes: { path: string, text: string }[] = []
+  on('fs.write', (_: any, e: any) => {
+    writes.push({ path: e.path, text: e.text })
+    return { value: undefined }
+  })
+  on('classic.Stop', () => ({}))
+  on('turn.start', (_: any, e: any) => e)
+  const tasks = () => JSON.parse(writes.filter(w => /[\\/]background\.json$/.test(w.path)).at(-1)!.text).tasks
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.turn.start({ text: 'go', turnId: 't1' } as any)
+    expect(tasks()).toEqual([])
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [
+      { id: 'b1', type: 'shell', status: 'running', description: 'sim', command: 'make sim' }],
+      session_crons: [{ id: 'c1', schedule: '5 * * * *', recurring: false, prompt: 'check the sim' }] } as any)
+    expect(writes.at(-1)!.path.replace(/\\/g, '/')).toBe('C:/oke/jobs/fix-a/fix-a-w/background.json')
+    expect(tasks()).toEqual([{ id: 'b1', type: 'shell', description: 'sim', command: 'make sim' },
+      { id: 'c1', type: 'cron', description: 'check the sim', schedule: '5 * * * *' }])
+    await $.turn.start({ text: 'the sim ended', turnId: 't2' } as any)  // a turn that may end with no Stop
+    expect(tasks()).toEqual([])
+    await $.classic.Stop({ stop_hook_active: false, background_tasks: [], session_crons: [] } as any)
+    expect(tasks()).toEqual([])
+  } finally {
+    tickRole = 'pm'
+  }
+})
+
+test('a session that is no job worker or reviewer writes no background list', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  engine(on, [], [])
+  const writes: string[] = []
+  on('fs.write', (_: any, e: any) => {
+    writes.push(e.path)
+    return { value: undefined }
+  })
+  on('classic.Stop', () => ({}))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'b1', type: 'shell' }] } as any)
+  expect(writes.some(p => /background\.json$/.test(p))).toBe(false)
+})
+
 test('a worker or reviewer is known by its job folder', () => {
   expect(childOf('C:/oke/jobs/fix-a/fix-a-w')).toEqual({ role: 'worker', job: 'fix-a' })
   expect(childOf('C:\\oke\\jobs\\fix-a\\fix-a-rv\\')).toEqual({ role: 'reviewer', job: 'fix-a' })

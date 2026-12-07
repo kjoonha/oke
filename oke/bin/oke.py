@@ -2980,6 +2980,21 @@ def child_folder(job, role):
     return os.path.join(oke_home(), "jobs", job, job + ("-w" if role == "worker" else "-rv"))
 
 
+def child_background(job, role):
+    """What a job's worker or reviewer session left running when its last turn ended: background shells,
+    monitors, subagents and wake-ups it scheduled, as its mod wrote them (background.json) from Claude
+    Code's own Stop hook. [] when none, or none known. A session idle with any of these waits for it, it
+    has not stopped: the engine wakes it when one ends (the notification goes in once it is idle), and that
+    turn's end writes the list again. A turn that starts clears the list, so one that ends with no Stop
+    hook (an error, an Esc) leaves none behind."""
+    try:
+        with io.open(os.path.join(child_folder(job, role), "background.json"), encoding="utf-8") as f:
+            tasks = json.load(f).get("tasks")
+    except (IOError, OSError, ValueError, AttributeError):
+        return []
+    return [t for t in tasks if isinstance(t, dict)] if isinstance(tasks, list) else []
+
+
 def job_flow(job, step):
     """(flow, notes) of a job's own sessions. flow: the task list its worker keeps (its reviewer's while it
     reviews), {by, tasks: [{content, status}], at}, or None; notes: [[kind, text, by]] from the board.md each
@@ -5777,8 +5792,9 @@ CHILD_WATCH_PHASES = ("working", "reviewing")
 def child_alerts(key):
     """What PM `key`'s workers and reviewers cannot say themselves, for its mod to tell it: [{"key", "text"}].
     A session that died, one stopped at a dialog, and a job whose worker and reviewer both sit idle while
-    the PM's report says it waits on them. Never by time: a long run is a run. The mod tells the PM only a
-    key it sees on several ticks in a row, once."""
+    the PM's report says it waits on them. Never by time: a long run is a run, a background one too (seen
+    live: a worker idle while its simulation ran in the background was named). The mod tells the PM only
+    a key it sees on several ticks in a row, once."""
     out = []
     state = load_state()
     for name in sorted(open_jobs(state, key)):
@@ -5815,8 +5831,8 @@ def child_alerts(key):
                 out.append({"key": "blocked:%s:%s" % (name, role),
                             "text": "job %s: its %s %s is stopped at a dialog: %s (answer it with herdr, or close "
                                     "the session and start it again)" % (name, role, rec["agent"], bottom)})
-            elif status in ("idle", "done"):
-                idle.append(role)
+            elif status in ("idle", "done") and not child_background(name, role):
+                idle.append(role)  # idle, and nothing of its own runs in the background to wake it
         if idle is not None and len(idle) == len(CHILD_ROLES) and (info.get("worker") or {}).get("agent"):
             # the PM still waits on them: had the worker ended, it would have told the PM, and the PM's report
             # would say what came next
