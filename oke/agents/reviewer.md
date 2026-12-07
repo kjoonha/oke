@@ -22,7 +22,7 @@ Findings, one line each, with `file:line`, the problem and how to fix it:
 
 `verdict: changes` when the Test output (or what the worker tells you it ran) shows a failure, or there is at least one `[important]` finding. `verdict: pass` otherwise: `[suggest]` and `[pre-existing]` findings alone leave it `pass`. OKe trusts this line.
 
-What the user should check before taking the change (what you could not verify, and why): end your findings with `## To check` and one line each (the job's card and its handover question show them).
+What the user should check before taking the change (what you could not verify, and why): end your findings with `## To check` and one line each (the job's card and its handover question show them). Only what is still open: a line about something you have since seen settled (in this round or an earlier one) gives the user nothing to do, so leave it out (seen: "the report lacked the run's output at review time, it has it now").
 
 The report:
 
