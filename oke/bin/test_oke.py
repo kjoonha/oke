@@ -593,6 +593,7 @@ def spawn_ok(agents=()):
     return {"agent list": [J({"agents": list(agents)})],
             "pane split": [J({"pane": {"pane_id": "w1:p9"}})],
             "agent start": [AGENT()],
+            "agent wait": [AGENT()],
             "agent prompt": [J({"type": "agent_prompted"})],
             "agent get": [AGENT("working")]}
 
@@ -647,7 +648,7 @@ class TestSpawn(SpawnBase):
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual([c[:2] for c in self.calls()],
-                         [["agent", "list"], ["agent", "start"], ["agent", "read"],
+                         [["agent", "list"], ["agent", "start"], ["agent", "wait"], ["agent", "read"],
                           ["agent", "prompt"], ["agent", "get"], ["agent", "read"], ["pane", "get"]])
         rec = self.pm_record()
         self.assertEqual((rec["session"], rec["pane"], rec["seq"], rec["role"]), ("s-1", "w1:p9", 4, "pm"))
@@ -771,6 +772,12 @@ class TestSpawn(SpawnBase):
         a = self.assignment("pm-toy", "pm")
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
+        # typed only once claude is done starting: a prompt typed while it was busy sat queued, and a message
+        # sent meanwhile became its first turn (seen live)
+        calls = [c[:2] for c in self.calls()]
+        self.assertLess(calls.index(["agent", "wait"]), calls.index(["agent", "prompt"]))
+        self.assertEqual(self.argv_of("agent", "wait")[0][3:],
+                         ["--until", "idle", "--until", "done", "--until", "blocked", "--timeout", "60000"])
         prompt = self.argv_of("agent", "prompt")[0]
         self.assertEqual(prompt[4:], ["--wait", "--until", "working", "--until", "blocked", "--timeout", "20000"])
 

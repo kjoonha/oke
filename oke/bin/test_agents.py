@@ -75,7 +75,7 @@ class AgentBase(SpawnBase):
              "workspace create": [J({"root_pane": {"pane_id": "w9:p1"}})],
              "pane split": [J({"pane": {"pane_id": "w1:p8"}})],
              "pane close": [J({"type": "ok"})],
-             "agent start": [AGENT()],
+             "agent start": [AGENT()], "agent wait": [AGENT()],
              "agent prompt": [J({"type": "agent_prompted"})],
              "agent get": [AGENT("working", name="pm-toy", pane="w9:p1", session="s-pm2")]}
         s.update(over)
@@ -396,7 +396,7 @@ class TestClaimRecordsSession(AgentBase):
 class TestSpawnTerminal(AgentBase):
     def spawn_scenario(self):
         self.fake({"agent list": [J({"agents": []})], "pane split": [J({"pane": {"pane_id": "w1:p9"}})],
-                   "agent start": [AGENT()], "agent prompt": [J({"type": "agent_prompted"})],
+                   "agent start": [AGENT()], "agent wait": [AGENT()], "agent prompt": [J({"type": "agent_prompted"})],
                    "agent get": [AGENT("working", name="pm-toy", pane="w1:p9", session="s-pm9")],
                    "pane get": [J({"pane": {"pane_id": "w1:p9", "terminal_id": "term-9"}})]})
 

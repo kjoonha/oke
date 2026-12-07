@@ -141,6 +141,7 @@ DIALOG_POLL = 1.0
 PROMPT_TRIES = 3  # looks for the first prompt on screen, typing it again after each miss but the last
 PROMPT_POLL = 3.0  # seconds claude gets to finish starting before the next look
 START_TIMEOUT_MS = 90000
+READY_TIMEOUT_MS = 60000  # how long a started claude may stay busy before its first prompt is typed anyway
 
 
 def session_of(agent):
@@ -172,6 +173,16 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
         registered()  # herdr keeps the name even though the agent is not ready
         answer_startup_dialogs(agent, trusted)
     registered()
+
+    # Seen live: a prompt typed while claude was still busy starting (herdr: working) sat queued in the input,
+    # the caller went on, and a SendMessage sent then was the session's first turn, the prompt only after it.
+    # Type it once claude is done starting (herdr answers at once when it is).
+    try:
+        herdr("agent", "wait", agent, "--until", "idle", "--until", "done", "--until", "blocked",
+              "--timeout", str(READY_TIMEOUT_MS))
+    except HerdrError as e:
+        if e.code != "timeout":
+            raise
 
     # a resumed session shows its earlier prompts: only a new copy counts as this one
     shown = prompt_count(agent, prompt) or 0
