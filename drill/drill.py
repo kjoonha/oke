@@ -37,6 +37,7 @@ PARTS = {
     "2": "part2-paths.md",
     "3": "part3-site-auto.md",
     "4": "part4-default-mode.md",
+    "5": "part5-changes.md",  # not in a default run: the changes of 2026-12-08 (worker band, idle nudge once)
 }
 GIT_ENV = {"GIT_AUTHOR_NAME": "OKe drill", "GIT_AUTHOR_EMAIL": "drill@example.invalid",
            "GIT_COMMITTER_NAME": "OKe drill", "GIT_COMMITTER_EMAIL": "drill@example.invalid"}
