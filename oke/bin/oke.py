@@ -2095,6 +2095,17 @@ def screen_bottom(text):
     return [l.strip() for l in text.splitlines() if l.strip()][-3:]
 
 
+def pm_heard(key):
+    """The child alert keys PM `key`'s mod told it and holds back until the worker worked a while (its
+    heard.json); empty when none or unreadable."""
+    try:
+        with io.open(os.path.join(pm_dir(key), "heard.json"), encoding="utf-8") as f:
+            keys = json.load(f)
+    except (IOError, OSError, ValueError):
+        return set()
+    return set(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else set()
+
+
 def pm_look(agent, key):
     """One look at PM `key` (its agent `agent`) for what it cannot say itself: an alert for the orchestrator's mod
     ({"key", "text", "confirm"}: the mod tells the orchestrator once it saw the same key on `confirm` ticks in a
@@ -2153,8 +2164,12 @@ def pm_look(agent, key):
                          IDLE_CONFIRMATIONS, again=True)
     # what its own mod tells it about its workers and reviewers, still there while it sits idle: told, it
     # would act. Its mod's prompt can be refused (after an Esc, until someone types there), so the
-    # orchestrator tells it with SendMessage, once its own mod had the time to
+    # orchestrator tells it with SendMessage, once its own mod had the time to. Not one its mod told it and now
+    # holds back on purpose (heard.json: an idle worker the PM asked, which only answered it)
+    heard = pm_heard(key)
     for a in child_alerts(key):
+        if a["key"] in heard:
+            continue
         return alert("unheard:%s:%s" % (agent, a["key"]), "unheard %s %s" % (a["key"].split(":")[1], a["text"]),
                      UNHEARD_CONFIRMATIONS, again=True)
     return None

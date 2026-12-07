@@ -378,7 +378,7 @@ async function tick($: any, fresh = false) {
     await keepSubagents($)
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
     eventsOffset = out.events_offset
-    if (role === 'pm') noteChildren(Array.isArray(out.children) ? out.children : [])
+    if (role === 'pm') noteChildren($, Array.isArray(out.children) ? out.children : [])
     if (role === 'orchestrator') await notePms($, Array.isArray(out.pms) ? out.pms : [])
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
@@ -424,6 +424,10 @@ const CHILD_CONFIRM = 3
 const childSeen = new Map<string, number>()
 const childTold = new Set<string>()
 const childAway: Away = new Map()
+// told alerts with a `rearm` that reached the PM: kept in its folder (heard.json), so the orchestrator's watch
+// does not tell the PM again what its own mod told it and holds back (oke.py pm_look)
+const childHeard = new Set<string>()
+let heardWritten: string | null = null
 const childAlerts: Alert[] = []
 // the keys the last tick listed: an alert that waited out a long turn is told only while it still holds
 let childNow = new Set<string>()
@@ -468,10 +472,24 @@ export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, see
   return confirmed(list as Array<Partial<Alert>>, seen, told).map(a => a.text)
 }
 
-function noteChildren(list: Array<{ key?: unknown, text?: unknown }>) {
+function noteChildren($: any, list: Array<{ key?: unknown, text?: unknown }>) {
   childNow = new Set(list.map(a => a?.key).filter((k): k is string => typeof k === 'string'))
   for (const a of confirmed(list as Array<Partial<Alert>>, childSeen, childTold, childAway)) {
     if (!childAlerts.some(b => b.key === a.key)) childAlerts.push(a)
+  }
+  for (const k of [...childHeard]) if (!childTold.has(k)) childHeard.delete(k)  // it may be told again now
+  void keepHeard($)
+}
+
+/** `<PM folder>/heard.json`: childHeard, written when it changed (and once after a reload). */
+async function keepHeard($: any) {
+  const text = JSON.stringify([...childHeard].sort())
+  if (!folder || text === heardWritten) return
+  heardWritten = text
+  try {
+    await $.fs.write(`${folder}/heard.json`.replace(/\\/g, '/'), text)
+  } catch {
+    heardWritten = null  // tried again at the next look
   }
 }
 
@@ -486,13 +504,25 @@ export function stillHeld(queued: Alert[], now: Set<string>): Alert[] {
  * typing: Claude Code keeps their draft). */
 async function flushChildren($: any) {
   if (role !== 'pm' || !childAlerts.length || inTurn !== false || pending) return
-  const held = stillHeld(childAlerts.splice(0), childNow)
+  const queued = childAlerts.splice(0)
+  const held = stillHeld(queued, childNow)
+  for (const a of queued) {
+    if (held.includes(a)) continue
+    // never told: when it comes back it is confirmed and told as a new one
+    childSeen.delete(a.key)
+    childTold.delete(a.key)
+    childAway.delete(a.key)
+  }
   if (!held.length) return
   const lines = held.map(a => a.text)
   inTurn = true
   try {
     if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers and reviewers:\n` + lines.map(l => `- ${l}`).join('\n')
-      + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop === undefined) return
+      + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop === undefined) {
+      for (const a of held) if (typeof a.rearm === 'number' && a.rearm > 1) childHeard.add(a.key)
+      void keepHeard($)
+      return
+    }
   } catch {
     // below
   }

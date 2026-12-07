@@ -418,6 +418,22 @@ class TestUnheard(FlowWait):
         oke.child_alerts = lambda key: []
         self.assertIsNone(self.wait(oke.UNHEARD_CONFIRMATIONS))  # it acted: nothing to say
 
+    def test_an_idle_worker_its_mod_told_and_holds_back_is_not_told_again(self):
+        # the PM asked its idle worker, which waits on a background run and only answered: its mod holds the
+        # alert back until the worker worked a while; the orchestrator must not tell it again meanwhile
+        oke.child_alerts = lambda key: [{"key": "idle:fix-a:2", "text": "job fix-a: you wait on its worker",
+                                         "rearm": 3}]
+        self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
+        self.fake({"agent get": [AGENT("idle")]})
+        heard = os.path.join(oke.pm_dir("pm-toy"), "heard.json")
+        os.makedirs(os.path.dirname(heard), exist_ok=True)
+        with open(heard, "w") as f:
+            json.dump(["idle:fix-a:2"], f)
+        self.assertIsNone(self.wait(oke.UNHEARD_CONFIRMATIONS * 2))
+        with open(heard, "w") as f:
+            json.dump([], f)  # its mod tells it again: so may the orchestrator
+        self.assertEqual(self.wait(oke.UNHEARD_CONFIRMATIONS), "unheard fix-a job fix-a: you wait on its worker")
+
     def test_a_working_pm_is_never_told(self):
         self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
         self.fake({"agent get": [AGENT("working")]})

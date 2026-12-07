@@ -1443,6 +1443,12 @@ test('an alert with rearm is told again only once it was gone that many ticks in
 
 test('a PM asked once about its idle worker is not asked again when the worker only answered it', async ($, on) => {
   const IDLE = { key: 'idle:fix-a:2', text: 'job fix-a: you wait on its worker, but the worker and its reviewer sit idle', rearm: 3 }
+  const writes: { path: string, text: string }[] = []
+  on('fs.write', (_: any, e: any) => {
+    writes.push({ path: String(e.path).replace(/\\/g, '/'), text: e.text })
+    return { value: undefined }
+  })
+  const heard = () => JSON.parse(writes.filter(w => w.path.endsWith('/heard.json')).at(-1)?.text ?? '[]')
   const s = await okeSession($, on, 'pm')
   try {
     await $.prompt.submit({ text: 'go' } as any)
@@ -1450,11 +1456,39 @@ test('a PM asked once about its idle worker is not asked again when the worker o
     tickChildren = [IDLE]
     await s.clock.advance(30_000)
     expect(alerted(s.prompts).length).toBe(1)
+    // the orchestrator's watch reads it: it does not tell the PM again what its own mod holds back
+    expect(writes.filter(w => w.path.endsWith('/heard.json')).at(-1)?.path).toMatch(/\/oke\/jobs\/j\/w1\/heard\.json$/)
+    expect(heard()).toEqual(['idle:fix-a:2'])
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     tickChildren = []
     await s.clock.advance(10_000)  // it answered the PM
     tickChildren = [IDLE]
     await s.clock.advance(60_000)
+    expect(alerted(s.prompts).length).toBe(1)
+    expect(heard()).toEqual(['idle:fix-a:2'])
+    tickChildren = []
+    await s.clock.advance(30_000)  // the worker worked a while: the alert may be told again, by either
+    expect(heard()).toEqual([])
+  } finally {
+    tickChildren = []
+  }
+})
+
+test('an alert dropped unheard at the end of the PM turn is told when it comes back', async ($, on) => {
+  // a review found: dropped, it stayed marked told, and coming back it was never told
+  const IDLE = { key: 'idle:fix-a:2', text: 'job fix-a: you wait on its worker, but the worker and its reviewer sit idle', rearm: 3 }
+  const s = await okeSession($, on, 'pm')
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    tickChildren = [IDLE]
+    await s.clock.advance(30_000)  // confirmed while the PM works on another job
+    tickChildren = []
+    await s.clock.advance(10_000)  // gone for one look
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await s.clock.advance(1)
+    expect(alerted(s.prompts).length).toBe(0)  // dropped: no longer listed
+    tickChildren = [IDLE]
+    await s.clock.advance(40_000)
     expect(alerted(s.prompts).length).toBe(1)
   } finally {
     tickChildren = []
