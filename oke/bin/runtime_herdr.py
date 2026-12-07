@@ -4,6 +4,7 @@ The domain (oke.py) reaches herdr through HerdrRuntime's methods; the plain func
 below are the plumbing they share. Agent records keep herdr's shape: name, pane_id,
 agent_status, agent_session, terminal_id.
 """
+import glob
 import json
 import hashlib
 import io
@@ -142,6 +143,8 @@ PROMPT_TRIES = 3  # looks for the first prompt on screen, typing it again after 
 PROMPT_POLL = 3.0  # seconds claude gets to finish starting before the next look
 START_TIMEOUT_MS = 90000
 READY_TIMEOUT_MS = 60000  # how long a started claude may stay busy before its first prompt is typed anyway
+FIRST_TURN_WAIT = 90.0  # seconds a new session gets to record its first prompt (first_turn_taken)
+FIRST_TURN_POLL = 1.0
 
 
 def session_of(agent):
@@ -226,6 +229,53 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
                 raise
         info = herdr("agent", "get", agent).get("agent", {})
     return info
+
+
+def transcript_of(session):
+    """The transcript file of Claude session `session` (any project folder), or None."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    found = glob.glob(os.path.join(base, "projects", "*", "%s.jsonl" % session))
+    return found[0] if found else None
+
+
+def first_turn_taken(session, start):
+    """Whether session `session`'s transcript holds a user message that starts with `start`: the prompt is
+    taken, no longer only typed. On screen a prompt typed while claude still starts reads the same, queued
+    (seen live), and a message sent meanwhile went before it."""
+    path = transcript_of(session)
+    if not path:
+        return False
+    try:
+        with io.open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"user"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("type") != "user":
+                    continue
+                content = (rec.get("message") or {}).get("content")
+                texts = [content] if isinstance(content, str) else [
+                    c.get("text") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
+                if any(isinstance(t, str) and t.lstrip().startswith(start) for t in texts):
+                    return True
+    except (IOError, OSError):
+        return False
+    return False
+
+
+def wait_first_turn(session, start, wait=None):
+    """Wait until session `session` took its first prompt (first_turn_taken), at most FIRST_TURN_WAIT
+    seconds. Returns whether it did."""
+    deadline = time.time() + (FIRST_TURN_WAIT if wait is None else wait)
+    while True:
+        if first_turn_taken(session, start):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(FIRST_TURN_POLL)
 
 
 def prompt_count(agent, prompt):
@@ -565,6 +615,9 @@ class HerdrRuntime(object):
 
     def agent(self, name):
         return herdr("agent", "get", name).get("agent", {})
+
+    def wait_first_turn(self, session, start):
+        return wait_first_turn(session, start)
 
     def screen(self, name):
         return herdr_text("agent", "read", name, "--source", "visible", "--lines", "40")

@@ -604,6 +604,7 @@ class SpawnBase(Base):
         self.repo = self.git_repo("toy")
         runtime_herdr.DIALOG_POLL = 0
         runtime_herdr.PROMPT_POLL = 0
+        runtime_herdr.FIRST_TURN_WAIT = 0
         self.pm = "pm-toy"
 
     def job(self, name, phase):
@@ -820,6 +821,28 @@ class TestSpawn(SpawnBase):
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(len(self.argv_of("agent", "prompt")), 1)
+
+    def test_a_first_prompt_counts_as_taken_once_the_transcript_holds_it(self):
+        # seen live: typed while claude still started, the prompt sat queued on screen, and a message sent
+        # meanwhile became the session's first turn
+        conf = self.path("claude-conf")
+        os.environ["CLAUDE_CONFIG_DIR"] = conf
+        self.addCleanup(os.environ.pop, "CLAUDE_CONFIG_DIR", None)
+        self.assertFalse(runtime_herdr.first_turn_taken("s-9", "You are OKe's worker for job fix-a"))
+        log = os.path.join(conf, "projects", "C--work", "s-9.jsonl")
+        os.makedirs(os.path.dirname(log))
+        lines = [{"type": "queue-operation", "operation": "enqueue"},
+                 {"type": "user", "message": {"role": "user", "content": "[fix-a] work: the plan"}}]
+        with io.open(log, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(l) + "\n" for l in lines))
+        self.assertFalse(runtime_herdr.first_turn_taken("s-9", "You are OKe's worker for job fix-a"))
+        lines.append({"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": "You are OKe's worker for job fix-a (PM pm-toy)"}]}})
+        with io.open(log, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(l) + "\n" for l in lines))
+        self.assertTrue(runtime_herdr.first_turn_taken("s-9", "You are OKe's worker for job fix-a"))
+        self.assertTrue(runtime_herdr.wait_first_turn("s-9", "You are OKe's worker for job fix-a", wait=0))
+        self.assertFalse(runtime_herdr.wait_first_turn("s-9", "You are OKe's reviewer", wait=0))
 
     def test_spawn_survives_a_stalled_first_prompt(self):
         a = self.assignment("pm-toy", "pm")

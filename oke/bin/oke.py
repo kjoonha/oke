@@ -2461,6 +2461,13 @@ def start_child_once(job, role, assignment, label, resume):
         basic.touch_session(sys.modules[__name__], session, pm=pm)  # a resume runs under a new id
         record["session"] = session
     save_record()
+    # its first prompt goes first: the PM sends the job as soon as this returns, and a message that came while
+    # the typed prompt still sat queued became the session's first turn (seen live: the worker spent a turn on
+    # its late launch prompt). Return once its transcript holds the prompt
+    wait = getattr(rt, "wait_first_turn", None)
+    if wait and sid and not wait(sid, prompt.split(" (", 1)[0]):
+        sys.stderr.write("the %s of job %s has not taken its first prompt yet: its job may come first\n"
+                         % (role, job))
     return record
 
 
