@@ -423,7 +423,9 @@ async function tick($: any, fresh = false) {
 const CHILD_CONFIRM = 3
 const childSeen = new Map<string, number>()
 const childTold = new Set<string>()
-const childAlerts: string[] = []
+const childAlerts: Alert[] = []
+// the keys the last tick listed: an alert that waited out a long turn is told only while it still holds
+let childNow = new Set<string>()
 
 export type Alert = { key: string, text: string, confirm?: number, again?: boolean, pm?: string }
 
@@ -457,14 +459,26 @@ export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, see
 }
 
 function noteChildren(list: Array<{ key?: unknown, text?: unknown }>) {
-  childAlerts.push(...childrenSeen(list, childSeen, childTold))
+  childNow = new Set(list.map(a => a?.key).filter((k): k is string => typeof k === 'string'))
+  for (const a of confirmed(list as Array<Partial<Alert>>, childSeen, childTold)) {
+    if (!childAlerts.some(b => b.key === a.key)) childAlerts.push(a)
+  }
+}
+
+/** The alerts of `queued` that `now` (the last tick's keys) still lists: one held while the agent's turn ran
+ * may have ended meanwhile (seen live: a PM busy with another job was told, only once that turn ended, that
+ * a worker sat idle, from a look taken long before). */
+export function stillHeld(queued: Alert[], now: Set<string>): Alert[] {
+  return queued.filter(a => now.has(a.key))
 }
 
 /** The PM's alerts as one prompt once its turn ended (a message goes in beside what the person may be
  * typing: Claude Code keeps their draft). */
 async function flushChildren($: any) {
   if (role !== 'pm' || !childAlerts.length || inTurn !== false || pending) return
-  const lines = childAlerts.splice(0)
+  const held = stillHeld(childAlerts.splice(0), childNow)
+  if (!held.length) return
+  const lines = held.map(a => a.text)
   inTurn = true
   try {
     if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers and reviewers:\n` + lines.map(l => `- ${l}`).join('\n')
@@ -472,7 +486,7 @@ async function flushChildren($: any) {
   } catch {
     // below
   }
-  childAlerts.unshift(...lines)  // refused: the next turn's end tries again
+  childAlerts.unshift(...held)  // refused: the next turn's end tries again
   inTurn = false
 }
 

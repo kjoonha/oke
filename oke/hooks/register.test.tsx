@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childOf, childrenSeen, confirmed, type Alert, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childOf, childrenSeen, stillHeld, confirmed, type Alert, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1313,6 +1313,32 @@ test('a PM is told what its workers cannot say, once, after it was seen three ti
   } finally {
     tickChildren = []
   }
+})
+
+test('an alert held while the PM turn ran is not told once it no longer holds', async ($, on) => {
+  const s = await okeSession($, on, 'pm')
+  try {
+    await $.prompt.submit({ text: 'go' } as any)
+    tickChildren = [GONE]
+    await s.clock.advance(30_000)  // confirmed while the PM works on another job
+    tickChildren = []
+    await s.clock.advance(10_000)  // the worker is back meanwhile
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await s.clock.advance(20_000)
+    expect(alerted(s.prompts).length).toBe(0)
+    tickChildren = [GONE]
+    await s.clock.advance(30_000)  // gone again: a new alert
+    expect(alerted(s.prompts).length).toBe(1)
+  } finally {
+    tickChildren = []
+  }
+})
+
+test('a held alert is told only while the last look still lists it', () => {
+  const a = { key: 'idle:fix-a:2', text: 'idle' }
+  const b = { key: 'gone:fix-b:worker', text: 'gone' }
+  expect(stillHeld([a, b], new Set(['gone:fix-b:worker']))).toEqual([b])
+  expect(stillHeld([a], new Set())).toEqual([])
 })
 
 test('an alert goes in beside a draft, after an Esc too', async ($, on) => {
