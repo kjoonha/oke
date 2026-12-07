@@ -1720,6 +1720,9 @@ async function statusOf($: any): Promise<StatusBits | null> {
   const me = await selfUsage($)
   const ctx = me.percent
   const at = (n: number | undefined) => (typeof n === 'number' ? Math.round(n) : undefined)
+  // a job's worker or reviewer learns into its PM's wiki, but it is no plain session of that PM: the row says
+  // who it is (seen live: its row read `👤 shop`, and the band, which leaves its line to the row, never said it)
+  if (got && child) return { who: `${child.role} · ${child.job}`, ctx: at(ctx), cost: me.cost }
   if (got) return { who: got.pm, ctx: at(ctx), memory: got.memory ?? null, today: got.today, cost: got.cost }
   const tree = await read($, board)
   if (role === 'pm' && agentName) {

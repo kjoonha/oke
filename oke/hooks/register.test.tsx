@@ -2062,6 +2062,31 @@ for (const on_ of [true, false]) {
   })
 }
 
+test('a job worker bound to its PM says on its status line row that it is the job worker', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p3', OKE_FOLDER: 'C:/oke/jobs/fix-a/fix-a-w' })
+  tickRole = null as any
+  learnedOut = { ...LEARNED, statusline: true }
+  sessionRecord = '{"pm": "toy"}'
+  sessionFile(on)
+  engine(on, [], [])
+  let drawn: string | null = null
+  on('ui.render', { component: 'StatusLine' }, (_: any, e: any, next: any) => {
+    drawn = e.props.text
+    return next(e)
+  })
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(STATUS_LINE)
+    expect(plainText(drawn)).toBe('orca line\n👤 worker · fix-a  💬 34%  💲1.20')
+    await ui.unmount()
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
 test('the orchestrator\'s status line row: who waits on the person, what runs, each PM', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
