@@ -210,25 +210,6 @@ class TestChildAlerts(ChildBase):
         self.pm_report("waiting", on="job fix-b")
         self.assertEqual(self.keys(), [])  # another job, not this worker
 
-    def test_an_idle_worker_with_background_work_is_not_named_until_it_ends(self):
-        # seen live: a worker ran its simulation in the background and sat idle; its PM was told
-        self.run_cli("job", "work", "fix-a")
-        self.pm_report("waiting")
-        bg = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w", "background.json")
-        self.put(bg, json.dumps({"at": "t", "tasks": [{"id": "b1", "type": "shell", "command": "make sim"}]}))
-        self.assertEqual(self.keys(), [])
-        self.put(bg, json.dumps({"at": "t", "tasks": []}))  # it ended, woke the worker, and that turn ended
-        self.assertEqual(self.keys(), ["idle"])
-        self.put(bg, "not json")
-        self.assertEqual(self.keys(), ["idle"])  # unknown: as before
-
-    def test_a_reviewer_background_work_holds_only_while_it_reviews(self):
-        self.run_cli("job", "work", "fix-a")
-        self.pm_report("waiting")
-        self.put(os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-rv", "background.json"),
-                 json.dumps({"tasks": [{"id": "b2", "type": "shell"}]}))
-        self.assertEqual(self.keys(), ["idle"])  # the job works: its reviewer's round ended
-
     def test_a_working_worker_is_never_named_however_long_it_runs(self):
         self.run_cli("job", "work", "fix-a")
         self.rt.agents = lambda: [{"name": "fix-a", "pane_id": "fix-a-id", "agent_status": "working",

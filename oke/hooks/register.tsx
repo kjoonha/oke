@@ -893,33 +893,6 @@ export function childOf(dir: string | null): { role: 'worker' | 'reviewer', job:
   return rest === '-w' ? { role: 'worker', job } : /^-rv\d*$/.test(rest) ? { role: 'reviewer', job } : null
 }
 
-/** What a Stop hook's input `e` says still runs for the session: its background tasks (shells, monitors,
- * subagents) and the wake-ups it scheduled, each of which wakes it when it ends or fires. */
-export function backgroundOf(e: any): Record<string, unknown>[] {
-  const tasks = (Array.isArray(e?.background_tasks) ? e.background_tasks : []).map((t: any) => ({
-    id: String(t?.id ?? ''), type: String(t?.type ?? ''), description: String(t?.description ?? ''),
-    ...(t?.command ? { command: String(t.command) } : {}),
-  }))
-  const crons = (Array.isArray(e?.session_crons) ? e.session_crons : []).map((c: any) => ({
-    id: String(c?.id ?? ''), type: 'cron', description: String(c?.prompt ?? ''), schedule: String(c?.schedule ?? ''),
-  }))
-  return [...tasks, ...crons]
-}
-
-let backgroundWrite: Promise<void> = Promise.resolve()
-/** `<childFolder>/background.json`, written in the order the turns gave it; a failed write leaves the older. */
-function keepBackground($: any, tasks: Record<string, unknown>[]): Promise<void> {
-  const at = new Date().toISOString()
-  backgroundWrite = backgroundWrite.then(async () => {
-    try {
-      await $.fs.write(`${childFolder}/background.json`.replace(/\\/g, '/'), JSON.stringify({ at, tasks }))
-    } catch {
-      // the watch reads the older list, or none
-    }
-  })
-  return backgroundWrite
-}
-
 const STEPS = ['plan', 'work', 'review', 'done']
 const PHASE_STEP: Record<string, number> = {
   intake: 0, planning: 0, working: 1, reviewing: 2, done: 3,
@@ -2042,18 +2015,6 @@ export const register: Register = on => {
     const usageJob = mine?.job ?? (named?.kind ? named.job : null)
     if (id && usageJob) usageJobs.set(id, usageJob)
     return r
-  })
-
-  // A worker's or reviewer's session: what it leaves running as its turn ends, as Claude Code's Stop hook lists
-  // it. Its PM's watch reads it (oke.py child_background): idle with any of it, the session waits, it has not
-  // stopped. A turn that starts clears it, so one that ends with no Stop (an error, an Esc) leaves none behind.
-  on('turn.start', async ($, e: any, next) => {
-    if (child && childFolder && e.agentId === undefined) await keepBackground($, [])
-    return next(e)
-  })
-  on('classic.Stop', async ($, e: any, next) => {
-    if (child && childFolder && !e.agent_id) await keepBackground($, backgroundOf(e))
-    return next(e)
   })
 
   on('classic.StopFailure', async ($, e: any, next) => {
