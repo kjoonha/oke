@@ -55,6 +55,7 @@ let statusOn = true  // config.json `statusline`: OKe's row on the status line
 let icons = 'emoji'  // config.json `icons`: emoji, nerd or plain
 // a worker's or reviewer's session (no role of its own): the job folder its launch named, where its task list goes
 let childFolder: string | null = null
+let child: { role: 'worker' | 'reviewer', job: string } | null = null  // childFolder's role and job, for the band
 // a PM's own memory.md and what it learned today (tick), for the status line
 let pmStats: { memory?: Memory | null, today?: number } | null = null
 let statusDrawn = false  // the status line carries OKe's row: the band leaves its own status line out
@@ -867,6 +868,17 @@ export function promptRole(text: string): { role: string, folder: string } | nul
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
 }
 
+/** The worker or reviewer session whose job folder (OKE_FOLDER) is `dir` (`<home>/jobs/<job>/<job>-w`,
+ * `<job>-rv`), else null. OKe records no role for them (they are no PM or orchestrator): the band
+ * draws their character from this. */
+export function childOf(dir: string | null): { role: 'worker' | 'reviewer', job: string } | null {
+  const parts = String(dir ?? '').replace(/[\\/]+$/, '').split(/[\\/]/)
+  const [job, name] = [parts[parts.length - 2], parts[parts.length - 1]]
+  if (!job || !name?.startsWith(job)) return null
+  const rest = name.slice(job.length)
+  return rest === '-w' ? { role: 'worker', job } : /^-rv\d*$/.test(rest) ? { role: 'reviewer', job } : null
+}
+
 const STEPS = ['plan', 'work', 'review', 'done']
 const PHASE_STEP: Record<string, number> = {
   intake: 0, planning: 0, working: 1, reviewing: 2, done: 3,
@@ -1630,7 +1642,7 @@ function cells(pixels: string[], pal: Record<string, number>): string {
 }
 
 function frameCells(m: Mood, i: number): string {
-  const list = framesOf(theme, role)[m]
+  const list = framesOf(theme, role ?? child?.role ?? null)[m]
   return cells(list[Math.floor(i) % list.length] ?? [], paletteOf(theme))
 }
 
@@ -1686,6 +1698,16 @@ export const register: Register = on => {
     sessionId = await $.session.id()
     pane = (await $.env.get('HERDR_PANE_ID')) || `session:${sessionId}`
     childFolder = (await $.env.get('OKE_FOLDER')) || null
+    child = childOf(childFolder)
+    if (child) {
+      // its tick names no role, so no theme: config.json has it
+      try {
+        const t = JSON.parse(String(await $.fs.read(nativePath(`${await okeBase($)}/config.json`))))?.theme
+        if (typeof t === 'string') retint(theme = t)
+      } catch {
+        // no config: the default characters
+      }
+    }
     if (!pane) return r
     // A process that died during a backoff leaves its marker; this one starts clean.
     if (await okeRunning($)) await clearRetry($)
@@ -1834,7 +1856,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    if (!role) {
+    if (!role && !child) {
       // a plain session bound to a PM: one line of what the PM learned today, opening to its last lines
       const got = await read($, learned)
       if (!got) return next(e)
@@ -1865,14 +1887,14 @@ export const register: Register = on => {
       conduct: ['♫ vibing', 'magenta'], rest: ['☾ chilling', 'cyan'], wave: ['✦ your turn!', 'yellow'], stop: ['✗ stuck', 'red'],
     }
     const width = e.props.bodyColumns - W - 1
-    const line = fit(statusParts(role, tree, await selfUsage($)), width)
+    const line = fit(statusParts(role ?? `${child!.role} · ${child!.job}`, tree, await selfUsage($)), width)
 
     const agentDots = (job: BoardJob) => job.agents.map(n => {
       const [mark, , color] = STATUS[n.status] ?? ['·', n.status, undefined]
       const name = n.agent.startsWith(`${job.job}-`) ? n.agent.slice(job.job.length + 1) : n.agent
       return <Text color={color} dimColor={n.status === 'idle'}>{` ${name}${mark}`}</Text>
     })
-    const org = orgRows(role, tree)
+    const org = orgRows(role ?? child!.role, tree)
     const jobCount = org.filter(r => r.job).length
     const folded = jobCount > FOLD_AT && !unfolded
     // folded, the repos and their PMs stay: who is alive is still on screen

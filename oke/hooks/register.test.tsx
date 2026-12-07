@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childrenSeen, confirmed, type Alert, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childOf, childrenSeen, confirmed, type Alert, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -834,6 +834,32 @@ test('a team session shows no learned line', async ($, on) => {
     learnedOut = { pm: null, today: 0, lines: [] }
     tickRole = 'pm'
   }
+})
+
+test('a job worker or reviewer session draws the band: its own character and its job', async ($, on) => {
+  // seen live: a worker's and a reviewer's session had no band, as OKe records no role for them
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p3', OKE_FOLDER: 'C:/oke/jobs/fix-a/fix-a-w' })
+  tickRole = null as any
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ key: 'conductor' })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /^OKe worker · fix-a · ctx 34%/ })).toBeTruthy()
+    await ui.unmount()
+  } finally {
+    tickRole = 'pm'
+  }
+})
+
+test('a worker or reviewer is known by its job folder', () => {
+  expect(childOf('C:/oke/jobs/fix-a/fix-a-w')).toEqual({ role: 'worker', job: 'fix-a' })
+  expect(childOf('C:\\oke\\jobs\\fix-a\\fix-a-rv\\')).toEqual({ role: 'reviewer', job: 'fix-a' })
+  expect(childOf('/home/u/.oke/jobs/fix-a/fix-a-rv2')).toEqual({ role: 'reviewer', job: 'fix-a' })
+  expect(childOf('C:/oke/jobs/fix-a/fix-a-x')).toBeNull()
+  expect(childOf('C:/oke/jobs/fix-a/other-w')).toBeNull()
+  expect(childOf(null)).toBeNull()
 })
 
 test('a narrow band drops the least needed parts of the status line first', async ($, on) => {
