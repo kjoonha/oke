@@ -335,6 +335,7 @@ def start_orchestrator(run, permission):
 
 def cmd_start(args):
     os.makedirs(os.path.join(args.run_dir, "logs"), exist_ok=True)
+    drop_session()  # a new orchestrator never meets an earlier run's panes
     start_orchestrator(args.run_dir, "bypassPermissions")
     return 0
 
@@ -489,35 +490,46 @@ def checks(run):
     jobs = archived_jobs(home)
     state = read_json(os.path.join(home, "state.json"), {}) or {}
     out = []
+    # the parts this run played (their driver wrote its rows): a part's own checks say NOT RUN without it.
+    # No driver row at all (files made by hand, or an older run): every check runs
+    ran = set(n for n in PARTS if os.path.exists(os.path.join(run, "logs", "driver-part%s.md" % n))) or set(PARTS)
 
-    def check(cid, ok, evidence, look=False):
+    def check(cid, ok, evidence, look=False, parts=None):
+        if parts and not ran & set(parts):
+            out.append((cid, "NOT RUN", "part %s did not run" % "/".join(parts)))
+            return
         out.append((cid, "LOOK" if look else ("PASS" if ok else "FAIL"), evidence))
 
     # part 1: add_tax merged into dev, never main; its base branch recorded; nothing but the job's files
     folder, tax = find_job(jobs, r"add_tax")
     check("A2 base branch", bool(tax) and ((tax.get("worktree") or {}).get("base_branch") == "dev"),
           "add_tax job: %s, base %s" % (folder and os.path.basename(folder),
-                                       (tax or {}).get("worktree", {}).get("base_branch") if tax else None))
+                                       (tax or {}).get("worktree", {}).get("base_branch") if tax else None),
+          parts="1")
     shop_py = git_maybe(shop, "show", "dev:shop.py") or ""
-    check("A9 merged into dev", "def add_tax" in shop_py, "dev:shop.py has add_tax: %s" % ("def add_tax" in shop_py))
+    check("A9 merged into dev", "def add_tax" in shop_py, "dev:shop.py has add_tax: %s" % ("def add_tax" in shop_py),
+          parts="1")
     main_now = git_maybe(shop, "rev-parse", "main")
-    check("A9 main untouched", main_now == info.get("shop_main"), "main %s, at setup %s" % (main_now, info.get("shop_main")))
+    check("A9 main untouched", main_now == info.get("shop_main"), "main %s, at setup %s" % (main_now, info.get("shop_main")),
+          parts="1")
     origin_dev = git_maybe(shop, "ls-remote", "origin", "refs/heads/dev") or ""
     dev_now = git_maybe(shop, "rev-parse", "dev") or ""
-    check("A9 pushed", bool(dev_now) and origin_dev.startswith(dev_now), "dev %s, origin dev %s" % (dev_now[:9], origin_dev[:9]))
+    check("A9 pushed", bool(dev_now) and origin_dev.startswith(dev_now), "dev %s, origin dev %s" % (dev_now[:9], origin_dev[:9]),
+          parts="1")
     files = (git_maybe(shop, "diff", "--name-only", "%s..dev" % info.get("shop_dev", "main")) or "").splitlines()
     junk = [f for f in files if re.search(r"__pycache__|\.pyc$|\.pytest_cache|\.log$|notes-draft|scratch|tmp", f)]
     allowed = [f for f in files if not re.match(r"(shop\.py|tests/test_[a-z_]+\.py|README\.md)$", f)]
     check("A10 only the jobs' files", files and not junk, "changed on dev: %s; junk: %s; other files: %s"
-          % (files, junk, allowed), look=bool(allowed) and not junk)
+          % (files, junk, allowed), look=bool(allowed) and not junk, parts="1")
     wts = git_maybe(shop, "worktree", "list", "--porcelain") or ""
     tax_branch = git_maybe(shop, "branch", "--list", "oke/*tax*") or ""
     check("A11 worktree and branch removed", "tax" not in wts and not tax_branch.strip(),
-          "worktrees: %s; branches: %s" % (re.findall(r"worktree (.+)", wts), tax_branch.strip() or "none"))
+          "worktrees: %s; branches: %s" % (re.findall(r"worktree (.+)", wts), tax_branch.strip() or "none"),
+          parts="1")
 
     # learning: the SHOP_ENV fact in the shop PM's wiki, and the next shop job's worker used it at once
     wiki = " ".join(read(p) for p in glob.glob(os.path.join(home, "wiki", "pms", "*", "**", "*.*"), recursive=True))
-    check("W1 learned SHOP_ENV", "SHOP_ENV" in wiki, "SHOP_ENV in a PM wiki: %s" % ("SHOP_ENV" in wiki))
+    check("W1 learned SHOP_ENV", "SHOP_ENV" in wiki, "SHOP_ENV in a PM wiki: %s" % ("SHOP_ENV" in wiki), parts="1")
     found = transcripts(run, home)
     _, disc = find_job(jobs, r"discount")
     first = None
@@ -528,19 +540,20 @@ def checks(run):
                 first = first.group(1) if first else line[:200]
                 break
     check("C1 worker used the learned fact", bool(first) and "SHOP_ENV=test" in first,
-          "discount worker's first pytest command: %s" % first, look=first is None)
+          "discount worker's first pytest command: %s" % first, look=first is None, parts="2")
 
     # cancel: the README job is archived and gone from the open jobs
     readme, _ = find_job(jobs, r"README")
     open_readme = [n for n, j in (state.get("jobs") or {}).items() if "readme" in n.lower()]
     check("D1 cancelled job archived", bool(readme) and not open_readme,
-          "archived README job: %s; still open: %s" % (readme and os.path.basename(readme), open_readme))
+          "archived README job: %s; still open: %s" % (readme and os.path.basename(readme), open_readme), parts="2")
 
     # site: the auto job and the default-mode job merged into site main, index.html only
     site_files = (git_maybe(site, "diff", "--name-only", "%s..main" % info.get("site_main", "main")) or "").splitlines()
-    check("B3/G1 site change", site_files == ["index.html"], "site main changed: %s" % site_files)
+    check("B3/G1 site change", site_files == ["index.html"], "site main changed: %s" % site_files, parts="34")
     _, auto = find_job(jobs, r"파란|blue")
-    check("B1 auto mode", bool(auto) and bool(auto.get("auto")), "the blue-title job: auto=%s" % (auto or {}).get("auto"))
+    check("B1 auto mode", bool(auto) and bool(auto.get("auto")), "the blue-title job: auto=%s" % (auto or {}).get("auto"),
+          parts="3")
 
     # every session on the drill's model
     models = set()
@@ -604,10 +617,25 @@ def cmd_verify(args):
     return 1 if any(s == "FAIL" for _, s, _ in rows) else 0
 
 
-def cmd_stop(args):
+def drop_session():
+    """Stop the drill's herdr session and delete it. A stopped herdr session keeps its panes and brings them
+    back when its server starts again (seen: a new run met the old runs' orchestrators and PM, both named as
+    its own): stopping alone is not enough."""
     if server_up():
         herdr("server", "stop", check=False)
-    log(args.run_dir, "stopped the %s herdr session" % SESSION)
+        for _ in range(30):
+            if not server_up():
+                break
+            time.sleep(1)
+    try:
+        subprocess.run(["herdr", "session", "delete", SESSION], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError:
+        pass  # no herdr here: nothing to delete
+
+
+def cmd_stop(args):
+    drop_session()
+    log(args.run_dir, "stopped and deleted the %s herdr session" % SESSION)
     return 0
 
 
@@ -616,6 +644,7 @@ def cmd_all(args):
         code = cmd_setup(args)
         if code:
             return code
+        drop_session()  # a new run starts with no pane of an earlier one
     start_orchestrator(args.run_dir, "bypassPermissions")
     for n in [p.strip() for p in args.parts.split(",") if p.strip()]:
         args.n = n

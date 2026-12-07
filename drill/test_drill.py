@@ -112,6 +112,14 @@ class TestChecks(DrillBase):
         self.assertEqual(r["A9 main untouched"][0], "FAIL")
         self.assertEqual(r["A2 base branch"][0], "FAIL")  # no archived job at all
 
+    def test_a_run_of_part_five_only_checks_no_other_part(self):
+        put(os.path.join(self.run, "logs", "driver-part5.md"), "| 5-X1 | PASS | x | |")
+        r = self.results()
+        for cid in ("A2 base branch", "A9 merged into dev", "W1 learned SHOP_ENV", "C1 worker used the learned fact",
+                    "D1 cancelled job archived", "B3/G1 site change", "B1 auto mode"):
+            self.assertEqual(r[cid][0], "NOT RUN", (cid, r[cid]))
+        self.assertNotEqual(r["A12 no malfunction question"][0], "NOT RUN")  # every run's own
+
     def test_a_cancelled_job_still_open_fails(self):
         self.archive("readme-install", "## User's words\nREADME 설치 방법\n", {})
         state = {"jobs": {"readme-install": {"phase": "failed"}}, "pms": {}, "orchestrator": {}}
