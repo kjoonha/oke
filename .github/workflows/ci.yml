@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    # 22.04 still has Python 3.8 builds; OKe itself targets 3.6+ stdlib only
+    # 22.04 still has Python 3.8 builds; the oldest Python OKe supports (stdlib only)
     runs-on: ubuntu-22.04
     strategy:
       matrix:
@@ -41,3 +41,5 @@ jobs:
           exit $status
       - name: memory bench harness tests
         run: python -m unittest discover -s bench/memory -p "test_*.py"
+      - name: drill tests (its setup and checks; no AI)
+        run: python -m unittest discover -s drill -p "test_*.py"

@@ -12,7 +12,7 @@ RHEL8, tcsh, 회사 Claude Code 서버에서 같은 동작을 하는지 확인�
 
 ## 2. 환경
 
-- [ ] `python3 --version` 이 3.6 이상 (drill 은 3.8 이상)
+- [ ] `python3 --version` 이 3.8 이상
 - [ ] `cd oke/bin && python3 -m unittest discover -p "test_*.py"` 가 `OK` 로 끝난다
   - 실패하면 실패한 테스트 이름만 기억해 온다. `git` 이 없거나 오래된 경우 저장소 관련 테스트가 실패한다.
 - [ ] `claude plugin test oke` (mod 테스트) 가 모두 통과한다. mod 를 지원하지 않는 Claude Code 면 여기서 멈춘다.

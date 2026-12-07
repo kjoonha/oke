@@ -10,7 +10,7 @@
   <a href="https://github.com/kjoonha/oke/stargazers"><img src="https://img.shields.io/github/stars/kjoonha/oke?style=flat&logo=github" alt="GitHub stars"></a>
   <a href="https://github.com/kjoonha/oke/commits/main"><img src="https://img.shields.io/github/last-commit/kjoonha/oke" alt="last commit"></a>
   <img src="https://img.shields.io/badge/Claude%20Code-plugin-d97757" alt="Claude Code plugin">
-  <img src="https://img.shields.io/badge/python-3.6%2B%20stdlib%20only-3776ab?logo=python&logoColor=white" alt="Python 3.6+, stdlib only">
+  <img src="https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-3776ab?logo=python&logoColor=white" alt="Python 3.8+, stdlib only">
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-555" alt="Linux | Windows">
 </p>
 
@@ -50,7 +50,7 @@ Learned facts never appear in the chat. They show in the band line, on the statu
 ## Requirements
 
 - Claude Code 2.1.322 or later (a version with mod support)
-- Python 3.6 or later (standard library only) and git
+- Python 3.8 or later (standard library only) and git
 - herdr is not needed for basic mode (it is one way to run team mode).
 
 ## Install (online)
@@ -122,6 +122,7 @@ Optional. Only the values you set override the defaults. OKe keeps its files in 
 - `wiki_path`: where the wikis live.
 - `theme`: the characters in the band above the prompt: `disco` (default), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, many animals and colour schemes (`tokyo-night`, `dracula`, `nord`, ...). An unknown name falls back to `disco`. A colour scheme theme colours the board too.
 - `statusline`: `false` leaves OKe's row off the status line (terminal only). The row sits under your own `statusLine` command's output, or after its last row when the line has no row to spare, and drops its least needed parts first when it is too narrow.
+- `icons`: the row's icons: `emoji` (default), `nerd` (a Nerd Font's Font Awesome glyphs) or `plain` (characters any font has).
 
 Team keys (`models`, `lean_launch`, ...) are in [docs/team-mode.md](docs/team-mode.md).
 

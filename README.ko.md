@@ -10,7 +10,7 @@
   <a href="https://github.com/kjoonha/oke/stargazers"><img src="https://img.shields.io/github/stars/kjoonha/oke?style=flat&logo=github" alt="GitHub stars"></a>
   <a href="https://github.com/kjoonha/oke/commits/main"><img src="https://img.shields.io/github/last-commit/kjoonha/oke" alt="last commit"></a>
   <img src="https://img.shields.io/badge/Claude%20Code-plugin-d97757" alt="Claude Code plugin">
-  <img src="https://img.shields.io/badge/python-3.6%2B%20stdlib%20only-3776ab?logo=python&logoColor=white" alt="Python 3.6+, stdlib only">
+  <img src="https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-3776ab?logo=python&logoColor=white" alt="Python 3.8+, stdlib only">
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-555" alt="Linux | Windows">
 </p>
 
@@ -50,7 +50,7 @@
 ## 필요한 것
 
 - Claude Code 2.1.322 이상 (mod 를 지원하는 버전)
-- Python 3.6 이상 (표준 라이브러리만 쓴다), git
+- Python 3.8 이상 (표준 라이브러리만 쓴다), git
 - 기본 모드에는 herdr 이 필요 없다 (herdr 은 팀 모드를 돌리는 방법 중 하나다).
 
 ## 설치 (인터넷 되는 곳)
@@ -122,6 +122,7 @@ GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴�
 - `wiki_path`: wiki 를 두는 곳.
 - `theme`: 프롬프트 위 띠의 캐릭터: `disco` (기본), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, 여러 동물과 색 구성 (`tokyo-night`, `dracula`, `nord`, ...). 모르는 이름은 `disco` 가 된다. 색 구성 theme 은 보드 색도 바꾼다.
 - `statusline`: `false` 면 statusline 에 OKe 줄을 넣지 않는다 (터미널에서만 그려진다). 그 줄은 사용자의 `statusLine` 명령 출력 아래에 붙고, 남는 줄이 없으면 마지막 줄 뒤에 붙으며, 폭이 모자라면 덜 중요한 항목부터 뺀다.
+- `icons`: 그 줄의 아이콘: `emoji` (기본), `nerd` (Nerd Font 의 Font Awesome 글리프), `plain` (어느 글꼴에나 있는 문자).
 
 팀 모드 키 (`models`, `lean_launch` 등) 는 [docs/team-mode.md](docs/team-mode.md) 에 있다.
 

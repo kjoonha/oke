@@ -1338,8 +1338,10 @@ class TestHooks(LearnBase):
                            ("SubagentStop", "subagent-stop")):
             cmd = hooks[event][0]["hooks"][0]["command"]
             self.assertIn("hook " + arg, cmd)
-            self.assertIn("python3", cmd)
-            self.assertIn("|| python", cmd)
+            # python3 when it runs, else python: never both (a failed hook ran again with its stdin used up)
+            self.assertIn("if python3 -c '' 2>/dev/null; then python3 ", cmd)
+            self.assertIn("; else python ", cmd)
+            self.assertNotIn("||", cmd)
 
 
 class TestSharedLearning(LearnBase):

@@ -105,6 +105,7 @@ Optional; only the values you set override the defaults. `learn`, `wiki_path` an
 - `allowed_models`: the models an assignment's `model:` line may pick; any other falls back to the role's model from `models`. Default `[]` (any). A reviewer always runs on `models.reviewer` (`opus`, `sonnet`, `haiku` or a full model id, used as it is), whatever model the PM passes.
 - `effort`: the effort level per role (`pm`): `low`, `medium`, `high`, `xhigh` or `max`. With `lean_launch`, a role left out runs at Claude Code's default effort, not at the `effortLevel` of your own settings; without it, PMs read your settings.
 - `compact_min_percent`: when a PM has written the report for a task, its mod compacts its context, keeping what its next work needs (each of its jobs that is still open, the one just reported included) and dropping the finished task's details. It does so only when at least this percentage of the context is used. Default `30`. Turning auto-compact off in Claude Code turns this off too.
+- `api_retry_limit`: how many times the mod of the orchestrator or a PM resubmits a turn that ended on a temporary API error (rate limit, overloaded, server error), waiting 30 s, then twice as long each time up to 5 minutes. An error of no known kind is resubmitted at most twice. After that it stops: a PM's open jobs that owe a report get a `failed` one. Default `20`.
 
 After installing, follow the checks in `work-checklist.md`.
 

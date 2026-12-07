@@ -3,8 +3,9 @@
 
 Reads $FAKE_CLAUDE_DIR/scenario.json: {"result": "<the model's text>", "exit": 0, "stdout": "<raw>",
 "stderr": "", "sleep": 0, "envelope": {...extra fields of the json output}}. It appends
-{"argv", "stdin", "env"} to calls.log, then prints the `--output-format json` envelope
-{"type": "result", "is_error": false, "result": <result>} (or `stdout` as it is) and exits `exit`.
+{"argv", "stdin", "cwd", "learner" ($OKE_LEARNER)} to calls.log, then prints the `--output-format json`
+envelope {"type": "result", "subtype": "success", "is_error": false, "result": <result>} (or `stdout` as it
+is) and exits `exit`.
 """
 import io
 import json
