@@ -639,6 +639,23 @@ class TestCurator(LearnBase):
         self.assertIn("make two", self.memory("backend"))
         self.assertEqual(self.queue(), [])
 
+    def test_a_hung_extraction_says_what_it_printed(self):
+        # seen live: only "claude -p took more than 300 s", with nothing to find the cause by
+        import subprocess
+        hung = subprocess.CompletedProcess([], oke.TIMED_OUT, b"\n(OKe stopped it after 300 s)",
+                                           b"Waiting for login...\n")
+        with mock.patch.object(oke, "run_timed", return_value=hung):
+            with self.assertRaises(RuntimeError) as got:
+                learn.run_model(oke, "hi")
+        self.assertIn("took more than 300 s", str(got.exception))
+        self.assertIn("model sonnet", str(got.exception))
+        self.assertIn("it printed: Waiting for login...", str(got.exception))
+        silent = subprocess.CompletedProcess([], oke.TIMED_OUT, b"\n(OKe stopped it after 300 s)", b"")
+        with mock.patch.object(oke, "run_timed", return_value=silent):
+            with self.assertRaises(RuntimeError) as got:
+                learn.run_model(oke, "hi")
+        self.assertIn("printing nothing", str(got.exception))
+
     def test_the_learner_has_no_herdr_env_and_no_hooks(self):
         self.say(result=json.dumps({"pm": None, "items": []}))
         with mock.patch.dict(os.environ, {"HERDR_PANE_ID": "p1", "HERDR_ENV": "x"}):

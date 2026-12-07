@@ -635,14 +635,26 @@ class HerdrRuntime(object):
         for p in herdr("pane", "list").get("panes", []):
             if p.get("cwd") and os.path.normcase(os.path.abspath(p["cwd"])) == want:
                 return self.split(p["pane_id"], repo)
-        return herdr("workspace", "create", "--cwd", repo, "--label", label,
-                     "--no-focus")["root_pane"]["pane_id"]
+        return self.first_tab(herdr("workspace", "create", "--cwd", repo, "--label", label, "--no-focus"), label)
 
     def name_tab(self, pane, label):
         """Name the tab pane `pane` is in `label`."""
         tab = herdr("pane", "get", pane).get("pane", {}).get("tab_id")
         if tab:
             herdr("tab", "rename", tab, label)
+
+    def first_tab(self, made, label):
+        """The first pane of a workspace herdr just made (its reply `made`), its tab named `label` as well:
+        herdr names the workspace and numbers the tab (seen live: a worker's tab read `1`). Only a name: a
+        refusal, or a reply without the tab's id, changes nothing."""
+        pane = reply_field(made, "root_pane", "pane_id")
+        tab = made["root_pane"].get("tab_id")
+        if tab:
+            try:
+                herdr("tab", "rename", tab, label)
+            except HerdrError:
+                pass  # herdr gone: the next call says so
+        return pane
 
     def repo_space(self, repo, workspaces=None):
         """The workspace of repository `repo`'s own checkout (its top folder): the one herdr knows as that
@@ -690,7 +702,7 @@ class HerdrRuntime(object):
                     made = None  # herdr refused it there: a tab in the repository's workspace
                 if made and not made.get("already_open"):
                     return {"id": reply_field(made, "workspace", "workspace_id"),
-                            "place": reply_field(made, "root_pane", "pane_id")}
+                            "place": self.first_tab(made, label)}
                 open_ws = (made or {}).get("workspace", {}).get("workspace_id")
         made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", path, "--label", label, "--no-focus")
         return {"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")}
@@ -737,8 +749,7 @@ class HerdrRuntime(object):
         if ws:
             return reply_field(herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label,
                                      "--no-focus"), "root_pane", "pane_id")
-        return reply_field(herdr("workspace", "create", "--cwd", cwd, "--label", label, "--no-focus"),
-                           "root_pane", "pane_id")
+        return self.first_tab(herdr("workspace", "create", "--cwd", cwd, "--label", label, "--no-focus"), label)
 
     def tab_ids(self):
         """The ids of the tabs and workspaces open now (those with a pane)."""

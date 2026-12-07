@@ -135,6 +135,8 @@ class TestRuntimeCommands(SpawnBase):
         self.assertIn("--no-focus", opened)
         self.assertFalse(self.argv_of("workspace", "create"))
         self.assertFalse(self.argv_of("tab", "create"))
+        # herdr named the workspace and numbered its tab (seen live: `1`): the tab gets the job's name too
+        self.assertEqual(self.argv_of("tab", "rename"), [["tab", "rename", "w7:t1", "fix-a"]])
         rec = oke.load_state()["jobs"]["fix-a"]["worktree"]
         self.assertEqual(rec.pop("start"), oke.git_out(wt, "rev-parse", "HEAD")[1])  # its reviews diff from it
         here = oke.git_out(oke.load_state()["jobs"]["fix-a"]["path"], "symbolic-ref", "--short", "HEAD")[1].strip()

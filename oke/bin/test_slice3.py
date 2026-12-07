@@ -174,6 +174,64 @@ class TestPmWait(InboxBase):
         self.assertEqual(self.wait(), "idle_no_report fix-a")  # OKe tells; the orchestrator asks the PM
         self.assertEqual(self.wait(), "idle_no_report again fix-a")
 
+    def test_a_pm_idle_only_between_two_turns_owes_nothing_yet(self):
+        # seen live: herdr shows `done` between a PM's turns, and the next message woke it again
+        self.pm_job("fix-a", 3, REPORT("waiting", 2))
+        self.fake({"agent get": [AGENT("idle")]})
+        oke.NO_REPORT_AFTER = 60
+        self.assertIsNone(self.wait())
+        oke.NO_REPORT_AFTER = 0
+        self.assertEqual(self.wait(), "idle_no_report fix-a")
+
+    def test_a_job_whose_subagent_runs_owes_nothing(self):
+        self.pm_job("fix-a", 3, REPORT("waiting", 2))
+        self.fake({"agent get": [AGENT("idle")]})
+        state = oke.load_state()
+        state["jobs"]["fix-a"]["subagents"] = {"a1": {"type": "oke:worker", "at": time.time()}}
+        oke.save_state(state)
+        self.assertIsNone(self.wait())  # its end wakes the PM
+        state["jobs"]["fix-a"]["subagents"]["a1"]["ended"] = 2
+        oke.save_state(state)
+        self.assertEqual(self.wait(), "idle_no_report fix-a")
+
+    def test_a_hand_off_is_owed_only_once_the_pm_worked_after_it(self):
+        # seen live: `silent` right after `job give`, the message not yet in, a resumed PM still starting
+        self.pm_job("fix-a", 3, REPORT("waiting", 2), sent=False)
+        oke.record_handed("fix-a")
+        oke.UNSTARTED_AFTER = 300
+        self.fake({"agent get": [AGENT("idle")]})
+        self.assertIsNone(self.wait())  # not started on it yet
+        self.fake({"agent get": [AGENT("working"), AGENT("idle")]})
+        self.assertEqual(self.wait(), "idle_no_report fix-a")  # it worked after the hand-off, then stopped
+
+    def test_a_pm_busy_with_its_start_has_not_taken_the_hand_off(self):
+        # found in review: working on its start prompt (or another job) is not working on the hand-off
+        self.pm_job("fix-a", 3, REPORT("waiting", 2), sent=False)
+        oke.record_handed("fix-a")
+        oke.UNSTARTED_AFTER = 300
+        self.fake({"agent get": [AGENT("working"), AGENT("working"), AGENT("idle")]})
+        self.assertIsNone(self.wait())  # busy, then idle: the message has not come yet
+        self.fake({"agent get": [AGENT("working"), AGENT("idle")]})
+        self.assertEqual(self.wait(), "idle_no_report fix-a")  # it came, and the PM stopped again
+
+    def test_a_subagent_whose_end_never_came_counts_for_a_while_only(self):
+        self.pm_job("fix-a", 3, REPORT("waiting", 2))
+        self.fake({"agent get": [AGENT("idle")]})
+        state = oke.load_state()
+        state["jobs"]["fix-a"]["subagents"] = {"a1": {"type": "oke:worker", "at": 1}}  # started long ago
+        oke.save_state(state)
+        self.assertEqual(self.wait(), "idle_no_report fix-a")
+
+    def test_a_hand_off_the_pm_never_takes_is_owed_after_a_while(self):
+        self.pm_job("fix-a", 3, REPORT("waiting", 2), sent=False)
+        oke.record_handed("fix-a")
+        state = oke.load_state()
+        state["jobs"]["fix-a"]["handed_at"] -= 600  # the message never reached it
+        oke.save_state(state)
+        oke.UNSTARTED_AFTER = 300
+        self.fake({"agent get": [AGENT("idle")]})
+        self.assertEqual(self.wait(), "idle_no_report fix-a")
+
     def test_a_job_without_a_pm_assignment_is_not_owed(self):
         self.job("fix-b", "intake")
         self.pm_job("fix-a", 2, REPORT("waiting", 2))

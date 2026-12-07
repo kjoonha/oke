@@ -323,7 +323,12 @@ def run_model(oke, prompt, session=None):
     except OSError as e:
         raise NotStarted("cannot run claude: %s" % e)
     if p.returncode == oke.TIMED_OUT:
-        raise RuntimeError("claude -p took more than %d s" % TIMEOUT)
+        # an extraction takes seconds (measured: 2 to 6): one that hangs this long waits on something else,
+        # so say what it printed before it was stopped (seen live: only "took more than 300 s", no cause)
+        said = first_line(p.stderr.decode("utf-8", "replace")) or first_line(p.stdout.decode("utf-8", "replace").replace("(OKe stopped it after %d s)" % TIMEOUT, ""))
+        raise RuntimeError("claude -p took more than %d s (model %s, prompt %d KB)%s"
+                           % (TIMEOUT, cfg["model"], len(prompt.encode("utf-8")) // 1024,
+                              ": it printed: %s" % said if said else ", printing nothing"))
     out = p.stdout.decode("utf-8", "replace")
     if p.returncode != 0:
         raise RuntimeError("claude -p exited %d: %s" % (p.returncode, first_line(p.stderr.decode("utf-8", "replace") or out)))

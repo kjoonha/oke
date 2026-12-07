@@ -869,45 +869,108 @@ def cmd_feedback(args):
     return 0
 
 
+def known_agent(name):
+    """(its runtime's name, its record) of the OKe agent `name`: a PM by its name or its agent's, the
+    orchestrator, a job's worker or reviewer; None for a name OKe never gave."""
+    state = load_state()
+    for role, n, key, rec in records(state):
+        if role == "orchestrator":
+            if name == rec.get("agent"):  # never the word `orchestrator`: a pane id or a name only
+                return record_runtime(rec), rec
+        elif name in (n, key):
+            return record_runtime(rec), rec
+    for info in state["jobs"].values():
+        for role in CHILD_ROLES:
+            rec = info.get(role)
+            if isinstance(rec, dict) and rec.get("agent") == name:
+                return rec.get("runtime") or "bg", rec
+    return None
+
+
+def named_target(name):
+    """(runtime, target) for an agent command on `name`: the runtime its session runs in, and the name that
+    runtime knows it by. After a herdr restart the runtime may have lost the name OKe gave (seen live:
+    `oke close <pm>`, `keys`, `attach` failed by name): its session, found by its id, is then named by its
+    pane. A name OKe never gave goes to the runtime as it is."""
+    found = known_agent(name)
+    if not found:
+        return runtime(), name
+    rt = runtime_named(found[0]) if found[0] else runtime()
+    try:
+        row = live_agent(found[1], rt.agents())
+    except (HerdrError, StateError):
+        row = None
+    if not row:
+        return rt, found[1].get("agent") or name
+    return rt, row.get("name") or row.get("pane_id") or name
+
+
+def named_place(name):
+    """The place `close` closes for `name`: a pane id as it is; an OKe agent's name: the pane its session
+    runs in now, or None when it does not run. Never the recorded pane: herdr gives pane ids again after a
+    restart, and that pane may hold another agent now."""
+    found = known_agent(name)
+    if not found:
+        return places(), name
+    rt = runtime_named(found[0]) if found[0] else places()
+    row = live_agent(found[1], rt.agents())  # a runtime that cannot say: the error says so
+    return rt, (row or {}).get("pane_id")
+
+
 def cmd_rt(args):
     """Runtime actions the skills need, so they never call herdr (or claude) themselves."""
-    rt = runtime() if args.rt in ("agents", "read", "keys", "attach", "place") else places()
+    rt = runtime() if args.rt in ("agents", "place") else places()
     if args.rt == "agents":
         out = sorted(a.get("name") for a in rt.agents() if a.get("name"))
     elif args.rt == "read":
-        sys.stdout.write(rt.screen(args.agent))
+        rt, target = named_target(args.agent)
+        sys.stdout.write(rt.screen(target))
         return 0
     elif args.rt == "keys":
-        rt.keys(args.agent, args.keys)
+        rt, target = named_target(args.agent)
+        rt.keys(target, args.keys)
         out = {"agent": args.agent, "sent": args.keys}
     elif args.rt == "attach":
-        for info in load_state()["jobs"].values():  # a job's worker or reviewer: in its own runtime
-            for role in ("worker", "reviewer"):
-                rec = info.get(role)
-                if isinstance(rec, dict) and rec.get("agent") == args.agent:
-                    rt = runtime_named(rec.get("runtime") or "bg")
-        hint = rt.attach(args.agent)
+        rt, target = named_target(args.agent)
+        try:
+            hint = rt.attach(target)
+        except HerdrError as e:
+            if e.code not in ("agent_not_found", "pane_not_found"):
+                raise
+            state = load_state()
+            pm = next((k for k, r in state["pms"].items()
+                       if args.agent in (k, ((r or {}).get("pm") or {}).get("agent"))), None)
+            again = "`$OKE pm revive %s`" % pm if pm else "start it again"
+            print(json.dumps({"agent": args.agent, "attached": False,
+                              "hint": "%s does not run now: %s" % (args.agent, again)}))
+            return 1
         # herdr shows the pane itself; a bg session needs the user to run the hint
         out = {"agent": args.agent, "attached": hint is None, "hint": hint}
     elif args.rt == "close":
         if len(args.place) == 1:
-            rt.close(args.place[0])
-            out = {"closed": args.place[0]}
+            rt, place = named_place(args.place[0])
+            if place is None:
+                out = {"closed": args.place[0], "running": False}  # nothing of it runs: nothing to close
+            else:
+                rt.close(place)
+                out = {"closed": args.place[0]} if place == args.place[0] else {"closed": args.place[0], "place": place}
         else:
             # a PM names the worker and the reviewer in one call (seen live): try each one,
             # so an "already closed" first one does not hide a second that stayed open
             closed, failed = [], {}
-            for place in args.place:
+            for name in args.place:
                 try:
-                    rt.close(place)
-                    closed.append(place)
+                    rt, place = named_place(name)
+                    if place is not None:
+                        rt.close(place)
+                    closed.append(name)
                 except HerdrError as e:
                     if e.code == "herdr_unavailable":
                         # say what closed before the outage: a retry would call it not found
                         print(json.dumps({"closed": closed, "failed": failed, "unavailable": e.message},
                                          ensure_ascii=False))
                         return 2
-                    failed[place] = str(e)
+                    failed[name] = str(e)
             print(json.dumps({"closed": closed, "failed": failed}, ensure_ascii=False))
             return 1 if failed else 0
     elif args.rt == "place":
@@ -1452,6 +1515,10 @@ def pm_alive(state, name):
         return False
 
 
+STOP_POLLS = 10  # half seconds `pm revive --fresh` waits for a closed PM to be gone
+FRESH_GRACE = 60  # seconds after `pm revive --fresh` closed a PM in which a wait does not call it gone
+
+
 def stop_pm(state, name):
     """Close a PM's session (best effort). Returns its pane when it may still run (the runtime
     did not answer or did not close it), else None."""
@@ -1462,16 +1529,18 @@ def stop_pm(state, name):
     if not record.get("pane") or not record.get("agent"):
         return None
     try:
-        if not live_agent(record, list_agents()):
+        live = live_agent(record, list_agents())
+        if not live:
             return None
     except HerdrError:
         return record["pane"]  # the runtime did not say: it may still run
     try:
-        runtime().close(record["pane"])
+        # the pane it runs in now: after a herdr restart the recorded pane id may be another's
+        runtime().close(live.get("pane_id") or record["pane"])
     except HerdrError as e:
         if e.code == "herdr_unavailable":
             raise
-        return record["pane"]
+        return live.get("pane_id") or record["pane"]
     return None
 
 
@@ -1552,8 +1621,28 @@ def cmd_pm(args):
         # a PM whose session died: back with its last conversation while it has an open job
         if args.name not in load_state()["pms"]:
             return fail("no PM %s" % args.name)
+        if args.fresh:
+            # a resumed session keeps the conversation it had, and with it the way an older OKe worked (seen
+            # live after an update: a PM kept starting work subagents): a new session, the jobs told again.
+            # The orchestrator's wait sees it gone meanwhile: `fresh_at` tells it this is no death
+            with locked():
+                state = load_state()
+                state["pms"][args.name]["fresh_at"] = time.time()
+                save_state(state)
+            try:
+                left = stop_pm(load_state(), args.name)
+            except HerdrError as e:
+                return fail(str(e))
+            if left:
+                return fail("PM %s still runs in %s: close it, then run this again" % (args.name, left))
+            for _ in range(STOP_POLLS):
+                if not pm_alive(load_state(), args.name):
+                    break
+                time.sleep(0.5)
+            else:
+                return fail("PM %s still runs: close it, then run this again" % args.name)
         try:
-            started = pm_running(args.name)
+            started = pm_running(args.name, fresh=args.fresh)
         except (StateError, HerdrError, DialogError) as e:
             return fail(str(e))
         out = {"pm": args.name, "pm_started": started}
@@ -1832,7 +1921,16 @@ def cmd_spawn(args):
 FINAL_TYPES = ("done", "question", "blocked", "failed")
 REPORT_TYPES = FINAL_TYPES + ("waiting",)
 IDLE_CONFIRMATIONS = 3
+# seconds a PM must sit idle, without a break, before a job it owes a report is called stopped: herdr shows `done`
+# between two of its turns (one ended, the next message has not started the next yet), and a few polls saw only that
+NO_REPORT_AFTER = 30
+# seconds after a hand-off a PM never seen working since may sit idle before its job counts as owed: the message
+# may still be on its way (seen live: `silent` right after `job give`, while a resumed PM was still starting)
+UNSTARTED_AFTER = 300
 BLOCKED_GRACE = 10
+# polls in a row that must see a PM blocked: one read can be wrong (seen live: a PM at its start, the screen
+# showing only the mascot, read as stopped at a dialog)
+BLOCKED_CONFIRMATIONS = 2
 HERDR_RETRIES = 30  # consecutive herdr_unavailable polls (about a minute) before a wait gives up  # seconds
 
 
@@ -2013,6 +2111,62 @@ def stale_waiting(job, header):
     return bool(recs) and all(r.get("gone") for r in recs)
 
 
+def note_look(key, state, look, at):
+    """What a look at PM `key` at time `at` says of the hand-offs not yet taken: a PM seen idle after a hand-off
+    (`idle_at`) and then working (`working_at`) took the message. Only working is not enough: a PM that runs
+    its start prompt or another job was working before the message came (seen in review). Written only when a
+    hand-off waits for it, so a PM's polls do not rewrite state.json."""
+    rec = state["pms"].get(key) or {}
+    handed = [j.get("handed_at") or 0 for j in state["jobs"].values() if pm_owns(j, key)]
+    waiting = [h for h in handed if h > (rec.get("working_at") or 0)]
+    if not waiting:
+        return
+    if look == "idle":
+        field = "idle_at" if (rec.get("idle_at") or 0) < max(waiting) else None
+    else:
+        field = "working_at" if (rec.get("idle_at") or 0) > min(waiting) else None
+    if not field:
+        return
+    with locked():
+        current = load_state()
+        if key in current["pms"]:
+            current["pms"][key][field] = at
+            save_state(current)
+
+
+def not_started(state, key, job):
+    """Job `job` was handed over to PM `key` a short while ago and the PM has not taken it yet (note_look). A PM
+    that takes the message with no idle moment between (it was busy) is owed only after UNSTARTED_AFTER."""
+    handed = job.get("handed_at")
+    if not handed or time.time() - handed >= UNSTARTED_AFTER:
+        return False
+    return ((state["pms"].get(key) or {}).get("working_at") or 0) < handed
+
+
+SUBAGENT_HOURS = 3  # a work or review subagent record without its end counts as running this long: its end
+# reaches OKe through the mod, and a lost one must not hide a stopped PM for good
+
+
+def child_running(job):
+    """A job's work or review subagent (started under SUBAGENT_HOURS ago, its end not seen), worker or reviewer
+    still runs (a look that fails: no)."""
+    now = time.time()
+    if any(isinstance(r, dict) and not r.get("ended") and now - (r.get("at") or 0) < SUBAGENT_HOURS * 3600
+           for r in (job.get("subagents") or {}).values()):
+        return True
+    for role in CHILD_ROLES:
+        rec = job.get(role) or {}
+        if not rec.get("agent"):
+            continue
+        try:
+            agent = live_agent(rec, runtime_named(rec.get("runtime") or "bg").agents())
+        except (HerdrError, StateError):
+            continue
+        if agent and agent.get("agent_status") == "working":
+            return True
+    return False
+
+
 def seen_mark(header):
     """A blocked report may follow a question at the same seq: both must come through."""
     return "%s:%s" % (header.get("type"), header.get("seq"))
@@ -2038,7 +2192,10 @@ def check_pm_once(agent, key, with_reports=True):
             pass
         return None
     if not fresh:
+        at = time.time()
         look = look_at(agent, pm_dir(key))
+        if look is None or look == "idle":
+            note_look(key, state, look, at)
         if look and look.startswith("blocked") and with_reports:
             # a report written while we looked beats the blocked read before it: read the
             # reports again
@@ -2048,6 +2205,8 @@ def check_pm_once(agent, key, with_reports=True):
     if fresh:
         name, seq, header, _ = min(fresh, key=lambda j: j[3] or 0)
         return pass_on_report(state, name, header)
+    if look == "gone" and time.time() - ((state["pms"].get(key) or {}).get("fresh_at") or 0) < FRESH_GRACE:
+        return None  # `pm revive --fresh` closed it a moment ago and starts it again: no death
     if look != "idle":
         return look
     if unsent and not with_reports:
@@ -2057,6 +2216,10 @@ def check_pm_once(agent, key, with_reports=True):
             continue  # the orchestrator is still handing it over: the message is not sent yet
         if is_silent(name, state["jobs"][name], seq):
             continue  # the user was told twice; `pending` keeps it in view
+        if child_running(state["jobs"][name]):
+            continue  # the PM waits on it, report or not: its end wakes the PM
+        if not_started(state, key, state["jobs"][name]):
+            continue  # handed over, but the PM has not worked since: the message may still be on its way
         if header.get("seq") == seq and header.get("type") == "question":
             # a question out of form goes back to the PM:
             # it never reaches the user as it is
@@ -2626,8 +2789,9 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
               with_reports=True):
     """No time limit: a five hour simulation is a normal wait. A herdr state read
     right after input can be stale and a report can be mid-write, so an idle
-    verdict needs IDLE_CONFIRMATIONS consecutive polls."""
-    idle = gone = 0
+    verdict needs IDLE_CONFIRMATIONS consecutive polls, and a missing report also NO_REPORT_AFTER seconds."""
+    idle = gone = blocked = 0
+    idle_since = None
     unheard_since = None
     polls = 0
     outage = 0
@@ -2660,6 +2824,9 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
                 result = None
         else:
             armed = True
+        blocked = blocked + 1 if result is not None and result.startswith("blocked") else 0
+        if blocked and blocked < BLOCKED_CONFIRMATIONS:
+            result = None
         gone = gone + 1 if result == "gone" else 0
         if result == "gone" and gone < GONE_CONFIRMATIONS:
             result = None
@@ -2687,7 +2854,10 @@ def wait_loop(agent, report, seq, poll=2, max_polls=None, after_blocked=False, j
             return result[1:]
         elif result.startswith("?"):
             idle += 1
-            if idle >= IDLE_CONFIRMATIONS:
+            if idle == 1:
+                idle_since = time.time()
+            if idle >= IDLE_CONFIRMATIONS and (result.startswith("?untold ")
+                                               or time.time() - idle_since >= NO_REPORT_AFTER):
                 if result.startswith("?untold "):
                     # the PM sits idle with a final report it never told: OKe passes it on, once
                     name = result.split(" ", 1)[1]
@@ -3973,10 +4143,10 @@ def orchestrator_pane(state):
     return None
 
 
-def pm_running(pm):
+def pm_running(pm, fresh=False):
     """Make sure PM `pm` runs: alive, or started again: with its last session's conversation (`--resume`)
-    while it has an open job, else a fresh session (its first prompt and inbox). Returns how; raises
-    StateError with what to tell the user."""
+    while it has an open job, else a fresh session (its first prompt and inbox). `fresh`: a new session even
+    with open jobs (`pm revive --fresh`). Returns how; raises StateError with what to tell the user."""
     state = load_state()
     if other_era((state["pms"].get(pm) or {}).get("pm") or {}):
         if not retire_other_pm(pm):
@@ -3988,7 +4158,7 @@ def pm_running(pm):
     old = (state["pms"].get(pm) or {}).get("pm") or {}
     old_pane, old_terminal = old.get("pane"), old.get("terminal")
     last = ((state["pms"].get(pm) or {}).get("pm") or {}).get("session")
-    resume = last if last and open_jobs(state, pm) else None
+    resume = last if last and open_jobs(state, pm) and not fresh else None
     if not os.path.isdir(pm_dir(pm)):
         os.makedirs(pm_dir(pm))
     try:
@@ -5821,6 +5991,9 @@ def record_handed(job):
             return fail("job %s has no assignment with a seq" % job)
         if current["jobs"][job].get("sent_seq") != seq:
             current["jobs"][job].pop("warned", None)
+            # the message goes after this (the orchestrator's SendMessage, a PM resumed first): the PM owes
+            # its report once it was seen working after it (check_pm_once)
+            current["jobs"][job]["handed_at"] = time.time()
         current["jobs"][job]["sent_seq"] = seq
         save_state(current)
         pm = current["jobs"][job].get("pm")
@@ -6291,6 +6464,9 @@ def build_parser():
     pv = pm_sub.add_parser("revive", help="start a PM whose session died again (its last conversation while it "
                                          "has an open job)")
     pv.add_argument("name")
+    pv.add_argument("--fresh", action="store_true",
+                    help="close it if it runs and start a new session, not its last conversation (after an OKe "
+                         "update, so it works by the new rules); its open jobs are told to continue")
     pl = pm_sub.add_parser("list")
     pl.add_argument("--path", help="mark the PM whose places hold this path as recommended")
     pl.add_argument("--json", action="store_true", help="accepted: the list is always JSON")

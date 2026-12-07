@@ -86,6 +86,13 @@ class TestWait(AgentBase):
     def wait(self, polls):
         return oke.wait_loop("pm-toy", None, None, poll=0, max_polls=polls, jobs_key=self.pm)
 
+    def test_one_blocked_read_is_not_a_dialog(self):
+        # seen live: a PM at its start, its screen only the mascot, read once as stopped at a dialog
+        self.fake({"agent get": [AGENT("blocked"), AGENT("working")], "agent read": [{"stdout": "▄▀\n", "exit": 0}]})
+        self.assertIsNone(self.wait(4))
+        self.fake({"agent get": [AGENT("blocked")], "agent read": [{"stdout": "Do you trust?\n", "exit": 0}]})
+        self.assertTrue(self.wait(4).startswith("blocked"))
+
     def test_a_gone_pm_ends_the_wait(self):
         self.fake({"agent get": [E("agent_not_found")], "agent list": [J({"agents": []})]})
         self.assertEqual(self.wait(4), "gone")
@@ -477,7 +484,74 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestByName(AgentBase):
+    """`close`, `keys`, `read` and `attach` take an OKe agent's name, also after a herdr restart lost it."""
+
+    def test_close_by_a_pms_name_closes_the_pane_its_session_runs_in(self):
+        # seen live: `oke close <pm>` -> pane_not_found; only the pane id worked
+        self.fake({"agent list": [J({"agents": [AG(None, pane="w2C:p14", session="s-pm")]})],
+                   "pane close": [J({})]})
+        self.assertEqual(self.cli("close", "pm-toy"), 0, self.err)
+        self.assertIn(["pane", "close", "w2C:p14"], self.calls())
+        self.assertEqual(json.loads(self.out), {"closed": "pm-toy", "place": "w2C:p14"})
+
+    def test_keys_and_read_by_name_reach_a_session_herdr_knows_by_another_name(self):
+        self.fake({"agent list": [J({"agents": [AG("claude-7", pane="w2C:p14", session="s-pm")]})],
+                   "agent send-keys": [J({})], "agent read": [{"stdout": "screen\n", "exit": 0}]})
+        self.assertEqual(self.cli("keys", "pm-toy", "esc"), 0, self.err)
+        self.assertIn(["agent", "send-keys", "claude-7", "esc"], self.calls())
+        self.assertEqual(self.cli("read", "pm-toy"), 0, self.err)
+        self.assertEqual(self.out, "screen\n")
+
+    def test_close_by_name_of_an_agent_that_does_not_run_closes_nothing(self):
+        # found in review: its recorded pane may hold another agent after a herdr restart
+        self.fake({"agent list": [J({"agents": [AG("someone", pane="w1:p3", session="s-x")]})],
+                   "pane close": [J({})]})
+        self.assertEqual(self.cli("close", "pm-toy"), 0, self.err)
+        self.assertEqual(json.loads(self.out), {"closed": "pm-toy", "running": False})
+        self.assertFalse([c for c in self.calls() if c[:2] == ["pane", "close"]])
+
+    def test_the_word_orchestrator_names_no_agent(self):
+        self.fake({"pane close": [E("pane_not_found", "pane orchestrator not found")]})
+        self.assertEqual(self.cli("close", "orchestrator"), 1)
+        self.assertNotIn(["pane", "close", "w7:p1"], self.calls())
+
+    def test_attach_to_a_pm_that_does_not_run_says_how_to_start_it(self):
+        self.fake({"agent list": [J({"agents": []})], "agent focus": [E("agent_not_found", "pm-toy")]})
+        self.assertEqual(self.cli("attach", "pm-toy"), 1)
+        self.assertIn("pm revive", json.loads(self.out)["hint"])
+
+
 class TestDeadPmGetsAFreshSession(AgentBase):
+    def test_revive_fresh_closes_a_running_pm_and_starts_a_new_session(self):
+        # seen live after an update: a resumed PM kept the old way of working; no way to start it fresh
+        self.scenario(**{"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]}),
+                                        J({"agents": []})]})
+        self.assertEqual(self.cli("pm", "revive", self.pm, "--fresh"), 0, self.err)
+        self.assertIn(["pane", "close", "w1:p3"], self.calls())
+        start = started(self.calls())
+        self.assertEqual(len(start), 1)
+        self.assertNotIn("--resume", start[0])
+
+    def test_a_wait_does_not_call_a_pm_revived_fresh_gone(self):
+        # found in review: the orchestrator's wait saw the closed PM gone and revived it a second time
+        s = oke.load_state()
+        s["pms"][self.pm]["fresh_at"] = time.time()
+        oke.save_state(s)
+        self.fake({"agent get": [E("agent_not_found")], "agent list": [J({"agents": []})]})
+        self.assertIsNone(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=4, jobs_key=self.pm))
+        s["pms"][self.pm]["fresh_at"] = time.time() - 120
+        oke.save_state(s)
+        self.assertEqual(oke.wait_loop("pm-toy", None, None, poll=0, max_polls=4, jobs_key=self.pm), "gone")
+
+    def test_revive_fresh_stops_when_the_pm_will_not_close(self):
+        self.scenario(**{"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})
+        oke.STOP_POLLS, old = 1, oke.STOP_POLLS
+        self.addCleanup(setattr, oke, "STOP_POLLS", old)
+        self.assertEqual(self.cli("pm", "revive", self.pm, "--fresh"), 1)
+        self.assertIn("still runs", self.err)
+        self.assertFalse(started(self.calls()))
+
     def test_work_for_a_dead_pm_resumes_its_conversation(self):
         self.scenario()
         self.assertEqual(oke.pm_running("pm-toy"), "resumed")  # an open job: its conversation goes on

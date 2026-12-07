@@ -62,6 +62,10 @@ class Base(unittest.TestCase):
         os.makedirs(self.home)
         self._env = dict(os.environ)
         self._grace = oke.BLOCKED_GRACE
+        self.addCleanup(setattr, oke, "NO_REPORT_AFTER", oke.NO_REPORT_AFTER)
+        oke.NO_REPORT_AFTER = 0  # polls run with no sleep: only the poll count confirms
+        self.addCleanup(setattr, oke, "UNSTARTED_AFTER", oke.UNSTARTED_AFTER)
+        oke.UNSTARTED_AFTER = 0  # a fake PM need not be seen working after a hand-off
         self._worktrees = runtime_herdr.WORKTREES_ROOT
         runtime_herdr.WORKTREES_ROOT = os.path.join(self.tmp, "herdr-worktrees")  # never the real ~/.herdr
         self._waits = runtime_herdr.CLOSE_WAIT, runtime_herdr.REMOVE_POLL
@@ -1295,12 +1299,13 @@ class TestReviewFixes(SpawnBase):
 
     def test_after_blocked_ignores_the_dialog_until_status_changes(self):
         self.pm_with_a_job()
-        self.fake({"agent get": [AGENT("blocked"), AGENT("blocked"), AGENT("working"), AGENT("blocked")],
+        self.fake({"agent get": [AGENT("blocked"), AGENT("blocked"), AGENT("working"), AGENT("blocked"),
+                                 AGENT("blocked")],
                    "agent read": [{"stdout": "Do you want to proceed?\n", "exit": 0}]})
         oke.BLOCKED_GRACE = 100
-        out = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=4, after_blocked=True, jobs_key="pm-toy")
+        out = oke.wait_loop("pm-toy", None, None, poll=0, max_polls=5, after_blocked=True, jobs_key="pm-toy")
         self.assertEqual(out.splitlines()[0], "blocked")
-        self.assertEqual(len(self.argv_of("agent", "get")), 4)
+        self.assertEqual(len(self.argv_of("agent", "get")), 5)  # the new dialog, seen twice in a row
 
     def test_after_blocked_reports_a_dialog_that_outlives_the_grace_period(self):
         # a second dialog can already be up when the wait starts: it must not be ignored forever
