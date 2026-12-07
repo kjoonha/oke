@@ -27,6 +27,9 @@ DRILL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(DRILL)
 PLUGIN = os.path.join(REPO, "oke")
 OKE = os.path.join(PLUGIN, "bin", "oke.py")
+sys.path.insert(0, os.path.join(PLUGIN, "bin"))
+# an npm install on Windows is only claude.cmd, which a bare "claude" never starts: OKe's own finder
+from runtime_bg import find_claude  # noqa: E402
 SESSION = "oke-drill"
 ORCH_NAME = "oke-orch"
 PARTS = {
@@ -373,7 +376,7 @@ def cmd_part(args):
     try:
         with io.open(out_path, "wb") as out:
             got = subprocess.run(
-                ["claude", "-p", prompt, "--model", info.get("driver_model", "sonnet"),
+                [find_claude(), "-p", prompt, "--model", info.get("driver_model", "sonnet"),
                  "--permission-mode", "bypassPermissions", "--append-system-prompt", system,
                  "--output-format", "json", "--max-turns", str(args.max_turns)],
                 cwd=run, stdout=out, stderr=subprocess.STDOUT, env=env, timeout=args.hours * 3600)
