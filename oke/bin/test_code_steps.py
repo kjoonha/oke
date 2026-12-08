@@ -177,10 +177,11 @@ class TestFreshPmWakesItsOtherJobs(FewerTurnsBase):
 class TestIntakeInThePlanMessage(FewerTurnsBase):
     """A plan's message holds the job's intake, path and size guess: the PM reads no file for them."""
 
-    def plan_mail(self, words):
+    def plan_mail(self, words, header=u""):
         self.job("fix-b", "intake")
         self.put(os.path.join(self.home, "jobs", "fix-b", "intake.md"),
-                 u"job: fix-b\n---\n## User's words\n%s\n\n## Interview\nnone: the user said not to ask\n" % words)
+                 u"job: fix-b\n%s---\n## User's words\n%s\n\n## Interview\nnone: the user said not to ask\n"
+                 % (header, words))
         s = oke.load_state()
         s["jobs"]["fix-b"].update({"path": self.repo})
         oke.save_state(s)
@@ -193,6 +194,16 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         self.assertIn(u"none: the user said not to ask", mail)
         self.assertIn(u"path: %s" % self.repo.replace("\\", "/"), mail)
         self.assertNotIn(u"size_hint", mail)
+
+    def test_the_pms_to_consult_ride_in_the_message(self):
+        mail = self.plan_mail(u"show the new field", header=u"consult: web, docs\n")
+        self.assertIn(u"Consult PMs: web, docs.", mail)
+
+    def test_no_pms_to_consult_says_nothing(self):
+        self.assertNotIn(u"Consult PMs", self.plan_mail(u"show it", header=u"consult: none\n"))
+
+    def test_a_long_intake_still_names_the_pms_to_consult(self):
+        self.assertIn(u"Consult PMs: web.", self.plan_mail(u"change the parser " * 200, header=u"consult: web\n"))
 
     def test_a_long_intake_stays_in_its_file(self):
         mail = self.plan_mail(u"change the parser " * 200)

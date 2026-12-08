@@ -4083,6 +4083,10 @@ def intake_in_message(job):
     info = load_state()["jobs"].get(job) or {}
     known = u" Its path: %s; direct: %s." % (
         (info.get("path") or "none").replace("\\", "/"), bool(info.get("direct")))
+    # the PMs to consult are in the intake's header, which the message leaves out
+    consult = str(((read_header(intake) or {}) if text is not None else {}).get("consult") or "").strip()
+    if consult and consult.lower() != "none":
+        known += u" Consult PMs: %s." % consult
     if body is None:
         return known
     flat = u"; ".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
@@ -5884,6 +5888,58 @@ def child_alerts(key):
                             "text": "job %s: you wait on its worker, but the worker and its reviewer sit idle: "
                                     "SendMessage %s and ask where it is"
                                     % (name, (info.get("worker") or {}).get("agent"))})
+    return out + consult_alerts(state, key)
+
+
+def consulted_pms(header):
+    """The PMs a `waiting` report's `on: pm <a>, <b> (reminded)` names: (name, reminded) pairs, `(reminded)`
+    after a name once the PM asked that one again."""
+    target = wait_target(header)
+    if not target.startswith("pm "):
+        return []
+    out = []
+    for item in target[3:].split(","):
+        name = item.replace("(reminded)", "").strip()
+        if name:
+            out.append((name, "(reminded)" in item))
+    return out
+
+
+def consult_alerts(state, key):
+    """What PM `key`'s mod tells it about the PMs one of its jobs consults: its report waits on them
+    (`on: pm <b>`), in any open phase (the design review runs in intake). An idle one is asked once more;
+    after `(reminded)` the PM plans without its answer. A gone one is started again. Never by time."""
+    out = []
+    agents = None
+    for name in sorted(open_jobs(state, key)):
+        seq, header, _ = pm_job_report(name)
+        if header.get("type") != "waiting" or header.get("seq") != seq:
+            continue
+        names = [(b, r) for b, r in consulted_pms(header) if b != key and b in state["pms"]]
+        if not names:
+            continue
+        if agents is None:
+            try:
+                agents = list_agents()
+            except (HerdrError, StateError):
+                out.append({"key": "hold:%s" % name, "hold": True})
+                continue
+        for b, reminded in names:
+            agent = live_agent((state["pms"][b].get("pm") or {}), agents)
+            if not agent:
+                out.append({"key": "consult-gone:%s:%s:%s" % (name, seq, b),
+                            "text": "job %s: you wait on PM %s, but its session is gone: `$OKE pm revive %s`, "
+                                    "then send it your question again" % (name, b, b)})
+            elif agent.get("agent_status") in ("idle", "done"):
+                if reminded:
+                    text = ("job %s: PM %s still did not answer after a reminder: go on without its answer and "
+                            "write `- %s: no answer (reminded once)` under ## Consult (a design review: in your Summary)"
+                            % (name, b, b))
+                else:
+                    text = ("job %s: you wait on PM %s, but it sits idle without answering: send it your question "
+                            "once more, write your waiting report again with `(reminded)` after its name "
+                            "(`on: pm %s (reminded)`) and wait" % (name, b, b))
+                out.append({"key": "consult:%s:%s:%s:%d" % (name, seq, b, int(reminded)), "text": text})
     return out
 
 

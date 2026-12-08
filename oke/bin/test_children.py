@@ -239,6 +239,93 @@ class TestChildAlerts(ChildBase):
         self.assertEqual(oke.child_alerts("pm-toy"), [{"key": "hold:fix-a", "hold": True}])
 
 
+class TestConsultAlerts(ChildBase):
+    """A PM waiting on a PM it consults (`on: pm <b>`) hears when that PM sits idle or is gone: never by time."""
+
+    def setUp(self):
+        ChildBase.setUp(self)
+        s = oke.load_state()
+        for name in ("web", "docs"):
+            s["pms"][name] = {"pm": {"agent": name, "pane": name + "-id", "session": "s-" + name}, "places": []}
+        oke.save_state(s)
+        self.rt.live = [("web", "s-web"), ("docs", "s-docs")]
+
+    def put(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def pm_report(self, kind, on, seq=2):
+        folder = oke.pm_job_dir("fix-a")
+        self.put(os.path.join(folder, "assignment.md"), "seq: 2\n---\n")
+        self.put(os.path.join(folder, "report.md"), "type: %s\nseq: %d\non: %s\n---\n" % (kind, seq, on))
+
+    def alerts(self):
+        return [a for a in oke.child_alerts("pm-toy") if a["key"].startswith("consult")]
+
+    def test_an_idle_consulted_pm_is_named_with_one_more_ask(self):
+        self.pm_report("waiting", "pm web")
+        alerts = self.alerts()
+        self.assertEqual([a["key"] for a in alerts], ["consult:fix-a:2:web:0"])
+        self.assertIn("PM web", alerts[0]["text"])
+        self.assertIn("once more", alerts[0]["text"])
+
+    def test_after_a_reminder_it_says_to_plan_without_the_answer(self):
+        self.pm_report("waiting", "pm web (reminded)")
+        alerts = self.alerts()
+        self.assertEqual([a["key"] for a in alerts], ["consult:fix-a:2:web:1"])
+        self.assertIn("no answer (reminded once)", alerts[0]["text"])
+        self.assertIn("## Consult", alerts[0]["text"])
+
+    def test_a_working_consulted_pm_is_not_named(self):
+        self.pm_report("waiting", "pm web")
+        self.rt.agents = lambda: [{"name": "web", "pane_id": "web-id", "agent_status": "working",
+                                   "agent_session": {"value": "s-web"}}]
+        self.assertEqual(self.alerts(), [])
+
+    def test_a_gone_consulted_pm_is_named_with_how_to_start_it(self):
+        self.pm_report("waiting", "pm web")
+        self.rt.live = [("docs", "s-docs")]
+        alerts = self.alerts()
+        self.assertEqual([a["key"] for a in alerts], ["consult-gone:fix-a:2:web"])
+        self.assertIn("$OKE pm revive web", alerts[0]["text"])
+
+    def test_each_pm_waited_on_is_named(self):
+        self.pm_report("waiting", "pm web, docs")
+        self.assertEqual(sorted(a["key"] for a in self.alerts()), ["consult:fix-a:2:docs:0", "consult:fix-a:2:web:0"])
+        self.pm_report("waiting", "pm web (reminded), docs")  # reminded is each PM's own
+        self.assertEqual(sorted(a["key"] for a in self.alerts()), ["consult:fix-a:2:docs:0", "consult:fix-a:2:web:1"])
+
+    def test_no_wait_no_alert(self):
+        self.pm_report("done", "pm web")
+        self.assertEqual(self.alerts(), [])
+        self.pm_report("waiting", "pm web", seq=1)  # an older assignment's report
+        self.assertEqual(self.alerts(), [])
+        self.pm_report("waiting", "worker fix-a")
+        self.assertEqual(self.alerts(), [])
+
+    def test_a_name_that_is_no_other_pm_is_not_watched(self):
+        self.pm_report("waiting", "pm nobody, pm-toy")
+        self.assertEqual(self.alerts(), [])
+
+    def test_it_watches_while_the_job_reviews_its_design_and_plans(self):
+        for phase in ("intake", "planning"):
+            s = oke.load_state()
+            s["jobs"]["fix-a"]["phase"] = phase
+            oke.save_state(s)
+            self.pm_report("waiting", "pm web")
+            self.assertEqual([a["key"] for a in self.alerts()], ["consult:fix-a:2:web:0"], phase)
+
+    def test_a_runtime_that_cannot_answer_holds_the_job(self):
+        self.pm_report("waiting", "pm web")
+
+        def down():
+            raise oke.HerdrError("herdr_unavailable", "down")
+        self.rt.agents = down
+        self.assertEqual(self.alerts(), [])
+        self.assertIn({"key": "hold:fix-a", "hold": True}, oke.child_alerts("pm-toy"))
+
+
 class TestReview(ChildBase):
     def change(self, text):
         with io.open(os.path.join(self.repo, "README.md"), "a", encoding="utf-8") as f:
