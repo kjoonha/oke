@@ -248,11 +248,11 @@ class TestWiki(SpawnBase):
         self.write("home/jobs/fix-a/fix-a-w1/report.md",
                    "type: done\n---\n## Summary\nok\n## wiki\n- build.md: wrong: it is make check now\n- x.md: ok\n")
         self.assertEqual(self.archive("fix-a"), 0, self.err)
-        usage = wiki.load_usage(self.dir)
+        usage = wiki.load_meta(self.dir)["pages"]
         self.assertEqual((usage["build.md"]["uses"], usage["build.md"]["wrong"]), (1, 1))
         later = wiki.time.time() + 31 * wiki.DAY
         usage["build.md"]["used"] = later
-        wiki.save_usage(self.dir, usage)
+        wiki.meta_update(self.dir, lambda m: m.__setitem__("pages", usage))
         self.assertEqual(wiki.prune(self.dir, False, later), ["old.md"])
         self.assertEqual(wiki.prune(self.dir, True, later), ["old.md"])
         self.assertFalse(os.path.exists(os.path.join(self.dir, "pages", "old.md")))
@@ -260,9 +260,9 @@ class TestWiki(SpawnBase):
         self.assertNotIn("old.md", self.text(self.dir, "index.md"))
 
     def age(self, wiki_dir, page, days):
-        usage = wiki.load_usage(wiki_dir)
+        usage = wiki.load_meta(wiki_dir)["pages"]
         usage[page]["created"] = usage[page]["used"] = wiki.time.time() - days * wiki.DAY
-        wiki.save_usage(wiki_dir, usage)
+        wiki.meta_update(wiki_dir, lambda m: m.__setitem__("pages", usage))
 
     def test_oke_archives_unread_pages_by_itself_and_never_a_pinned_one(self):
         for name in ("old.md", "kept.md", "quiet.md", "fresh.md"):
@@ -513,8 +513,8 @@ class TestWiki(SpawnBase):
         self.write("home/jobs/fix-a/pm/report.md",
                    "type: done\n---\n## Summary\nok\n## wiki\n- pms/pm-gone/pages/build.md: ok\n- docs/build.md: ok\n")
         self.assertEqual(self.archive("fix-a"), 0, self.err)
-        self.assertIsNone(wiki.load_usage(self.dir).get("build.md", {}).get("uses"))
-        self.assertIsNone(wiki.load_usage(gone).get("build.md", {}).get("uses"))
+        self.assertIsNone(wiki.load_meta(self.dir)["pages"].get("build.md", {}).get("uses"))
+        self.assertIsNone(wiki.load_meta(gone)["pages"].get("build.md", {}).get("uses"))
 
     def test_the_pms_and_reviewers_reports_count_and_a_path_names_its_wiki(self):
         for folder in (self.dir, oke.shared_wiki()):
@@ -531,10 +531,10 @@ class TestWiki(SpawnBase):
         self.write("home/jobs/fix-a/fix-a-rv/report.md",
                    "type: done\n---\nverdict: pass\n## wiki\n- `%s/pms/pm-o/pages/deploy.md`: ok\n" % root)
         self.assertEqual(self.archive("fix-a"), 0, self.err)
-        mine, shared = wiki.load_usage(self.dir)["build.md"], wiki.load_usage(oke.shared_wiki())["build.md"]
+        mine, shared = wiki.load_meta(self.dir)["pages"]["build.md"], wiki.load_meta(oke.shared_wiki())["pages"]["build.md"]
         self.assertEqual((mine.get("uses"), mine.get("wrong")), (1, None))
         self.assertEqual((shared.get("uses"), shared.get("wrong")), (1, 1))
-        self.assertEqual(wiki.load_usage(other)["deploy.md"]["uses"], 1)
+        self.assertEqual(wiki.load_meta(other)["pages"]["deploy.md"]["uses"], 1)
 
 
 class TestKeys(SpawnBase):
