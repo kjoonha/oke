@@ -334,16 +334,11 @@ class TestBoardAndScreen(BgBase):
     def test_board_text(self):
         os.environ["OKE_RUNTIME"] = "bg"
         self.job("fix-a", "working")
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["subagents"] = {"a1b2c3d4e5": {"type": "oke:worker", "at": 1}}
-        oke.save_state(st)
         self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
         self.assertEqual(self.cli("board"), 0, self.err)
         self.assertIn("To do for you: 0 questions", self.out)
         self.assertRegex(self.out, r"  job fix-a: working \S \d+ min\n    plan \S \[work\] \S review \S done\n")
-        self.assertNotIn("fix-a-worker-a1b2c3", self.out)  # subagents only on the full board
         self.assertEqual(self.cli("board", "--full"), 0, self.err)
-        self.assertIn("    worker fix-a-worker-a1b2c3: working", self.out)
 
     def test_screen_strips_terminal_escapes(self):
         log = "\x1b[38;2;1;2;3mhello\x1b[K\n\x1b[mhello\nworld \x1b]0;t\x07\n"

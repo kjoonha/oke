@@ -128,23 +128,6 @@ class TestTick(AgentBase):
                             AG("pm-toy", pane="w1:p3", session="s-new")])
         self.assertEqual(self.rec()["session"], "s-new")
 
-    def test_a_pms_tick_names_its_live_subagents_and_its_jobs(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["subagents"] = {"a1": {"type": "oke:worker", "at": 1.0},
-                                           "r1": {"type": "oke:reviewer", "at": 2.0, "target": "/h/r.md"},
-                                           "a0": {"type": "oke:worker", "at": 0.5, "ended": 1.0}}
-        oke.save_state(s)
-        out = self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm")])
-        self.assertEqual(out["subagents"], {"a1": {"job": "fix-a", "type": "oke:worker", "target": None},
-                                            "a0": {"job": "fix-a", "type": "oke:worker", "target": None,
-                                                   "ended": True},
-                                            "r1": {"job": "fix-a", "type": "oke:reviewer", "target": "/h/r.md"}})
-        info = out["job_info"]["fix-a"]
-        self.assertEqual(info["phase"], "working")
-        self.assertEqual(os.path.normcase(info["cwd"]), os.path.normcase(self.repo.replace("\\", "/")))
-        # the folder as it is spelled on disk: seen live, a lower-cased one was "no git repository" to a subagent
-        self.assertEqual(info["cwd"].rstrip("/"), os.path.realpath(self.repo).replace("\\", "/").rstrip("/"))
-
     def test_new_events_from_offset(self):
         oke.log_event("started pm-toy pane w1:p3")
         # no offset yet: a mod that just started does not replay old events
@@ -181,28 +164,6 @@ class TestTick(AgentBase):
         self.assertIsNone(out["role"])
         self.assertEqual((out["board"][0]["pm"]["agent"], out["board"][0]["pm"]["status"]), ("pm-toy", "working"))
         self.assertEqual(out["board"][0]["jobs"][0]["job"], "fix-a")
-
-    def test_the_job_card_shows_its_subagents(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["subagents"] = {
-            "a0aaaaaa1": {"type": "oke:worker", "at": 1.0, "ended": 2.0},
-            "a1bbbbbb2": {"type": "oke:worker", "at": 3.0},
-            "r0cccccc3": {"type": "oke:reviewer", "at": 0.5, "ended": 0.7,
-                          "target": os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "assignment.md")},
-            "r1dddddd4": {"type": "oke:reviewer", "at": 0.8, "ended": 0.9,
-                          "target": os.path.join(self.home, "jobs", "fix-a", "fix-a-rv2", "assignment.md")}}
-        oke.save_state(s)
-        self.write_file(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv2", "report.md"),
-                        "type: done\nseq: 1\n---\nverdict: pass\n")
-        out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o")], "--board")
-        nodes = dict((n["agent"], n) for n in out["board"][0]["jobs"][0]["agents"])
-        # the running work subagent, and the last review that ended; an older one of a type is not shown
-        self.assertEqual(sorted(nodes), ["fix-a-reviewer-r1dddd", "fix-a-worker-a1bbbb"])
-        self.assertEqual((nodes["fix-a-worker-a1bbbb"]["role"], nodes["fix-a-worker-a1bbbb"]["status"]),
-                         ("worker", "working"))
-        self.assertEqual((nodes["fix-a-reviewer-r1dddd"]["status"], nodes["fix-a-reviewer-r1dddd"]["report"]),
-                         ("off", "done"))
-        self.assertTrue(out["board"][0]["jobs"][0]["subagent"])
 
     def test_board_shows_the_pms_todos_and_cost_and_tick_names_its_folder(self):
         todos = [{"content": "write test", "status": "completed"}, {"content": "fix", "status": "in_progress"},
@@ -315,18 +276,6 @@ class TestSpawnTerminal(AgentBase):
         self.spawn_scenario()
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
         self.assertEqual(self.rec()["terminal"], "term-9")
-
-    def test_a_new_pm_session_ends_the_subagents_of_the_old_one(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["subagents"] = {"a1": {"type": "oke:worker", "at": 1.0}}
-        oke.save_state(s)
-        a = self.assignment("pm-toy", "pm")
-        self.spawn_scenario()
-        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
-        rec = oke.load_state()["jobs"]["fix-a"]["subagents"]["a1"]
-        self.assertTrue(rec["ended"])
-        self.assertTrue(rec["gone"])
-
 
 class TestLock(AgentBase):
     def test_a_file_system_without_locks_is_an_error_not_a_held_lock(self):

@@ -1181,22 +1181,16 @@ class TestHooks(LearnBase):
         self.assertIn("make check", self.memory("backend"))
         self.assertEqual(sorted(oke.load_state()["pms"]), ["backend"])
 
-    def test_a_team_pms_work_subagent_learns_into_that_pm(self):
+    def test_a_team_pms_subagents_learn_nothing(self):
         self.team()
         path = self.subagent("Job fix-a: do the plan")
-        spawn = self.hook("subagent-stop", "pmsess", agent_id="w1", agent_transcript_path=path, agent_type="oke:worker")
-        self.assertEqual(spawn.call_count, 1)
-        sub = spawn.call_args[0][1]
-        self.assertEqual(sub, "pmsess-agent-w1")
-        self.assertEqual(basic.read_session(oke, sub)["pm"], "backend")
-        self.assertTrue(basic.read_session(oke, sub)["agent"])
+        # its worker and reviewer are sessions that learn as such; its subagents (readers) learn nothing
+        for kind in ("oke:worker", "oke:reviewer", "Explore", "oke:researcher", ""):
+            self.assertEqual(self.hook("subagent-stop", "pmsess", agent_id="x2", agent_transcript_path=path,
+                                       agent_type=kind).call_count, 0, kind)
         # the orchestrator's own subagents belong to no PM
         self.assertEqual(self.hook("subagent-stop", "orch", agent_id="w1", agent_transcript_path=path,
                                    agent_type="oke:worker").call_count, 0)
-        # a PM's planner, reviewer and readers learn nothing
-        for kind in ("oke:reviewer", "oke:planner", "Explore", "oke:researcher", ""):
-            self.assertEqual(self.hook("subagent-stop", "pmsess", agent_id="x2", agent_transcript_path=path,
-                                       agent_type=kind).call_count, 0, kind)
 
     def test_an_agents_transcript_gives_no_user_facts(self):
         self.add_pm("backend", "the API")

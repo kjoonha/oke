@@ -31,14 +31,6 @@ class FlowWait(PmJobBase):
     def wait(self, polls=5):
         return testutil.watch(oke, "pm-toy", polls)
 
-    def subagent(self, sid, type_="oke:worker", ended=False, at=1):
-        s = oke.load_state()
-        rec = {"type": type_, "at": at}
-        if ended:
-            rec["ended"] = at + 1
-        s["jobs"]["fix-a"].setdefault("subagents", {})[sid] = rec
-        oke.save_state(s)
-
 
 class TestWaitingOn(FlowWait):
 
@@ -110,23 +102,6 @@ class TestWaitingOn(FlowWait):
         code, out, err = self.tell("fix-a")
         self.assertEqual(code, 1)
         self.assertIn("no final report", err)
-
-    def test_the_board_shows_a_jobs_subagents_running_and_the_newest_one_ended(self):
-        # seen live: a crash-killed worker kept its job red on the board while a newer one worked
-        self.subagent("old111111", ended=True, at=1)
-        self.subagent("new222222", ended=True, at=2)
-        self.subagent("rev444444", "oke:reviewer", at=4)
-        nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
-        self.assertEqual(dict((n["agent"], (n["role"], n["status"])) for n in nodes), {
-            "fix-a-worker-new222": ("worker", "off"), "fix-a-reviewer-rev444": ("reviewer", "working")})
-        self.subagent("live33333", at=3)  # a newer one runs: the ended ones are history
-        nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
-        self.assertEqual(dict((n["agent"], n["status"]) for n in nodes),
-                         {"fix-a-worker-live33": "working", "fix-a-reviewer-rev444": "working"})
-        oke.end_subagents("pm-toy")
-        nodes = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["agents"]
-        self.assertEqual(dict((n["agent"], n["status"]) for n in nodes),
-                         {"fix-a-worker-live33": "off", "fix-a-reviewer-rev444": "off"})
 
 class TestQuestionForm(FlowWait):
     def q(self, body):

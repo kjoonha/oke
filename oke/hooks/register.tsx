@@ -35,9 +35,6 @@ const LEARNED_SHOWN = 5
 const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], { shape: 'folded-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
-// a PM's work and review subagents (jobSubagents), kept across a hot reload so its guards hold before the first tick
-const subagentsKept = atom({ plugin: 'oke', key: 'subagents' } as const, {} as Record<string, JobSubagent>,
-  { shape: 'subagents-1' })
 
 // Module state starts over on a reload; session.start runs again then.
 let pane: string | undefined
@@ -69,11 +66,6 @@ let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
 let inTurn: boolean | null = null
-let reviewerModel: string | null = null  // `models.reviewer` (tick): every review subagent runs on it
-// a PM's work and review subagents by id: their job, type and (a reviewer's) review assignment. Kept in
-// OKe's state too (`oke job subagent`), so a reload of the mod knows them again from tick
-export type JobSubagent = { job: string, type: string, target?: string | null, ended?: boolean }
-const jobSubagents = new Map<string, JobSubagent>()
 // a PM's open jobs (tick): where each works and its phase
 export type JobInfo = { cwd: string | null, phase: string }
 let jobInfo: Record<string, JobInfo> = {}
@@ -97,7 +89,7 @@ export function canonPaths(text: string, aliases: [string, string][]): string {
 // a PM's subagents whose prompt gets the wikis' snapshot: they start with no context of the PM's
 // (a fork inherits it; the researcher and Explore need no memory)
 // a reviewer gets no wiki: it judges the change by what it reads, not by what anyone remembers
-const SNAPSHOT_TYPES = ['general-purpose', 'oke:worker']
+const SNAPSHOT_TYPES = ['general-purpose']
 const SNAPSHOT_HEAD = '## Memory snapshot'
 
 /** Whether a PM's Agent call `e` starts a subagent that gets the wikis' snapshot in its prompt. */
@@ -126,26 +118,12 @@ function loopId(e: any): string | undefined {
   return e?.agentId ?? e?.agent_id ?? undefined
 }
 
-/** The job a PM's Agent call works for and the kind of subagent it starts (work, review, research,
- * explore), else null: its prompt does
- * not name a job in a form OKe reads. */
+/** The job a PM's Agent call works for (`Job <job>: ...`) and the kind of subagent it starts (research,
+ * explore), else null: its prompt does not name a job in a form OKe reads. */
 export function subagentJob(type: string, prompt: string): { job: string, kind: string } | null {
-  const review = reviewAssignment({ subagent_type: type, prompt })
-  if (review) return { job: review.job, kind: 'review' }
-  const work = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
-  if (!work) return null
-  const kind = type === 'oke:worker' ? 'work' : type === 'oke:researcher' ? 'research' : 'explore'
-  return { job: work[1]!.toLowerCase(), kind }
-}
-
-/** The work report in an oke:worker's answer (from its `type:` line on, fences dropped), or null
- * when it holds none: no `type` (done, question or failed) and `---` lines. */
-export function workReport(answer: string): string | null {
-  const text = answer.replace(/^\s*```[a-z]*\s*$/gm, '')
-  const at = text.search(/^type:\s*(done|question|failed)\b/m)
-  if (at < 0) return null
-  const report = text.slice(at).trimEnd() + '\n'
-  return /^---\s*$/m.test(report) ? report : null
+  const named = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
+  if (!named) return null
+  return { job: named[1]!.toLowerCase(), kind: type === 'oke:researcher' ? 'research' : 'explore' }
 }
 
 /** Did an AskUserQuestion call come back with the user's answers? */
@@ -357,15 +335,6 @@ async function tick($: any, fresh = false) {
     // oke.py resolves some through their links (seen live: a PM refused its own job folder)
     if (folder) folder = canonPaths(folder, aliases)
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
-    for (const [id, s] of Object.entries((out.subagents ?? {}) as Record<string, any>)) {
-      // ended: as OKe's state says, or as this mod saw it end before its `--ended` reached OKe
-      if (s?.job && s?.type) {
-        jobSubagents.set(id, { job: String(s.job), type: String(s.type), target: s.target ?? null,
-          ended: !!s.ended || !!jobSubagents.get(id)?.ended })
-      }
-    }
-    await keepSubagents($)
-    reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
     eventsOffset = out.events_offset
     if (role === 'pm' || role === 'orchestrator') noteNudges(Array.isArray(out.nudges) ? out.nudges : [])
     if (role === 'orchestrator') {
@@ -582,13 +551,6 @@ async function flushWaits($: any) {
   inTurn = false
 }
 
-/** jobSubagents into the session's state, when it changed: a reload knows them before its first tick. */
-async function keepSubagents($: any) {
-  if (role !== 'pm') return
-  const now = Object.fromEntries(jobSubagents)
-  const was = await read($, subagentsKept)
-  if (JSON.stringify(was) !== JSON.stringify(now)) await update($, subagentsKept, () => now)
-}
 
 let asked: Set<string> | null = null
 
@@ -675,7 +637,7 @@ const USAGE_HEAD = 'time,model,input,output,cache_read,cache_write'
 async function logUsage($: any, e: any) {
   const u = e.usage
   const sub = e.agentId !== undefined ? String(e.agentId) : null
-  const forJob = sub ? jobSubagents.get(sub)?.job ?? usageJobs.get(sub) ?? null : null
+  const forJob = sub ? usageJobs.get(sub) ?? null : null
   // a worker's or reviewer's session: its folder in the job's (OKE_FOLDER), which the tick does not name
   let dir = ownDir()
   // an open job only (tick): an archived job's folder is gone, and a write would make it again
@@ -766,50 +728,9 @@ export function todoLine(jobs: { pending: string | null, phase: string, handover
   return `${k} question${k === 1 ? '' : 's'} for you`
 }
 
-/** The review assignment an `oke:reviewer` call's prompt names, and its job. */
-export function reviewAssignment(e: any): { job: string, path: string } | null {
-  if (String(e?.subagent_type ?? '') !== 'oke:reviewer') return null
-  const m = /[^\s`'"()]*[\\/]jobs[\\/]([a-z0-9][a-z0-9-]*)[\\/][^\\/\s]*-rv\d*[\\/]assignment\.md/.exec(String(e?.prompt ?? ''))
-  return m ? { job: m[1]!, path: m[0] } : null
-}
 
-/** The review report in an oke:reviewer's answer (from its `type:` line on, fences dropped), or null
- * when it holds none: no `verdict` line. Seen live: PMs left a reviewer's answer unsaved twice, and done
- * was refused; OKe now saves it as the reviewer finishes. An answer without its `type`, `seq` and `---`
- * lines is still the reviewer's report (seen live: one began at `verdict: changes`): with the round `seq`
- * known, OKe writes them before its `verdict:` line. */
-export function reviewReport(answer: string, seq?: number | null): string | null {
-  const text = answer.replace(/^\s*```[a-z]*\s*$/gm, '')
-  const at = text.search(/^type:\s*\S/m)
-  if (at >= 0) {
-    const report = text.slice(at).trimEnd() + '\n'
-    if (/^seq:\s*\d+\s*$/m.test(report) && /^---\s*$/m.test(report) && /^verdict:\s*(pass|changes)\b/m.test(report)) {
-      return report
-    }
-  }
-  const verdict = text.search(/^\s*\**verdict\**:\s*\**\s*(pass|changes)\b/im)
-  if (verdict < 0 || !seq) return null
-  const body = text.slice(verdict).replace(/^\s*\**verdict\**:\s*\**\s*(pass|changes)\b\**/i,
-    (_m, v: string) => `verdict: ${v.toLowerCase()}`)
-  return `type: done\nseq: ${seq}\n---\n${body.trimEnd()}\n`
-}
-
-/** The `seq:` of a review assignment (the round a reviewer reviewed), or null. */
-async function assignmentSeq($: any, path: string): Promise<number | null> {
-  try {
-    const text = String(await $.fs.read(nativePath(path)))
-    const m = /^seq:\s*(\d+)\s*$/m.exec(text.split(/^---\s*$/m)[0] ?? '')
-    return m ? Number(m[1]) : null
-  } catch {
-    return null
-  }
-}
-
-
-export const WORKER_IS_A_SESSION = (job: string) => `OKe: a job's worker is a session of its own: run \`$OKE job work ${job}\` `
-  + `(its output names the worker). A work subagent is only for a job whose \`job work\` failed.`
-export const SUB_STARTS_JOB_AGENT = 'OKe: only the PM itself starts a job\'s work subagent (oke:worker) or review '
-  + 'subagent (oke:reviewer), never one of its subagents: answer with what you found, and the PM starts it.'
+export const CHILD_IS_A_SESSION = 'OKe: a job\'s worker and reviewer are sessions of their own, never subagents: '
+  + 'start the worker with `$OKE job work <job>` (it starts its reviewer with `$OKE job review <job>`).'
 
 /** The refusal for an Edit or Write of OKe's state file (or its lock) in a team session, else null. */
 export function stateDenied(tool: string, input: any, dir: string | null): string | null {
@@ -822,16 +743,6 @@ export function stateDenied(tool: string, input: any, dir: string | null): strin
     ? "OKe's state file is OKe's; use the `oke` command." : null
 }
 
-// the models the Agent tool's `model` takes
-const AGENT_MODELS = ['opus', 'sonnet', 'haiku']
-
-/** A PM's `oke:reviewer` Agent call with the model `models.reviewer` names, whatever the PM passed:
- * a PM never reviews with a weaker model. A configured model the Agent tool cannot take (a full
- * model name): the PM's own `model` is dropped, so the subagent runs on the PM's model. */
-export function withReviewerModel(e: any, configured: string | null): any {
-  const { model: _, ...rest } = e
-  return configured && AGENT_MODELS.includes(configured) ? { ...rest, model: configured } : rest
-}
 
 /** The role and folder an OKe first prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. */
@@ -1693,9 +1604,6 @@ export const register: Register = on => {
         // turn still running takes a submitted prompt after it ends.
         if (inTurn === null) inTurn = false
       }
-      if (!jobSubagents.size) {
-        for (const [id, s] of Object.entries((await read($, subagentsKept)) ?? {})) jobSubagents.set(id, s)
-      }
     }
     await tick($)
     if (role === 'orchestrator') void flushWaits($)
@@ -1749,10 +1657,9 @@ export const register: Register = on => {
         await restoreWho($)
       }
       const sub = loopId(e)
-      if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
-        && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
-        logFeedback($, 'deny', `a PM subagent tried to start ${e.subagent_type}`, agentName ?? undefined)
-        return { deny: SUB_STARTS_JOB_AGENT }
+      if (role === 'pm' && e.tool === 'Agent' && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
+        logFeedback($, 'deny', `a PM tried to start ${e.subagent_type} as a subagent`, agentName ?? undefined)
+        return { deny: CHILD_IS_A_SESSION }
       }
       if (role) {
         const denied = stateDenied(e.tool, e, home)
@@ -1761,33 +1668,7 @@ export const register: Register = on => {
           return { deny: denied }
         }
       }
-      if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:reviewer' && !e.resume
-        && !reviewAssignment(e)) {
-        // `Review job <job>.`: OKe writes the round's review assignment itself (`job reviewer`), from the
-        // prompt's `Files:` line and `Earlier findings:`
-        const asked = /^\s*Review job\s+([a-z0-9][a-z0-9-]*)/i.exec(String(e.prompt ?? ''))
-        if (asked) {
-          const reviewed = asked[1]!.toLowerCase()
-          const r = await okeCall($, ['job', 'reviewer', reviewed, '--prompt', '-'],
-            { stdin: String(e.prompt) })
-          if (!r.ok || typeof r.out?.prompt !== 'string') {
-            logFeedback($, 'deny', `review assignment for ${reviewed} failed: ${r.err || 'unknown'}`, agentName ?? undefined)
-            return { deny: `OKe: ${r.err || 'the review assignment could not be written'}` }
-          }
-          e = { ...e, prompt: `${r.out.prompt}\n\n${e.prompt}` }
-        }
-      }
-      if (role === 'pm' && e.tool === 'Agent' && !sub && String(e.subagent_type ?? '') === 'oke:worker' && !e.resume) {
-        const named = subagentJob('oke:worker', String(e.prompt ?? ''))
-        const ok = named ? await oke($, ['job', 'subagent-ok', named.job]) : null
-        if (named && ok && ok.ok === false) {
-          logFeedback($, 'deny', `PM started a work subagent for ${named.job} without job work`, agentName ?? undefined)
-          return { deny: WORKER_IS_A_SESSION(named.job) }
-        }
-      }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
-        if (String(e.subagent_type ?? '') === 'oke:reviewer') e = withReviewerModel(e, reviewerModel)
-        if (String(e.subagent_type ?? '') === 'oke:worker') await tick($, true)  // its job's worktree, for its cwd
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         if (agentName && wantsSnapshot(e)) {
           const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
@@ -1939,33 +1820,14 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // what each subagent was spawned as: a PM's work subagent writes, its review subagent reviews, the
-  // others read only. A work or review subagent runs in its job's folder, and OKe's state keeps its id
+  // a PM's research or explore subagent for one of its jobs (`Job <job>: ...`): its turns go into that job's usage
   on('agent.spawn', async ($, e: any, next) => {
     // a spawn of the mod's own may come with the Agent tool's field name
     const type = e.fork ? 'fork' : String(e.subagentType ?? e.subagent_type ?? '')
-    // only the PM's own main loop starts a job's work or review subagent (its Agent calls are checked); one a
-    // subagent starts is never recorded as the job's
-    const ownLoop = role === 'pm' && !e.resume && !e.parentAgentId
-    const review = ownLoop ? reviewAssignment({ subagent_type: type, prompt: e.prompt }) : null
-    const named = ownLoop ? subagentJob(type, String(e.prompt ?? '')) : null
-    const job = ownLoop ? (review?.job ?? (named?.kind === 'work' ? named.job : null)) : null
-    const cwd = job ? jobInfo[job]?.cwd : null
-    let spawn = cwd ? { ...e, cwd } : e
-    // every review subagent runs on `models.reviewer`, a full model id too
-    if (role === 'pm' && type === 'oke:reviewer' && !e.resume && reviewerModel) spawn = { ...spawn, model: reviewerModel }
-    const r: any = await next(spawn)
+    const named = role === 'pm' && !e.resume && !e.parentAgentId ? subagentJob(type, String(e.prompt ?? '')) : null
+    const r: any = await next(e)
     const id = r?.agentId ? String(r.agentId) : null
-    const known = id && e.resume ? jobSubagents.get(id) : undefined
-    const mine: JobSubagent | null = id && job ? { job, type, target: review?.path ?? null }
-      : known ? { ...known, ended: false } : null
-    if (id && mine) {
-      jobSubagents.set(id, mine)
-      await keepSubagents($)
-      void oke($, ['job', 'subagent', mine.job, id, '--type', mine.type, ...(mine.target ? ['--target', mine.target] : [])])
-    }
-    const usageJob = mine?.job ?? (named?.kind ? named.job : null)
-    if (id && usageJob) usageJobs.set(id, usageJob)
+    if (id && named) usageJobs.set(id, named.job)
     return r
   })
 
@@ -1987,38 +1849,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) void refreshLearned($)
     // a subagent's turn ends with its own turn.complete: compaction is the main loop's
     if (e.agentId !== undefined) {
-      const id = String(e.agentId)
-      const mine = jobSubagents.get(id)
-      const reason = String(e.reason ?? (e.isAborted ? 'aborted' : 'answer'))
-      // subagents' turns too: they are part of the agent's cost
-      const usage = logUsage($, e)
-      let saved: Promise<boolean> = Promise.resolve(false)
-      if (mine) {
-        jobSubagents.set(id, { ...mine, ended: true })
-        void keepSubagents($)
-        void oke($, ['job', 'subagent', mine.job, id, '--ended'])
-        // its answer is the job's work or review report: saved here, so no PM can leave it unsaved
-        const answer = e.isAborted ? '' : String(e.answer ?? '')
-        let report = mine.type === 'oke:reviewer' ? reviewReport(answer) : workReport(answer)
-        if (!report && mine.type === 'oke:reviewer' && answer.trim()) {
-          // the round it reviewed: its assignment's `seq:`
-          report = reviewReport(answer, mine.target ? await assignmentSeq($, mine.target) : null)
-        }
-        const file = mine.type === 'oke:reviewer'
-          ? mine.target?.replace(/assignment\.md$/, 'report.md')
-          : home ? `${home}/jobs/${mine.job}/${mine.job}-w/report.md` : null
-        saved = (async () => {
-          if (!report || !file) return false
-          try {
-            await $.fs.write(nativePath(file), report)
-          } catch {
-            // the PM has the answer all the same
-          }
-          return true
-        })()
-      }
-      await usage
-      await saved
+      await logUsage($, e)  // subagents' turns too: they are part of the agent's cost
       return next(e)
     }
     await logUsage($, e)

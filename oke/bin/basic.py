@@ -343,19 +343,15 @@ def subagent_pm(path):
     return None
 
 
-WORK_SUBAGENT = "oke:worker"
-
-
 def subagent_stop(oke, session, data, team=None):
     """A subagent that worked as a PM learns into that PM, under a session record of its own.
     `team`: the PM whose session the subagent belongs to in team mode."""
     path, agent = data.get("agent_transcript_path"), data.get("agent_id")
     if not isinstance(path, str) or not path or not isinstance(agent, str) or not agent:
         return
-    if team:  # in team mode only a work subagent learns: reviewers and readers do not
-        pm = team if data.get("agent_type") == WORK_SUBAGENT else None
-    else:
-        pm = subagent_pm(path)
+    if team:  # in team mode no subagent learns: the PM's own session and its worker sessions do
+        return
+    pm = subagent_pm(path)
     if not pm or pm not in oke.load_state()["pms"]:
         return
     sub = "%s-agent-%s" % (session, agent)

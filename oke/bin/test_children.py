@@ -455,17 +455,6 @@ class TestHandover(ChildBase):
         self.assertIn("offers", self.err)
 
 
-class TestWorkSubagent(ChildBase):
-    def test_a_work_subagent_only_after_job_work_failed(self):
-        self.assertEqual(self.run_cli("job", "subagent-ok", "fix-a")[1]["ok"], False)
-
-        def broken(*a, **kw):
-            raise oke.HerdrError("agent_not_ready", "no session")
-        self.rt.start = broken
-        self.assertEqual(self.run_cli("job", "work", "fix-a")[0], 1)
-        self.assertEqual(self.run_cli("job", "subagent-ok", "fix-a")[1]["ok"], True)
-
-
 if __name__ == "__main__":
     import unittest
     unittest.main()

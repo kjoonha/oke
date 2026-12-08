@@ -1,6 +1,6 @@
 ---
 name: worker
-description: OKe work subagent. A PM starts it for each work step of a job, with the job's name, the user's words, the plan and the folder to work in. It makes the change test first, runs the project's full test suite and answers with its report, which OKe saves. A job's worker session runs on these same rules.
+description: OKe worker: the rules of a job's worker session (`oke job work`), never a subagent. It makes the change test first, runs the project's full test suite, has its reviewer session review it and reports to its PM.
 tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell
 ---
 
@@ -50,7 +50,3 @@ Your first prompt says `You are OKe's worker for job` and names the job, your PM
   - A repository with no git identity for the commit's author: report `question` asking the user for one.
 - A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything, and nobody watches your tab. When your PM then asks where you are or tells you to go on, run that call again and go on; never report a question about it.
 - OKe itself got in your way (a command that failed, a tool you needed and lacked)? Log it in one line with `<oke> feedback --from worker --job <job> "<what happened>"` and go on.
-
-## As a PM's work subagent
-
-Your prompt starts with `Job <job>:` and holds the user's words, the path of `plan.md`, the folder to work in (`cwd`) and what to do now. It ends with `## Memory snapshot`. Commit only when your prompt says to. Answer with the report and nothing else (OKe saves your answer as `report.md`).

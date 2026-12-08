@@ -653,8 +653,8 @@ def write_dirs_settings(folder, dirs, child=False, allow=()):
 # Built-in tools a lean child gets; an assignment's `tools:` adds more. Measured 2026-12-04 (sonnet,
 # /context): a lean PM starts at 21.8k tokens, 14.2k of them these tools; a full launch at 41.4k.
 ROLE_TOOLS = {
-    # SendMessage: the PM continues a subagent of its own. PowerShell on Windows: a Windows job's
-    # commands, which Git Bash mangles (the work subagent's own list names it too)
+    # SendMessage: the PM messages its worker, reviewer and subagents. PowerShell on Windows: a Windows
+    # job's commands, which Git Bash mangles (the worker's own list names it too)
     "pm": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "TaskStop",
            "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "WebFetch", "WebSearch", "SendMessage"]
           + (["PowerShell"] if os.name == "nt" else []),
@@ -1780,7 +1780,6 @@ def cmd_spawn(args):
     # what the wikis hold as this session starts: frozen for the session
     if real_dir(os.path.dirname(path)) == real_dir(pm_dir(key)):
         write_pm_assignment(state, key, bump=False)
-    end_subagents(key)  # a new session: the subagents of an earlier one are gone
 
     # A report left by an earlier run would read as this session's.
     stale = os.path.join(os.path.dirname(path), "report.md")
@@ -2424,18 +2423,21 @@ def job_work(args):
     try:
         rec = start_child(args.slug, "worker", path, args.slug, fresh=getattr(args, "fresh", False))
     except (StateError, HerdrError) as e:
-        with locked():
-            state = load_state()
-            if args.slug in state["jobs"]:
-                state["jobs"][args.slug]["work_failed"] = time.time()  # the PM may use a work subagent
-                save_state(state)
         log_feedback("cli", "job work %s failed: %s" % (args.slug, str(e)[:200]), info.get("pm"), args.slug)
         return fail(str(e))
     with locked():
         state = load_state()
-        if args.slug in state["jobs"]:
-            if state["jobs"][args.slug].get("phase") in ("intake", "planning"):
-                state["jobs"][args.slug]["phase"] = "working"
+        job = state["jobs"].get(args.slug)
+        if job is not None:
+            if job.get("phase") in ("intake", "planning"):
+                job["phase"] = "working"
+            cwd = job_cwd(job)
+            if not job.get("rules_base") and cwd:
+                # REVIEW.md is read at this commit: a copy the worker rewrites and commits is not the rules
+                code, sha = git_out(native_path(cwd), "rev-parse", "-q", "--verify", "HEAD")
+                if code == 0 and sha:
+                    job["rules_base"] = {"commit": sha,
+                                         "prefix": git_out(native_path(cwd), "rev-parse", "--show-prefix")[1]}
             save_state(state)
     out = {"worker": rec["agent"], "where": rec.get("pane"), "runtime": rec.get("runtime")}
     if rec.get("alive"):
@@ -2458,8 +2460,7 @@ def cmd_job_review(args):
     if info.get("phase") in DONE_PHASES:
         return fail("job %s is %s: no review now (a change the user asks for opens it again)"
                     % (args.slug, info.get("phase")))
-    code, out = quietly(cmd_reviewer, argparse.Namespace(slug=args.slug, files=args.files, earlier=None,
-                                                         prompt=None))
+    code, out = quietly(cmd_reviewer, argparse.Namespace(slug=args.slug, files=args.files, earlier=None))
     if code:
         return code
     made = json.loads(out)
@@ -2635,77 +2636,10 @@ def open_jobs(state, key=None):
             if j.get("phase") not in DONE_PHASES and (key is None or pm_owns(j, key))]
 
 
-SUBAGENT_TYPES = ("oke:worker", "oke:reviewer")
-
-
 def job_cwd(info):
     """Where a job's files are: its own worktree, else its path (None before it has one)."""
     where = (info.get("worktree") or {}).get("path") or info.get("path")
     return native_path(where).replace("\\", "/") if where else None
-
-
-def job_subagents(state, key):
-    """{id: {job, type, target[, ended]}} of PM `key`'s work and review subagents in its open jobs, for its
-    mod: an ended one too (SendMessage resumes it, and after a mod reload only OKe knows whose it is), but
-    none its old session took with it (`gone`: no new session resumes those)."""
-    out = {}
-    for job, info in state["jobs"].items():
-        if not pm_owns(info, key) or info.get("phase") in DONE_PHASES:
-            continue
-        for sid, rec in (info.get("subagents") or {}).items():
-            if isinstance(rec, dict) and not rec.get("gone"):
-                out[sid] = {"job": job, "type": rec.get("type"), "target": rec.get("target")}
-                if rec.get("ended"):
-                    out[sid]["ended"] = True
-    return out
-
-
-def end_subagents(key):
-    """A new session of PM `key`: the subagents of its old one ended with it."""
-    with locked():
-        state = load_state()
-        changed = False
-        for info in state["jobs"].values():
-            if not pm_owns(info, key):
-                continue
-            for rec in (info.get("subagents") or {}).values():
-                if isinstance(rec, dict) and not rec.get("ended"):
-                    rec.update(ended=time.time(), gone=True)
-                    changed = True
-        if changed:
-            save_state(state)
-
-
-def record_subagent(args):
-    """The mod, as a PM's work or review subagent starts (or ends: `--ended`)."""
-    with locked():
-        state = load_state()
-        info = state["jobs"].get(args.slug)
-        if info is None:
-            return fail("no job %s" % args.slug)
-        subs = info.setdefault("subagents", {})
-        rec = subs.get(args.id)
-        cwd = job_cwd(info)
-        if not args.ended and args.type == "oke:worker" and not info.get("rules_base") and cwd:
-            # REVIEW.md is read at this commit: a copy the worker rewrites and commits is not the rules
-            code, sha = git_out(native_path(cwd), "rev-parse", "-q", "--verify", "HEAD")
-            if code == 0 and sha:
-                info["rules_base"] = {"commit": sha, "prefix": git_out(native_path(cwd), "rev-parse", "--show-prefix")[1]}
-        if args.ended:
-            if isinstance(rec, dict) and not rec.get("ended"):
-                rec["ended"] = time.time()
-        else:
-            if args.type not in SUBAGENT_TYPES:
-                return fail("a job records only %s subagents" % " and ".join(SUBAGENT_TYPES))
-            subs[args.id] = dict((k, v) for k, v in (("type", args.type), ("at", time.time()),
-                                                     ("target", args.target)) if v)
-        save_state(state)
-    if args.type == "oke:worker":  # where OKe saves its answer
-        folder = child_folder(args.slug, "worker")
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-    print(json.dumps({"job": args.slug, "id": args.id, "ended": bool(args.ended)}))
-    return 0
 
 
 def all_keys(state):
@@ -2950,8 +2884,7 @@ def job_step(job, info, pm_report):
         step = "planning"
     else:
         on = wait_target(pm_report) if pm_report.get("type") == "waiting" else ""
-        reviewing = phase == "reviewing" or on.startswith("review subagent") or bool(
-            re.match(re.escape(job) + r"-rv", on))
+        reviewing = phase == "reviewing" or bool(re.match(re.escape(job) + r"-rv", on))
         step = "reviewing" if reviewing else "working"
     return step
 
@@ -2978,32 +2911,6 @@ def board_node(name, key, record, agents):
             "cost": cost if isinstance(cost, (int, float)) else None,
             "todos": [{"content": str(t.get("content", "")), "status": str(t.get("status", "pending"))}
                       for t in todos]}
-
-
-def subagent_nodes(job, info, folder=None):
-    """The board's nodes for a job's work and review subagents: each one running, and the last
-    of each type that ended (its answer is the job's newest of that kind). `folder`: an archived job's
-    folder, where its reports are now (its subagents all ended with it)."""
-    subs = [(r.get("at") or 0, i, r) for i, r in (info.get("subagents") or {}).items() if isinstance(r, dict)]
-    last = {}
-    for at, sid, rec in sorted(subs):
-        last[rec.get("type")] = sid
-    nodes = []
-    for at, sid, rec in sorted(subs):
-        if rec.get("ended") and last.get(rec.get("type")) != sid:
-            continue
-        worker = rec.get("type") == "oke:worker"
-        report = (os.path.join(child_folder(job, "worker"), "report.md") if worker else
-                  os.path.join(os.path.dirname(native_path(rec["target"])), "report.md") if rec.get("target") else None)
-        if folder and report:  # archived: the same file in the job's archive folder
-            report = os.path.join(folder, os.path.basename(os.path.dirname(report)), "report.md")
-        ended = rec.get("ended") or folder
-        nodes.append({"agent": "%s-%s-%s" % (job, "worker" if worker else "reviewer", sid[:6]),
-                      "role": "worker" if worker else "reviewer", "id": sid,
-                      "status": "off" if ended else "working", "pane": None,
-                      "report": (read_header(report) or {}).get("type") if report and ended else None,
-                      "board": "", "cost": None, "todos": []})
-    return nodes
 
 
 def child_nodes(info, live):
@@ -3042,11 +2949,10 @@ def board_tree(state, agents, only_key=None):
         jobs = []
         for job in sorted(n for n, j in state["jobs"].items() if pm_owns(j, key)):
             info = state["jobs"][job]
-            nodes = subagent_nodes(job, info)
             waiting = (pending_items(job, info) or [None])[0]
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
-            subagent = any(n["status"] == "working" for n in nodes) or (
-                pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or ""))
+            # the PM waits on a research or explore subagent of its own
+            subagent = pm_report.get("type") == "waiting" and "subagent" in str(pm_report.get("on") or "")
             step = job_step(job, info, pm_report)
             steps, at = job_steps(step, is_answer(info))
             flow, notes = job_flow(job, step)
@@ -3058,7 +2964,7 @@ def board_tree(state, agents, only_key=None):
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
                 and report_at else info.get("phase_at")
             jobs.append({"since": since,
-                         "job": job, "phase": info.get("phase"), "agents": nodes,
+                         "job": job, "phase": info.get("phase"), "agents": [],
                          "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step,
                          "summary": job_summary(os.path.join(oke_home(), "jobs", job)), "steps": steps, "at": at,
                          "now": now, "flow": flow, "notes": notes,
@@ -3104,7 +3010,7 @@ def board_done_jobs(key, live, done):
         info = info if isinstance(info, dict) else {}
         steps, at = job_steps("done", is_answer(info))
         out.append({"since": None, "job": job, "phase": "done",
-                    "agents": subagent_nodes(job, info, folder),
+                    "agents": [],
                     "words": users_words(folder), "step": "done", "summary": job_summary(folder),
                     "now": "", "result": job_result(folder),
                     "steps": steps, "at": at, "size": info.get("size"), "direct": bool(info.get("direct")),
@@ -3270,12 +3176,10 @@ def cmd_tick(args):
         # another disk): the mod reads a path under either as the one above
         out["aliases"] = path_aliases([out["home"], config["wiki_path"]])
         if role == "pm":
-            # its work and review subagents, and what their rules need: where each job works and its phase
-            out["subagents"] = job_subagents(state, key)
+            # where each job works and its phase
             out["job_info"] = dict((n, {"cwd": shown_path(job_cwd(state["jobs"][n])),
                                         "phase": state["jobs"][n].get("phase")})
                                    for n in open_jobs(state, key))
-            out["reviewer_model"] = config["models"].get("reviewer", "opus")  # every review subagent's
             try:  # the status line's memory and learned-today of this PM; the tick goes on without them
                 import learn  # imports basic: not at the top
                 out["self"] = {"memory": learn.memory_use(sys.modules[__name__], name),
@@ -3516,11 +3420,7 @@ def status_locked(args, herdr_info):
                                 "size": job.get("size"), "direct": bool(job.get("direct")),
                                 "base": job.get("base"),
                                 # its own worktree, once the PM made one
-                                "worktree": (job.get("worktree") or {}).get("path"),
-                                # its work and review subagents: id, type, live or ended
-                                "subagents": dict((i, {"type": r.get("type"), "live": not r.get("ended")})
-                                                  for i, r in (job.get("subagents") or {}).items()
-                                                  if isinstance(r, dict))}
+                                "worktree": (job.get("worktree") or {}).get("path")}
 
     here = places().whoami()
     recorded = state["orchestrator"].get("pane")
@@ -3601,17 +3501,11 @@ def cmd_job(args):
         return cmd_job_tell(args)
     if args.action == "handover":
         return cmd_job_handover(args)
-    if args.action == "subagent-ok":
-        info = load_state()["jobs"].get(args.slug) or {}
-        print(json.dumps({"job": args.slug, "ok": bool(info.get("work_failed"))}))
-        return 0
     if args.action in ("work", "review", "verdict", "worked"):
         return {"work": cmd_job_work, "review": cmd_job_review, "verdict": cmd_job_verdict,
                 "worked": cmd_job_worked}[args.action](args)
     if args.action == "dismiss":  # the user's click on the board's X
         return dismiss_job(args.slug)
-    if args.action == "subagent":
-        return record_subagent(args)
     if args.action == "new" and getattr(args, "intake", None):
         return new_with_intake(args)
     if args.action == "cancel":
@@ -4416,26 +4310,6 @@ def same_file_path(path):
     return "" if norm == "." else norm
 
 
-def review_prompt_parts(text):
-    """(files, earlier findings) a PM's reviewer prompt names: its `Files:` line, and what follows
-    `Earlier findings:`."""
-    files, earlier = [], u""
-    lines = (text or u"").splitlines()
-    for i, line in enumerate(lines):
-        m = re.match(r"\s*Earlier findings\s*:\s*(.*)$", line, re.I)
-        if m:
-            earlier = u"\n".join([m.group(1)] + lines[i + 1:]).strip()
-            break
-        m = re.match(r"\s*Files\s*:\s*(.*)$", line, re.I)
-        if m and not files:
-            # a name with a space or a comma in backticks or double quotes; the others split at either
-            for quoted, dquoted, bare in re.findall(r"`([^`]+)`|\"([^\"]+)\"|([^\s,`\"]+)", m.group(1)):
-                f = (quoted or dquoted).strip() or bare.strip(u"',;")
-                if f:
-                    files.append(f)
-    return files, earlier
-
-
 def review_pointers(job, cwd, diff_args, base=None, prefix=""):
     """Where the reviewer finds what it reviews, as commands and paths: it reads them itself, and nothing is
     copied into the assignment. The new files, the worker's Test output, and the checkout owner's review
@@ -4456,7 +4330,7 @@ def review_pointers(job, cwd, diff_args, base=None, prefix=""):
 
 
 def cmd_reviewer(args):
-    """`job reviewer`: the next review round. OKe writes the round's assignment: its header (the next seq), the
+    """`job review`'s first half: the next review round. OKe writes the round's assignment: its header (the next seq), the
     command that shows the change and where the rest is, the earlier findings and the worker's own request.
     The reviewer reads the change itself: nothing of it is copied in."""
     state = load_state()
@@ -4472,11 +4346,6 @@ def cmd_reviewer(args):
     told = (read_header(os.path.join(folder, "report.md")) or {}).get("seq")
     if not (round_ and str(asked) == str(round_) and str(told) != str(round_)):
         round_ += 1  # else this round's review never reported (its Agent call refused, or a retry): it again
-    if args.prompt is not None:  # the PM's mod: the PM named the files and earlier findings in its prompt
-        named, told_earlier = review_prompt_parts(stdin_text() if args.prompt == "-" else args.prompt)
-        args.files = args.files or named
-        if args.earlier is None and told_earlier:
-            args.earlier = told_earlier
     files = [f.replace("\\", "/") for f in (args.files or [])]
     wt = info.get("worktree") or {}
     base = info.get("base") or "HEAD"
@@ -4484,8 +4353,8 @@ def cmd_reviewer(args):
     diff_args = None  # what `git diff` is given for the embedded diff (None: no diff)
     if info.get("direct"):
         if not files:
-            return fail("job %s changes a folder outside git: name the files it changed (--files, or a "
-                        "`Files: <file> <file>` line in the reviewer's prompt; a name with a space in backticks)" % args.slug)
+            return fail("job %s changes a folder outside git: name the files it changed (--files <file> "
+                        "<file>)" % args.slug)
         what = ["Read these files whole (the folder is not in git, so there is no diff):"] + \
             ["- %s" % f for f in files]
         new = []
@@ -4496,8 +4365,8 @@ def cmd_reviewer(args):
         new = untracked_files(native_path(cwd))
     else:
         if not files:
-            return fail("job %s works in place: name the files it changed (--files, or a `Files: <file> <file>` "
-                        "line in the reviewer's prompt; a name with a space in backticks), so the review sees only the job's change" % args.slug)
+            return fail("job %s works in place: name the files it changed (--files <file> <file>), so the "
+                        "review sees only the job's change" % args.slug)
         diff_args = ["HEAD", "--"] + files
         what = ["Review `git -C %s diff HEAD -- %s` (the job works in place: only these files are its change): "
                 "run it yourself." % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
@@ -4537,7 +4406,7 @@ def cmd_reviewer(args):
     return 0
 
 
-JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reviewer=cmd_reviewer,
+JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned,
                     auto=cmd_job_auto, design=cmd_job_design, approve=cmd_job_approve, decided=cmd_job_decided)
 
 
@@ -4620,7 +4489,7 @@ def review_block(job):
     review = (file_time(path), path) if os.path.isfile(path) else None
     if not review:
         return ("job %s has no review report: done comes after a passing review, in %s/%s-rv/report.md "
-                "(the PM calls oke:reviewer with `Review job %s.`)" % (job, job_dir.replace("\\", "/"), job, job))
+                "(the worker runs `job review %s`)" % (job, job_dir.replace("\\", "/"), job, job))
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     reviewed = info.get("reviewed") or {}
@@ -5745,16 +5614,8 @@ def build_parser():
     phase.add_argument("slug")
     phase.add_argument("phase")
     job_sub.add_parser("dismiss", help="the user cleared a finished job's card from the board").add_argument("slug")
-    jsub = job_sub.add_parser("subagent", help="the mod: a PM's work or review subagent of the job started (or ended)")
-    jsub.add_argument("slug")
-    jsub.add_argument("id")
-    jsub.add_argument("--type", choices=SUBAGENT_TYPES)
-    jsub.add_argument("--target", help="a reviewer's assignment.md")
-    jsub.add_argument("--ended", action="store_true")
     job_sub.add_parser("tell", help="a PM's final report as the line it sends the orchestrator (SendMessage)") \
         .add_argument("slug")
-    js = job_sub.add_parser("subagent-ok", help="the mod: may the job's PM use a work subagent (job work failed)")
-    js.add_argument("slug")
     jh = job_sub.add_parser("handover", help="a finished job: the handover question, or the user's choice")
     jh.add_argument("slug")
     jh.add_argument("choice", nargs="?")
@@ -5856,12 +5717,6 @@ def build_parser():
     jde = job_sub.add_parser("decided", help="what the orchestrator chose for the user on a job on auto")
     jde.add_argument("slug")
     jde.add_argument("--text", required=True, help="the question and the choice; - reads stdin")
-    jrv = job_sub.add_parser("reviewer", help="the PM's next review round: OKe writes its review assignment")
-    jrv.add_argument("slug")
-    jrv.add_argument("--files", nargs="+", help="the files the job changed or made (required in place)")
-    jrv.add_argument("--earlier", help="the earlier findings with the work subagent's answers; - reads stdin")
-    jrv.add_argument("--prompt", help="the PM's mod: the PM's Agent prompt (`Review job <job>.`, a `Files:` line, "
-                     "`Earlier findings:` and what follows); - reads stdin")
     spawn = sub.add_parser("spawn", help="start a PM in a place `oke place` made (pm_running does both)")
     spawn.add_argument("assignment")
     spawn.add_argument("--pane", required=True)

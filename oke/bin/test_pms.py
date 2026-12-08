@@ -541,47 +541,6 @@ class TestTickAreas(PmBase):
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
                 self.skipTest("no symlinks here")
 
-    def test_tick_gives_the_mod_the_pms_subagents_and_reviewer_model(self):
-        os.environ["HERDR_PANE_ID"] = "w1:p3"
-        self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
-        out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual(out["subagents"], {})  # none started: no subagent of the PM writes
-        self.assertEqual(out["reviewer_model"], "opus")  # the mod gives every review subagent this model
-        # the status line's row: this PM's memory.md against its cap and what it learned today
-        self.assertEqual(out["self"]["memory"]["cap"], 2200)
-        self.assertEqual(out["self"]["today"], 0)
-        self.assertIs(out["statusline"], True)
-        with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
-            f.write(u'{"statusline": false}')
-        self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
-        self.assertIs(json.loads(self.out.strip().splitlines()[-1])["statusline"], False)
-
-    def test_tick_names_the_pms_jobs_and_its_live_subagents(self):
-        st = oke.load_state()
-        st["jobs"]["code"]["phase"] = "planning"
-        st["jobs"]["notes"]["subagents"] = {
-            "w1": {"type": "oke:worker", "at": 1},
-            "w0": {"type": "oke:worker", "at": 0, "ended": 1},
-            "r1": {"type": "oke:reviewer", "at": 2, "target": "C:/h/jobs/notes/notes-rv/assignment.md"}}
-        oke.save_state(st)
-        plan = os.path.join(self.home, "jobs", "notes", "plan.md")
-        with io.open(plan, "w", encoding="utf-8", newline="\n") as f:
-            f.write(u"## Check command\n`python -m unittest`\n")
-        os.environ["HERDR_PANE_ID"] = "w1:p3"
-        self.assertEqual(self.cli("tick", "--pane", "w1:p3"), 0, self.err)
-        out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual(out["subagents"], {  # an ended one too: SendMessage may resume it after a mod reload
-            "w1": {"job": "notes", "type": "oke:worker", "target": None},
-            "w0": {"job": "notes", "type": "oke:worker", "target": None, "ended": True},
-            "r1": {"job": "notes", "type": "oke:reviewer", "target": "C:/h/jobs/notes/notes-rv/assignment.md"}})
-        info = out["job_info"]
-        self.assertEqual(sorted(info), ["code", "notes"])
-        self.assertEqual((info["notes"]["phase"], info["code"]["phase"]), ("working", "planning"))
-        # as the disk spells it: a subagent started in it runs there
-        self.assertEqual(info["notes"]["cwd"], oke.shown_path(oke.job_cwd(oke.load_state()["jobs"]["notes"])))
-        self.assertTrue(info["notes"]["cwd"] and "\\" not in info["notes"]["cwd"])
-
-
 class TestRealPaths(PmBase):
     def test_home_and_pm_folders_compare_resolved(self):
         target = self.folder("realhome")

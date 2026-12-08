@@ -333,24 +333,6 @@ class TestState(Base):
         self.assertEqual(os.path.normcase(path), os.path.normcase(os.path.join(root, "pms", "backend")))
         self.assertTrue(os.path.isdir(path))
         self.assertEqual(oke.wiki_dir("backend"), path)
-    def test_a_job_records_its_work_and_review_subagents(self):
-        repo = self.git_repo("r")
-        self.assertEqual(self.cli("job", "new", "j", "--repo", repo), 0)
-        self.assertEqual(self.cli("job", "subagent", "j", "a1", "--type", "oke:worker"), 0, self.err)
-        rec = oke.load_state()["jobs"]["j"]["subagents"]["a1"]
-        self.assertEqual(rec["type"], "oke:worker")
-        self.assertNotIn("ended", rec)
-        # its answer is saved in the job's -w folder
-        self.assertTrue(os.path.isdir(os.path.join(self.home, "jobs", "j", "j-w")))
-        target = "C:/oke/jobs/j/j-rv/assignment.md"
-        self.assertEqual(self.cli("job", "subagent", "j", "r1", "--type", "oke:reviewer", "--target", target), 0)
-        self.assertEqual(oke.load_state()["jobs"]["j"]["subagents"]["r1"]["target"], target)
-        self.assertEqual(self.cli("job", "subagent", "j", "a1", "--ended"), 0, self.err)
-        self.assertTrue(oke.load_state()["jobs"]["j"]["subagents"]["a1"]["ended"])
-        # only work and review subagents, of a job that exists
-        self.assertEqual(self.cli("job", "subagent", "j", "x1", "--type", "general-purpose"), 1)
-        self.assertEqual(self.cli("job", "subagent", "nope", "x1", "--type", "oke:worker"), 1)
-
     def test_a_new_sessions_cost_adds_to_what_its_folder_cost_before(self):
         d = os.path.join(self.home, "jobs", "j", "j-w1")
         os.makedirs(d)
@@ -1158,17 +1140,10 @@ class TestStatus(SpawnBase):
         self.set_pm()
         self.job("j-work", "working")
         self.job("j-plan", "planning")
-        self.assertEqual(self.cli("job", "subagent", "j-work", "a1", "--type", "oke:worker"), 0, self.err)
-        self.assertEqual(self.cli("job", "subagent", "j-work", "r1", "--type", "oke:reviewer",
-                                  "--target", "C:/oke/jobs/j-work/j-work-rv/assignment.md"), 0, self.err)
-        self.assertEqual(self.cli("job", "subagent", "j-work", "a1", "--ended"), 0, self.err)
         alive = self.status([AG(name="pm-toy", pane="w1:p3", cwd=oke.pm_dir(self.pm))])
         work = alive["jobs"]["j-work"]
-        self.assertEqual((work["phase"], work["class"], work["subagents"]),
-                         ("working", "alive", {"a1": {"type": "oke:worker", "live": False},
-                                               "r1": {"type": "oke:reviewer", "live": True}}))
+        self.assertEqual((work["phase"], work["class"]), ("working", "alive"))
         self.assertNotIn("agents", work)
-        self.assertEqual(alive["jobs"]["j-plan"]["subagents"], {})
         self.assertEqual(alive["jobs"]["j-plan"]["class"], "alive")
         dead = self.status([])
         self.assertEqual(dead["jobs"]["j-work"]["class"], "disconnected")

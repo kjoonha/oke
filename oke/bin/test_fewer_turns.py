@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Routine steps OKe runs in one command: the orchestrator's hand-off (`job give`), finishing (`job finish`), its plan
-check (`job planned`), its review assignment (`job reviewer`), a new job with its intake, mail that
+check (`job planned`), its review assignment (`job review`), a new job with its intake, mail that
 carries the files it names, and the nudges a wait sends itself."""
+import argparse
+import contextlib
 import io
 import json
 import os
@@ -319,9 +321,20 @@ class TestNewWithIntake(FewerTurnsBase):
 
 
 class TestReviewer(FewerTurnsBase):
+    def reviewer(self, slug, *argv):
+        """`job review`'s first half: the round's review assignment (cmd_reviewer)."""
+        ap = argparse.ArgumentParser()
+        ap.add_argument("--files", nargs="+")
+        ap.add_argument("--earlier")
+        ns = ap.parse_args(list(argv))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = oke.cmd_reviewer(argparse.Namespace(slug=slug, files=ns.files, earlier=ns.earlier))
+        self.out, self.err = out.getvalue(), err.getvalue()
+        return code
+
     def test_the_review_assignment_has_the_round_the_diff_and_the_earlier_findings(self):
-        args = ["job", "reviewer", "fix-a", "--files", "a.txt", "--earlier", "- 1: a.txt:2 says helo"]
-        self.assertEqual(self.cli(*args), 0, self.err)
+        self.assertEqual(self.reviewer("fix-a", "--files", "a.txt", "--earlier", "- 1: a.txt:2 says helo"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         self.assertEqual(out["seq"], 1)
         self.assertTrue(out["prompt"].startswith("Review: "))
@@ -333,14 +346,14 @@ class TestReviewer(FewerTurnsBase):
         self.assertEqual(oke.read_header(oke.native_path(out["assignment"]))["seq"], 1)
 
     def new_files_of(self, *files):
-        self.assertEqual(self.cli("job", "reviewer", "fix-a", *(("--files",) + files if files else ())), 0, self.err)
+        self.assertEqual(self.reviewer("fix-a", *(("--files",) + files if files else ())), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             text = f.read()
         return text.split(u"New files", 1)[1] if u"New files" in text else u""
 
     def review_text(self, *args):
-        self.assertEqual(self.cli("job", "reviewer", "fix-a", *args), 0, self.err)
+        self.assertEqual(self.reviewer("fix-a", *args), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             return f.read()
@@ -373,7 +386,12 @@ class TestReviewer(FewerTurnsBase):
         self.git(self.repo, "commit", "-q", "-m", "a")
         import subprocess
         began = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"]).decode().strip()
-        self.assertEqual(self.cli("job", "subagent", "fix-a", "w1", "--type", "oke:worker"), 0, self.err)
+        was = oke.start_child
+        oke.start_child = lambda *a, **k: {"agent": "fix-a-w", "pane": None, "runtime": "bg"}
+        try:
+            self.assertEqual(self.cli("job", "work", "fix-a"), 0, self.err)  # the work begins: REVIEW.md pinned
+        finally:
+            oke.start_child = was
         self.put(os.path.join(self.repo, "a.txt"), u"b\n")
         self.git(self.repo, "commit", "-q", "-am", "work")
         text = self.review_text("--files", "a.txt")
@@ -424,7 +442,7 @@ class TestReviewer(FewerTurnsBase):
         self.put(os.path.join(self.repo, "b.txt"), u"b changed\n")
         self.put(os.path.join(self.repo, "a.txt"), u"a\n")
         self.put(os.path.join(self.repo, "c.txt"), u"c\n")
-        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+        self.assertEqual(self.reviewer("fix-a", "--files", "a.txt"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         self.assertEqual(sorted(out["other_changes"]), ["b.txt", "c.txt"])
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
@@ -437,16 +455,16 @@ class TestReviewer(FewerTurnsBase):
     def test_a_review_that_never_reported_keeps_its_round(self):
         # its Agent call refused, or the PM ran `job reviewer` again: no round was spent
         for _ in range(2):
-            self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+            self.assertEqual(self.reviewer("fix-a", "--files", "a.txt"), 0, self.err)
             self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["seq"], 1)
         self.put(os.path.join(self.home, "jobs", "fix-a", "fix-a-rv", "report.md"),
                  u"type: done\nseq: 1\n---\nverdict: changes\n")
-        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "a.txt"), 0, self.err)
+        self.assertEqual(self.reviewer("fix-a", "--files", "a.txt"), 0, self.err)
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["seq"], 2)
 
     def test_in_place_file_names_with_spaces_are_quoted(self):
         self.put(os.path.join(self.repo, "my notes.txt"), u"x\n")
-        self.assertEqual(self.cli("job", "reviewer", "fix-a", "--files", "my notes.txt", "a.txt"), 0, self.err)
+        self.assertEqual(self.reviewer("fix-a", "--files", "my notes.txt", "a.txt"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             self.assertIn(u"diff HEAD -- 'my notes.txt' a.txt`", f.read())
@@ -483,22 +501,6 @@ class TestHandOffMessage(FewerTurnsBase):
 
 
 class TestDoneCard(FewerTurnsBase):
-    def test_a_done_card_shows_the_jobs_work_and_review_subagents(self):
-        folder = os.path.join(self.home, "archive", "fix-b-20261202-020731")
-        self.put(os.path.join(folder, "fix-b-w", "report.md"), u"type: done\n---\n## Summary\nfixed\n")
-        self.put(os.path.join(folder, "fix-b-rv", "report.md"), u"type: done\nseq: 1\n---\nverdict: pass\n")
-        # as `job archive` writes it: the state's record, the reviewer's target still in jobs/
-        oke.write_json_atomic(os.path.join(folder, "job.json"), {
-            "pm": "k", "phase": "done", "path": self.repo, "subagents": {
-                "a4fca8ba99486ecac": {"job": "fix-b", "type": "oke:worker", "at": 1, "ended": True},
-                "a4c096ed8f941cf36": {"job": "fix-b", "type": "oke:reviewer", "at": 2, "ended": True,
-                                      "target": os.path.join(self.home, "jobs", "fix-b", "fix-b-rv",
-                                                             "assignment.md").replace("\\", "/")}}})
-        cards = oke.board_done_jobs("k", set(), {"fix-b": {"pm": "k", "folder": folder}})
-        nodes = dict((n["agent"], (n["role"], n["status"], n["report"])) for n in cards[0]["agents"])
-        self.assertEqual(nodes, {"fix-b-worker-a4fca8": ("worker", "off", "done"),
-                                 "fix-b-reviewer-a4c096": ("reviewer", "off", "done")})
-
     def test_a_done_card_shows_the_pms_summary_as_its_result(self):
         folder = os.path.join(self.home, "archive", "fix-b-20261202-020731")
         self.put(os.path.join(folder, "pm", "report.md"),
