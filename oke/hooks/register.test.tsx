@@ -1304,7 +1304,6 @@ test('a refused alert is tried again at the next look', async ($, on) => {
   }
 })
 
-const UNTOLD = { pm: 'calc', key: 'report:add-mod:done:2', text: 'report done add-mod' }
 const QUIET = { pm: 'calc', key: 'calc:1000:1', text: 'did nothing for 10 min (jobs: add-mod)' }
 
 test('a nudge about a PM goes to the orchestrator after its turn, with the queue', async ($, on) => {
@@ -1328,17 +1327,17 @@ test('a nudge about a PM goes to the orchestrator after its turn, with the queue
   }
 })
 
-test('a quiet nudge that no longer holds at the turn end is not told, a passed-on report is', async ($, on) => {
+test('a quiet nudge that no longer holds at the turn end is not told', async ($, on) => {
   const s = await okeSession($, on, 'orchestrator')
   try {
     await $.prompt.submit({ text: 'add mod' } as any)
-    tickNudges = [QUIET, UNTOLD]
+    tickNudges = [QUIET]
     await s.clock.advance(10_000)
     tickNudges = []  // the PM did something meanwhile
     await s.clock.advance(10_000)
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.filter(p => p.startsWith('🛟 OKe ▸ PM calc'))).toEqual(['🛟 OKe ▸ PM calc: report done add-mod'])
+    expect(s.prompts.filter(p => p.startsWith('🛟 OKe ▸ PM calc'))).toEqual([])
   } finally {
     tickNudges = []
     tickRole = 'pm'
@@ -1685,15 +1684,14 @@ test('after an Esc the orchestrator\'s alerts go in once the quiet time passed, 
   const s = await okeSession($, on, 'orchestrator')
   try {
     await $.prompt.submit({ text: 'add mod' } as any)
-    tickNudges = [UNTOLD]
-    await s.clock.advance(30_000)  // confirmed while the turn runs
-    tickNudges = []
+    tickNudges = [QUIET]
+    await s.clock.advance(30_000)  // listed while the turn runs
     await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true } as any)
     draft = 'actually, let me'  // the prompt box is not read
     await s.clock.advance(1)
     expect(s.prompts.some(p => p.includes('PM calc'))).toBe(false)  // not right away
     await s.clock.advance(15_000)
-    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: report done add-mod')
+    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
   } finally {
     draft = ''
     tickNudges = []

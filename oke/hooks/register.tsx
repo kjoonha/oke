@@ -404,14 +404,12 @@ async function tick($: any, fresh = false) {
 }
 
 // OKe's watch, by time (oke.py child_nudges, quiet_nudges): the agents one level down that owe an answer and did
-// nothing for a while. A PM hears about its job's worker and reviewer, the orchestrator about its PMs (and the
-// reports a PM told while the orchestrator had no name). Each nudge's key changes each period and with any
-// activity: told once. Why, and what to do, is the one told's (its skill).
+// nothing for a while. A PM hears about its job's worker and reviewer, the orchestrator about its PMs. Each
+// nudge's key changes each period and with any activity: told once, and only while the last tick still lists
+// it. Why, and what to do, is the one told's (its skill).
 const NUDGES_KEPT = 200
 const nudgeTold = new Set<string>()
-const childLines: Array<{ key: string, text: string }> = []
-// the keys the last tick listed: a nudge that waited out a long turn goes in only while it still holds
-let nudgeNow = new Set<string>()
+let nudgesNow: Nudge[] = []  // the last tick's list
 
 export type Nudge = { key: string, text: string, pm?: string }
 
@@ -436,11 +434,12 @@ export function nudgeLine(a: Nudge): string {
 }
 
 function noteNudges(list: Array<Partial<Nudge>>) {
-  nudgeNow = new Set(list.map(a => a?.key).filter((k): k is string => typeof k === 'string'))
-  for (const a of newNudges(list, nudgeTold)) {
-    if (role === 'pm') childLines.push(a)
-    else pmLines.push({ key: a.key, line: nudgeLine(a), report: a.key.startsWith('report:') })
-  }
+  nudgesNow = list.filter((a): a is Nudge => typeof a?.key === 'string' && typeof a?.text === 'string')
+}
+
+/** The last tick's nudges not told yet. */
+function untold(): Nudge[] {
+  return nudgesNow.filter(a => !nudgeTold.has(a.key))
 }
 
 /** This session did something: its heartbeat in its folder (a PM's, a worker's or a reviewer's), which OKe's
@@ -479,24 +478,24 @@ const ACTIVE_EVERY_MS = 30_000
 /** The PM's nudges as one prompt once its turn ended (a message goes in beside what the person may be
  * typing: Claude Code keeps their draft). */
 async function flushChildren($: any) {
-  if (role !== 'pm' || !childLines.length || inTurn !== false) return
-  const held = childLines.splice(0).filter(a => nudgeNow.has(a.key))
+  if (role !== 'pm' || inTurn !== false) return
+  const held = untold()
   if (!held.length) return
   inTurn = true
   try {
     if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers and reviewers:\n`
       + held.map(a => `- ${a.text}`).join('\n')
       + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop
-      === undefined) return
+      === undefined) {
+      newNudges(held, nudgeTold)
+      return
+    }
   } catch {
     // below
   }
-  childLines.unshift(...held)  // refused: the next turn's end tries again
-  inTurn = false
+  inTurn = false  // refused: not told, the next turn's end tries again
 }
 
-// what the orchestrator hears from the watch at its next turn's end
-const pmLines: Array<{ key: string, line: string, report: boolean }> = []
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
 // no popup asked the user (seen live: a question shown in chat and no popup). Once each.
 const nudged = new Set<string>()
@@ -530,7 +529,7 @@ const FROM_OKE = '🛟 OKe'
 
 /** Whether the orchestrator's own prompt is due: a line of the watch, or a queue nudge. */
 function promptDue(): boolean {
-  return !!(pmLines.length || nudges.length)
+  return !!(untold().length || nudges.length)
 }
 
 /** The short line the person sees for one line of the watch (`PM <pm>: <what>`). */
@@ -538,21 +537,21 @@ export function okeLine(result: string): string {
   return `${FROM_OKE} ▸ ${result.split('\n')[0]}`
 }
 
-/** The watch's lines (quiet PMs, passed-on reports) and queue nudges as one orchestrator prompt once its turn ended: the person sees
+/** The watch's lines (quiet PMs) and queue nudges as one orchestrator prompt once its turn ended: the person sees
  * one short line for each, who sent it first; the model gets the whole of it beside them. */
 async function flushWaits($: any) {
   if (!promptDue() || inTurn !== false) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   // what the orchestrator would look up next: the queue, with each item's report
-  const queue = pmLines.length ? await oke($, ['pending', '--full']) : null
+  const queue = untold().length ? await oke($, ['pending', '--full']) : null
   if (inTurn !== false || !promptDue()) return
   const lines: string[] = []
   const parts: string[] = []
-  // a quiet nudge that waited out a long turn goes in only while it still holds; a report always
-  const due = pmLines.splice(0).filter(a => a.report || nudgeNow.has(a.key))
+  // told once, here: a refused prompt's row still goes to the model with the next turn (below)
+  const due = newNudges(untold(), nudgeTold).map(nudgeLine)
   if (due.length) {
-    lines.push(...due.map(a => okeLine(a.line)))
-    parts.push("OKe's watch found:\n" + due.map(a => a.line).join('\n'))
+    lines.push(...due.map(okeLine))
+    parts.push("OKe's watch found:\n" + due.join('\n'))
   }
   if (nudges.length) {
     lines.push(`${FROM_OKE} ▸ ${nudges.length} item${nudges.length === 1 ? '' : 's'} still wait for the user`)

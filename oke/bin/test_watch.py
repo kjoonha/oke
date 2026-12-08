@@ -170,7 +170,7 @@ class TestChildQuiet(WatchBase):
 
 
 class TestToldReports(WatchBase):
-    def test_a_report_told_while_the_orchestrator_had_no_name_reaches_its_next_tick_once(self):
+    def test_a_report_told_while_the_orchestrator_had_no_name_waits_for_its_queue(self):
         self.pm_job("fix-a", 2, REPORT("done", 2))
         was = oke.orchestrator_name
         oke.orchestrator_name = lambda state: None
@@ -178,9 +178,9 @@ class TestToldReports(WatchBase):
             self.assertEqual(self.cli("job", "tell", "fix-a"), 0, self.err)
         finally:
             oke.orchestrator_name = was
-        got = oke.told_reports(oke.load_state())
-        self.assertEqual([(n["pm"], n["text"]) for n in got], [("pm-toy", "report done fix-a")])
-        self.assertEqual(oke.told_reports(oke.load_state()), [])
+        self.assertIsNone(json.loads(self.out)["text"])
+        self.assertTrue(oke.owes(oke.load_state(), "fix-a"))  # untold: the watch still counts it
+        self.assertEqual(oke.pass_on_untold(oke.load_state()), ["report done fix-a"])
         self.assertFalse(oke.owes(oke.load_state(), "fix-a"))
 
     def test_the_queue_passes_on_a_report_it_shows(self):

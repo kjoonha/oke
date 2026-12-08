@@ -1984,26 +1984,6 @@ def pass_on_untold(state):
     return lines
 
 
-def told_reports(state):
-    """The reports PMs ran `job tell` for while the orchestrator had no name to message, passed on now:
-    [{"pm", "key", "text"}] for the orchestrator's mod."""
-    out = []
-    for name in sorted(state["jobs"]):
-        mark = state["jobs"][name].get("tell_pending")
-        if not mark:
-            continue
-        seq, header, _ = pm_job_report(name)
-        line = pass_on_report(state, name, header) if seen_mark(header) == mark else None
-        with locked():
-            current = load_state()
-            if name in current["jobs"]:
-                current["jobs"][name].pop("tell_pending", None)
-                save_state(current)
-        if line:
-            out.append({"pm": state["jobs"][name].get("pm"), "key": "report:%s:%s" % (name, mark), "text": line})
-    return out
-
-
 def report_body(path):
     """The text below a report's first `---` line, or ""."""
     try:
@@ -2169,14 +2149,15 @@ def orchestrator_name(state):
     """The name other sessions message the orchestrator by (SendMessage): its Claude Code session's name in
     `claude agents`, or None when that session is not listed or has no name."""
     sid = (state.get("orchestrator") or {}).get("session")
-    row = session_row(sid) if sid else None  # no name: OKe passes the PM's report on itself (told_reports)
+    row = session_row(sid) if sid else None
     return (row or {}).get("name") or None
 
 
 def cmd_job_tell(args):
     """A PM's final report for job `slug`, ready for the PM to send the orchestrator itself: {"to", "text"}
-    for its SendMessage. When the orchestrator has no name to message, nothing: its next tick passes the
-    report on (told_reports). Once per report: a second call has nothing to send."""
+    for its SendMessage. When the orchestrator has no name to message, nothing: the report stays untold, and
+    the orchestrator's queue passes it on (`pending --full`). Once per report: a second call has nothing to
+    send."""
     state = load_state()
     job = state["jobs"].get(args.slug)
     if not job:
@@ -2191,13 +2172,8 @@ def cmd_job_tell(args):
                     "Rewrite report.md, then run job tell again" % held)
     to = orchestrator_name(load_state())
     if not to:
-        with locked():  # the orchestrator's next tick passes it on (told_reports)
-            current = load_state()
-            if args.slug in current["jobs"]:
-                current["jobs"][args.slug]["tell_pending"] = seen_mark(header)
-                save_state(current)
-        print(json.dumps({"text": None, "why": "the orchestrator has no session name to message: OKe passes "
-                                               "this report on itself; send nothing"}))
+        print(json.dumps({"text": None, "why": "the orchestrator has no session name to message: its queue "
+                                               "passes this report on; send nothing"}))
         return 0
     text = pass_on_report(state, args.slug, header)
     if not text:
@@ -3308,8 +3284,7 @@ def cmd_tick(args):
                 out["self"] = None
             out["nudges"] = child_nudges(state, key)  # its jobs whose worker and reviewer did nothing a while
         if role == "orchestrator":
-            # PMs that did nothing a while, and reports told while it had no name
-            out["nudges"] = quiet_nudges(state) + told_reports(state)
+            out["nudges"] = quiet_nudges(state)  # PMs that did nothing a while
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
         elif role == "pm":
