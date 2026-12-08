@@ -129,19 +129,6 @@ function loopId(e: any): string | undefined {
   return e?.agentId ?? e?.agent_id ?? undefined
 }
 
-/** The PM the user's prompt hands its request to ("calc PM", "PM calc"), else null: seen live, an
- * orchestrator told "ask the calc PM" read the code and answered itself. */
-export function namedPm(text: string, names: string[]): string | null {
-  for (const name of names) {
-    const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    if (new RegExp(`(^|[^\\w-])(${n}\\s*PM|PM\\s*${n})(?![\\w-])`, 'i').test(text)) return name
-  }
-  return null
-}
-
-export const NAMED_PM_NOTE = (pm: string) => `\n\n(OKe: the user named PM ${pm}. Hand this request to it with `
-  + '`$OKE job new`, a question too; or, when they name it to be asked about another PM\'s job, it is a PM to consult.)'
-
 /** The job a PM's Agent call works for and the kind of subagent it starts (work, review, research,
  * explore), else null: its prompt does
  * not name a job in a form OKe reads. */
@@ -2090,12 +2077,6 @@ export const register: Register = on => {
       folder = said.folder
       named = true
       await update($, who, () => ({ role: said.role, folder: said.folder, named: true }))
-    }
-    if (role === 'orchestrator' && pane) {
-      const text = String((e as any).text ?? '')
-      const pms = /PM/i.test(text) ? await oke($, ['pm', 'list']) : null
-      const pm = Array.isArray(pms) ? namedPm(text, pms.map((p: any) => String(p?.name ?? '')).filter(Boolean)) : null
-      if (pm) return next({ ...e, text: text + NAMED_PM_NOTE(pm) })
     }
     return next(e)
   })

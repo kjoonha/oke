@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childOf, childrenSeen, stillHeld, confirmed, type Alert, type Away, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, namedPm, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childOf, childrenSeen, stillHeld, confirmed, type Alert, type Away, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1767,15 +1767,6 @@ test('a PM\'s work and review subagents get the wikis\' snapshot in their prompt
   expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: out })).toBe('fix-a')
   expect(withSnapshot(out, snap)).toBe(out)  // once
   expect(wantsSnapshot({ prompt: out })).toBe(false)
-})
-
-test('a prompt that names a PM is handed to it', () => {
-  // seen live: told "ask the calc PM", the orchestrator read the code and answered itself
-  expect(namedPm('calc PM한테 물어봐줘. div 함수는?', ['calc', 'conv'])).toBe('calc')
-  expect(namedPm('PM conv 로 README 고쳐줘', ['calc', 'conv'])).toBe('conv')
-  expect(namedPm('conv-pm 이 아니라', ['conv'])).toBeNull()
-  expect(namedPm('calculate the PM schedule', ['calc'])).toBeNull()
-  expect(namedPm('no pm named here', ['calc'])).toBeNull()
 })
 
 test('a reviewer\'s answer is its review report, saved as it finishes', () => {
