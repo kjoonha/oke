@@ -563,7 +563,8 @@ def use_lock(oke):
 
 def tracked(oke, folder, info, fn, out=None):
     """`fn()` changes the wiki folder; the provenance records follow the lines it added and removed
-    (`info` None: lines gone lose theirs, new ones get none). `out` gets `_key`: the first line added."""
+    (`info` None: lines gone lose theirs, new ones get none). `out` gets `_key`: the first line added, and
+    `_gone`: the keys of the lines it took out (a replaced entry's)."""
     before = prov.texts(folder)
     try:
         return fn()
@@ -572,6 +573,8 @@ def tracked(oke, folder, info, fn, out=None):
             got = prov.sync_all(folder, before, prov.texts(folder), info)
             if out is not None and got["added"]:
                 out["_key"] = got["added"][0]
+            if out is not None and got["removed"]:
+                out["_gone"] = sorted(got["removed"])
         except Exception as e:  # noqa: BLE001
             note(oke, "provenance not updated for %s: %s" % (folder, e))
 
@@ -864,6 +867,8 @@ def apply_entry(oke, entry):
                         row["forget"] = extra["_line"]
                     if extra.get("_key"):  # the line's record in the wiki's .meta.json (`oke why`)
                         row["key"] = extra["_key"]
+                    if extra.get("_gone") and not removing:  # the lines it replaced leave the learned lists
+                        row["replaces"] = extra["_gone"]
                     if removing:  # the text says it, for the band and the sessions that show only text
                         row.update(action="remove", text="removed: " + " ".join(gone.split()))
                     else:
@@ -1324,10 +1329,17 @@ def read_learned(oke, start=0):
     return out, start + end
 
 
+def live_learned(lines):
+    """learned.log lines without those a later line of the same PM replaced (its `replaces` keys): one fact
+    the wiki changed shows once, as it is now."""
+    gone = set((r.get("pm"), k) for r in lines for k in (r.get("replaces") or []))
+    return [r for r in lines if not (r.get("key") and (r.get("pm"), r["key"]) in gone)]
+
+
 def newest_learned(oke, count):
     """{pm: its newest `count` learned texts, newest last}."""
     out = {}
-    for rec in read_learned(oke)[0]:
+    for rec in live_learned(read_learned(oke)[0]):
         if rec.get("action") == "remove":
             continue
         out.setdefault(rec.get("pm"), []).append(str(rec["text"]))
@@ -1352,7 +1364,7 @@ def memory_use(oke, pm):
 def learned_today(oke, pm):
     """How many facts PM `pm` learned today (local day), removals left out."""
     today = time.strftime("%Y-%m-%d")
-    return len([r for r in read_learned(oke)[0] if r.get("pm") == pm and r.get("action") != "remove"
+    return len([r for r in live_learned(read_learned(oke)[0]) if r.get("pm") == pm and r.get("action") != "remove"
                 and same_local_day(r.get("time"), today)])
 
 
@@ -1362,7 +1374,7 @@ def cmd_learned(oke, args):
     if args.session:
         pm = (basic.read_session(oke, args.session) or {}).get("pm")
         unbound = not pm
-    lines = [] if unbound else read_learned(oke)[0]
+    lines = [] if unbound else live_learned(read_learned(oke)[0])
     if pm:
         lines = [r for r in lines if r.get("pm") == pm]
     today = time.strftime("%Y-%m-%d")

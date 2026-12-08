@@ -499,6 +499,25 @@ class TestCurator(LearnBase):
         self.assertEqual(mem.count("pytest"), 1)
         self.assertIn("SHOP_ENV=test", mem)
 
+    def test_a_replaced_entry_leaves_the_learned_lists(self):
+        # seen in a drill: the board listed the old and the new text of one fact, and today counted two
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, {"target": "memory", "text": "Tests run with pytest -q in api/"})
+        self.apply()
+        self.queue_up("s1", None, {"target": "memory", "replaces": "Tests run with pytest",
+                                   "text": "Tests run with SHOP_ENV=test pytest -q in api/"})
+        self.apply()
+        rows = self.learned()
+        self.assertEqual(len(rows), 2)  # the log keeps both
+        self.assertEqual(rows[1]["replaces"], [rows[0]["key"]])
+        new = "Tests run with SHOP_ENV=test pytest -q in api/"
+        self.assertEqual(learn.newest_learned(oke, 3)["backend"], [new])
+        self.assertEqual(learn.learned_today(oke, "backend"), 1)
+        self.assertEqual(self.cli("learned", "--pm", "backend", "--json"), 0, self.err)
+        out = json.loads(self.out)
+        self.assertEqual(([r["text"] for r in out["lines"]], out["today"]), ([new], 1))
+
     def test_replaces_with_a_short_text_swaps_only_that_part_of_the_entry(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
@@ -1353,6 +1372,15 @@ class TestSharedLearning(LearnBase):
 
     def fact(self, pm, text, session="other", when=None):
         return {"time": when or oke.wiki.stamp(), "pm": pm, "session": session, "target": "memory", "text": text}
+
+    def test_the_same_key_in_another_pm_stays_listed(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the UI")
+        self.log(dict(self.fact("design", "same text"), key="memory.md#k1"),
+                 dict(self.fact("backend", "same text"), key="memory.md#k1"),
+                 dict(self.fact("backend", "newer text"), key="memory.md#k2", replaces=["memory.md#k1"]))
+        got = learn.newest_learned(oke, 3)
+        self.assertEqual((got["design"], got["backend"]), (["same text"], ["newer text"]))
 
     def prompt(self, sid="s1"):
         old = sys.stdin
