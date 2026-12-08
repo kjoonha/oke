@@ -10,16 +10,9 @@ When you review the job's design (`kind: design`) and when you plan it (`kind: p
 2. `SendMessage` to the PM's name: `[<job> consult] from <you>: <question>. Answer me with SendMessage, starting [<job> consult].` One message per PM; several PMs in the same response.
 3. Write the job's `waiting` report with `on: pm <name>` (several: `on: pm web, docs`) and the assignment's `seq`, and end your turn.
 4. An answer comes as a message starting `[<job> consult] from <pm>:`. Ask again when it leaves something open (steps 2 and 3, the PMs you still wait on). When every PM you asked answered, go on with the job.
-5. `SendMessage` fails because the PM's session is gone: `$OKE pm revive <pm>`, then send it again.
-6. A PM that left a question of yours for this job unanswered after a reminder: ask it nothing more for this job (not in the design review, not in the plan); write `no answer (reminded once)` for it.
-
-OKe's mod tells you, with your workers' lines, when a PM you wait on sits idle without answering or is gone:
-
-| Line | Do |
-|---|---|
-| `job <job>: you wait on PM <pm>, but it sits idle without answering` | Send it your question once more, write your `waiting` report again with `(reminded)` after its name (`on: pm web (reminded), docs`), end your turn |
-| `job <job>: PM <pm> still did not answer after a reminder` | Go on without its answer; write `- <pm>: no answer (reminded once)` with the others |
-| `job <job>: you wait on PM <pm>, but its session is gone` | `$OKE pm revive <pm>`, send your question again, keep waiting |
+5. No answer comes, and the orchestrator tells you to continue the job (OKe told it you did nothing for a while). Look at your `waiting` report: a PM without `(reminded)` after its name: send it your question once more, write the report again with `(reminded)` after its name (`on: pm web (reminded), docs`), end your turn. A PM with `(reminded)`: go on without its answer; write `- <pm>: no answer (reminded once)` with the others.
+6. `SendMessage` fails because the PM's session is gone: `$OKE pm revive <pm>`, then send it again.
+7. A PM that left a question of yours for this job unanswered after a reminder: ask it nothing more for this job (not in the design review, not in the plan); write `no answer (reminded once)` for it.
 
 Write what you learned:
 

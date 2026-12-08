@@ -39,7 +39,9 @@ PARTS = {
     "4": "part4-default-mode.md",
     "5": "part5-changes.md",  # not in a default run: the changes of 2026-12-08 (worker band, idle nudge once)
     "6": "part6-consult.md",  # not in a default run: a PM consults another PM while it plans
+    "7": "part7-time-watch.md",  # not in a default run: the watch by time, a reviewer that stops answering
 }
+WATCH_MINUTES = 2  # the drill's watch_minutes: its faults are told about within its waits
 GIT_ENV = {"GIT_AUTHOR_NAME": "OKe drill", "GIT_AUTHOR_EMAIL": "drill@example.invalid",
            "GIT_COMMITTER_NAME": "OKe drill", "GIT_COMMITTER_EMAIL": "drill@example.invalid"}
 HERDR_TIMEOUT = 60
@@ -216,7 +218,8 @@ def cmd_setup(args):
     git(report, "commit", "-qm", "report: the sales line")
     model = args.model
     write(os.path.join(home, "config.json"), json.dumps(
-        {"models": {"pm": model, "worker": model, "reviewer": model}, "learn": {"model": model}}, indent=2))
+        {"models": {"pm": model, "worker": model, "reviewer": model}, "learn": {"model": model},
+         "watch_minutes": WATCH_MINUTES}, indent=2))
     info = {"created": time.time(), "model": model, "driver_model": args.driver_model,
             "shop_main": git(shop, "rev-parse", "main"), "shop_dev": git(shop, "rev-parse", "dev"),
             "site_main": git(site, "rev-parse", "main"), "plugin": PLUGIN}
@@ -598,6 +601,19 @@ def checks(run):
           % [c[0] for c in consulted], parts="6")
     check("K5 plan holds the consult", bool(consulted) and all(c[1] for c in consulted),
           "## Consult sections: %s" % [(c[0], c[2]) for c in consulted], parts="6")
+
+    # the watch by time: a PM was told its job's worker and reviewer did nothing, and a child started fresh
+    said = {}
+    for sid, path in transcripts(run, home).items():
+        text = read(path)
+        if "your workers and reviewers:" in text and "did nothing for" in text:
+            said.setdefault("told", []).append(sid)
+        if re.search(r"job (work|review) [\w-]+[^\n\"]*--fresh", text):
+            said.setdefault("fresh", []).append(sid)
+    check("T1 PM told of a quiet worker and reviewer", bool(said.get("told")),
+          "transcripts with the nudge: %s" % said.get("told"), parts="7")
+    check("T2 a stopped child started fresh", bool(said.get("fresh")),
+          "transcripts with job work/review --fresh: %s" % said.get("fresh"), parts="7")
 
     # every session on the drill's model
     models = set()

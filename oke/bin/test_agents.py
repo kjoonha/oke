@@ -82,31 +82,6 @@ class AgentBase(SpawnBase):
         self.fake(s)
 
 
-class TestWatch(AgentBase):
-    def wait(self, polls):
-        return testutil.watch(oke, "pm-toy", polls)
-
-    def test_one_blocked_read_is_not_a_dialog(self):
-        # seen live: a PM at its start, its screen only the mascot, read once as stopped at a dialog
-        self.fake({"agent get": [AGENT("blocked"), AGENT("working")], "agent read": [{"stdout": "▄▀\n", "exit": 0}]})
-        self.assertIsNone(self.wait(4))
-        self.fake({"agent get": [AGENT("blocked")], "agent read": [{"stdout": "Do you trust?\n", "exit": 0}]})
-        self.assertTrue(self.wait(4).startswith("blocked"))
-
-    def test_a_gone_pm_is_told(self):
-        self.fake({"agent get": [E("agent_not_found")], "agent list": [J({"agents": []})]})
-        self.assertEqual(self.wait(4), "gone")
-
-    def test_a_lost_name_with_a_live_session_is_not_gone(self):
-        self.fake({"agent get": [E("agent_not_found")],
-                   "agent list": [J({"agents": [AG("other-name", status="working", pane="w1:p3", session="s-pm")]})]})
-        self.assertIsNone(self.wait(5))
-
-    def test_one_failed_look_is_not_a_death(self):
-        self.fake({"agent get": [E("agent_not_found"), AGENT("working")], "agent list": [J({"agents": []})]})
-        self.assertIsNone(self.wait(4))
-
-
 class TestTick(AgentBase):
     def setUp(self):
         AgentBase.setUp(self)
@@ -291,71 +266,6 @@ class TestBoundary(AgentBase):
         self.assertIn("job fix-a is open (", out["next"])  # answered, but it comes back
 
 
-class TestApiRetry(AgentBase):
-    def retry(self, pane, *args):
-        self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm"),
-                                                AG(None, pane="w7:p1", session="s-o")]})]})
-        self.assertEqual(self.cli("api-retry", "--pane", pane, *args), 0)
-        return json.loads(self.out)
-
-    def retry_file(self):
-        return os.path.join(oke.pm_dir(self.pm), "api-retry.json")
-
-    def pm_job(self, seq, report=None):
-        folder = oke.pm_job_dir("fix-a")
-        self.write_file(os.path.join(folder, "assignment.md"), "seq: %d\n---\nwork\n" % seq)
-        if report:
-            self.write_file(os.path.join(folder, "report.md"), report)
-        return folder
-
-    def test_backoff_doubles_from_30s_to_a_5_minute_cap(self):
-        delays = [self.retry("w1:p3", "--attempt", str(n), "--error", "overloaded")["delay"]
-                  for n in (1, 2, 3, 4, 5, 6)]
-        self.assertEqual(delays, [30, 60, 120, 240, 300, 300])
-        self.assertTrue(os.path.exists(self.retry_file()))
-
-    def test_missing_error_kind_is_retried(self):
-        self.assertEqual(self.retry("w1:p3", "--attempt", "1", "--error", "")["action"], "retry")
-        self.assertEqual(self.retry("w1:p3", "--attempt", "2", "--error", "unknown")["action"], "retry")
-        self.assertEqual(self.retry("w1:p3", "--attempt", "3", "--error", "")["action"], "give_up")
-
-    def test_permanent_error_gives_up_with_a_failed_report(self):
-        folder = self.pm_job(2, "type: waiting\nseq: 2\n---\n")
-        out = self.retry("w1:p3", "--attempt", "1", "--error", "authentication_failed")
-        self.assertEqual(out["action"], "give_up")
-        header = oke.read_header(os.path.join(folder, "report.md"))
-        self.assertEqual((header["type"], header["seq"]), ("failed", 2))
-        self.assertFalse(os.path.exists(self.retry_file()))
-
-    def test_give_up_keeps_a_final_report_of_the_current_seq(self):
-        folder = self.pm_job(2, "type: done\nseq: 2\n---\nfinished\n")
-        self.assertEqual(self.retry("w1:p3", "--attempt", "1", "--error", "authentication_failed")["action"], "give_up")
-        self.assertEqual(oke.read_header(os.path.join(folder, "report.md"))["type"], "done")
-
-    def test_limit_comes_from_config(self):
-        self.write_file(os.path.join(self.home, "config.json"), '{"api_retry_limit": 2}')
-        self.assertEqual(self.retry("w1:p3", "--attempt", "2", "--error", "rate_limit")["action"], "retry")
-        self.assertEqual(self.retry("w1:p3", "--attempt", "3", "--error", "rate_limit")["action"], "give_up")
-
-    def test_default_limit_is_20(self):
-        self.assertEqual(self.retry("w1:p3", "--attempt", "20", "--error", "rate_limit")["action"], "retry")
-        self.assertEqual(self.retry("w1:p3", "--attempt", "21", "--error", "rate_limit")["action"], "give_up")
-
-    def test_clear_removes_the_file(self):
-        self.retry("w1:p3", "--attempt", "1", "--error", "overloaded")
-        self.assertEqual(self.retry("w1:p3", "--clear")["action"], "cleared")
-        self.assertFalse(os.path.exists(self.retry_file()))
-
-    def test_orchestrator_retries_without_a_file(self):
-        out = self.retry("w7:p1", "--attempt", "1", "--error", "overloaded")
-        self.assertEqual((out["action"], out["role"]), ("retry", "orchestrator"))
-        out = self.retry("w7:p1", "--attempt", "1", "--error", "billing_error")
-        self.assertEqual(out["action"], "give_up")
-
-    def test_not_an_oke_session(self):
-        self.assertEqual(self.retry("w9:p9", "--attempt", "1", "--error", "overloaded")["action"], "none")
-
-
 class TestClaimRecordsSession(AgentBase):
     def test_claim_records_the_session(self):
         s = oke.load_state()
@@ -416,7 +326,6 @@ class TestSpawnTerminal(AgentBase):
         rec = oke.load_state()["jobs"]["fix-a"]["subagents"]["a1"]
         self.assertTrue(rec["ended"])
         self.assertTrue(rec["gone"])
-
 
 
 class TestLock(AgentBase):
@@ -523,16 +432,6 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         self.assertEqual(len(start), 1)
         self.assertNotIn("--resume", start[0])
 
-    def test_okes_watch_does_not_call_a_pm_revived_fresh_gone(self):
-        # found in review: the orchestrator's mod saw the closed PM gone and revived it a second time
-        s = oke.load_state()
-        s["pms"][self.pm]["fresh_at"] = time.time()
-        oke.save_state(s)
-        self.fake({"agent get": [E("agent_not_found")], "agent list": [J({"agents": []})]})
-        self.assertIsNone(testutil.watch(oke, "pm-toy", 4))
-        s["pms"][self.pm]["fresh_at"] = time.time() - 120
-        oke.save_state(s)
-        self.assertEqual(testutil.watch(oke, "pm-toy", 4), "gone")
 
     def test_revive_fresh_stops_when_the_pm_will_not_close(self):
         self.scenario(**{"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})

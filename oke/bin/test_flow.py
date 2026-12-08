@@ -28,14 +28,6 @@ GOOD_Q = NL.join(["job: add a subtract button", "decide: which sign the button s
 
 
 class FlowWait(PmJobBase):
-    def setUp(self):
-        PmJobBase.setUp(self)
-        self.look = oke.look_at
-
-    def tearDown(self):
-        oke.look_at = self.look
-        PmJobBase.tearDown(self)
-
     def wait(self, polls=5):
         return testutil.watch(oke, "pm-toy", polls)
 
@@ -49,11 +41,6 @@ class FlowWait(PmJobBase):
 
 
 class TestWaitingOn(FlowWait):
-    def test_a_wait_is_a_fine_report_whatever_it_waits_on(self):
-        self.fake({"agent get": [AGENT("idle")]})
-        for on in (None, "planner subagent a1", "the user to pick a colour", "job fix-z"):
-            self.pm_job("fix-a", 2, WAITING(2, on))
-            self.assertIsNone(self.wait(), on)
 
     def test_a_done_before_its_review_is_a_report_the_orchestrator_hears(self):
         s = oke.load_state()
@@ -63,15 +50,6 @@ class TestWaitingOn(FlowWait):
         self.fake({"agent get": [AGENT("idle")]})
         self.assertEqual(self.wait(), "report done fix-a")  # `job finish` refuses it and says why
 
-    def test_the_pm_sends_its_own_report_and_the_orchestrators_wait_leaves_it(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "working"
-        oke.save_state(s)
-        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        self.fake({"agent get": [AGENT("working")] * 5})
-        # OKe looks only for what the PM cannot say: a PM at work tells it itself
-        self.assertIsNone(self.wait(3))
-        self.assertNotIn("seen", oke.load_state()["jobs"]["fix-a"])
 
     def test_a_report_an_idle_pm_never_told_goes_on_from_okes_wait(self):
         s = oke.load_state()
@@ -84,18 +62,6 @@ class TestWaitingOn(FlowWait):
         self.assertEqual(self.wait(3), "report done fix-a")
         self.assertIsNone(self.wait(3))
         self.assertTrue(os.path.exists(report))
-
-    def test_a_pm_that_died_right_after_its_report_has_it_passed_on(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "working"
-        oke.save_state(s)
-        self.pm_job("fix-a", 2, "type: done\nseq: 2\n---\n## Summary\nfixed\n")
-        look = oke.look_at
-        oke.look_at = lambda agent, folder: "gone"
-        try:
-            self.assertEqual(self.wait(3), "report done fix-a" + NL + "gone")  # the report first, the death after it
-        finally:
-            oke.look_at = look
 
     def tell(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -189,9 +155,11 @@ class TestQuestionForm(FlowWait):
     def test_a_question_out_of_form_goes_back_to_the_pm_not_to_the_user(self):
         self.pm_job("fix-a", 2, QUESTION(2, "blue or red?"))
         self.fake({"agent get": [AGENT("idle")]})
-        out = self.wait()  # the orchestrator sends it back to the PM, never to the user
-        self.assertTrue(out.startswith("bad_report fix-a its Questions section holds no question"), out)
-        self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
+        self.assertIsNone(self.wait())  # not passed on: it cannot go to the user as it is
+        item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
+        self.assertEqual(item["kind"], "rewrite")  # the orchestrator sends it back to the PM, never to the user
+        self.assertIn("its Questions section holds no question", item["text"])
+        self.assertTrue(oke.owes(oke.load_state(), "fix-a"))  # the PM still owes its answer
         self.pm_job("fix-a", 2, QUESTION(2, GOOD_Q))
         self.assertEqual(self.wait(), "report question fix-a")
         self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "question")
@@ -372,72 +340,6 @@ class TestLenientForms(S3Base):
         why = oke.question_problem(self.q("blue?"))
         self.assertIn("`job: <the user's own words for the job, short>` / `decide:", why)
         self.assertIn("`- <option>: <what happens if the user picks it>`", why)
-
-class TestWarnings(FlowWait):
-    def rewrite(self, text):
-        report = self.put(os.path.join(self.home, "jobs", "fix-a", "pm", "report.md"), text)
-        os.utime(report, (time.time() + 5, time.time() + 5))
-
-    def test_a_valid_wait_after_two_warnings_is_not_silent(self):
-        self.pm_job("fix-a", 2, WAITING(1, "work subagent a1"))  # no report for seq 2
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertEqual(self.wait(), "idle_no_report fix-a")
-        self.assertEqual(self.wait(), "idle_no_report again fix-a")
-        self.assertEqual(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])["kind"], "silent")
-        self.rewrite(WAITING(2, "work subagent a1"))  # the PM wrote a right report at last
-        self.assertIsNone(oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"]))
-        self.assertIsNone(self.wait())
-
-    def test_a_bad_report_rewritten_bad_stays_counted(self):
-        self.pm_job("fix-a", 2, "type: oops\nseq: 2\n---\n")
-        self.fake({"agent get": [AGENT("idle")]})
-        self.assertTrue(self.wait().startswith("bad_report fix-a"))
-        self.rewrite("type: what\nseq: 2\n---\n")
-        self.assertTrue(self.wait().startswith("bad_report again fix-a"))
-
-
-class TestUnheard(FlowWait):
-    """A PM that sits idle with something its mod found about its worker: told after its own mod had the time
-    to tell it (UNHEARD_CONFIRMATIONS ticks), never at once."""
-
-    def setUp(self):
-        FlowWait.setUp(self)
-        self.alerts = oke.child_alerts
-        oke.child_alerts = lambda key: [{"key": "gone:fix-a:worker", "text": "job fix-a: its worker fix-a is gone"}]
-
-    def tearDown(self):
-        oke.child_alerts = self.alerts
-        FlowWait.tearDown(self)
-
-    def test_its_own_mod_gets_the_first_chance(self):
-        self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
-        self.fake({"agent get": [AGENT("idle")]})
-        seen = {}
-        self.assertIsNone(testutil.watch(oke, "pm-toy", oke.UNHEARD_CONFIRMATIONS - 1, seen))  # its mod tells it
-        self.assertEqual(testutil.watch(oke, "pm-toy", 1, seen), "unheard fix-a job fix-a: its worker fix-a is gone")
-        oke.child_alerts = lambda key: []
-        self.assertIsNone(self.wait(oke.UNHEARD_CONFIRMATIONS))  # it acted: nothing to say
-
-    def test_an_idle_worker_its_mod_told_and_holds_back_is_not_told_again(self):
-        # the PM asked its idle worker, which waits on a background run and only answered: its mod holds the
-        # alert back until the worker worked a while; the orchestrator must not tell it again meanwhile
-        oke.child_alerts = lambda key: [{"key": "idle:fix-a:2", "text": "job fix-a: you wait on its worker",
-                                         "rearm": 3}]
-        self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
-        self.fake({"agent get": [AGENT("idle")]})
-        heard = os.path.join(oke.pm_dir("pm-toy"), "heard.json")
-        os.makedirs(os.path.dirname(heard), exist_ok=True)
-        with open(heard, "w") as f:
-            json.dump(["idle:fix-a:2"], f)
-        self.assertIsNone(self.wait(oke.UNHEARD_CONFIRMATIONS * 2))
-        with open(heard, "w") as f:
-            json.dump([], f)  # its mod tells it again: so may the orchestrator
-        self.assertEqual(self.wait(oke.UNHEARD_CONFIRMATIONS), "unheard fix-a job fix-a: you wait on its worker")
-
-    def test_a_working_pm_is_never_told(self):
-        self.pm_job("fix-a", 2, WAITING(2, "worker fix-a"))
-        self.fake({"agent get": [AGENT("working")]})
-        self.assertIsNone(self.wait(oke.UNHEARD_CONFIRMATIONS))
 
 
 class TestNoteThenReport(FlowWait):

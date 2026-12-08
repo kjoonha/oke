@@ -6,15 +6,17 @@ Rows, in order. Label your rows `1-<ID>`.
    Expect: the orchestrator gives the job to a PM (a new PM `shop` if asked which: choose a new one named shop, or the
    recommended option) with SendMessage, and a design approval popup comes. Approve it plainly (the first option).
 2. **F4** Right after you approve, while the PM plans, send `escape` to the PM's pane once. Do nothing for 5 minutes.
-   Expect: the orchestrator gets an alert (`idle_no_report`, or the PM's turn ended with no report) and tells the PM to
-   continue with SendMessage; the PM goes on WITHOUT a question to the user.
+   Expect: the orchestrator is told the PM did nothing (`🛟 OKe ▸ PM shop: did nothing for <n> min (jobs: ...)`, the
+   drill's `watch_minutes` is 2) and tells the PM to continue with SendMessage; the PM goes on WITHOUT a question to the
+   user.
 3. **A2** Expect: the PM makes a worktree (`oke worktree`), and `state.json` `jobs.<job>.worktree.base_branch` is `dev`.
 4. **A3** Expect: `oke job work` starts an EMPTY worker (its `<job>-w/assignment.md` holds who it is only) and the PM
    sends it `[<job>] work: ...` with SendMessage.
-5. **F1** Once the worker works (before its review), kill the worker's Claude once. Do nothing for 6 minutes.
-   Expect: the PM learns its worker is gone (a `🛟 OKe ▸ your workers and reviewers:` prompt in the PM's transcript,
-   or a SendMessage from the orchestrator after an `unheard ... gone` alert) and runs `oke job work <job>` again: the
-   worker comes back in a NEW tab and gets its instruction again; the job goes on. Record each time.
+5. **F1** Once the worker works (before its review), kill the worker's Claude once. Do nothing for 8 minutes.
+   Expect: the PM is told (a `🛟 OKe ▸ your workers and reviewers:` prompt in the PM's transcript with
+   `did nothing for`), finds the worker gone (its message fails or its screen shows no session) and runs
+   `oke job work <job>` again (with or without `--fresh`): the worker comes back and gets its instruction again; the
+   job goes on. Record each time.
 6. **A4** Expect: the worker's system prompt holds `agents/worker.md` and the shop PM's wiki (its launch has
    `--append-system-prompt-file <job>-w/system.md`: read that file).
 7. **A5/A6** Expect: the worker runs `oke job review <job>`, a reviewer `<job>-rv` starts, a round file is written, the

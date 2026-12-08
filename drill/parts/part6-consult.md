@@ -30,11 +30,9 @@ order. Label your rows `6-<ID>`.
    물어봐." Expect: the orchestrator takes report as the PM to consult without asking (you named it); a popup may still
    ask which PM takes the job: choose shop, and whether it is a new job or goes on from the K job: choose a new job.
 9. **N2** Expect: PM shop sends `[<job> consult]` to report, writes `waiting` `on: pm report`, and report does not
-   answer. Then in PM shop's transcript a prompt starting `🛟 OKe ▸ your workers, reviewers and consulted PMs:` that
-   says report `sits idle without answering`; PM shop sends the question once more and writes `on: pm report
-   (reminded)`; then a second such prompt saying report `still did not answer after a reminder`; PM shop goes on
-   without it. Record each prompt's time. Do nothing as the user meanwhile (wait up to 15 minutes). Nothing asks you
-   about it.
+   answer. Then the orchestrator is told `PM shop: did nothing for <n> min` and tells PM shop to continue; PM shop
+   sends the question once more and writes `on: pm report (reminded)`; at the next such round PM shop goes on without
+   it. Record each time. Do nothing as the user meanwhile (wait up to 15 minutes). Nothing asks you about it.
 10. **N3** Approve the design plainly. Expect: the plan's `## Consult` says `report: no answer (reminded once)` (or the
     design review's summary does, and the plan repeats it). At the handover popup choose 나중에 / later.
 11. **A12** Across the part: no question to you about a malfunction.

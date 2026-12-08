@@ -61,8 +61,6 @@ class Base(unittest.TestCase):
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
         self._env = dict(os.environ)
-        self.addCleanup(setattr, oke, "UNSTARTED_AFTER", oke.UNSTARTED_AFTER)
-        oke.UNSTARTED_AFTER = 0  # a fake PM need not be seen working after a hand-off
         self._worktrees = runtime_herdr.WORKTREES_ROOT
         runtime_herdr.WORKTREES_ROOT = os.path.join(self.tmp, "herdr-worktrees")  # never the real ~/.herdr
         self._waits = runtime_herdr.CLOSE_WAIT, runtime_herdr.REMOVE_POLL
@@ -1308,13 +1306,12 @@ class TestReviewFixes(SpawnBase):
         self.assertFalse(os.path.exists(stale))
 
     # 6. stdout encoding
-    def test_cli_prints_non_ascii_screen_text_under_a_legacy_locale(self):
-        self.pm_with_a_job()
+    def test_cli_prints_non_ascii_text_under_a_legacy_locale(self):
+        self.assertEqual(self.cli("feedback", u"❯ 1. Yes 한글"), 0, self.err)
         env = dict(os.environ, PYTHONUTF8="0", PYTHONIOENCODING="ascii")
-        p = subprocess.Popen([sys.executable, os.path.join(HERE, "oke.py"), "alert", "pm-toy", "blocked:pm-toy:x",
-                              "--text", "-"],
-                             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        out, err = p.communicate(u"blocked\n ❯ 1. Yes 한글\n".encode("utf-8"))
+        p = subprocess.Popen([sys.executable, os.path.join(HERE, "oke.py"), "feedback", "--list"],
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = p.communicate()
         self.assertEqual(p.returncode, 0, err)
         self.assertIn(u"❯ 1. Yes 한글", out.decode("utf-8"))
 

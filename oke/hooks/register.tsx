@@ -65,9 +65,7 @@ let frame = 0
 let python: string | null = null
 let eventsOffset: number | null = null
 let ticking: Promise<void> | null = null  // the tick in flight
-let attempt = 0
-let lastError = ''
-let pending: { cancel: () => void } | null = null
+let activeAt = 0  // when this session last wrote its heartbeat (touchActive)
 let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
@@ -365,8 +363,7 @@ async function tick($: any, fresh = false) {
     await keepSubagents($)
     reviewerModel = typeof out.reviewer_model === 'string' ? out.reviewer_model : null
     eventsOffset = out.events_offset
-    if (role === 'pm') noteChildren($, Array.isArray(out.children) ? out.children : [])
-    if (role === 'orchestrator') await notePms($, Array.isArray(out.pms) ? out.pms : [])
+    if (role === 'pm' || role === 'orchestrator') noteNudges(Array.isArray(out.nudges) ? out.nudges : [])
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
     }
@@ -402,137 +399,83 @@ async function tick($: any, fresh = false) {
   }
 }
 
-// What the sessions an agent watches cannot say themselves, from tick: a PM's workers and reviewers (`children`:
-// gone, stopped at a dialog, both idle with no report) and the orchestrator's PMs (`pms`). Each alert is told
-// after it was seen on its `confirm` ticks in a row (CHILD_CONFIRM when it names none): one look is no death.
-// Then once while it lasts, or with `again` once more each `confirm` ticks it still lasts. OKe only tells; the
-// one told acts. An alert with `rearm` is told again only after it was gone on that many ticks in a row.
-const CHILD_CONFIRM = 3
-const childSeen = new Map<string, number>()
-const childTold = new Set<string>()
-const childAway: Away = new Map()
-// told alerts with a `rearm` that reached the PM: kept in its folder (heard.json), so the orchestrator's watch
-// does not tell the PM again what its own mod told it and holds back (oke.py pm_look)
-const childHeard = new Set<string>()
-let heardWritten: string | null = null
-const childAlerts: Alert[] = []
-// the keys the last tick listed: an alert that waited out a long turn is told only while it still holds
-let childNow = new Set<string>()
+// OKe's watch, by time (oke.py child_nudges, quiet_nudges): the agents one level down that owe an answer and did
+// nothing for a while. A PM hears about its job's worker and reviewer, the orchestrator about its PMs (and the
+// reports a PM told while the orchestrator had no name). Each nudge's key changes each period and with any
+// activity: told once. Why, and what to do, is the one told's (its skill).
+const NUDGES_KEPT = 200
+const nudgeTold = new Set<string>()
+const childLines: Array<{ key: string, text: string }> = []
+// the keys the last tick listed: a nudge that waited out a long turn goes in only while it still holds
+let nudgeNow = new Set<string>()
 
-export type Alert = { key: string, text: string, confirm?: number, again?: boolean, rearm?: number, pm?: string,
-  hold?: boolean }
-/** Told alerts with a `rearm`: the ticks in a row each must be gone before it is told again, and how many it was. */
-export type Away = Map<string, { need: number, ticks: number }>
+export type Nudge = { key: string, text: string, pm?: string }
 
-/** The alerts of `list` to tell now (seen on enough ticks in a row); an alert no longer listed starts over,
- * one told with a `rearm` once it was gone that many ticks in a row (`away` keeps the count). */
-export function confirmed(list: Array<Partial<Alert>>, seen: Map<string, number>, told: Set<string>,
-  away: Away = new Map()): Alert[] {
-  const now = new Set<string>()
-  const out: Alert[] = []
-  // `hold:<job>`: that job's sessions could not be read this tick; its keys are neither there nor gone
-  const held = new Set(list.filter(a => a?.hold && typeof a.key === 'string').map(a => jobOfKey(a.key!)))
+/** The nudges of `list` not told yet; `told` keeps the last NUDGES_KEPT keys. */
+export function newNudges(list: Array<Partial<Nudge>>, told: Set<string>): Nudge[] {
+  const out: Nudge[] = []
   for (const a of list) {
-    if (typeof a?.key !== 'string' || typeof a?.text !== 'string' || a.hold) continue
-    now.add(a.key)
-    const back = away.get(a.key)
-    if (back) back.ticks = 0  // back before it was gone long enough: still told
-    const n = (seen.get(a.key) ?? 0) + 1
-    seen.set(a.key, n)
-    if (n >= (typeof a.confirm === 'number' ? a.confirm : CHILD_CONFIRM) && !told.has(a.key)) {
-      if (a.again) seen.set(a.key, 0)  // told, and counted again from now
-      else told.add(a.key)
-      if (!a.again && typeof a.rearm === 'number' && a.rearm > 1) away.set(a.key, { need: a.rearm, ticks: 0 })
-      out.push(a as Alert)
-    }
+    if (typeof a?.key !== 'string' || typeof a?.text !== 'string' || told.has(a.key)) continue
+    told.add(a.key)
+    out.push(a as Nudge)
   }
-  for (const k of new Set([...seen.keys(), ...told.keys()])) {
-    if (now.has(k) || held.has(jobOfKey(k))) continue
-    seen.delete(k)
-    const w = away.get(k)
-    if (w && ++w.ticks < w.need) continue
-    away.delete(k)
-    told.delete(k)  // it went away: a new one is told again
+  for (const k of told) {
+    if (told.size <= NUDGES_KEPT) break
+    told.delete(k)
   }
   return out
 }
 
-/** The job a child alert's key names (`idle:<job>:<seq>`, `gone:<job>:<role>`, `hold:<job>`). */
-export function jobOfKey(key: string): string {
-  return key.split(':')[1] ?? ''
+/** A nudge as the orchestrator reads it: `PM <pm>: <what>`. */
+export function nudgeLine(a: Nudge): string {
+  return a.pm ? `PM ${a.pm}: ${a.text}` : a.text
 }
 
-export function childrenSeen(list: Array<{ key?: unknown, text?: unknown }>, seen: Map<string, number>,
-  told: Set<string>): string[] {
-  return confirmed(list as Array<Partial<Alert>>, seen, told).map(a => a.text)
-}
-
-function noteChildren($: any, list: Array<{ key?: unknown, text?: unknown, hold?: unknown }>) {
-  // a job not read this tick keeps the keys it had: an alert queued for it is not stale for that
-  const held = new Set(list.filter(a => a?.hold && typeof a.key === 'string').map(a => jobOfKey(a.key as string)))
-  childNow = new Set([...list.filter(a => !a?.hold).map(a => a?.key).filter((k): k is string => typeof k === 'string'),
-    ...[...childNow].filter(k => held.has(jobOfKey(k)))])
-  for (const a of confirmed(list as Array<Partial<Alert>>, childSeen, childTold, childAway)) {
-    if (!childAlerts.some(b => b.key === a.key)) childAlerts.push(a)
+function noteNudges(list: Array<Partial<Nudge>>) {
+  nudgeNow = new Set(list.map(a => a?.key).filter((k): k is string => typeof k === 'string'))
+  for (const a of newNudges(list, nudgeTold)) {
+    if (role === 'pm') childLines.push(a)
+    else pmLines.push({ key: a.key, line: nudgeLine(a), report: a.key.startsWith('report:') })
   }
-  for (const k of [...childHeard]) if (!childTold.has(k)) childHeard.delete(k)  // it may be told again now
-  void keepHeard($)
 }
 
-/** `<PM folder>/heard.json`: childHeard, written when it changed (and once after a reload). */
-async function keepHeard($: any) {
-  const text = JSON.stringify([...childHeard].sort())
-  if (!folder || text === heardWritten) return
-  heardWritten = text
+/** This session did something: its heartbeat in its folder (a PM's, a worker's or a reviewer's), which OKe's
+ * watch reads. Tool calls only: a session that fails on every request calls none. */
+async function touchActive($: any) {
+  const dir = role === 'pm' ? folder : childFolder
+  if (!dir) return
+  const now = Date.now()
+  if (now - activeAt < ACTIVE_EVERY_MS) return
+  activeAt = now
   try {
-    await $.fs.write(`${folder}/heard.json`.replace(/\\/g, '/'), text)
+    await $.fs.write(`${dir}/active`.replace(/\\/g, '/'), String(Math.floor(now / 1000)))
   } catch {
-    heardWritten = null  // tried again at the next look
+    activeAt = 0  // the next tool call tries again
   }
 }
+const ACTIVE_EVERY_MS = 30_000
 
-/** The alerts of `queued` that `now` (the last tick's keys) still lists: one held while the agent's turn ran
- * may have ended meanwhile (seen live: a PM busy with another job was told, only once that turn ended, that
- * a worker sat idle, from a look taken long before). */
-export function stillHeld(queued: Alert[], now: Set<string>): Alert[] {
-  return queued.filter(a => now.has(a.key))
-}
-
-/** The PM's alerts as one prompt once its turn ended (a message goes in beside what the person may be
+/** The PM's nudges as one prompt once its turn ended (a message goes in beside what the person may be
  * typing: Claude Code keeps their draft). */
 async function flushChildren($: any) {
-  if (role !== 'pm' || !childAlerts.length || inTurn !== false || pending) return
-  const queued = childAlerts.splice(0)
-  const held = stillHeld(queued, childNow)
-  for (const a of queued) {
-    if (held.includes(a)) continue
-    // never told: when it comes back it is confirmed and told as a new one
-    childSeen.delete(a.key)
-    childTold.delete(a.key)
-    childAway.delete(a.key)
-  }
+  if (role !== 'pm' || !childLines.length || inTurn !== false) return
+  const held = childLines.splice(0).filter(a => nudgeNow.has(a.key))
   if (!held.length) return
-  const lines = held.map(a => a.text)
   inTurn = true
   try {
-    if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers, reviewers and consulted PMs:\n` + lines.map(l => `- ${l}`).join('\n')
-      + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop === undefined) {
-      for (const a of held) if (typeof a.rearm === 'number' && a.rearm > 1) childHeard.add(a.key)
-      void keepHeard($)
-      return
-    }
+    if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers and reviewers:\n`
+      + held.map(a => `- ${a.text}`).join('\n')
+      + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop
+      === undefined) return
   } catch {
     // below
   }
-  childAlerts.unshift(...held)  // refused: the next turn's end tries again
+  childLines.unshift(...held)  // refused: the next turn's end tries again
   inTurn = false
 }
 
-// The orchestrator's PMs with open work (tick's `pms`): what each cannot say itself, confirmed as above, then
-// `oke alert` says what the orchestrator hears (`PM <pm>: <line>`) and records what goes with it
-const pmSeen = new Map<string, number>()
-const pmTold = new Set<string>()
-const pmLines: string[] = []
+// what the orchestrator hears from the watch at its next turn's end
+const pmLines: Array<{ key: string, line: string, report: boolean }> = []
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
 // no popup asked the user (seen live: a question shown in chat and no popup). Once each.
 const nudged = new Set<string>()
@@ -564,45 +507,31 @@ const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no message goe
 let quietUntil = 0
 const FROM_OKE = '🛟 OKe'
 
-/** The orchestrator's PMs (tick's `pms`, a look at each PM with open jobs): each alert seen on enough ticks goes
- * to `oke alert`, whose lines the orchestrator gets once its turn ended. Its own reports a PM sends itself. */
-async function notePms($: any, list: Array<Partial<Alert>>) {
-  for (const a of confirmed(list, pmSeen, pmTold)) {
-    const out = await oke($, ['alert', String(a.pm), a.key, '--text', '-'], { stdin: a.text })
-    for (const line of (out?.lines ?? []) as string[]) pmLines.push(`PM ${a.pm}: ${line}`)
-  }
-}
-
 /** Whether a prompt of its own is due: a PM's alert or a nudge. */
 function promptDue(): boolean {
   return !!(pmLines.length || nudges.length)
 }
 
-/** The short line the person sees for one PM alert (`PM <pm>: <line>`): who sent it, and what. */
+/** The short line the person sees for one line of the watch (`PM <pm>: <what>`). */
 export function okeLine(result: string): string {
-  const m = /^PM (\S+): ([^\n]*)/.exec(result)
-  if (!m) return `${FROM_OKE} ▸ ${result.split('\n')[0]}`
-  const [, pm, first] = m
-  const what = first!.startsWith('gone') ? 'its session is gone'
-      : first!.startsWith('blocked') ? 'stuck at a dialog'
-        : first!.startsWith('unheard ') ? first!.replace(/^unheard (\S+).*/, 'job $1: not acting on its worker')
-          : first!.replace(/^(idle_no_report|bad_report)( again)? (\S+).*/, 'job $3: stopped with no report')
-  return `${FROM_OKE} ▸ PM ${pm}: ${what}`
+  return `${FROM_OKE} ▸ ${result.split('\n')[0]}`
 }
 
 /** PM alerts and nudges as one orchestrator prompt once its turn ended: the person sees
  * one short line for each, who sent it first; the model gets the whole of it beside them. */
 async function flushWaits($: any) {
-  if (!promptDue() || inTurn !== false || pending) return
+  if (!promptDue() || inTurn !== false) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   // what the orchestrator would look up next: the queue, with each item's report
   const queue = pmLines.length ? await oke($, ['pending', '--full']) : null
   if (inTurn !== false || !promptDue()) return
   const lines: string[] = []
   const parts: string[] = []
-  if (pmLines.length) {
-    lines.push(...pmLines.map(okeLine))
-    parts.push('OKe watches your PMs for what they cannot say themselves. It found:\n' + pmLines.join('\n'))
+  // a quiet nudge that waited out a long turn goes in only while it still holds; a report always
+  const due = pmLines.splice(0).filter(a => a.report || nudgeNow.has(a.key))
+  if (due.length) {
+    lines.push(...due.map(a => okeLine(a.line)))
+    parts.push("OKe's watch found:\n" + due.map(a => a.line).join('\n'))
   }
   if (nudges.length) {
     lines.push(`${FROM_OKE} ▸ ${nudges.length} item${nudges.length === 1 ? '' : 's'} still wait for the user`)
@@ -616,8 +545,8 @@ async function flushWaits($: any) {
         + JSON.stringify(items, null, 1)
       : 'The queue is empty: nothing waits for you or the user.')
   }
+  if (!lines.length) return
   const text = lines.join('\n')
-  pmLines.splice(0)
   nudges.splice(0)
   inTurn = true
   try {
@@ -748,28 +677,6 @@ async function logUsage($: any, e: any) {
   }
 }
 
-async function submitRetry($: any, kind: string) {
-  pending = null
-  // the person is typing: their own turn replaces the retry (prompt.submit cancels it)
-  if ((await $.prompt.read()).text.trim()) {
-    $.ui.status('OKe: API error retry waits for your prompt')
-    return
-  }
-  $.ui.status(undefined)
-  await $.prompt.submit({
-    text: `Your previous turn ended with an API error (${kind || 'unknown'}). Continue where you left off.`,
-  })
-}
-
-async function clearRetry($: any) {
-  pending?.cancel()
-  pending = null
-  if (attempt > 0) $.ui.status(undefined)
-  if (!pane) return
-  // Keep the count until the marker is really gone, so the next good turn clears again.
-  if ((await oke($, ['api-retry', ...here(), '--clear'])) !== null) attempt = 0
-}
-
 /** The board's colors: the mascot's neon pastels, bright enough on a dark terminal. A theme with a color
  * scheme of its own (tokyo-night, dracula, ...) swaps them for its own (`retint`). */
 type Ink = { pink: string, lavender: string, cyan: string, green: string, yellow: string, red: string,
@@ -800,7 +707,7 @@ const PENDING: Record<string, string> = {
   question: 'PM asks',
   blocked: 'PM is blocked',
   failed: 'PM reports a failure',
-  silent: 'PM is silent',
+  rewrite: 'PM rewrites its question',
   report_done: 'read the PM report',
   answer: 'read the answer',
   unsent: 'assignment not sent',
@@ -827,7 +734,7 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 /** Pending kinds that wait on the person (the rest the orchestrator handles itself). */
 const ASKS_USER = ['question', 'blocked', 'failed']
 /** The board's "To do for you" count: every decision the person makes. */
-const QUESTIONS = ['question', 'blocked', 'failed', 'silent', 'handover', 'plan', 'design']
+const QUESTIONS = ['question', 'blocked', 'failed', 'handover', 'plan', 'design']
 /** The frame's label for the user's own words (none before intake: the job's name is not theirs). */
 export const SAID = 'You said: '
 
@@ -1764,8 +1671,6 @@ export const register: Register = on => {
       }
     }
     if (!pane) return r
-    // A process that died during a backoff leaves its marker; this one starts clean.
-    if (await okeRunning($)) await clearRetry($)
     if (role === null) {
       // a hot reload cleared the module state: the guards hold again before the tick answers
       const was = await read($, who)
@@ -1816,6 +1721,7 @@ export const register: Register = on => {
 
   // Each agent's own task list goes to its folder, where the board reads it.
   on('tool.call', async ($, e: any, next) => {
+      void touchActive($)  // a subagent's call too: the agent is at work
       if (aliases.length) {
         const fix: Record<string, string> = {}
         for (const k of ['file_path', 'notebook_path', 'path', 'command']) {
@@ -2058,18 +1964,9 @@ export const register: Register = on => {
     return r
   })
 
-  on('classic.StopFailure', async ($, e: any, next) => {
-    if (e.agent_id) return next(e)  // a subagent's error is not the main turn's
-    lastError = String(e.error ?? '')
-    return next(e)
-  })
-
   on('prompt.submit', async ($, e, next) => {
     inTurn = true
     quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
-    // The person typed during a backoff: their turn replaces the retry.
-    pending?.cancel()
-    pending = null
     // a new PM's first turn can run before spawn records it: its guardrails hold from the first tool call
     const said = role === null ? promptRole(String((e as any).text ?? '')) : null
     if (said) {
@@ -2137,10 +2034,9 @@ export const register: Register = on => {
         }
       }
     }
-    if (e.reason !== 'error') {
-      if (attempt > 0 || e.reason === 'aborted') await clearRetry($)
+    {
       // a compaction about to run goes first; its alerts go in when it is done
-      const compacting = e.reason !== 'aborted' && await compactAtBoundary($)
+      const compacting = e.reason !== 'aborted' && e.reason !== 'error' && await compactAtBoundary($)
       if (e.reason === 'aborted' && role === 'orchestrator') {
         // the person stepped in (Esc) and may type next: OKe's alerts go in once the prompt box has
         // stayed empty for a while (a tick looks again), never right away
@@ -2149,30 +2045,15 @@ export const register: Register = on => {
         $.clock.after(ESC_QUIET_MS, () => void flushWaits($))
       } else if (e.reason === 'aborted') {
         inTurn = false  // the person stepped in (Esc): an alert still goes in, beside their draft
+      } else if (e.reason === 'error') {
+        inTurn = false  // an API error: no compaction, no prompt of OKe's into a turn that just failed
       } else if (!compacting) {
         inTurn = false
         // after this turn has settled
         $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($))
           : role === 'pm' ? void tick($, true).then(() => flushChildren($)) : undefined))
       }
-      return r
     }
-    attempt += 1
-    const kind = lastError
-    lastError = ''
-    const out = await oke($, ['api-retry', ...here(), '--attempt', String(attempt), '--error', kind])
-    if (out?.action === 'retry') {
-      $.ui.status(`OKe: API error (${kind || 'unknown'}), retry ${attempt}/${out.limit} in ${out.delay}s`)
-      pending?.cancel()
-      pending = $.clock.after(out.delay * 1000, () => void submitRetry($, kind))
-    } else if (out?.action === 'give_up') {
-      attempt = 0
-      $.ui.status(`OKe: API error (${kind || 'unknown'}), automatic retry stopped`)
-      if (role === 'orchestrator') void $.ui.notify(`OKe orchestrator stopped on an API error: ${kind || 'unknown'}`)
-    } else {
-      attempt = 0  // not an OKe session
-    }
-    inTurn = false  // a retry armed above holds the alerts (pending)
     return r
   })
 

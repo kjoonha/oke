@@ -165,14 +165,6 @@ class TestFreshPmWakesItsOtherJobs(FewerTurnsBase):
         self.assertIn("then SendMessage pm-toy for each of fix-b: `Job <job>: continue`", tell)
         self.assertNotIn("fix-c", tell)  # it reported done already
 
-    def test_a_waiting_report_on_subagents_that_are_gone_is_not_a_valid_report(self):
-        header = {"type": "waiting", "on": "subagent"}
-        job = {"subagents": {"w1": {"gone": True}}}
-        self.assertTrue(oke.stale_waiting(job, header))
-        job["subagents"]["w2"] = {"type": "oke:worker"}
-        self.assertFalse(oke.stale_waiting(job, header))
-        self.assertFalse(oke.stale_waiting({}, header))  # unrecorded subagents: cannot tell
-
 
 class TestIntakeInThePlanMessage(FewerTurnsBase):
     """A plan's message holds the job's intake, path and size guess: the PM reads no file for them."""

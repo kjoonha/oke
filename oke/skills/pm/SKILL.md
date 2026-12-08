@@ -37,7 +37,8 @@ The orchestrator sends you each instruction with SendMessage. Handle each.
 - "Job <job> was cancelled by the user": see the Rare cases.
 - Your workers and reviewers send you `[<job> ...]` lines (see **Work**).
 - Another PM consults you about its job: a message starting `[<job> consult] from <pm>:`. Read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/consult.md` (Answering).
-- `🛟 OKe ▸ your workers, reviewers and consulted PMs:` is OKe's own line about them: see **Watching your workers**.
+- `🛟 OKe ▸ your workers and reviewers:` is OKe's own line about them: see **Watching your workers**.
+- The orchestrator's `continue` for a job whose `waiting` report names a consulted PM (`on: pm <name>`): see `references/consult.md` (Asking, step 5).
 
 ## Always
 
@@ -98,18 +99,15 @@ on: <what you wait for, when type is waiting>
 
 ## Watching your workers
 
-OKe's mod watches your workers and reviewers, and the PMs you consult, and tells you, in a `🛟 OKe ▸ your workers, reviewers and consulted PMs:` prompt, only what they cannot say themselves; it does nothing about it. Never ask the user about it: handle it yourself.
+OKe watches a job's worker and reviewer by time only: while one of them owes an answer (the worker its report, the reviewer its round's verdict) and neither did anything (no tool call, no file written) for `watch_minutes` (default 10), it tells you, in a `🛟 OKe ▸ your workers and reviewers:` prompt, `job <job>: its worker and reviewer did nothing for <n> min`, and again each period it stays so. It does not say why: one may be dead, at a dialog, stopped on an API error that comes back on every request (a session holding many images does that), waiting on the other that forgot, or in one long command. Find out and act yourself; never ask the user about it.
 
 A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it. The same holds for your worker and reviewer: when one says its call was cut off or refused by the user, tell it that was no answer of the user's and to run it again; never turn it into a question for the user.
 
-| Line | Do |
-|---|---|
-| `job <job>: its <role> <name> is gone` | Start it again as the line says (`$OKE job work <job>` or `$OKE job review <job>`: it resumes its conversation), then SendMessage it what it was doing |
-| `job <job>: its <role> <name> is stopped at a dialog: <screen>` | Read its screen (`herdr`), answer the dialog with a key (a folder-trust dialog in its own folder: approve it); when you cannot tell, close the session and start it again |
-| `job <job>: you wait on its worker, but the worker and its reviewer sit idle` | SendMessage the worker and ask where the job is; no answer by your next turn: start it again |
-| `job <job>: you wait on PM <pm>, ...`, `job <job>: PM <pm> still did not answer ...` | As `references/consult.md` says |
+On `job <job>: its worker and reviewer did nothing for <n> min`:
 
-The same trouble three times in a row for one job: report `failed` for that job, with what happened.
+1. SendMessage both (the worker by the job's name, the reviewer by `<job>-rv` when the job has one): `[<job>] where is it?` Whoever answers goes on; tell the one that waits for the other what it waits for (the worker waits for a verdict: tell the reviewer to finish its round; the reviewer waits for `ready`: tell the worker to send it).
+2. One that did not answer by the next line about the job: read its screen (`$OKE read <job>` or `$OKE read <job>-rv`). At a dialog: answer it with a key (`$OKE keys <name> enter` for a folder-trust dialog in its own folder or a permission its work needs, else `esc`). Still at work in one long command: leave it. Otherwise, or when its last turn ended on an API error or its session is gone: start it again in a new conversation, never its old one: the worker `$OKE job work <job> --fresh`, then SendMessage it what it was doing (its plan step, what is left); the reviewer: tell the worker `[<job>] your reviewer stopped: run $OKE job review <job> --fresh and send it ready again`.
+3. The same trouble three times in a row for one job: report `failed` for that job, with what happened.
 
 ## Rare cases
 

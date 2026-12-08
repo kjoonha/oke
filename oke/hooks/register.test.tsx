@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childOf, childrenSeen, stillHeld, confirmed, type Alert, type Away, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childOf, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -29,14 +29,12 @@ let dropAlert = false
 let unrecorded = false  // spawn has not recorded the agent yet
 let tickFolder = '/oke/jobs/j/w1'
 let failTick = false  // oke tick prints no JSON
-let tickPms: any[] = []  // oke tick pms: alerts about the orchestrator's PMs
+let tickNudges: any[] = []  // oke tick nudges: the PM's quiet jobs, or the orchestrator's quiet PMs
 let pendingItems: any[] = []  // oke pending
 let existing: string[] = []  // files fs.exists finds
 let tickJobs: Record<string, any> = {}  // oke tick job_info: a PM's open jobs
 let tickSubagents: Record<string, any> = {}  // oke tick subagents: a PM's work and review subagents
 let tickAliases: [string, string][] = []  // oke tick: folders a symbolic link leads elsewhere
-let alertLines: string[] = ['report done add-mod']  // oke alert: what goes to the orchestrator
-let tickChildren: any[] = []  // oke tick children: what a PM's workers and reviewers cannot say
 let contexts: (readonly string[] | undefined)[] = []  // the context each prompt carried
 let tickGate: Promise<void> | null = null  // while set, an oke tick hangs until it resolves
 let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
@@ -56,18 +54,15 @@ function answer(args: readonly string[]) {
     if (failTick) return undefined
     // as oke.py's tick: the orchestrator has no folder of its own
     const orch = tickRole === 'orchestrator'
-    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', events: [], events_offset: 0, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, pms: orch ? tickPms : undefined, children: tickRole === 'pm' ? tickChildren : undefined, reviewer_model: tickReviewerModel }
+    return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', events: [], events_offset: 0, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, subagents: tickSubagents, nudges: orch || tickRole === 'pm' ? tickNudges : undefined, reviewer_model: tickReviewerModel }
   }
   if (args[0] === 'learned') return learnedOut
   // as oke.py prints them
-  if (args[0] === 'alert') return { pm: args[1], lines: alertLines }
   if (args[0] === 'wiki' && args[1] === 'snapshot' && snapshotOut) return snapshotOut
   if (args[0] === 'job' && args[1] === 'reviewer') return { job: args[2], assignment: `C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, seq: 1, limit: 5, prompt: `Review: C:/oke/jobs/${args[2]}/${args[2]}-rv/assignment.md`, other_changes: [] }
   if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
-  if (args[0] === 'api-retry' && args.includes('--clear')) return { action: 'cleared' }
-  if (args.includes('authentication_failed')) return { action: 'give_up', limit: 20 }
-  return { action: 'retry', delay: 30, limit: 20 }
+  return {}
 }
 
 // OKe's record of this session (sessions/sid-1.json): what the mod reads to know a plain session is bound
@@ -109,7 +104,6 @@ function engine(on: any, runs: Run[], prompts: string[]) {
     return { text: e.text }
   })
   on('turn.complete', () => ({ text: '' }))
-  on('classic.StopFailure', () => ({}))
   on('fs.exists', (_: any, e: any) => ({
     value: existing.includes(String(e.path).replace(/\\/g, '/'))
       || okeState && String(e.path).endsWith('state.json'),
@@ -118,86 +112,6 @@ function engine(on: any, runs: Run[], prompts: string[]) {
 }
 
 const TURN = { answer: '', durationMs: 1, isAborted: false, turnId: 't1' }
-
-test('an API-error turn is resubmitted after the delay oke.py gives', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  const runs: Run[] = []
-  const prompts: string[] = []
-  engine(on, runs, prompts)
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.classic.StopFailure({ error: 'overloaded' } as any)
-  await $.turn.complete({ ...TURN, reason: 'error' } as any)
-
-  const retry = runs.find(r => r.argv.includes('api-retry') && r.argv.includes('--attempt'))
-  expect(retry?.argv.slice(-4)).toEqual(['--attempt', '1', '--error', 'overloaded'])
-  await clock.advance(29_000)
-  expect(prompts.length).toBe(0)
-  await clock.advance(2_000)
-  expect(prompts.length).toBe(1)
-  expect(prompts[0]).toContain('API error (overloaded)')
-})
-
-test('a prompt typed during the backoff cancels the retry', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  const runs: Run[] = []
-  const prompts: string[] = []
-  engine(on, runs, prompts)
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.turn.complete({ ...TURN, reason: 'error' } as any)
-  await $.prompt.submit({ text: 'person typed this' } as any)
-  await clock.advance(60_000)
-  expect(prompts).toEqual(['person typed this'])
-})
-
-test('a permanent error is not resubmitted', { timeoutMs: 20_000 }, async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  const runs: Run[] = []
-  const prompts: string[] = []
-  engine(on, runs, prompts)
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.classic.StopFailure({ error: 'authentication_failed' } as any)
-  await $.turn.complete({ ...TURN, reason: 'error' } as any)
-  await clock.advance(600_000)
-  expect(prompts.length).toBe(0)
-})
-
-test('a subagent API error is not the main loop one', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  const runs: Run[] = []
-  const prompts: string[] = []
-  engine(on, runs, prompts)
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.classic.StopFailure({ error: 'overloaded', agent_id: 'a1' } as any)
-  await $.turn.complete({ ...TURN, reason: 'error', agentId: 'a1' } as any)
-  await clock.advance(600_000)
-  expect(runs.some(r => r.argv.includes('--attempt'))).toBe(false)
-  expect(prompts.length).toBe(0)
-})
-
-test('a retry does not submit over a draft the person is typing', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
-  const prompts: string[] = []
-  engine(on, [], prompts)
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.turn.complete({ ...TURN, reason: 'error' } as any)
-  draft = 'half a sentence'
-  try {
-    await clock.advance(60_000)
-  } finally {
-    draft = ''
-  }
-  expect(prompts.length).toBe(0)
-})
 
 test('without OKe state a plain session runs no python', async ($, on) => {
   const clock = mock.clock(on)
@@ -1292,53 +1206,46 @@ async function okeSession($: any, on: any, as: string, setup?: () => void) {
   return { clock, runs, prompts, told }
 }
 
-const GONE = { key: 'gone:fix-a:worker', text: 'job fix-a: its worker fix-a-w is gone' }
+const GONE = { key: 'fix-a:1000:1', text: 'job fix-a: its worker and reviewer did nothing for 10 min' }
 const alerted = (prompts: string[]) => prompts.filter(p => p.startsWith('🛟 OKe ▸ your workers'))
 
-test('a PM is told what its workers cannot say, once, after it was seen three ticks in a row', async ($, on) => {
+test('a PM is told a nudge about its job once, after its turn ended', async ($, on) => {
   const s = await okeSession($, on, 'pm')
   try {
     await $.prompt.submit({ text: 'go' } as any)
-    tickChildren = [GONE]
+    tickNudges = [GONE]
     await s.clock.advance(30_000)
     expect(alerted(s.prompts).length).toBe(0)  // its turn still runs
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
     expect(alerted(s.prompts).length).toBe(1)
-    expect(alerted(s.prompts)[0]).toContain('- job fix-a: its worker fix-a-w is gone')
+    expect(alerted(s.prompts)[0]).toContain('- job fix-a: its worker and reviewer did nothing for 10 min')
     expect(alerted(s.prompts)[0]).toContain('never ask the user')
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(30_000)
     expect(alerted(s.prompts).length).toBe(1)  // told once
   } finally {
-    tickChildren = []
+    tickNudges = []
   }
 })
 
-test('an alert held while the PM turn ran is not told once it no longer holds', async ($, on) => {
+test('a nudge held while the PM turn ran is not told once it no longer holds', async ($, on) => {
   const s = await okeSession($, on, 'pm')
   try {
     await $.prompt.submit({ text: 'go' } as any)
-    tickChildren = [GONE]
+    tickNudges = [GONE]
     await s.clock.advance(30_000)  // confirmed while the PM works on another job
-    tickChildren = []
+    tickNudges = []
     await s.clock.advance(10_000)  // the worker is back meanwhile
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(20_000)
     expect(alerted(s.prompts).length).toBe(0)
-    tickChildren = [GONE]
-    await s.clock.advance(30_000)  // gone again: a new alert
+    tickNudges = [{ ...GONE, key: 'fix-a:1040:1' }]
+    await s.clock.advance(30_000)  // quiet again since: a new nudge
     expect(alerted(s.prompts).length).toBe(1)
   } finally {
-    tickChildren = []
+    tickNudges = []
   }
-})
-
-test('a held alert is told only while the last look still lists it', () => {
-  const a = { key: 'idle:fix-a:2', text: 'idle' }
-  const b = { key: 'gone:fix-b:worker', text: 'gone' }
-  expect(stillHeld([a, b], new Set(['gone:fix-b:worker']))).toEqual([b])
-  expect(stillHeld([a], new Set())).toEqual([])
 })
 
 test('an alert goes in beside a draft, after an Esc too', async ($, on) => {
@@ -1347,12 +1254,12 @@ test('an alert goes in beside a draft, after an Esc too', async ($, on) => {
     await $.prompt.submit({ text: 'go' } as any)
     await $.turn.complete({ ...TURN, reason: 'aborted' } as any)
     draft = 'half a sentence'
-    tickChildren = [GONE]
+    tickNudges = [GONE]
     await s.clock.advance(40_000)
     expect(alerted(s.prompts).length).toBe(1)
   } finally {
     draft = ''
-    tickChildren = []
+    tickNudges = []
   }
 })
 
@@ -1368,14 +1275,14 @@ test('a boundary compaction that never comes holds the alerts only a while', { t
     await $.prompt.submit({ text: 'go' } as any)
     answeredNow = ['fix-a:1']
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    tickChildren = [GONE]
+    tickNudges = [GONE]
     await s.clock.advance(60_000)
     expect(alerted(s.prompts).length).toBe(0)  // it may still be compacting
     await s.clock.advance(70_000)
     expect(alerted(s.prompts).length).toBe(1)
   } finally {
     answeredNow = []
-    tickChildren = []
+    tickNudges = []
   }
 })
 
@@ -1385,7 +1292,7 @@ test('a refused alert is tried again at the next look', async ($, on) => {
     await $.prompt.submit({ text: 'go' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     dropAlert = true
-    tickChildren = [GONE]
+    tickNudges = [GONE]
     await s.clock.advance(30_000)
     expect(alerted(s.prompts).length).toBe(0)
     dropAlert = false
@@ -1393,168 +1300,75 @@ test('a refused alert is tried again at the next look', async ($, on) => {
     expect(alerted(s.prompts).length).toBe(1)
   } finally {
     dropAlert = false
-    tickChildren = []
+    tickNudges = []
   }
 })
 
-test('no alert while an API-error retry waits', async ($, on) => {
-  const s = await okeSession($, on, 'pm')
-  try {
-    await $.prompt.submit({ text: 'go' } as any)
-    tickChildren = [GONE]
-    await s.clock.advance(30_000)  // seen three times while the turn runs
-    await $.classic.StopFailure({ error: 'overloaded' } as any)
-    await $.turn.complete({ ...TURN, reason: 'error' } as any)
-    await s.clock.advance(20_000)  // the retry waits 30 s
-    expect(alerted(s.prompts).length).toBe(0)
-  } finally {
-    tickChildren = []
-  }
-})
+const UNTOLD = { pm: 'calc', key: 'report:add-mod:done:2', text: 'report done add-mod' }
+const QUIET = { pm: 'calc', key: 'calc:1000:1', text: 'did nothing for 10 min (jobs: add-mod)' }
 
-test('an alert is told once while it lasts, and again when it comes back', () => {
-  const seen = new Map<string, number>()
-  const told = new Set<string>()
-  const a = [{ key: 'k', text: 'gone' }]
-  expect(childrenSeen(a, seen, told)).toEqual([])
-  expect(childrenSeen(a, seen, told)).toEqual([])
-  expect(childrenSeen(a, seen, told)).toEqual(['gone'])
-  expect(childrenSeen(a, seen, told)).toEqual([])
-  expect(childrenSeen([], seen, told)).toEqual([])  // it went away
-  childrenSeen(a, seen, told)
-  childrenSeen(a, seen, told)
-  expect(childrenSeen(a, seen, told)).toEqual(['gone'])
-  expect(childrenSeen([{ key: 1 } as any], seen, told)).toEqual([])  // a malformed entry is skipped
-})
-
-test('an alert with rearm is told again only once it was gone that many ticks in a row', () => {
-  const seen = new Map<string, number>()
-  const told = new Set<string>()
-  const away: Away = new Map()
-  const a = [{ key: 'idle:fix-a:2', text: 'idle', rearm: 3 }]
-  const look = (l: any[]) => confirmed(l, seen, told, away).map(x => x.text)
-  look(a); look(a)
-  expect(look(a)).toEqual(['idle'])
-  // the worker answers its PM: gone a tick or two, then idle again: not told again
-  look([]); look([])
-  look(a); look(a); look(a)
-  expect(look(a)).toEqual([])
-  // the worker worked a while (gone three ticks in a row), then sat idle: told again
-  look([]); look([]); look([])
-  look(a); look(a)
-  expect(look(a)).toEqual(['idle'])
-})
-
-test('a tick that could not read a job counts as neither there nor gone', () => {
-  const seen = new Map<string, number>()
-  const told = new Set<string>()
-  const away: Away = new Map()
-  const a = [{ key: 'idle:fix-a:2', text: 'idle', rearm: 3 }]
-  const hold = [{ key: 'hold:fix-a', hold: true }]
-  const look = (l: any[]) => confirmed(l, seen, told, away).map(x => x.text)
-  look(a); look(a)
-  expect(look(a)).toEqual(['idle'])
-  // herdr did not answer for three ticks: no worker at work, so not told again
-  look(hold); look(hold); look(hold)
-  look(a); look(a)
-  expect(look(a)).toEqual([])
-  // nor does a hold break a streak: two looks, a hold, one look is three
-  const b = [{ key: 'gone:fix-b:worker', text: 'gone' }]
-  look(b); look(b)
-  look([{ key: 'hold:fix-b', hold: true }])
-  expect(look(b)).toEqual(['gone'])
-  expect(look(hold)).toEqual([])  // a hold is never told
-})
-
-test('a PM asked once about its idle worker is not asked again when the worker only answered it', async ($, on) => {
-  const IDLE = { key: 'idle:fix-a:2', text: 'job fix-a: you wait on its worker, but the worker and its reviewer sit idle', rearm: 3 }
-  const writes: { path: string, text: string }[] = []
-  on('fs.write', (_: any, e: any) => {
-    writes.push({ path: String(e.path).replace(/\\/g, '/'), text: e.text })
-    return { value: undefined }
-  })
-  const heard = () => JSON.parse(writes.filter(w => w.path.endsWith('/heard.json')).at(-1)?.text ?? '[]')
-  const s = await okeSession($, on, 'pm')
-  try {
-    await $.prompt.submit({ text: 'go' } as any)
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    tickChildren = [IDLE]
-    await s.clock.advance(30_000)
-    expect(alerted(s.prompts).length).toBe(1)
-    // the orchestrator's watch reads it: it does not tell the PM again what its own mod holds back
-    expect(writes.filter(w => w.path.endsWith('/heard.json')).at(-1)?.path).toMatch(/\/oke\/jobs\/j\/w1\/heard\.json$/)
-    expect(heard()).toEqual(['idle:fix-a:2'])
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    tickChildren = []
-    await s.clock.advance(10_000)  // it answered the PM
-    tickChildren = [IDLE]
-    await s.clock.advance(60_000)
-    expect(alerted(s.prompts).length).toBe(1)
-    expect(heard()).toEqual(['idle:fix-a:2'])
-    tickChildren = []
-    await s.clock.advance(30_000)  // the worker worked a while: the alert may be told again, by either
-    expect(heard()).toEqual([])
-  } finally {
-    tickChildren = []
-  }
-})
-
-test('an alert dropped unheard at the end of the PM turn is told when it comes back', async ($, on) => {
-  // a review found: dropped, it stayed marked told, and coming back it was never told
-  const IDLE = { key: 'idle:fix-a:2', text: 'job fix-a: you wait on its worker, but the worker and its reviewer sit idle', rearm: 3 }
-  const s = await okeSession($, on, 'pm')
-  try {
-    await $.prompt.submit({ text: 'go' } as any)
-    tickChildren = [IDLE]
-    await s.clock.advance(30_000)  // confirmed while the PM works on another job
-    tickChildren = []
-    await s.clock.advance(10_000)  // gone for one look
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    await s.clock.advance(1)
-    expect(alerted(s.prompts).length).toBe(0)  // dropped: no longer listed
-    tickChildren = [IDLE]
-    await s.clock.advance(40_000)
-    expect(alerted(s.prompts).length).toBe(1)
-  } finally {
-    tickChildren = []
-  }
-})
-
-const UNTOLD = { pm: 'calc', key: 'untold:calc:add-mod:done:2', text: 'untold add-mod', confirm: 3, again: true }
-const alerts = (s: { runs: Run[] }) => s.runs.filter(r => r.argv[2] === 'alert').map(r => r.argv.slice(3))
-
-test('an alert about a PM goes to oke alert once three ticks saw it, and to the orchestrator after its turn', async ($, on) => {
-  // seen live: an orchestrator never ran `oke wait`, and an idle PM's jobs sat for good
+test('a nudge about a PM goes to the orchestrator after its turn, with the queue', async ($, on) => {
   const s = await okeSession($, on, 'orchestrator')
   try {
     await $.prompt.submit({ text: 'add mod' } as any)
-    tickPms = [UNTOLD]
-    await s.clock.advance(20_000)
-    expect(alerts(s)).toEqual([])  // two ticks: not yet
+    tickNudges = [QUIET]
     await s.clock.advance(10_000)
-    expect(alerts(s)).toEqual([['calc', UNTOLD.key, '--text', '-']])
-    expect(s.prompts.some(p => p.includes('report done add-mod'))).toBe(false)  // its turn still runs
+    expect(s.prompts.some(p => p.includes('PM calc'))).toBe(false)  // its turn still runs
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: report done add-mod')
-    expect(s.told()).toContain('PM calc: report done add-mod')
-    tickPms = []
+    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
+    expect(s.told()).toContain("OKe's watch found:\nPM calc: did nothing for 10 min (jobs: add-mod)")
+    expect(s.runs.some(r => r.argv[2] === 'pending' && r.argv.includes('--full'))).toBe(true)
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(30_000)
-    expect(alerts(s).length).toBe(1)  // gone: nothing more
+    expect(s.prompts.filter(p => p.includes('PM calc')).length).toBe(1)  // told once
   } finally {
-    tickPms = []
+    tickNudges = []
     tickRole = 'pm'
   }
 })
 
-test('an alert is told again each confirm ticks while it lasts only when it says again', () => {
-  const seen = new Map<string, number>()
+test('a quiet nudge that no longer holds at the turn end is not told, a passed-on report is', async ($, on) => {
+  const s = await okeSession($, on, 'orchestrator')
+  try {
+    await $.prompt.submit({ text: 'add mod' } as any)
+    tickNudges = [QUIET, UNTOLD]
+    await s.clock.advance(10_000)
+    tickNudges = []  // the PM did something meanwhile
+    await s.clock.advance(10_000)
+    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
+    await s.clock.advance(1)
+    expect(s.prompts.filter(p => p.startsWith('🛟 OKe ▸ PM calc'))).toEqual(['🛟 OKe ▸ PM calc: report done add-mod'])
+  } finally {
+    tickNudges = []
+    tickRole = 'pm'
+  }
+})
+
+test('nudges are told once each; a malformed one is skipped', () => {
   const told = new Set<string>()
-  const keyOf = (l: Alert[]) => l.map(a => a.key)
-  const once = { key: 'blocked:calc:ab12', text: 'blocked', confirm: 2 }
-  const again = { key: 'idle_no_report:calc:j:2', text: 'idle_no_report j', confirm: 2, again: true }
-  const got = [1, 2, 3, 4, 5, 6].map(() => keyOf(confirmed([once, again], seen, told)))
-  expect(got).toEqual([[], [once.key, again.key], [], [again.key], [], [again.key]])
+  const a = { key: 'fix-a:1000:1', text: 'a' }
+  expect(newNudges([a], told).map(x => x.key)).toEqual(['fix-a:1000:1'])
+  expect(newNudges([a], told)).toEqual([])
+  expect(newNudges([{ ...a, key: 'fix-a:1000:2' }, { key: 1 } as any], told).map(x => x.key)).toEqual(['fix-a:1000:2'])
+  expect(nudgeLine({ pm: 'calc', key: 'k', text: 'did nothing' })).toBe('PM calc: did nothing')
+  expect(nudgeLine({ key: 'k', text: 'job x' })).toBe('job x')
+})
+
+test('a PM, worker or reviewer writes its heartbeat on a tool call, at most once in 30 s', async ($, on) => {
+  const writes: string[] = []
+  on('fs.write', (_: any, e: any) => {
+    writes.push(String(e.path).replace(/\\/g, '/'))
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: {} }))
+  const s = await okeSession($, on, 'pm')
+  await s.clock.advance(10_000)  // its first tick names its folder
+  const beats = () => writes.filter(p => p.endsWith('/active'))
+  await $.tool.call({ tool: 'Read', file_path: 'C:/x.txt' } as any)
+  expect(beats()).toEqual(['C:/oke/jobs/j/w1/active'])
+  await $.tool.call({ tool: 'Read', file_path: 'C:/y.txt' } as any)
+  expect(beats().length).toBe(1)
 })
 
 test('an item still pending when the orchestrator ends its turn gets it a prompt, once', async ($, on) => {
@@ -1815,26 +1629,22 @@ test('a subagent prompt names its job and kind', () => {
   expect(subagentJob('general-purpose', 'look around')).toBeNull()
 })
 
-test('the orchestrator\'s prompt from a PM alert carries the queue', async ($, on) => {
-  alertLines = ['blocked\nDo you want to proceed?']
+test('the orchestrator\'s prompt from a nudge carries the queue', async ($, on) => {
   try {
     const s = await okeSession($, on, 'orchestrator')
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     pendingItems = [{ job: 'add-mod', kind: 'question', key: 'k1' }]
-    tickPms = [{ pm: 'calc', key: 'blocked:calc:ab12', text: 'blocked\nDo you want to proceed?', confirm: 2 }]
-    await s.clock.advance(20_000)  // the end check's nudge goes in first, then the alert (two ticks: confirm 2)
+    tickNudges = [QUIET]
+    await s.clock.advance(20_000)  // the end check's nudge goes in first, then the watch's
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: stuck at a dialog')
+    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
     const p = s.told()
-    expect(p).toContain('PM calc: blocked')
+    expect(p).toContain('PM calc: did nothing')
     expect(p).toContain('"job": "add-mod"')
     expect(s.runs.some(r => r.argv.slice(2).join(' ') === 'pending --full')).toBe(true)
-    await s.clock.advance(30_000)
-    expect(alerts(s).length).toBe(1)  // a dialog is told once while it lasts
   } finally {
-    alertLines = ['report done add-mod']
-    tickPms = []
+    tickNudges = []
     pendingItems = []
     tickRole = 'pm'
   }
@@ -1875,9 +1685,9 @@ test('after an Esc the orchestrator\'s alerts go in once the quiet time passed, 
   const s = await okeSession($, on, 'orchestrator')
   try {
     await $.prompt.submit({ text: 'add mod' } as any)
-    tickPms = [UNTOLD]
+    tickNudges = [UNTOLD]
     await s.clock.advance(30_000)  // confirmed while the turn runs
-    tickPms = []
+    tickNudges = []
     await $.turn.complete({ ...TURN, reason: 'aborted', isAborted: true } as any)
     draft = 'actually, let me'  // the prompt box is not read
     await s.clock.advance(1)
@@ -1886,7 +1696,7 @@ test('after an Esc the orchestrator\'s alerts go in once the quiet time passed, 
     expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: report done add-mod')
   } finally {
     draft = ''
-    tickPms = []
+    tickNudges = []
     tickRole = 'pm'
   }
 })
@@ -2201,8 +2011,6 @@ test('an OKe subagent is told how to log a problem with OKe itself', () => {
 })
 
 
-test('the person sees which job a PM does not act on', () => {
-  expect(okeLine('PM shop: unheard fix-a job fix-a: its worker fix-a is gone'))
-    .toBe('🛟 OKe ▸ PM shop: job fix-a: not acting on its worker')
-  expect(okeLine('PM shop: idle_no_report fix-a')).toBe('🛟 OKe ▸ PM shop: job fix-a: stopped with no report')
+test('the person sees the first line of what the watch found', () => {
+  expect(okeLine('PM shop: did nothing for 10 min (jobs: fix-a)\nmore')).toBe('🛟 OKe ▸ PM shop: did nothing for 10 min (jobs: fix-a)')
 })
