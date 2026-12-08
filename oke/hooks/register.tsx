@@ -1,8 +1,7 @@
 // OKe mod: a thin shell around bin/oke.py. It ticks the watcher every 10 s
 // (orchestrator and PM only), tells the agent once its turn ended what the
-// sessions it watches cannot say themselves, resubmits a turn that ended on an
-// API error after the delay oke.py decides, and draws the /oke:board pane. All
-// decisions live in oke.py, where they are tested against a fake herdr.
+// sessions it watches cannot say themselves (the watch's nudges), and draws
+// the /oke:board pane. All decisions live in oke.py, where they are tested against a fake herdr.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -10,7 +9,7 @@ import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
-const COMPACT_HOLD_MS = 120_000  // the longest a PM's boundary compaction holds its alerts
+const COMPACT_HOLD_MS = 120_000  // the longest a PM's boundary compaction holds its nudges
 const UNKNOWN_EVERY = 6 // ticks: a session that is not (yet) an OKe agent is checked every 60 s
 // a plain session opened the board: it looks every tick and asks for every PM's jobs
 let boardShown = false
@@ -507,7 +506,7 @@ const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no message goe
 let quietUntil = 0
 const FROM_OKE = '🛟 OKe'
 
-/** Whether a prompt of its own is due: a PM's alert or a nudge. */
+/** Whether a prompt of its own is due: a nudge for a PM, or for the orchestrator. */
 function promptDue(): boolean {
   return !!(pmLines.length || nudges.length)
 }
@@ -517,7 +516,7 @@ export function okeLine(result: string): string {
   return `${FROM_OKE} ▸ ${result.split('\n')[0]}`
 }
 
-/** PM alerts and nudges as one orchestrator prompt once its turn ended: the person sees
+/** The watch's lines (quiet PMs, passed-on reports) and queue nudges as one orchestrator prompt once its turn ended: the person sees
  * one short line for each, who sent it first; the model gets the whole of it beside them. */
 async function flushWaits($: any) {
   if (!promptDue() || inTurn !== false) return
@@ -625,8 +624,8 @@ async function compactAtBoundary($: any): Promise<boolean> {
   } catch {
     return false
   }
-  // after this turn has settled, not inside its hook. No alert goes in while it compacts, but not for good: seen live, a
-  // PM's compaction never came and never answered, and every alert after it waited forever
+  // after this turn has settled, not inside its hook. No nudge goes in while it compacts, but not for good: seen live, a
+  // PM's compaction never came and never answered, and every nudge after it waited forever
   inTurn = null
   $.clock.after(COMPACT_HOLD_MS, async () => {
     if (inTurn === null) {
@@ -744,12 +743,6 @@ export function todoLine(jobs: { pending: string | null, phase: string, handover
   const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed' || j.handover === 'waiting')
   const k = open.filter(j => j.pending && QUESTIONS.includes(j.pending)).length
   return `${k} question${k === 1 ? '' : 's'} for you`
-}
-
-/** The job of a PM's review subagent call (`subagent_type: oke:reviewer`, prompt
- * `Review: <...>/jobs/<job>/<job>-rv/assignment.md`), else null. */
-export function reviewJob(e: any): string | null {
-  return reviewAssignment(e)?.job ?? null
 }
 
 /** The review assignment an `oke:reviewer` call's prompt names, and its job. */
@@ -1678,7 +1671,7 @@ export const register: Register = on => {
         role = was.role
         folder = was.folder
         named = was.named  // a role oke recorded clears again when oke stops naming it
-        // the agent was at work before the reload: an idle one never ends a turn again, so its alerts
+        // the agent was at work before the reload: an idle one never ends a turn again, so its nudges
         // would wait for good (seen live: a PM reloaded at a turn's end got no job for an hour). A
         // turn still running takes a submitted prompt after it ends.
         if (inTurn === null) inTurn = false
@@ -1707,7 +1700,7 @@ export const register: Register = on => {
     })
     // a plain session's learned line: now, and after each turn (in turn.complete)
     await refreshLearned($)
-    // a PM's alerts on its own timer: a tick that fails or runs long does not hold them
+    // a PM's nudges on its own timer: a tick that fails or runs long does not hold them
     $.clock.every(TICK_MS, () => flushChildren($))
     // The conductor moves while there is something to show; rest breathes at half speed.
     $.clock.every(400, () => {
@@ -1980,7 +1973,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e: any, next) => {
     if (e.agentId === undefined) void refreshLearned($)
-    // a subagent's turn ends with its own turn.complete: retry and compaction are the main loop's
+    // a subagent's turn ends with its own turn.complete: compaction is the main loop's
     if (e.agentId !== undefined) {
       const id = String(e.agentId)
       const mine = jobSubagents.get(id)
@@ -2035,16 +2028,16 @@ export const register: Register = on => {
       }
     }
     {
-      // a compaction about to run goes first; its alerts go in when it is done
+      // a compaction about to run goes first; its nudges go in when it is done
       const compacting = e.reason !== 'aborted' && e.reason !== 'error' && await compactAtBoundary($)
       if (e.reason === 'aborted' && role === 'orchestrator') {
-        // the person stepped in (Esc) and may type next: OKe's alerts go in once the prompt box has
+        // the person stepped in (Esc) and may type next: OKe's nudges go in once the prompt box has
         // stayed empty for a while (a tick looks again), never right away
         inTurn = false
         quietUntil = (await $.clock.now()) + ESC_QUIET_MS
         $.clock.after(ESC_QUIET_MS, () => void flushWaits($))
       } else if (e.reason === 'aborted') {
-        inTurn = false  // the person stepped in (Esc): an alert still goes in, beside their draft
+        inTurn = false  // the person stepped in (Esc): an nudge still goes in, beside their draft
       } else if (e.reason === 'error') {
         inTurn = false  // an API error: no compaction, no prompt of OKe's into a turn that just failed
       } else if (!compacting) {

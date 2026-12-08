@@ -1855,7 +1855,6 @@ def cmd_spawn(args):
 # ---------------------------------------------------------------- the watch, by time
 
 FINAL_TYPES = ("done", "question", "blocked", "failed")
-REPORT_TYPES = FINAL_TYPES + ("waiting",)
 ACTIVE_FILE = "active"  # in an agent's folder: its mod touches it on each tool call (the agent did something)
 
 
@@ -1973,7 +1972,7 @@ def pass_on_untold(state, keys=None):
     lines for the orchestrator, oldest first."""
     lines = []
     for key in sorted(keys or state["pms"]):
-        for name, _, header, _ in sorted(fresh_reports(state, key)[1], key=lambda j: j[3] or 0):
+        for name, _, header, _ in sorted(fresh_reports(state, key), key=lambda j: j[3] or 0):
             line = pass_on_report(state, name, header)
             if line:
                 lines.append(line)
@@ -2083,8 +2082,6 @@ def wait_target(header):
     return (header.get("on") or "").strip().strip("`").strip().lower()
 
 
-# reaches OKe through the mod, and a lost one must not hide a stopped PM for good
-
 
 def seen_mark(header):
     """A blocked report may follow a question at the same seq: both must come through."""
@@ -2102,14 +2099,13 @@ def report_held(name, job, header):
 
 
 def fresh_reports(state, key):
-    """([(job, seq, header, mtime)] of PM `key`'s open jobs with a report, [those whose final report was not
-    passed on yet])."""
+    """[(job, seq, header, mtime)] of PM `key`'s open jobs whose final report was not passed on yet."""
     jobs = []
     for name in sorted(open_jobs(state, key)):
         seq, header, mtime = pm_job_report(name)
         if seq is not None:
             jobs.append((name, seq, header, mtime))
-    return jobs, [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
+    return [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
                   and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
                   and not report_held(j[0], state["jobs"][j[0]], j[2])]
 
@@ -2174,8 +2170,8 @@ def orchestrator_name(state):
 
 def cmd_job_tell(args):
     """A PM's final report for job `slug`, ready for the PM to send the orchestrator itself: {"to", "text"}
-    for its SendMessage. When the orchestrator has no name to message, nothing: OKe passes the report on
-    once the PM sits idle. Once per report: a second call has nothing to send."""
+    for its SendMessage. When the orchestrator has no name to message, nothing: its next tick passes the
+    report on (told_reports). Once per report: a second call has nothing to send."""
     state = load_state()
     job = state["jobs"].get(args.slug)
     if not job:
@@ -3281,7 +3277,7 @@ def cmd_board(args):
 
 
 def cmd_tick(args):
-    """One watcher round for a mod: who am I, new events, the board."""
+    """One watcher round for a mod: who am I, new events, the watch's nudges, the board."""
     state = load_state()
     events, offset = read_events(args.events_from)
     out = {"role": None, "agent": None, "events": events,
@@ -3293,12 +3289,12 @@ def cmd_tick(args):
         out["folder"] = agent_folder(role, name, key, record)
         out["home"] = oke_home()
         config = load_config()
-        out["wiki"], out["theme"] = config["wiki_path"], config["theme"]
+        out["theme"] = config["theme"]
         out["statusline"] = config.get("statusline") is not False
         out["icons"] = config.get("icons") if config.get("icons") in ICON_SETS else "emoji"
         # a folder reached through a symbolic link has a second name (seen live: ~/.oke a link to
         # another disk): the mod reads a path under either as the one above
-        out["aliases"] = path_aliases([out["home"], out["wiki"]])
+        out["aliases"] = path_aliases([out["home"], config["wiki_path"]])
         if role == "pm":
             # its work and review subagents, and what their rules need: where each job works and its phase
             out["subagents"] = job_subagents(state, key)
@@ -3312,7 +3308,6 @@ def cmd_tick(args):
                                "today": learn.learned_today(sys.modules[__name__], name)}
             except Exception:
                 out["self"] = None
-        if role == "pm":
             out["nudges"] = child_nudges(state, key)  # its jobs whose worker and reviewer did nothing a while
         if role == "orchestrator":
             # PMs that did nothing a while, and reports told while it had no name
@@ -5158,7 +5153,7 @@ def job_locked(args):
                         % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)"))
         os.makedirs(job_dir)
         state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
-                                    "phase_at": time.time(), "created": time.time(), "base": None}
+                                    "phase_at": time.time(), "base": None}
         if args.path:
             try:
                 set_job_path(state, args.slug, args.path)

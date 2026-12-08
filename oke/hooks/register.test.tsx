@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childOf, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewJob, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
+import { THEME_NAMES, childOf, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, reviewReport, reviewAssignment, todoLine, subagentJob, wantsSnapshot, withReviewerModel, withPython, withSnapshot, workReport } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1530,10 +1530,10 @@ test('python3 before oke.py becomes python where python3 does not run', () => {
 })
 
 test('a review subagent call names its job', async () => {
-  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'Review: C:/Users/x/.oke/jobs/fix-a/fix-a-rv/assignment.md' })).toBe('fix-a')
-  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'Review: /h/jobs/two/two-rv2/assignment.md' })).toBe('two')
-  expect(reviewJob({ subagent_type: 'fork', prompt: 'Review: /h/jobs/two/two-rv/assignment.md' })).toBe(null)
-  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: 'look at it' })).toBe(null)
+  expect(reviewAssignment({ subagent_type: 'oke:reviewer', prompt: 'Review: C:/Users/x/.oke/jobs/fix-a/fix-a-rv/assignment.md' })?.job ?? null).toBe('fix-a')
+  expect(reviewAssignment({ subagent_type: 'oke:reviewer', prompt: 'Review: /h/jobs/two/two-rv2/assignment.md' })?.job ?? null).toBe('two')
+  expect(reviewAssignment({ subagent_type: 'fork', prompt: 'Review: /h/jobs/two/two-rv/assignment.md' })?.job ?? null).toBe(null)
+  expect(reviewAssignment({ subagent_type: 'oke:reviewer', prompt: 'look at it' })?.job ?? null).toBe(null)
 })
 
 test('a PM\'s review subagent runs on models.reviewer, whatever model the PM passed', async ($, on) => {
@@ -1578,7 +1578,7 @@ test('a PM\'s work and review subagents get the wikis\' snapshot in their prompt
   const snap = '## Memory snapshot\n### user.md\n- short answers\n'
   const out = withSnapshot('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n', snap)
   expect(out).toBe('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n\n## Memory snapshot\n### user.md\n- short answers\n')
-  expect(reviewJob({ subagent_type: 'oke:reviewer', prompt: out })).toBe('fix-a')
+  expect(reviewAssignment({ subagent_type: 'oke:reviewer', prompt: out })?.job ?? null).toBe('fix-a')
   expect(withSnapshot(out, snap)).toBe(out)  // once
   expect(wantsSnapshot({ prompt: out })).toBe(false)
 })
