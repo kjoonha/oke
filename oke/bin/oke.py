@@ -1861,7 +1861,7 @@ ACTIVE_FILE = "active"  # in an agent's folder: its mod touches it on each tool 
 def watch_seconds():
     """How long a session that owes an answer may do nothing before OKe tells the one above it."""
     try:
-        minutes = float(load_config().get("watch_minutes", 10))
+        minutes = float(load_config()["watch_minutes"])
     except (TypeError, ValueError):
         minutes = 10.0
     return max(minutes, 0.1) * 60
@@ -1882,6 +1882,11 @@ def last_active(folder):
     return max(file_time(os.path.join(folder, f)) for f in (ACTIVE_FILE, "assignment.md", "report.md"))
 
 
+def final_report(seq, header):
+    """Is report `header` the final report of assignment `seq`?"""
+    return seq is not None and header.get("seq") == seq and header.get("type") in FINAL_TYPES
+
+
 def owes(state, name):
     """Job `name`'s PM owes an answer: its assignment was sent and no final report of it reached the
     orchestrator yet. A job that waits on the user does not owe: its PM has answered."""
@@ -1891,7 +1896,7 @@ def owes(state, name):
     seq, header, _ = pm_job_report(name)
     if seq is None or job.get("sent_seq") != seq:
         return False
-    if header.get("seq") == seq and header.get("type") in FINAL_TYPES:
+    if final_report(seq, header):
         return job.get("seen") != seen_mark(header)
     return True
 
@@ -2105,7 +2110,7 @@ def fresh_reports(state, key):
         seq, header, mtime = pm_job_report(name)
         if seq is not None:
             jobs.append((name, seq, header, mtime))
-    return [j for j in jobs if j[2].get("seq") == j[1] and j[2].get("type") in FINAL_TYPES
+    return [j for j in jobs if final_report(j[1], j[2])
                   and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
                   and not report_held(j[0], state["jobs"][j[0]], j[2])]
 
@@ -2140,32 +2145,33 @@ def pass_on_report(state, name, header):
 
 # ---------------------------------------------------------------- PM to orchestrator
 
-def session_live(sid):
-    """Is Claude Code session `sid` running on this machine (interactive or in the background)?"""
+def session_row(sid):
+    """Claude Code session `sid`'s row in `claude agents` (every session on this machine), or None: not
+    listed, or the list could not be read."""
     try:
         rows = runtime_bg.BgRuntime().rows()
-    except Exception:  # noqa: BLE001 - unknown: not a conflict
-        return False
+    except Exception:  # noqa: BLE001 - unknown: as if not listed
+        return None
     for row in rows:
         if isinstance(row, dict) and row.get("sessionId") == sid:
-            return bool(row.get("status") if row.get("kind") == "interactive" else runtime_bg.status_of(row))
-    return False
+            return row
+    return None
+
+
+def session_live(sid):
+    """Is Claude Code session `sid` running on this machine (interactive or in the background)?"""
+    row = session_row(sid)
+    if not row:
+        return False
+    return bool(row.get("status") if row.get("kind") == "interactive" else runtime_bg.status_of(row))
 
 
 def orchestrator_name(state):
     """The name other sessions message the orchestrator by (SendMessage): its Claude Code session's name in
     `claude agents`, or None when that session is not listed or has no name."""
     sid = (state.get("orchestrator") or {}).get("session")
-    if not sid:
-        return None
-    try:
-        rows = runtime_bg.BgRuntime().rows()  # every Claude Code session on this machine
-    except Exception:  # noqa: BLE001 - no name: OKe passes the PM's report on itself (told_reports)
-        return None
-    for row in rows:
-        if isinstance(row, dict) and row.get("sessionId") == sid and row.get("name"):
-            return row["name"]
-    return None
+    row = session_row(sid) if sid else None  # no name: OKe passes the PM's report on itself (told_reports)
+    return (row or {}).get("name") or None
 
 
 def cmd_job_tell(args):
@@ -2177,7 +2183,7 @@ def cmd_job_tell(args):
     if not job:
         return fail("unknown job %s" % args.slug)
     seq, header, _ = pm_job_report(args.slug)
-    if header.get("seq") != seq or header.get("type") not in FINAL_TYPES:
+    if not final_report(seq, header):
         return fail("job %s has no final report for its seq %s yet: write report.md first" % (args.slug, seq))
     # what the queue holds back, job tell holds back too
     held = report_held(args.slug, job, header)
@@ -3339,9 +3345,7 @@ def answered(folder):
     `waiting` report (a subagent or a wait still runs) has not answered it yet."""
     seq = (read_header(os.path.join(folder, "assignment.md")) or {}).get("seq")
     report = read_header(os.path.join(folder, "report.md")) or {}
-    if seq is None or report.get("seq") != seq or report.get("type") not in FINAL_TYPES:
-        return None
-    return seq
+    return seq if final_report(seq, report) else None
 
 
 def assignment_goal(folder):
