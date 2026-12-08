@@ -179,6 +179,22 @@ class TestTick(AgentBase):
         me = self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm")])
         self.assertEqual(os.path.normcase(me["folder"]), os.path.normcase(oke.pm_dir(self.pm)))
 
+    def test_a_pms_tick_carries_its_quiet_jobs_nudge(self):
+        # Rule 2 reaches the PM through its own tick: the job's worker owes an answer and nobody did anything
+        self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), "seq: 1\n---\nwork\n")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worker"] = {"agent": "fix-a", "session": "s-w"}
+        s["jobs"]["fix-a"]["sent_seq"] = 1
+        oke.save_state(s)
+        self.write_file(os.path.join(oke.child_folder("fix-a", "worker"), "assignment.md"), "agent: fix-a\n---\n")
+        old = time.time() - 3 * 3600
+        for d, _, fs in os.walk(self.home):
+            for f in fs:
+                os.utime(os.path.join(d, f), (old, old))
+        me = self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm")])
+        self.assertEqual(me["role"], "pm")
+        self.assertEqual([n["text"].split(":")[0] for n in me["nudges"]], ["job fix-a"])
+
 
 class TestBoundary(AgentBase):
     def boundary(self, pane):

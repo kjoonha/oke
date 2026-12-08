@@ -2317,7 +2317,8 @@ def start_child_once(job, role, assignment, label, resume):
         job=job, pm=pm, worker=child_name(job, "worker"), reviewer=child_name(job, "reviewer"),
         cwd=shown_path(job_cwd(info)), jobdir=os.path.join(oke_home(), "jobs", job).replace("\\", "/"),
         cmd=basic.oke_command(sys.modules[__name__]))
-    place = child_place(rt, info, role, label, cwd, avoid=(info.get(role) or {}).get("pane") if resume else None)
+    # never the pane its last session ran in, resumed or fresh (seen live: `--fresh` typed into a dead worker's shell)
+    place = child_place(rt, info, role, label, cwd, avoid=(info.get(role) or {}).get("pane"))
     made = place not in (cwd, (info.get("worktree") or {}).get("place"))  # a tab of its own
     if rt.name != "bg":
         args = ["--name", name] + args  # the name the PM, the worker and the reviewer SendMessage to (bg adds it)

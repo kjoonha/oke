@@ -160,6 +160,23 @@ class TestWork(ChildBase):
         self.run_cli("job", "work", "fix-a")
         self.assertIn("fix-a-id", self.rt.closed)  # a dead session's own tab closes before the next start
 
+    def test_a_fresh_start_never_types_into_the_pane_its_dead_session_ran_in(self):
+        # seen live: `job work --fresh` after a killed worker typed into its garbled shell and timed out twice
+        self.rt.name = "herdr"
+        self.rt.place_exists = lambda place: True
+        tabs = []
+        self.rt.new_tab = lambda cwd, label, near=None: tabs.append(label) or "w9:p%d" % len(tabs)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worktree"] = {"path": self.repo, "place": "w9:p0"}
+        oke.save_state(s)
+        self.run_cli("job", "work", "fix-a")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worker"]["pane"] = "w9:p0"
+        oke.save_state(s)
+        self.rt.live = []
+        self.run_cli("job", "work", "fix-a", "--fresh")
+        self.assertEqual(self.rt.started[1][1], "w9:p1")  # a new tab, not the dead worker's pane
+
     def test_it_starts_empty_with_its_rules_and_waits_for_its_pm(self):
         code, out = self.run_cli("job", "work", "fix-a", "--mcp", "codegraph")
         self.assertIn("SendMessage fix-a `[fix-a] work:`", out["tell"])  # the PM sends the job

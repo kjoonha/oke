@@ -556,8 +556,9 @@ def checks(run):
     check("A10 only the jobs' files", files and not junk, "changed on dev: %s; junk: %s; other files: %s"
           % (files, junk, allowed), look=bool(allowed) and not junk, parts="1")
     wts = git_maybe(shop, "worktree", "list", "--porcelain") or ""
-    tax_branch = git_maybe(shop, "branch", "--list", "oke/*tax*") or ""
-    check("A11 worktree and branch removed", "tax" not in wts and not tax_branch.strip(),
+    # part 1's add-tax only: part 7's tax-label is kept on purpose (its handover says later)
+    tax_branch = git_maybe(shop, "branch", "--list", "oke/add-tax*") or ""
+    check("A11 worktree and branch removed", "add-tax" not in wts and not tax_branch.strip(),
           "worktrees: %s; branches: %s" % (re.findall(r"worktree (.+)", wts), tax_branch.strip() or "none"),
           parts="1")
 
@@ -606,12 +607,16 @@ def checks(run):
     said = {}
     for sid, path in transcripts(run, home).items():
         text = read(path)
-        if "your workers and reviewers:" in text and "did nothing for" in text:
+        # the mod's prompt itself, not the PM skill's words about it (in every PM's system prompt)
+        if re.search(r"your workers and reviewers:(\\n|\n)- job [\w-]+: its worker and reviewer did nothing for", text):
             said.setdefault("told", []).append(sid)
         if re.search(r"job (work|review) [\w-]+[^\n\"]*--fresh", text):
             said.setdefault("fresh", []).append(sid)
+    # part 1 presses Esc in the PM: past that Stop Claude Code refuses its mod's prompts (a known limit)
     check("T1 PM told of a quiet worker and reviewer", bool(said.get("told")),
-          "transcripts with the nudge: %s" % said.get("told"), parts="7")
+          "transcripts with the nudge: %s%s" % (said.get("told"), "; part 1's Esc in the PM refuses its mod's prompts"
+                                                if "1" in ran and not said.get("told") else ""),
+          look="1" in ran and not said.get("told"), parts="7")
     check("T2 a stopped child started fresh", bool(said.get("fresh")),
           "transcripts with job work/review --fresh: %s" % said.get("fresh"), parts="7")
 
