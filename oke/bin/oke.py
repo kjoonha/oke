@@ -1916,6 +1916,16 @@ def quiet(last, now):
     return int((now - last) // 60), int((now - last) // watch_seconds())
 
 
+def child_watched(state, name):
+    """The child roles of job `name` Rule 2 watches (its PM owes, it has a worker session, and its worker or
+    reviewer owes an answer), or []."""
+    job = state["jobs"].get(name) or {}
+    roles = [r for r in CHILD_ROLES if (job.get(r) or {}).get("agent")]
+    if "worker" not in roles or not owes(state, name) or not any(child_owes(name, r) for r in roles):
+        return []
+    return roles
+
+
 def child_nudges(state, key, now=None):
     """Rule 2, for PM `key`'s mod: each job it owes whose worker or reviewer owes an answer and neither did
     anything for a period. [{"key", "text"}]; the key changes each period and with any activity, and the mod
@@ -1923,9 +1933,8 @@ def child_nudges(state, key, now=None):
     now = now or time.time()
     out = []
     for name in sorted(open_jobs(state, key)):
-        job = state["jobs"][name]
-        roles = [r for r in CHILD_ROLES if (job.get(r) or {}).get("agent")]
-        if "worker" not in roles or not owes(state, name) or not any(child_owes(name, r) for r in roles):
+        roles = child_watched(state, name)
+        if not roles:
             continue
         last = max(last_active(child_folder(name, r)) for r in roles)
         minutes, periods = quiet(last, now)
@@ -1938,7 +1947,8 @@ def child_nudges(state, key, now=None):
 def quiet_nudges(state, now=None):
     """Rule 1, for the orchestrator's mod: each PM with a job it owes, when neither it nor any of its workers
     and reviewers did anything for a period. [{"pm", "key", "text"}], told once per key as above. Why and
-    what to do is the orchestrator's (its skill)."""
+    what to do is the orchestrator's (its skill). A PM with a job Rule 2 watches is told about one period later:
+    its own nudge about that job comes first, and a PM that acts on it is no longer quiet."""
     now = now or time.time()
     out = []
     for key in sorted(state["pms"]):
@@ -1950,6 +1960,8 @@ def quiet_nudges(state, now=None):
                                                                    for r in CHILD_ROLES]
         last = max(last_active(f) for f in folders)
         minutes, periods = quiet(last, now)
+        if any(child_watched(state, n) for n in owed):
+            periods -= 1
         if periods >= 1:
             out.append({"pm": key, "key": "%s:%d:%d" % (key, int(last), periods),
                         "text": "did nothing for %d min (jobs: %s)" % (minutes, ", ".join(owed))})

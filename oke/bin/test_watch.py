@@ -118,6 +118,16 @@ class TestPmQuiet(WatchBase):
         self.quiet_all(60 * 60)
         self.assertEqual(self.nudges(), [])
 
+    def test_a_pm_whose_worker_owes_gets_one_period_of_its_own_first(self):
+        # seen in the drill: both rules rang at once, and the orchestrator told a sound PM to continue
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.with_worker()
+        self.quiet_all(11 * 60)
+        self.assertEqual(self.nudges(), [])  # the PM hears of its worker first
+        self.assertEqual(len(oke.child_nudges(oke.load_state(), "pm-toy", NOW)), 1)
+        self.quiet_all(21 * 60)
+        self.assertEqual([n["text"] for n in self.nudges()], ["did nothing for 21 min (jobs: fix-a)"])
+
     def test_the_minutes_come_from_config(self):
         self.put(os.path.join(self.home, "config.json"), '{"watch_minutes": 1}')
         self.pm_job("fix-a", 2)

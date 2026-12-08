@@ -14,7 +14,7 @@ Each state has its own detector, and the gaps between them are where jobs stop. 
 
 ## Decisions (user interview, 2026-12-08)
 
-1. **Rule 1, PMs.** For each PM on its own: it has an active job, and neither the PM nor any of its workers and reviewers did anything for T minutes. Then OKe tells the orchestrator. The PM's activity includes its children, so a PM that waits while its worker runs is never told about.
+1. **Rule 1, PMs.** For each PM on its own: it has an active job, and neither the PM nor any of its workers and reviewers did anything for T minutes. Then OKe tells the orchestrator. The PM's activity includes its children, so a PM that waits while its worker runs is never told about. (After the drill: a PM with a job Rule 2 watches is told about one period later, so its own nudge comes first; both rang at once, and the orchestrator told a sound PM to continue.)
 2. **Rule 2, workers and reviewers.** For each job on its own that has a worker session and is active: neither its worker nor its reviewer did anything for T minutes. Then OKe tells the job's PM. (Review: only while one of them owes an answer, as below.)
 3. A job that waits on the user (a question, a design or plan approval, a handover) is not active.
 4. Still quiet: told again every T minutes. Any activity starts the count again.
