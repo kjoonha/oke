@@ -11,6 +11,7 @@ When you review the job's design (`kind: design`) and when you plan it (`kind: p
 3. Write the job's `waiting` report with `on: pm <name>` (several: `on: pm web, docs`) and the assignment's `seq`, and end your turn.
 4. An answer comes as a message starting `[<job> consult] from <pm>:`. Ask again when it leaves something open (steps 2 and 3, the PMs you still wait on). When every PM you asked answered, go on with the job.
 5. `SendMessage` fails because the PM's session is gone: `$OKE pm revive <pm>`, then send it again.
+6. A PM that left a question of yours for this job unanswered after a reminder: ask it nothing more for this job (not in the design review, not in the plan); write `no answer (reminded once)` for it.
 
 OKe's mod tells you, with your workers' lines, when a PM you wait on sits idle without answering or is gone:
 

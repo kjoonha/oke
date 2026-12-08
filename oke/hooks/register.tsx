@@ -140,7 +140,7 @@ export function namedPm(text: string, names: string[]): string | null {
 }
 
 export const NAMED_PM_NOTE = (pm: string) => `\n\n(OKe: the user named PM ${pm}. Hand this request to it with `
-  + '`$OKE job new`, a question too.)'
+  + '`$OKE job new`, a question too; or, when they name it to be asked about another PM\'s job, it is a PM to consult.)'
 
 /** The job a PM's Agent call works for and the kind of subagent it starts (work, review, research,
  * explore), else null: its prompt does
