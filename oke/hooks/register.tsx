@@ -528,7 +528,7 @@ async function flushChildren($: any) {
   const lines = held.map(a => a.text)
   inTurn = true
   try {
-    if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers and reviewers:\n` + lines.map(l => `- ${l}`).join('\n')
+    if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers, reviewers and consulted PMs:\n` + lines.map(l => `- ${l}`).join('\n')
       + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop === undefined) {
       for (const a of held) if (typeof a.rearm === 'number' && a.rearm > 1) childHeard.add(a.key)
       void keepHeard($)
