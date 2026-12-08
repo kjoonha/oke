@@ -194,6 +194,6 @@ def watch(oke, agent, polls=3, seen=None):
     final reports it never told, joined; None when there are none. `polls` and `seen`: unused (the old watch
     counted ticks)."""
     state = oke.load_state()
-    keys = [k for k, r in state["pms"].items() if (r.get("pm") or {}).get("agent") == agent]
-    lines = oke.pass_on_untold(state, keys) if keys else []
+    known = any((r.get("pm") or {}).get("agent") == agent for r in state["pms"].values())
+    lines = oke.pass_on_untold(state) if known else []
     return "\n".join(lines) if lines else None

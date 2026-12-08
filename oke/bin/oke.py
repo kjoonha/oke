@@ -744,7 +744,7 @@ def cmd_extras(args):
     return 0
 
 
-FEEDBACK_KINDS = ("agent", "cli", "deny", "dead", "blocked", "moved")
+FEEDBACK_KINDS = ("agent", "cli", "deny", "dead", "moved")
 FEEDBACK_REPEAT = 600  # seconds: the same line of the same kind within this is counted once
 
 
@@ -1021,7 +1021,7 @@ def cmd_rt(args):
                 return fail("job %s is %s and has no plan yet: its worktree comes with the work, after "
                             "`job planned`" % (args.job, info.get("phase")))
             if not (info.get("worktree") or {}).get("path") \
-                    and latest_report(os.path.join(oke_home(), "jobs", args.job), r"-w\d*$"):
+                    and os.path.isfile(os.path.join(child_folder(args.job, "worker"), "report.md")):
                 # seen live: a PM made one for a job that worked in place, and the change it reviewed
                 # was not there: it sat uncommitted in the user's checkout
                 return fail("job %s works in place: its change is in %s, not on a branch. A new worktree would "
@@ -1972,11 +1972,11 @@ def quiet_nudges(state, now=None):
     return out
 
 
-def pass_on_untold(state, keys=None):
-    """Pass on, as `job tell` does (once), each final report its PM never told (of PMs `keys`, or all): the
-    lines for the orchestrator, oldest first."""
+def pass_on_untold(state):
+    """Pass on, as `job tell` does (once), each final report its PM never told: the lines for the
+    orchestrator, oldest first."""
     lines = []
-    for key in sorted(keys or state["pms"]):
+    for key in sorted(state["pms"]):
         for name, _, header, _ in sorted(fresh_reports(state, key), key=lambda j: j[3] or 0):
             line = pass_on_report(state, name, header)
             if line:
@@ -2748,16 +2748,9 @@ def records(state):
 
 
 def review_round(job):
-    """The review round a job is in: the highest seq among its reviewers' assignments
-    (each new review is a new seq)."""
-    d = os.path.join(oke_home(), "jobs", job)
-    seqs = [0]
-    for name in os.listdir(d) if os.path.isdir(d) else []:
-        if re.search(r"-rv\d*$", name):
-            header = read_header(os.path.join(d, name, "assignment.md")) or {}
-            if str(header.get("seq", "")).isdigit():
-                seqs.append(int(header["seq"]))
-    return max(seqs)
+    """The review round a job is in: its reviewer assignment's seq (each new review is a new seq), or 0."""
+    seq = (read_header(os.path.join(child_folder(job, "reviewer"), "assignment.md")) or {}).get("seq", "")
+    return int(seq) if str(seq).isdigit() else 0
 
 
 def agent_folder(role, name, key, record):
@@ -4628,16 +4621,6 @@ JOB_COMMANDS.update(note=cmd_note)
 FS_CLOCK_SLACK = 0.05
 
 
-def latest_report(job_dir, pattern):
-    """(mtime, path) of the newest report.md in the job's folders matching pattern."""
-    found = []
-    for name in os.listdir(job_dir):
-        path = os.path.join(job_dir, name, "report.md")
-        if re.search(pattern, name) and os.path.isfile(path):
-            found.append((os.path.getmtime(path), path))
-    return max(found) if found else None
-
-
 def note_block(job, info=None):
     """Why job `job` cannot be done yet, or None: the user added words (`job note`) after the PM's last report,
     so that report does not cover them."""
@@ -4658,7 +4641,8 @@ def review_block(job):
     if info.get("size") == "small":
         return None
     job_dir = os.path.join(oke_home(), "jobs", job)
-    review = latest_report(job_dir, r"-rv\d*$") if os.path.isdir(job_dir) else None
+    path = os.path.join(child_folder(job, "reviewer"), "report.md")
+    review = (file_time(path), path) if os.path.isfile(path) else None
     if not review:
         return ("job %s has no review report: done comes after a passing review, in %s/%s-rv/report.md "
                 "(the PM calls oke:reviewer with `Review job %s.`)" % (job, job_dir.replace("\\", "/"), job, job))
@@ -5478,7 +5462,7 @@ def wiki_snapshot(args):
     if args.wiki and args.wiki != "shared" and args.wiki not in state["pms"]:
         return fail("no PM %s" % args.wiki)
     pm = None if args.wiki in (None, "shared") else args.wiki
-    print(json.dumps({"text": memory_snapshot(pm, soul=bool(args.soul and pm))}, ensure_ascii=False))
+    print(json.dumps({"text": memory_snapshot(pm)}, ensure_ascii=False))
     return 0
 
 
@@ -5544,8 +5528,8 @@ def wiki_locked(args):
         if args.action == "archive":
             wiki.archive(where, args.page, args.reason, label)
             return 0
-        if args.action in ("pin", "unpin"):
-            wiki.pin(where, args.page, args.action == "pin")
+        if args.action == "pin":
+            wiki.pin(where, args.page, True)
             return 0
     except (wiki.WikiError, IOError, OSError) as e:
         return fail(str(e))
@@ -5837,11 +5821,11 @@ def build_parser():
                         "`when:` line, caps, read before write, a log line per change")
     wk_sub = wk.add_subparsers(dest="action")
     wk_sub.required = True
-    for name in ("read", "write", "patch", "memory", "status", "prune", "archive", "pin", "unpin"):
+    for name in ("read", "write", "patch", "memory", "status", "prune", "archive", "pin"):
         p = wk_sub.add_parser(name)
         if name == "memory":
             p.add_argument("op", choices=["add", "patch", "remove"])
-        elif name in ("read", "write", "patch", "archive", "pin", "unpin"):
+        elif name in ("read", "write", "patch", "archive", "pin"):
             p.add_argument("page", help="a page name such as build.md (read: also memory.md, user.md, soul.md, "
                                         "index.md, log.md)")
         p.add_argument("--wiki", help="`shared`, or a PM's name; without it the wiki of --job's PM")
@@ -5869,7 +5853,6 @@ def build_parser():
     snap = wk_sub.add_parser("snapshot", help="what a session's assignment gets from the wikis (the mod adds it to "
                              "a PM's subagent prompts)")
     snap.add_argument("--wiki", help="a PM's name, or shared")
-    snap.add_argument("--soul", action="store_true", help="with the PM's soul.md (the PM's own)")
     snap.add_argument("--orchestrator", action="store_true",
                       help="the orchestrator's: the shared wiki and every PM's soul line and page index")
     wk.set_defaults(func=cmd_wiki)
@@ -5983,9 +5966,7 @@ def build_parser():
     pv.add_argument("--fresh", action="store_true",
                     help="close it if it runs and start a new session, not its last conversation (after an OKe "
                          "update, so it works by the new rules); its open jobs are told to continue")
-    pl = pm_sub.add_parser("list")
-    pl.add_argument("--path", help="mark the PM whose places hold this path as recommended")
-    pl.add_argument("--json", action="store_true", help="accepted: the list is always JSON")
+    pm_sub.add_parser("list").add_argument("--path", help="mark the PM whose places hold this path as recommended")
     p = pm_sub.add_parser("rename")
     p.add_argument("name")
     p.add_argument("new")

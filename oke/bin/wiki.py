@@ -564,14 +564,6 @@ def meta_update(wiki, fn):
             cm.__exit__(None, None, None)
 
 
-def load_usage(wiki):
-    return load_meta(wiki)["pages"]
-
-
-def save_usage(wiki, data):  # replaces every page's entry with `data`: for a caller that owns the whole sidecar
-    meta_update(wiki, lambda m: m.__setitem__("pages", data))
-
-
 # `- build.md: ok`, also with the page's path: `pages/build.md`, `shared/pages/build.md`, a full path
 # (spaces and all: a Windows user folder; in backticks or not)
 WIKI_LINE = re.compile(r"^\s*[-*]?\s*(?:`([^`\n]+)`|([^`\n]*?[^\s`]))\s*:\s*(ok|wrong|unused)\b\s*[:,-]?\s*(.*)$", re.I)

@@ -381,17 +381,25 @@ class TestImported(Base):
         self.assertNotIn(self.tmp.replace("\\", "/"), json.dumps(out))
 
 
+def load_usage(w):
+    return wiki.load_meta(w)["pages"]
+
+
+def save_usage(w, data):  # replaces every page's entry with `data`
+    wiki.meta_update(w, lambda m: m.__setitem__("pages", data))
+
+
 class TestMeta(Base):
     def test_the_usage_file_is_migrated_by_the_first_save(self):
         put(os.path.join(self.wiki, ".usage.json"), json.dumps({"a.md": {"created": 5, "uses": 2}}))
-        self.assertEqual(wiki.load_usage(self.wiki)["a.md"]["uses"], 2)
+        self.assertEqual(load_usage(self.wiki)["a.md"]["uses"], 2)
         self.assertFalse(os.path.exists(os.path.join(self.wiki, ".meta.json")))
-        usage = wiki.load_usage(self.wiki)
+        usage = load_usage(self.wiki)
         usage["a.md"]["uses"] = 3
-        wiki.save_usage(self.wiki, usage)
+        save_usage(self.wiki, usage)
         self.assertTrue(os.path.exists(os.path.join(self.wiki, ".meta.json")))
         self.assertFalse(os.path.exists(os.path.join(self.wiki, ".usage.json")))
-        self.assertEqual(wiki.load_usage(self.wiki)["a.md"]["uses"], 3)
+        self.assertEqual(load_usage(self.wiki)["a.md"]["uses"], 3)
         data = json.loads(wiki._read(os.path.join(self.wiki, ".meta.json")))
         self.assertEqual(sorted(data), ["lines", "pages", "version"])
 
@@ -400,7 +408,7 @@ class TestMeta(Base):
         self.addCleanup(setattr, wiki, "PROBLEM", None)
         wiki.PROBLEM = told.append
         put(os.path.join(self.wiki, ".meta.json"), "<<<<<<< HEAD\n{}\n=======\n")
-        self.assertEqual(wiki.load_usage(self.wiki), {})
+        self.assertEqual(load_usage(self.wiki), {})
         self.assertEqual(prov.lines(self.wiki), {})
         self.assertTrue(told and ".meta.json" in told[0])
         self.add("- a fact written after it")
@@ -415,12 +423,12 @@ class TestMeta(Base):
 
     def test_a_usage_write_keeps_a_provenance_write_made_after_its_read(self):
         wiki.write(self.wiki, "tests.md", "when: x\n- one", "new", "t", "n")
-        stale = wiki.load_usage(self.wiki)
+        stale = load_usage(self.wiki)
         k = self.add("- a fact learned meanwhile")
         stale["tests.md"]["uses"] = 9
-        wiki.save_usage(self.wiki, stale)
+        save_usage(self.wiki, stale)
         self.assertIn(k, prov.lines(self.wiki))
-        self.assertEqual(wiki.load_usage(self.wiki)["tests.md"]["uses"], 9)
+        self.assertEqual(load_usage(self.wiki)["tests.md"]["uses"], 9)
 
     def test_meta_update_takes_the_lock_function_and_writes_only_changes(self):
         events = []
@@ -514,7 +522,7 @@ class TestSidecarReads(Base):
         usage = os.path.join(self.wiki, ".usage.json")
         put(usage, json.dumps({"b.md": {"created": 5, "uses": 4}, "a.md": {"created": 1, "uses": 7}}))
         os.utime(usage, (time.time() + 50, time.time() + 50))
-        self.assertEqual(wiki.load_usage(self.wiki)["b.md"]["uses"], 4)
+        self.assertEqual(load_usage(self.wiki)["b.md"]["uses"], 4)
         wiki.meta_update(self.wiki, lambda m: None)
         self.assertFalse(os.path.exists(usage))
         pages = json.loads(wiki._read(self.meta()))["pages"]
@@ -533,10 +541,10 @@ class TestSidecarReads(Base):
         self.addCleanup(setattr, wiki, "LOCK", None)
         wiki.LOCK = Lock
         wiki.pin(self.wiki, "t.md", True)
-        pages = wiki.load_usage(self.wiki)
+        pages = load_usage(self.wiki)
         self.assertEqual((pages["t.md"]["uses"], pages["t.md"]["pinned"], "o.md" in pages), (40, True, True))
         wiki.record(self.wiki, [("t.md", "ok", "")])
-        self.assertEqual(wiki.load_usage(self.wiki)["t.md"]["uses"], 41)
+        self.assertEqual(load_usage(self.wiki)["t.md"]["uses"], 41)
 
 
 class TestSafety(Base):

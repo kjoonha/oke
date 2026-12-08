@@ -191,12 +191,17 @@ function runInit(mine?: { stdin?: string }): any {
 
 /** The path of `oke.py`, with forward slashes. */
 function okeScript($: any): string {
-  return `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/')
+  return fwd(`${$.plugin.root}/bin/oke.py`)
+}
+
+/** A path with forward slashes. */
+function fwd(p: string): string {
+  return p.replace(/\\/g, '/')
 }
 
 /** A Git Bash style /c/x path as c:/x (as oke.py's native_path reads it), with forward slashes. */
 export function nativePath(p: string): string {
-  return p.replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
+  return fwd(p).replace(/^\/([a-zA-Z])\//, '$1:/')
 }
 
 /** OKe's home: the one tick named, else $OKE_HOME, else ~/.oke. */
@@ -440,6 +445,23 @@ function noteNudges(list: Array<Partial<Nudge>>) {
 
 /** This session did something: its heartbeat in its folder (a PM's, a worker's or a reviewer's), which OKe's
  * watch reads. Tool calls only: a session that fails on every request calls none. */
+/** After a hot reload: the role, folder and naming this session had (kept in `who`); false when none was kept.
+ * A role oke recorded clears again when oke stops naming it. */
+async function restoreWho($: any): Promise<boolean> {
+  const was = await read($, who)
+  if (!was) return false
+  role = was.role
+  folder = was.folder
+  named = was.named
+  return true
+}
+
+/** The folder this session's own files go in (usage, cost): a PM's, a worker's or reviewer's, or the
+ * orchestrator's home. */
+function ownDir(): string | null {
+  return folder ?? childFolder ?? (role === 'orchestrator' ? home : null)
+}
+
 async function touchActive($: any) {
   const dir = role === 'pm' ? folder : childFolder
   if (!dir) return
@@ -447,7 +469,7 @@ async function touchActive($: any) {
   if (now - activeAt < ACTIVE_EVERY_MS) return
   activeAt = now
   try {
-    await $.fs.write(`${dir}/active`.replace(/\\/g, '/'), String(Math.floor(now / 1000)))
+    await $.fs.write(fwd(`${dir}/active`), String(Math.floor(now / 1000)))
   } catch {
     activeAt = 0  // the next tool call tries again
   }
@@ -656,11 +678,11 @@ async function logUsage($: any, e: any) {
   const sub = e.agentId !== undefined ? String(e.agentId) : null
   const forJob = sub ? jobSubagents.get(sub)?.job ?? usageJobs.get(sub) ?? null : null
   // a worker's or reviewer's session: its folder in the job's (OKE_FOLDER), which the tick does not name
-  let dir = folder ?? childFolder ?? (role === 'orchestrator' ? home : null)
+  let dir = ownDir()
   // an open job only (tick): an archived job's folder is gone, and a write would make it again
   if (forJob && home && forJob in jobInfo) dir = `${home}/jobs/${forJob}`
   if (!pane || !u || !dir) return
-  const path = `${dir}/usage.csv`.replace(/\\/g, '/')
+  const path = fwd(`${dir}/usage.csv`)
   const line = [new Date().toISOString(), u.model ?? '', u.input_tokens ?? 0, u.output_tokens ?? 0,
     u.cache_read_input_tokens ?? 0, u.cache_creation_input_tokens ?? 0].join(',')
   try {
@@ -1666,11 +1688,7 @@ export const register: Register = on => {
     if (!pane) return r
     if (role === null) {
       // a hot reload cleared the module state: the guards hold again before the tick answers
-      const was = await read($, who)
-      if (was) {
-        role = was.role
-        folder = was.folder
-        named = was.named  // a role oke recorded clears again when oke stops naming it
+      if (await restoreWho($)) {
         // the agent was at work before the reload: an idle one never ends a turn again, so its nudges
         // would wait for good (seen live: a PM reloaded at a turn's end got no job for an hour). A
         // turn still running takes a submitted prompt after it ends.
@@ -1729,12 +1747,7 @@ export const register: Register = on => {
       if (role === null) {
         // a reload cleared the module state and a team agent's call came before session.start restored its
         // role: ask the kept role first. Only a session with none kept is unguarded.
-        const was = await read($, who)
-        if (was) {
-          role = was.role
-          folder = was.folder
-          named = was.named
-        }
+        await restoreWho($)
       }
       const sub = loopId(e)
       if (role === 'pm' && e.tool === 'Agent' && sub !== undefined
@@ -1800,7 +1813,7 @@ export const register: Register = on => {
       const keep = role === null && childFolder ? childFolder : folder
       if (keep) {
         try {
-          await $.fs.write(`${keep}/todos.json`.replace(/\\/g, '/'), JSON.stringify(list))
+          await $.fs.write(fwd(`${keep}/todos.json`), JSON.stringify(list))
         } catch {
           // the board just shows the older list
         }
@@ -2015,13 +2028,13 @@ export const register: Register = on => {
       inTurn = false
       return r
     }
-    const costDir = folder ?? childFolder ?? (role === 'orchestrator' ? home : null)
+    const costDir = ownDir()
     if (costDir) {
       // the job's cost on the PM's and the orchestrator's status line, and `oke cost`'s dollars
       const self = await selfUsage($)
       if (self.cost !== undefined) {
         try {
-          await $.fs.write(`${costDir}/usage.json`.replace(/\\/g, '/'), JSON.stringify({ usd: self.cost }))
+          await $.fs.write(fwd(`${costDir}/usage.json`), JSON.stringify({ usd: self.cost }))
         } catch {
           // the job's cost just lags
         }
