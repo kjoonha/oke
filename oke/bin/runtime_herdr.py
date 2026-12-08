@@ -192,7 +192,7 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
     shown = prompt_count(agent, prompt) or 0
 
     # Wait until the first turn starts: for a few seconds after a prompt herdr still
-    # says idle, and `oke wait` would read that as "idle with no report".
+    # says idle, and a prompt typed then is lost.
     try:
         herdr("agent", "prompt", agent, prompt,
               "--wait", "--until", "working", "--until", "blocked", "--timeout", "20000")
@@ -218,7 +218,7 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
             break
         time.sleep(PROMPT_POLL)
         if attempt == PROMPT_TRIES - 1 or prompt_seen(agent, prompt, shown):
-            break  # it showed up late, or the last look: `oke wait` reports a silent child
+            break  # it showed up late, or the last look: OKe's watch reports a child that never started
         info = herdr("agent", "get", agent).get("agent", {})
         if info.get("agent_status") not in ("idle", "done"):
             continue  # still starting, or at a dialog: herdr refuses a prompt now; look again
