@@ -10,7 +10,8 @@ a job's work yourself, never touch `~/.oke` or any herdr session but `{SESSION}`
 - Run dir: `{RUN}`. OKe home: `{RUN}/home` (state.json, jobs/, archive/, pms/, wiki/, config.json).
 - Repos: `{RUN}/shop` (Python; the user's checkout is on branch `dev`, the default branch is `main`; remote `origin`
   is a bare repo in `{RUN}/origin`; its tests stop unless `SHOP_ENV=test` is set, which no file says;
-  `tests/test_slow.py` sleeps 90 s on purpose) and `{RUN}/site` (one HTML page, no remote, no tests).
+  `tests/test_slow.py` sleeps 90 s on purpose), `{RUN}/site` (one HTML page, no remote, no tests) and `{RUN}/report`
+  (Python, no remote: `report.py` imports `total()` from the shop checkout next to it).
 - Every herdr command you run starts with `herdr --session {SESSION}`. Never run plain `herdr`.
 - The orchestrator: in the pane `{PANE}`, a Claude session named `oke-orch` (permission mode: {ORCH_PERMISSION}).
   Every OKe role runs on model `{MODEL}`. A role on any other model is a FAIL: record it.

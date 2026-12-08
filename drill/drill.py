@@ -38,6 +38,7 @@ PARTS = {
     "3": "part3-site-auto.md",
     "4": "part4-default-mode.md",
     "5": "part5-changes.md",  # not in a default run: the changes of 2026-12-08 (worker band, idle nudge once)
+    "6": "part6-consult.md",  # not in a default run: a PM consults another PM while it plans
 }
 GIT_ENV = {"GIT_AUTHOR_NAME": "OKe drill", "GIT_AUTHOR_EMAIL": "drill@example.invalid",
            "GIT_COMMITTER_NAME": "OKe drill", "GIT_COMMITTER_EMAIL": "drill@example.invalid"}
@@ -143,6 +144,28 @@ def test_slow_inventory_sync():
     time.sleep(90)
     assert True
 '''
+# report: another PM's repository that calls shop's total(); a change to total() breaks it
+REPORT_PY = '''"""The daily sales report. It uses shop's total() from the shop checkout next to this one."""
+import os
+import sys
+
+sys.path.insert(0, os.environ.get("SHOP_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shop")))
+from shop import total  # noqa: E402
+
+
+def line(prices):
+    return "sales: %.2f" % total(prices)
+
+
+if __name__ == "__main__":
+    print(line([1.0, 2.5]))
+'''
+REPORT_TEST = '''from report import line
+
+
+def test_line():
+    assert line([1.0, 2.5]) == "sales: 3.50"
+'''
 SITE_HTML = '''<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>Demo</title></head>
@@ -159,7 +182,7 @@ def cmd_setup(args):
     if os.path.exists(os.path.join(run, "drill.json")):
         return die("%s holds a drill already: use a new --run-dir" % run)
     os.makedirs(run, exist_ok=True)
-    home, shop, site, origin = (os.path.join(run, n) for n in ("home", "shop", "site", "origin"))
+    home, shop, site, origin, report = (os.path.join(run, n) for n in ("home", "shop", "site", "origin", "report"))
     os.makedirs(os.path.join(run, "orch"), exist_ok=True)
     # shop: main is the default branch, but the user's checkout is on dev (the base branch a job merges into)
     os.makedirs(shop)
@@ -183,6 +206,14 @@ def cmd_setup(args):
     write(os.path.join(site, "index.html"), SITE_HTML)
     git(site, "add", "-A")
     git(site, "commit", "-qm", "site: first page")
+    # report: calls shop's total(), no remote
+    os.makedirs(report)
+    git(report, "init", "-q", "-b", "main")
+    write(os.path.join(report, "report.py"), REPORT_PY)
+    write(os.path.join(report, "tests", "test_report.py"), REPORT_TEST)
+    write(os.path.join(report, "conftest.py"), "import os\nimport sys\n\nsys.path.insert(0, os.path.dirname(__file__))\n")
+    git(report, "add", "-A")
+    git(report, "commit", "-qm", "report: the sales line")
     model = args.model
     write(os.path.join(home, "config.json"), json.dumps(
         {"models": {"pm": model, "worker": model, "reviewer": model}, "learn": {"model": model}}, indent=2))
@@ -554,6 +585,19 @@ def checks(run):
     _, auto = find_job(jobs, r"파란|blue")
     check("B1 auto mode", bool(auto) and bool(auto.get("auto")), "the blue-title job: auto=%s" % (auto or {}).get("auto"),
           parts="3")
+
+    # consult: a shop job whose intake names report, and whose plan says what report answered
+    consulted = []
+    for folder in glob.glob(os.path.join(home, "jobs", "*")) + glob.glob(os.path.join(home, "archive", "*")):
+        head = read(os.path.join(folder, "intake.md")).split("\n---", 1)[0]
+        if re.search(r"^consult:.*\breport\b", head, re.M):
+            plan = read(os.path.join(folder, "plan.md"))
+            section = plan.split("## Consult", 1)[1].split("\n## ", 1)[0] if "## Consult" in plan else ""
+            consulted.append((os.path.basename(folder), "report" in section, section.strip()[:200]))
+    check("K2 intake names the PM to consult", bool(consulted), "jobs with consult: report: %s"
+          % [c[0] for c in consulted], parts="6")
+    check("K5 plan holds the consult", bool(consulted) and all(c[1] for c in consulted),
+          "## Consult sections: %s" % [(c[0], c[2]) for c in consulted], parts="6")
 
     # every session on the drill's model
     models = set()
