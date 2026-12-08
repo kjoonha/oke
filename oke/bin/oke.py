@@ -2087,7 +2087,6 @@ def wait_target(header):
     return (header.get("on") or "").strip().strip("`").strip().lower()
 
 
-
 def seen_mark(header):
     """A blocked report may follow a question at the same seq: both must come through."""
     return "%s:%s" % (header.get("type"), header.get("seq"))

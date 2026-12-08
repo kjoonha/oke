@@ -506,7 +506,7 @@ const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no message goe
 let quietUntil = 0
 const FROM_OKE = '🛟 OKe'
 
-/** Whether a prompt of its own is due: a nudge for a PM, or for the orchestrator. */
+/** Whether the orchestrator's own prompt is due: a line of the watch, or a queue nudge. */
 function promptDue(): boolean {
   return !!(pmLines.length || nudges.length)
 }
@@ -2037,7 +2037,7 @@ export const register: Register = on => {
         quietUntil = (await $.clock.now()) + ESC_QUIET_MS
         $.clock.after(ESC_QUIET_MS, () => void flushWaits($))
       } else if (e.reason === 'aborted') {
-        inTurn = false  // the person stepped in (Esc): an nudge still goes in, beside their draft
+        inTurn = false  // the person stepped in (Esc): a nudge still goes in, beside their draft
       } else if (e.reason === 'error') {
         inTurn = false  // an API error: no compaction, no prompt of OKe's into a turn that just failed
       } else if (!compacting) {
