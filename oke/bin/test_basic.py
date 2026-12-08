@@ -165,6 +165,27 @@ class TestBasic(SpawnBase):
             self.assertNotIn("--session", text)
         self.assertEqual(self.session("s1")["pm"], "backend")
 
+    def test_bound_session_sees_other_pms_page_indexes_to_read(self):
+        self.two_pms()
+        with io.open(os.path.join(oke.pm_wiki_path("design"), "index.md"), "w", encoding="utf-8") as f:
+            f.write(u"".join(u"- p%d.md: when %d\n" % (n, n) for n in range(15)))
+        with io.open(os.path.join(oke.pm_wiki_path("backend"), "index.md"), "w", encoding="utf-8") as f:
+            f.write(u"- own.md: the bound PM's own page\n")
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0)
+        text = self.hook("s1", "startup")
+        self.assertIn("PM design: the web UI", text)
+        self.assertIn("- p0.md: when 0", text)
+        self.assertNotIn("- p14.md", text)  # capped
+        self.assertIn("3 more: read", text)
+        self.assertNotIn("PM backend: the API", text)  # its own wiki is in its snapshot
+        self.assertIn("wiki read <page> --wiki <pm>", text)
+        self.assertIn("which PM's page you read", text)
+
+    def test_the_only_pm_has_no_other_wikis_to_read(self):
+        self.add_pm("backend", "the API")
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0)
+        self.assertNotIn("wiki read <page>", self.hook("s1", "startup"))
+
     def test_zero_pms_gets_only_the_session_id(self):
         self.assertEqual(self.hook("s9"), "OKe session id: s9")
 

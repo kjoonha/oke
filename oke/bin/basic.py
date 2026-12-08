@@ -80,6 +80,9 @@ def rebind_sessions(oke, old, new):
                 pass
 
 
+PEEK_INDEX_LINES = 12  # of each other PM's index.md a bound session starts with
+
+
 def roster(oke, state):
     return [(name, oke.wiki.soul_about(oke.pm_wiki_path(name)) or "") for name in sorted(state["pms"])]
 
@@ -203,11 +206,17 @@ def start_context(oke, session, source):
     rows = roster(oke, state)
     command = oke_command(oke)
     if bound and bound in state["pms"]:
+        others = [(n, oke.pm_wiki_path(n)) for n, _ in rows if n != bound]
+        peek = ("\n\n%s\nWhen the user's request reaches another PM's area, read the pages of its index that fit "
+                "(`%s wiki read <page> --wiki <pm>`), read-only: never edit another PM's wiki. Tell the user in "
+                "one line, in the user's language, which PM's page you read." % (
+                    oke.wiki.pm_wikis_block(others, limit=PEEK_INDEX_LINES).strip(), command)) if others else ""
         return ("You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s\n\n"
-                "OKe PMs:\n%s\n\n"
+                "OKe PMs:\n%s%s\n\n"
                 "When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` prints "
                 "a preamble to put at the top of the Agent prompt." % (
-                    bound, session, source, oke.memory_snapshot(bound, soul=True), roster_text(rows), command))
+                    bound, session, source, oke.memory_snapshot(bound, soul=True), roster_text(rows), peek,
+                    command))
     if not rows:
         return "OKe session id: %s" % session
     return (
