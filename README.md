@@ -61,7 +61,7 @@ You need Claude Code 2.1.322 or later, Python 3.8 or later (standard library onl
 There is nothing to run. Work as you always do.
 
 1. **OKe learns in the background.** When a session ends, compacts or grows long, a hook has a small model read it and keep what the next session should know: build and test commands, conventions, traps, your corrections, the steps of a job you will do again. Nothing about a one-off task. The first session that teaches something creates your first PM (a named role, like `backend`).
-2. **The next session in that folder starts as that PM.** The band above the prompt says so once (`✦ working as backend, this folder's PM`), and Claude starts with what the PM knows. In a folder with no PM yet, Claude picks the PM that fits your request, or works plainly.
+2. **Each session picks its PM.** From the nature of your request, Claude picks the PM that fits, works with what it knows, and tells you in one line (none fits: it works plainly). Binding asks no permission.
 3. **Sessions of one PM share it live.** What a PM learns in one session reaches its other sessions with your next prompt, in any folder.
 
 ## See it and control it

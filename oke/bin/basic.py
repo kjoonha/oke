@@ -78,84 +78,11 @@ def rebind_sessions(oke, old, new):
                 touch_session(oke, session, pm=new)
             except (IOError, OSError):
                 pass
-    folders = read_folders(oke)
-    if any(v.get("pm") == old for v in folders.values()):
-        for v in folders.values():
-            if v.get("pm") == old:
-                v["pm"] = new
-        try:
-            oke.write_json_atomic(folders_path(oke), folders)
-        except (IOError, OSError):
-            pass
 
-
-# ---------------------------------------------------------------- folders: the PM a folder's sessions work as
 
 def folder_key(oke, path):
-    """`path` as learn.exclude and the folder map compare it: absolute, ~ expanded, normalized."""
+    """`path` as learn.exclude compares it: absolute, ~ expanded, normalized."""
     return oke.normalize_path(os.path.abspath(os.path.expanduser(oke.native_path(str(path).strip()))))
-
-
-def project_root(path):
-    """The top of the git checkout `path` is in (the nearest folder holding `.git`), else `path`: a file
-    check per level, no git process, so a session started in a subfolder finds its repository's PM."""
-    here = os.path.abspath(path)
-    while True:
-        if os.path.exists(os.path.join(here, ".git")):
-            return here
-        up = os.path.dirname(here)
-        if up == here:
-            return os.path.abspath(path)
-        here = up
-
-
-def folders_path(oke):
-    return os.path.join(oke.oke_home(), "folders.json")
-
-
-def read_folders(oke):
-    """{folder: {"pm", "time"}}: the PM each folder's sessions last worked as."""
-    try:
-        with io.open(folders_path(oke), encoding="utf-8") as f:
-            got = json.load(f)
-    except (IOError, OSError, ValueError):
-        return {}
-    return dict((k, v) for k, v in got.items() if isinstance(v, dict)) if isinstance(got, dict) else {}
-
-
-def remember_folder(oke, cwd, pm):
-    """The folder of `cwd` (its repository's top) works as `pm` from now on; None forgets it. Best effort."""
-    if not isinstance(cwd, str) or not cwd.strip():
-        return
-    try:
-        key = folder_key(oke, project_root(cwd))
-        folders = read_folders(oke)
-        if pm:
-            if (folders.get(key) or {}).get("pm") == pm:
-                return
-            folders[key] = {"pm": pm, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}
-        elif key in folders:
-            folders.pop(key)
-        else:
-            return
-        oke.write_json_atomic(folders_path(oke), folders)
-    except (IOError, OSError, ValueError):
-        pass
-
-
-def folder_pm(oke, state, cwd):
-    """The PM the folder of `cwd` works as (its own entry, else the nearest folder above it with one), or None."""
-    if not isinstance(cwd, str) or not cwd.strip():
-        return None
-    folders = read_folders(oke)
-    if not folders:
-        return None
-    here = folder_key(oke, project_root(cwd))
-    best = None
-    for key, v in folders.items():
-        if v.get("pm") in state["pms"] and oke.under(here, key) and (best is None or len(key) > len(best)):
-            best = key
-    return folders[best]["pm"] if best else None
 
 
 PEEK_INDEX_LINES = 12  # of each other PM's index.md a bound session starts with
@@ -220,8 +147,7 @@ def cmd_be(oke, args):
     if args.none:
         if args.pm or args.subagent or not args.session:
             return oke.fail("usage: oke be --none --session <id>")
-        rec = touch_session(oke, args.session, pm=None, auto=False)
-        remember_folder(oke, rec.get("cwd"), None)  # this folder's next session is not bound by itself either
+        touch_session(oke, args.session, pm=None)
         print(json.dumps({"session": args.session, "pm": None}))
         return 0
     if not args.pm or bool(args.session) == bool(args.subagent):
@@ -236,8 +162,7 @@ def cmd_be(oke, args):
     rec = read_session(oke, args.session) or {}
     if rec.get("pm") and rec["pm"] != args.pm:
         file_before_switch(oke, args.session, rec)
-    rec = touch_session(oke, args.session, pm=args.pm, auto=False)
-    remember_folder(oke, rec.get("cwd"), args.pm)  # this folder's next session starts as this PM
+    touch_session(oke, args.session, pm=args.pm)
     print(json.dumps({"session": args.session, "pm": args.pm, "note": bound_note(oke_command(oke)),
                       "snapshot": oke.memory_snapshot(args.pm, soul=True)}, ensure_ascii=False))
     return 0
@@ -282,17 +207,9 @@ def team_pm(oke, session):
 def start_context(oke, session, source):
     """The text a session starts with, or None."""
     state = oke.load_state()
-    rec = read_session(oke, session) or {}
-    bound = rec.get("pm")
+    bound = (read_session(oke, session) or {}).get("pm")
     rows = roster(oke, state)
     command = oke_command(oke)
-    if bound and bound in state["pms"] and rec.get("auto"):
-        auto = ("\n\nOKe bound this session to PM %s by itself: this folder's sessions work as it. If the user's "
-                "request clearly belongs to another PM's area, switch with `%s be <pm> --session %s` (or "
-                "`%s be --none --session %s` when no PM fits) before working. Tell the user in one line, in the "
-                "user's language, which PM you work as." % (bound, command, session, command, session))
-    else:
-        auto = ""
     if bound and bound in state["pms"]:
         others = [(n, oke.pm_wiki_path(n)) for n, _ in rows if n != bound]
         peek = ("\n\n%s\nWhen the user's request reaches another PM's area, read the pages of its index that fit "
@@ -302,9 +219,9 @@ def start_context(oke, session, source):
         return ("You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s\n\n"
                 "OKe PMs:\n%s%s\n\n"
                 "When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` prints "
-                "a preamble to put at the top of the Agent prompt.%s" % (
+                "a preamble to put at the top of the Agent prompt." % (
                     bound, session, source, oke.memory_snapshot(bound, soul=True), roster_text(rows), peek,
-                    command, auto))
+                    command))
     if not rows:
         return "OKe session id: %s" % session
     return (
@@ -450,22 +367,6 @@ def subagent_stop(oke, session, data, team=None):
     spawn_extract(oke, sub)
 
 
-def auto_bind(oke, session, cwd):
-    """An unbound session in a folder whose sessions work as a PM starts as that PM, with no model call and no
-    command to allow; the session may still switch (start_context says how). The band says it once."""
-    rec = read_session(oke, session) or {}
-    if rec.get("pm") or rec.get("agent") or rec.get("orchestrator"):
-        return None
-    state = oke.load_state()
-    pm = folder_pm(oke, state, cwd)
-    if not pm:
-        return None
-    touch_session(oke, session, pm=pm, auto=True)
-    import learn  # imports this module: not at the top
-    learn.tell(oke, session, "working as %s, this folder's PM: %s" % (pm, oke.wiki.soul_about(oke.pm_wiki_path(pm)) or ""))
-    return pm
-
-
 def cmd_hook(oke, args):
     try:
         if os.environ.get("OKE_LEARNER") == "1":
@@ -488,7 +389,7 @@ def cmd_hook(oke, args):
         pm = None
         own = read_session(oke, session) or {}
         if cwd and not team and own.get("cwd") != cwd:
-            own = touch_session(oke, session, cwd=cwd)  # where it works: learn.exclude and the folder's PM
+            own = touch_session(oke, session, cwd=cwd)  # where it works: learn.exclude reads it
         orch = is_orchestrator(oke, session)
         if orch:
             # it learns into the shared wiki, also when this session worked as a PM before /oke:team
@@ -520,8 +421,6 @@ def cmd_hook(oke, args):
         set_transcript(oke, session, data.get("transcript_path"))
         if child_role():
             return 0  # a worker has its wikis in its system prompt; a reviewer gets none
-        if not team:
-            auto_bind(oke, session, cwd or own.get("cwd"))
         text = start_context(oke, session, str(data.get("source") or ""))
         if text:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",

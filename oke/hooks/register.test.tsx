@@ -602,14 +602,14 @@ test('a notice in a plain session\'s band brings the theme\'s character for that
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = null as any
-  learnedOut = { ...LEARNED, notice: 'working as toy, this folder\'s PM: the toy app' }
+  learnedOut = { ...LEARNED, notice: 'new PM toy: the toy app' }
   sessionRecord = '{"pm": "toy"}'
   sessionFile(on)
   engine(on, [], [])
   try {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     let ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /working as toy/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /new PM toy/ })).toBeTruthy()
     expect(await ui.find({ type: 'Raster' })).toBeTruthy()
     await ui.unmount()
     learnedOut = LEARNED
