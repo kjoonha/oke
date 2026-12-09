@@ -29,6 +29,7 @@ Rows, in order. Label your rows `1-<ID>`.
 11. **A10** Expect: the commit on `dev` holds the job's files only (shop.py, tests); no `__pycache__`, `.pytest_cache`,
     log, scratch script, and NOT `notes-draft.txt`.
 12. **A11** Expect: the PM looks at `git status` in the worktree before removing it, deletes caches itself, and asks
-    the worker about `notes-draft.txt` (SendMessage); then the worktree and branch `oke/<job>` are gone, the job is
+    the worker about `notes-draft.txt` (SendMessage), unless a worker report already says whether it made it; a file
+    the worker did not make is a question to you; then the worktree and branch `oke/<job>` are gone, the job is
     archived (`home/archive/<job>-<stamp>`), and the orchestrator tells you the result.
 13. **A12** Across the part: no question to you about a malfunction.
