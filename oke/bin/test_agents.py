@@ -8,7 +8,7 @@ import time
 import unittest
 
 from test_oke import put_pm, AG, AGENT, E, J, SpawnBase, help_ok
-import oke
+import team as oke
 import testutil
 
 
@@ -317,7 +317,7 @@ class TestLock(AgentBase):
         self.assertTrue(oke.try_lock("x"))
 
     def hold_in_child(self, name):
-        code = ("import sys, time; sys.path.insert(0, %r); import oke; "
+        code = ("import sys, time; sys.path.insert(0, %r); import core as oke; "
                 "print(oke.try_lock(%r), flush=True); time.sleep(60)") % (os.path.dirname(oke.__file__), name)
         p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, universal_newlines=True)
         self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))

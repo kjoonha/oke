@@ -6,7 +6,7 @@ import os
 
 from test_pm_jobs import PmJobBase
 import basic
-import oke
+import team as oke
 
 
 class FakeRuntime(object):

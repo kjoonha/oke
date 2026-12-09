@@ -8,7 +8,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if python3 -c '' 2>/dev/null; then python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-start; else python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-start; fi"
+            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-start"
           }
         ]
       }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if python3 -c '' 2>/dev/null; then python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook pre-compact; else python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook pre-compact; fi"
+            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook pre-compact"
           }
         ]
       }
@@ -28,17 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if python3 -c '' 2>/dev/null; then python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook stop; else python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook stop; fi"
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "if python3 -c '' 2>/dev/null; then python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook prompt; else python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook prompt; fi"
+            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook stop"
           }
         ]
       }
@@ -48,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if python3 -c '' 2>/dev/null; then python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end; else python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end; fi"
+            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end"
           }
         ]
       }
@@ -58,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if python3 -c '' 2>/dev/null; then python3 \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook subagent-stop; else python \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook subagent-stop; fi"
+            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook subagent-stop"
           }
         ]
       }

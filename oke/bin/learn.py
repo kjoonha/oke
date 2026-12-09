@@ -27,7 +27,12 @@ NL = chr(10)
 CREATE_NO_WINDOW = 0x08000000  # a detached parent's child gets no console window on Windows
 TIMEOUT = 300  # seconds the model call may take
 MATCH_RATIO = 0.6  # a new PM's soul line this close to an existing PM's is that PM
-LEARN_DEFAULTS = {"model": "sonnet", "every_kb": 200}
+# model: the extractor's; every_kb: transcript growth before the Stop hook extracts mid-session; first_kb: the
+# same for a session's first extraction (so its first facts show while it runs); min_chars: a condensed session
+# shorter than this asks no model (an empty or one-line session); daily_usd: no extraction once today's calls
+# cost this much (0: no cap); enabled: false pauses learning; exclude: folders whose sessions are never read
+LEARN_DEFAULTS = {"model": "sonnet", "every_kb": 200, "first_kb": 50, "min_chars": 150, "daily_usd": 2.0,
+                  "enabled": True, "exclude": []}
 
 
 def learn_dir(oke):
@@ -40,6 +45,38 @@ def queue_dir(oke):
 
 def settings(oke):
     return dict(LEARN_DEFAULTS, **(oke.load_config().get("learn") or {}))
+
+
+def excluded(oke, cwd, cfg=None):
+    """The `learn.exclude` entry the folder `cwd` is in (or under), or None."""
+    if not isinstance(cwd, str) or not cwd.strip():
+        return None
+    folder_key = basic.folder_key
+    here = folder_key(oke, cwd)
+    tops = (cfg or settings(oke)).get("exclude") or []
+    for top in [tops] if isinstance(tops, str) else tops if isinstance(tops, list) else []:
+        if isinstance(top, str) and top.strip() and oke.under(here, folder_key(oke, top)):
+            return top
+    return None
+
+
+def learning_off(oke, cwd):
+    """Why a session in folder `cwd` learns nothing, or None: learning is paused, or the folder is excluded."""
+    cfg = settings(oke)
+    if cfg.get("enabled") is False:
+        return "learning is paused (learn.enabled is false)"
+    top = excluded(oke, cwd, cfg)
+    return "the folder is excluded (learn.exclude: %s)" % top if top else None
+
+
+def over_budget(oke):
+    """Today's extraction cost when it reached `learn.daily_usd`, else None."""
+    try:
+        cap = float(settings(oke).get("daily_usd") or 0)
+    except (TypeError, ValueError):
+        cap = 0
+    spent = cost_today(oke)
+    return spent if cap > 0 and spent >= cap else None
 
 
 def note(oke, text):
@@ -314,7 +351,7 @@ def run_model(oke, prompt, session=None):
     if lean:  # the user's plugins and hooks stay out; `project` is the empty learn/ folder
         cmd += ["--setting-sources", "project", "--settings", lean]
     # no Claude session variables (the learner is not nested in this session), no herdr, no plugin dirs
-    env = dict((k, v) for k, v in oke.runtime_bg.child_env().items() if not k.startswith("HERDR_"))
+    env = dict((k, v) for k, v in runtime_bg.child_env().items() if not k.startswith("HERDR_"))
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     env["OKE_LEARNER"] = "1"
     kw = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
@@ -387,6 +424,27 @@ def extract_locked(oke, session):
         return oke.fail("cannot read the transcript: %s" % e)
     text = cap_newest("\n".join(condense(lines)))
     meta = transcript_meta(lines)
+    off = learning_off(oke, meta["cwd"] or rec.get("cwd"))
+    if off or len(text.strip()) < int(settings(oke).get("min_chars") or 0):
+        if off:
+            note(oke, "extract %s skipped: %s" % (session, off))
+        basic.touch_session(oke, session, offset=new_offset, failed_at=None)  # this part is never read
+        return apply_queue(oke)
+    spent = over_budget(oke)
+    if spent is not None:
+        note(oke, "extract %s skipped: today's extractions cost $%.2f, learn.daily_usd is reached" % (session, spent))
+        try:  # the offset stays (a later day may read it); the Stop hook waits for `every_kb` more before it looks again
+            basic.touch_session(oke, session, failed_at=os.path.getsize(rec["transcript"]))
+        except (IOError, OSError):
+            pass
+        capped = os.path.join(learn_dir(oke), "capped-%s" % time.strftime("%Y-%m-%d"))
+        if not os.path.exists(capped):  # the band says it once a day
+            try:
+                io.open(capped, "w").close()
+            except (IOError, OSError):
+                pass
+            tell(oke, session, u"learning paused for today: extractions cost $%.2f (learn.daily_usd)" % spent)
+        return 0
     if text.strip() and meta["cwd"]:  # where the session ran: a fact's files are relative to its repository
         text = "session folder: %s%s\n%s" % (meta["cwd"], " (git branch %s)" % meta["branch"] if meta["branch"] else "",
                                              text)
@@ -471,6 +529,9 @@ def choose_pm(oke, state, entry):
             pm = create_pm(oke, state, want["new"])
     if pm and not bound and entry.get("session"):
         basic.touch_session(oke, entry["session"], pm=pm)
+        if not srec.get("agent"):  # the folder's next session starts as this PM (an agent's folder is its parent's)
+            meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+            basic.remember_folder(oke, srec.get("cwd") or meta.get("cwd"), pm)
     return pm
 
 
@@ -747,6 +808,16 @@ def set_notice(oke, session, text):
     for kind, body in (("notice", text), ("noticed", "")):
         with io.open(notice_path(oke, session, kind), "w", encoding="utf-8", newline="\n") as f:
             f.write(body)
+
+
+def tell(oke, session, text):
+    """The band's one-time line for a session, which (unlike set_notice) leaves its first fact's notice to come."""
+    try:
+        os.makedirs(learn_dir(oke), exist_ok=True)
+        with io.open(notice_path(oke, session), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    except (IOError, OSError):
+        pass
 
 
 def take_notice(oke, session):
@@ -1581,6 +1652,49 @@ def cmd_forget(oke, args):
     return 0
 
 
+def config_path(oke):
+    return os.path.join(oke.oke_home(), "config.json")
+
+
+def cmd_learn_set(oke, action, folder):
+    """`oke learn pause|resume|exclude|status`: the `learn` keys of config.json, the user's other keys kept."""
+    path = config_path(oke)
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            config = json.load(f)
+    except (IOError, OSError):
+        config = {}
+    except ValueError as e:
+        return oke.fail("config.json is not valid JSON (%s): fix it by hand first" % e)
+    if not isinstance(config, dict):
+        return oke.fail("config.json is not a JSON object: fix it by hand first")
+    learn = config.get("learn") if isinstance(config.get("learn"), dict) else {}
+    tops = learn.get("exclude") if isinstance(learn.get("exclude"), list) else []
+    if action != "status":
+        if action == "pause":
+            learn["enabled"] = False
+        elif action == "resume":
+            learn.pop("enabled", None)
+        else:
+            top = os.path.abspath(os.path.expanduser(oke.native_path(folder))).replace("\\", "/")
+            key = basic.folder_key(oke, top)
+            tops = [t for t in tops if not (isinstance(t, str) and basic.folder_key(oke, t) == key)]
+            if action == "exclude":
+                tops.append(top)
+            learn["exclude"] = tops
+            if not tops:
+                learn.pop("exclude")
+        config["learn"] = learn
+        if not learn:
+            config.pop("learn")
+        oke.write_json_atomic(path, config)
+    cfg = settings(oke)
+    print(json.dumps({"enabled": cfg.get("enabled") is not False, "exclude": cfg.get("exclude") or [],
+                      "model": cfg.get("model"), "daily_usd": cfg.get("daily_usd"), "cost_today": cost_today(oke)},
+                     ensure_ascii=False))
+    return 0
+
+
 def add_parser(sub, oke):
     un = sub.add_parser("undo", help="put back what the PM's newest extraction wrote (basic mode)")
     un.add_argument("--pm", help="the PM (`shared`: what the orchestrator learned); the only one when there is just one")
@@ -1611,3 +1725,12 @@ def add_parser(sub, oke):
     ex.set_defaults(func=lambda args: cmd_extract(oke, args))
     ap = ls.add_parser("apply", help="the curator: write the queued extractions into the wikis")
     ap.set_defaults(func=lambda args: apply_queue(oke))
+    ls.add_parser("pause", help="learn nothing from any session until `oke learn resume`") \
+        .set_defaults(func=lambda args: cmd_learn_set(oke, "pause", None))
+    ls.add_parser("resume", help="learn again").set_defaults(func=lambda args: cmd_learn_set(oke, "resume", None))
+    lx = ls.add_parser("exclude", help="never read sessions in this folder (and below); --remove takes it back")
+    lx.add_argument("folder", nargs="?", default=".", help="default: the current folder")
+    lx.add_argument("--remove", action="store_true")
+    lx.set_defaults(func=lambda args: cmd_learn_set(oke, "include" if args.remove else "exclude", args.folder))
+    ls.add_parser("status", help="whether learning is on, the excluded folders and today's cost") \
+        .set_defaults(func=lambda args: cmd_learn_set(oke, "status", None))

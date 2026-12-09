@@ -7,7 +7,7 @@ import time
 
 from test_children import ChildBase
 from test_pm_jobs import PmJobBase, REPORT
-import oke
+import team as oke
 
 NOW = int(time.time())
 

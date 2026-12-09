@@ -5,7 +5,7 @@ import io
 import os
 import unittest
 
-import oke
+import team as oke
 from test_oke import J, SpawnBase, help_ok, put_pm
 
 

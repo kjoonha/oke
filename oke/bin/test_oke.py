@@ -12,7 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import oke  # noqa: E402
+import team as oke  # noqa: E402
 import basic  # noqa: E402
 import runtime_herdr  # noqa: E402
 import testutil  # noqa: E402

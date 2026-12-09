@@ -197,3 +197,9 @@ def watch(oke, agent, polls=3, seen=None):
     known = any((r.get("pm") or {}).get("agent") == agent for r in state["pms"].values())
     lines = oke.pass_on_untold(state) if known else []
     return "\n".join(lines) if lines else None
+
+
+def read_text(path):
+    """A file's text as UTF-8, closed at once (a bare open() leaks it and reads in the locale's encoding)."""
+    with io.open(path, encoding="utf-8") as f:
+        return f.read()

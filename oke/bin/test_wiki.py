@@ -5,7 +5,7 @@ import json
 import os
 
 from test_oke import put_pm, J, SpawnBase, help_ok  # noqa: F401
-import oke
+import team as oke
 import wiki
 
 
@@ -217,6 +217,23 @@ class TestWiki(SpawnBase):
             self.assertEqual(self.memory("add", "--target", "memory", "--text", fine, "--dup-ok"), 0, fine)
         self.assertEqual(self.page("x.md", "when: x\n- the system prompt lives in prompts/system.md\n", "new",
                                    "--dup-ok"), 0, self.err)
+
+    def test_secret_values_are_refused_but_where_a_secret_lives_is_kept(self):
+        for bad in ("deploy with token ghp_abcdefghijklmnopqrstuvwx1234", "the db is postgres://admin:hunter2@db:5432/app",
+                    "the key is sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv", "aws AKIAIOSFODNN7EXAMPLE",
+                    "password=hunter22 for the staging db", "the api_key: 9f8e7d6c5b4a",
+                    "-----BEGIN OPENSSH PRIVATE KEY-----", "slack xoxb-1234567890-abcdefghij",
+                    "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+                    "the DB password is s3cretPass"):
+            self.assertEqual(self.memory("add", "--target", "memory", "--text", bad), 1, bad)
+            self.assertIn("refused: the text holds", self.err)
+            self.assertEqual(self.page("x.md", "when: x\n- %s\n" % bad), 1, bad)
+        for fine in ("the token is in $GITHUB_TOKEN", "postgres://user:$DB_PASSWORD@localhost/app is the test db",
+                     "postgres://app:<password>@db/app", "the password is stored in 1Password under staging-db",
+                     'api_key = os.environ["API_KEY"] in settings.py', "set password=$PGPASSWORD before psql",
+                     "api_key=settings.API_KEY in the client", "sk-learn is not a package: import sklearn",
+                     "the password field must be at least 12 chars", "redis://:${REDIS_PASS}@cache:6379 in compose"):
+            self.assertEqual(self.memory("add", "--target", "memory", "--text", fine, "--dup-ok"), 0, fine + self.err)
 
     def test_a_learning_fork_may_write_after_the_job_was_archived(self):
         self.verified("fix-a")

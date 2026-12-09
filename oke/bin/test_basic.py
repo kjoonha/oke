@@ -7,7 +7,7 @@ import unittest
 
 from test_oke import SpawnBase  # noqa: F401
 import basic
-import oke
+import team as oke
 
 
 class TestBasic(SpawnBase):

@@ -8,7 +8,7 @@ import unittest
 
 from test_pm_jobs import S3Base, NL
 from test_oke import J
-import oke
+import team as oke
 
 
 def QUESTION(seq, body):

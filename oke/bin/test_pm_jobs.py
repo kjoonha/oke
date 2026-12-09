@@ -7,7 +7,7 @@ import unittest
 
 from test_oke import put_pm, AG, AGENT, J, OK, SpawnBase
 from test_agents import AgentBase
-import oke
+import team as oke
 import testutil
 
 

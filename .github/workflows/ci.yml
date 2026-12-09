@@ -7,11 +7,19 @@ on:
 
 jobs:
   test:
-    # 22.04 still has Python 3.8 builds; the oldest Python OKe supports (stdlib only)
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python: ["3.8", "3.12"]
+        include:
+          # 22.04 still has Python 3.8 builds; the oldest Python OKe supports (stdlib only)
+          - {os: ubuntu-22.04, python: "3.8"}
+          - {os: ubuntu-22.04, python: "3.12"}
+          - {os: macos-latest, python: "3.12"}
+          - {os: windows-latest, python: "3.12"}
+    defaults:
+      run:
+        shell: bash  # Git Bash on Windows: the hooks run in it there too
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,3 +51,16 @@ jobs:
         run: python -m unittest discover -s bench/memory -p "test_*.py"
       - name: drill tests (its setup and checks; no AI)
         run: python -m unittest discover -s drill -p "test_*.py"
+
+  mod:
+    # the band, board, watch and permission rules of oke/hooks/register.tsx, in Claude Code's own test runner
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+      - name: mod tests
+        run: claude plugin test oke

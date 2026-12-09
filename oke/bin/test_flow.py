@@ -11,7 +11,7 @@ import unittest
 
 from test_oke import AGENT
 from test_pm_jobs import PmJobBase, REPORT, S3Base, NL
-import oke
+import team as oke
 import testutil
 
 
