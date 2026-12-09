@@ -805,26 +805,34 @@ def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None):
     carries `[verify first: ...]`; with no provenance the text is what it always was."""
     slash = lambda p: p.replace("\\", "/")  # noqa: E731
     marks, flagged_pages = _flags([pm_wiki, shared])
-    head = ("OKe wrote this from the wikis when it gave this assignment; it stays as it is for this session. "
-            "Open a page when its `when:` line fits: `<wiki>/pages/<page>` (read it with any file tool). "
-            "Wikis: %s%s." % ("PM %s: %s, " % (pm, slash(pm_wiki)) if pm_wiki else "", "shared: " + slash(shared)))
+    # an empty file is left out, not shown as "none": a fresh PM's snapshot was mostly empty blocks
+    blocks = []
+    if soul and pm_wiki:
+        blocks.append(("soul.md (who you are)", _read(os.path.join(pm_wiki, "soul.md"))))
+    blocks.append(("user.md (the user: preferences and corrections)",
+                   _marked(shared, "user.md", _read(os.path.join(shared, "user.md")), marks)))
+    pages = []  # the wikis whose index lists a page: only then does the snapshot say where pages live
+    if pm_wiki:
+        blocks.append(("memory.md of PM %s" % pm,
+                       _marked(pm_wiki, "memory.md", _read(os.path.join(pm_wiki, "memory.md")), marks)))
+        index = _read(os.path.join(pm_wiki, "index.md"))
+        blocks.append(("index.md of PM %s (pages in `%s/pages/`)" % (pm, slash(pm_wiki)), index))
+        if (index or "").strip():
+            pages.append(pm_wiki)
+    blocks.append(("memory.md of the shared wiki",
+                   _marked(shared, "memory.md", _read(os.path.join(shared, "memory.md")), marks)))
+    index = _read(os.path.join(shared, "index.md"))
+    blocks.append(("index.md of the shared wiki (pages in `%s/pages/`)" % slash(shared), index))
+    if (index or "").strip():
+        pages.append(shared)
+    head = "OKe wrote this from the wikis when this session started; it stays as it is for this session."
+    if pages:
+        head += " Open a page when its `when:` line fits (read it with any file tool)."
     if marks or flagged_pages:
         head += " A line marked `[verify first: ...]` names a file that changed since OKe learned it: check it before relying on it."
     parts = [SNAPSHOT_HEAD, head, ""]
-    if soul and pm_wiki:
-        parts.append(_block("soul.md (who you are)", _read(os.path.join(pm_wiki, "soul.md"))
-                            or "none: OKe has no soul.md for this PM"))
-    parts.append(_block("user.md (the user: preferences and corrections)",
-                        _marked(shared, "user.md", _read(os.path.join(shared, "user.md")), marks)))
-    if pm_wiki:
-        parts.append(_block("memory.md of PM %s" % pm,
-                            _marked(pm_wiki, "memory.md", _read(os.path.join(pm_wiki, "memory.md")), marks)))
-        parts.append(_block("index.md of PM %s (pages in %s/pages/)" % (pm, slash(pm_wiki)),
-                            _read(os.path.join(pm_wiki, "index.md"))))
-    parts.append(_block("memory.md of the shared wiki",
-                        _marked(shared, "memory.md", _read(os.path.join(shared, "memory.md")), marks)))
-    parts.append(_block("index.md of the shared wiki (pages in %s/pages/)" % slash(shared),
-                        _read(os.path.join(shared, "index.md"))))
+    kept = [_block(title, text) for title, text in blocks if (text or "").strip()]
+    parts.extend(kept or ["Nothing learned yet.\n"])
     if pms is not None:
         parts.append(pm_wikis_block(pms))
     if flagged_pages:
