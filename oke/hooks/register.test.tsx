@@ -447,7 +447,8 @@ test('a worker session keeps its task list in the job folder its launch named', 
     on('tool.call', () => ({ result: { task: { id: '1' } } }))
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await $.tool.call({ tool: 'TaskCreate', subject: 'add neg', description: 'd' } as any)
-    expect(writes.map(w => w.path.replace(/\\/g, '/'))).toContain('C:/h/jobs/fix-a/fix-a-w/todos.json')
+    // Windows resolves /h to C:/h; elsewhere it stays /h
+    expect(writes.map(w => w.path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, ''))).toContain('/h/jobs/fix-a/fix-a-w/todos.json')
   } finally {
     tickRole = was
   }
@@ -1347,7 +1348,7 @@ test('nudges are told once each; a malformed one is skipped', () => {
 test('a PM, worker or reviewer writes its heartbeat on a tool call, at most once in 30 s', async ($, on) => {
   const writes: string[] = []
   on('fs.write', (_: any, e: any) => {
-    writes.push(String(e.path).replace(/\\/g, '/'))
+    writes.push(String(e.path).replace(/\\/g, '/').replace(/^[A-Za-z]:/, ''))  // C:/oke on Windows, /oke elsewhere
     return { value: undefined }
   })
   on('tool.call', () => ({ result: {} }))
@@ -1355,7 +1356,7 @@ test('a PM, worker or reviewer writes its heartbeat on a tool call, at most once
   await s.clock.advance(10_000)  // its first tick names its folder
   const beats = () => writes.filter(p => p.endsWith('/active'))
   await $.tool.call({ tool: 'Read', file_path: 'C:/x.txt' } as any)
-  expect(beats()).toEqual(['C:/oke/jobs/j/w1/active'])
+  expect(beats()).toEqual(['/oke/jobs/j/w1/active'])
   await $.tool.call({ tool: 'Read', file_path: 'C:/y.txt' } as any)
   expect(beats().length).toBe(1)
 })
@@ -1563,7 +1564,7 @@ test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` c
   let next = 'k1'
   on('agent.spawn', () => ({ model: 'm', agentId: next }))
   const files: Record<string, string> = {}
-  const key = (p: string) => String(p).replace(/\\/g, '/')
+  const key = (p: string) => String(p).replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')  // C:/oke on Windows, /oke elsewhere
   on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
   on('fs.write', (_: any, e: any) => {
     files[key(e.path)] = e.text
@@ -1579,10 +1580,10 @@ test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` c
     await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'k1' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'p1' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', usage } as any)  // the PM's own turn
-    const job = files['C:/oke/jobs/fix-typo/usage.csv']!.trim().split('\n')
+    const job = files['/oke/jobs/fix-typo/usage.csv']!.trim().split('\n')
     expect(job[0]).toBe('time,model,input,output,cache_read,cache_write')
     expect(job.length).toBe(3)
-    expect(files['C:/oke/jobs/j/w1/usage.csv']!.trim().split('\n').length).toBe(2)
+    expect(files['/oke/jobs/j/w1/usage.csv']!.trim().split('\n').length).toBe(2)
   } finally {
     tickJobs = {}
   }

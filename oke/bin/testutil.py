@@ -11,6 +11,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The temp folder by its real path: OKe resolves the paths it keeps, and on macOS /var is a link to /private/var,
+# on a Windows runner RUNNER~1 is a short name for runneradmin. Every test module of a discover run shares this.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
 FAKE_HERDR = os.path.join(HERE, "fake", "herdr.py")
 
 _templates = {}
