@@ -1580,10 +1580,12 @@ test('a job subagent\'s turn goes to its job\'s usage.csv, so `oke cost <job>` c
     await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'k1' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'p1' } as any)
     await $.turn.complete({ ...TURN, reason: 'answer', usage } as any)  // the PM's own turn
-    const job = files['/oke/jobs/fix-typo/usage.csv']!.trim().split('\n')
+    // by the path's end: the home is C:/oke, which only Windows reads as a drive path
+    const at = (end: string) => files[Object.keys(files).find(p => p.endsWith(end)) ?? '']
+    const job = at('/oke/jobs/fix-typo/usage.csv')!.trim().split('\n')
     expect(job[0]).toBe('time,model,input,output,cache_read,cache_write')
     expect(job.length).toBe(3)
-    expect(files['/oke/jobs/j/w1/usage.csv']!.trim().split('\n').length).toBe(2)
+    expect(at('/oke/jobs/j/w1/usage.csv')!.trim().split('\n').length).toBe(2)
   } finally {
     tickJobs = {}
   }
