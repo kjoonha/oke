@@ -74,3 +74,17 @@ claude plugin install oke@oke
 ```
 
 This is the same place a marketplace from GitHub lives. The plugin is read from this folder, so do not delete it (`claude plugin marketplace remove oke` removes it with the marketplace). For a new version, unpack it into the same folder again and run `claude plugin marketplace update oke`.
+
+## Update
+
+`claude plugin marketplace update oke`, then `claude plugin update oke@oke`.
+
+## Development
+
+```
+cd oke/bin && python -m unittest discover -p "test_*.py"   # CLI and runtime tests
+claude plugin test oke                                     # mod (band, board, watch) tests
+python bench/memory/eval.py outcome --dry-run              # the memory benches (paid without --dry-run)
+```
+
+`oke/bin/oke.py` is the command line: basic mode's commands run on `core.py`, `basic.py` and `learn.py` alone; team mode lives in `team.py`. Python uses the standard library only.

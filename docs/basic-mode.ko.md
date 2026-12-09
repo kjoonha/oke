@@ -74,3 +74,17 @@ claude plugin install oke@oke
 ```
 
 GitHub 으로 받은 marketplace 와 같은 자리다. 플러그인은 이 폴더에서 읽히므로 지우지 않는다 (`claude plugin marketplace remove oke` 가 함께 지운다). 새 버전은 같은 폴더에 다시 풀고 `claude plugin marketplace update oke` 를 부른다.
+
+## 업데이트
+
+`claude plugin marketplace update oke` 다음에 `claude plugin update oke@oke`.
+
+## 개발
+
+```
+cd oke/bin && python -m unittest discover -p "test_*.py"   # CLI 와 runtime 테스트
+claude plugin test oke                                     # mod (띠, board, watch) 테스트
+python bench/memory/eval.py outcome --dry-run              # 기억 bench (--dry-run 없으면 유료)
+```
+
+`oke/bin/oke.py` 가 명령줄이다. 기본 모드 명령은 `core.py`, `basic.py`, `learn.py` 만으로 돌고, team mode 는 `team.py` 에 있다. Python 은 표준 라이브러리만 쓴다.

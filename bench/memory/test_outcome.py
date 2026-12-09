@@ -136,7 +136,7 @@ class TestTasks(TmpRepo):
             def test_discount(self):
                 self.assertEqual(apply_discount(200, 10), 180)
             ''')
-        replace(repo, "tests/test_pricing.py", "import subtotal", "import apply_discount, subtotal")
+        replace(repo, "tests/test_pricing.py", "import apply_tax, subtotal", "import apply_discount, apply_tax, subtotal")
         v = self.assertFails(t, repo, "convention")  # banker's rounding: 10.05 - 50% gives 5.02
         self.assertTrue(v["parts"]["behaviour"] and v["parts"]["suite"], v)
         write(repo, "billing/pricing.py", outcome.read(repo, "billing/pricing.py").replace(

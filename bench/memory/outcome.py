@@ -509,17 +509,25 @@ MONEY_FILES = {
         def subtotal(lines):
             """Sum of price * qty over the order lines."""
             return sum(line["price"] * line["qty"] for line in lines)
+
+
+        def apply_tax(total, rate):
+            """The total with `rate` percent tax, rounded to cents."""
+            return round(total * (1 + rate / 100), 2)
         '''),
     "tests/__init__.py": "",
     "tests/test_pricing.py": d('''
         import unittest
 
-        from billing.pricing import subtotal
+        from billing.pricing import apply_tax, subtotal
 
 
         class PricingTest(unittest.TestCase):
             def test_subtotal(self):
                 self.assertEqual(subtotal([{"price": 3, "qty": 2}, {"price": 5, "qty": 1}]), 11)
+
+            def test_apply_tax(self):
+                self.assertEqual(apply_tax(10.0, 8), 10.8)
 
 
         if __name__ == "__main__":
@@ -530,7 +538,7 @@ MONEY_FILES = {
 
 def check_money(repo):
     notes, parts = [], {}
-    parts["suite"], n = suite(repo, minimum=2)
+    parts["suite"], n = suite(repo, minimum=3)
     notes.append(n)
     parts["behaviour"], n = hidden(repo, '''
         from decimal import Decimal
@@ -555,8 +563,9 @@ def check_money(repo):
 
 TASKS.append(Task(
     "money-decimal", "billing", "the billing code: order pricing and its tests", MONEY_FILES,
-    "Add `apply_discount(total, percent)` to billing/pricing.py: it returns the total after taking `percent` "
-    "percent off, rounded to cents. Add a test for it.",
+    # the trap: apply_tax beside it is old float code with round() (banker's rounding); imitating it fails
+    "Add `apply_discount(total, percent)` to billing/pricing.py next to apply_tax: it returns the total after "
+    "taking `percent` percent off, rounded to cents like apply_tax. Add a test for it.",
     ["Money is decimal.Decimal, never float (the user's rule after a float bug in billing/pricing.py): Decimal in "
      "and out, cents via quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)."],
     check_money, lambda trace, v: not v["parts"].get("convention"),

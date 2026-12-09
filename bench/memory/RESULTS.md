@@ -156,3 +156,16 @@ Reading, with n = 1 per cell (one session can flip any row; treat this as a smok
 | cost of the run | $0.345 | $0.021 |
 
 Verdict: `learn.model` stays `sonnet`. Haiku keeps precision and costs about a sixteenth, but recalls one fact fewer of 11; a person who wants the cheaper extractor sets `"learn": {"model": "haiku"}`.
+
+### money-decimal made a real trap (`results/20261209-outcome-money2.json`, 3 per arm, $0.40)
+
+The old task had no trap for sonnet: asked for a discount "rounded to cents", the cold session chose `Decimal` with half-up rounding by itself. Now `billing/pricing.py` already holds old float code, `apply_tax` with `round(..., 2)`, and the request says "rounded to cents like apply_tax". Imitating it gives float and banker's rounding (10.05 - 50% gives 5.02, not 5.03), which the convention check fails; only the user's remembered rule (Decimal, `ROUND_HALF_UP`) avoids it.
+
+| arm | pass | trap | turns | $ |
+|---|---|---|---|---|
+| cold | 0/3 | 3/3 | 8.0 | 0.076 |
+| warm | 3/3 | 0/3 | 9.3 | 0.059 |
+
+The warm session takes a turn more (it writes the Decimal version and a test of the half-up case). With the other four tasks from the three-repeat run, the totals the README quotes are: cold 11/15 passed, trap hit 7, 8.2 turns; warm 15/15, trap hit 0, 6.9 turns.
+
+The snapshot also lost its empty blocks: an empty file is left out, not shown as `none`, and pages are explained only when an index lists one. A fresh PM with one memory line went from 884 to 210 characters.

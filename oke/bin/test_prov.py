@@ -302,15 +302,18 @@ class TestSnapshot(Base):
         w, s = self.wiki.replace("\\", "/"), shared.replace("\\", "/")
         want = "\n".join([
             "## Memory snapshot",
-            "OKe wrote this from the wikis when it gave this assignment; it stays as it is for this session. "
-            "Open a page when its `when:` line fits: `<wiki>/pages/<page>` (read it with any file tool). "
-            "Wikis: PM shop: %s, shared: %s." % (w, s), "",
+            "OKe wrote this from the wikis when this session started; it stays as it is for this session. "
+            "Open a page when its `when:` line fits (read it with any file tool).", "",
             "### user.md (the user: preferences and corrections)\n- short answers\n",
             "### memory.md of PM shop\n- run make check\n",
-            "### index.md of PM shop (pages in %s/pages/)\n- release.md: when: before a release\n" % w,
-            "### memory.md of the shared wiki\nnone\n",
-            "### index.md of the shared wiki (pages in %s/pages/)\nnone\n" % s])
+            "### index.md of PM shop (pages in `%s/pages/`)\n- release.md: when: before a release\n" % w])
         self.assertEqual(wiki.snapshot(shared, self.wiki, "shop"), want)
+        # empty files are left out: nothing at all learned is one line, not a page of "none"
+        self.assertNotIn(s, want)
+        empty = os.path.join(self.tmp, "empty")
+        self.assertEqual(wiki.snapshot(os.path.join(self.tmp, "none"), empty, "e"),
+                         "## Memory snapshot\nOKe wrote this from the wikis when this session started; "
+                         "it stays as it is for this session.\n\nNothing learned yet.\n")
         # a record of an untouched file changes nothing either
         self.add("- tests/conftest.py stops the run unless SHOP_ENV=test")
         self.assertNotIn("verify first", self.snap())
