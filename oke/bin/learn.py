@@ -529,9 +529,6 @@ def choose_pm(oke, state, entry):
             pm = create_pm(oke, state, want["new"])
     if pm and not bound and entry.get("session"):
         basic.touch_session(oke, entry["session"], pm=pm)
-        if not srec.get("agent"):  # the folder's next session starts as this PM (an agent's folder is its parent's)
-            meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
-            basic.remember_folder(oke, srec.get("cwd") or meta.get("cwd"), pm)
     return pm
 
 

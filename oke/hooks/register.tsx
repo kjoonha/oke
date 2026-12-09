@@ -1755,7 +1755,7 @@ export const register: Register = on => {
       if (!got) return next(e)
       const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
       const open = await read($, learnedOpen)
-      // a notice (a new PM, the first fact, a folder's PM taken up) gets the theme's character, waving, for as
+      // a notice (a new PM, the session's first fact, the daily cap) gets the theme's character, waving, for as
       // long as the line says it: a moment, then the band is one quiet line again
       bandId = got.notice ? e.requestId : null
       if (got.notice) mood = 'wave'
