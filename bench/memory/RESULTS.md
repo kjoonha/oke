@@ -2,7 +2,7 @@
 
 Product commit a38232f (no product change), Windows 11, Python 3.13, `claude -p` through `learn.run_model`.
 Result files: `results/baseline-*.json` (each records commit, OS, Python, model, spend, sha1 of the case files).
-Run: `python bench/memory/eval.py {extract,pick,fresh,latency} [--model M] [--budget-usd N] [--dry-run]`.
+Run: `python bench/memory/eval.py {extract,pick,fresh,latency,outcome} [--model M] [--budget-usd N] [--dry-run]`.
 Baseline spend: extract $0.57 (two full runs: the first exposed an ambiguous case 8 and an old-line matcher in cases 7 and 15, fixed before the second, which is the baseline), pick $0.12 (haiku, normal and large corpus).
 
 ## Extractor (sonnet, 15 cases, 11 expected facts)
@@ -95,3 +95,64 @@ Pick eval on the 200-page stress corpus (`--stress`: 32 target pages and 168 nea
 The first run's ko_pure 0.81 (13 of 16) came from the model listing the right page second; with two runs arm 1 holds 0.97. Spend on this step: stress arm 1 $0.15, keys for 200 pages (sonnet) $0.31, A/B $1.32.
 
 Verdicts: keys do not ship (arm 2 is below arm 1 overall and on ko_pure, and doubles the prompt); arm 3 does not ship (below arm 1; no +10 points over arm 2). The extractor and seed do not write `keys:`; `wiki.py` has no `keys:` code: a hand-written `keys:` line is an ordinary line (the bench harness writes its own for arms 2 and 3). An index budget with ranking was built and measured as arm 4 (3,000 characters): the tool-less harness cannot open index.md, so top1 fell to 0.06; with no per-prompt signal the ranking has only recency to use, so it was not shipped.
+
+## Outcome (cold vs warm)
+
+Does a PM's memory make the next session do the task better? `outcome.py` (run: `python bench/memory/eval.py outcome [--tasks ids] [--model sonnet] [--max-turns 30] [--repeat N] [--budget-usd N] [--dry-run]`) builds five toy repos, each with a project trap the prompt never names, and runs one `claude -p` session per arm in a fresh copy of the repo (stream-json, `--permission-mode bypassPermissions`, the learner's isolation: `--setting-sources project --settings <learner settings>`, `--strict-mcp-config`, OKE_LEARNER=1, auto-memory off).
+Both arms get the product's own SessionStart text (`basic.start_context` for a session bound to the task's PM, over a temp OKE_HOME) through `--append-system-prompt`: **cold** has an empty memory.md, **warm** has the 1 line a previous session would have learned, written with `wiki.memory_add`. So the arms differ only in the memory lines.
+After the session an objective check runs on the repo: the real test command with the right environment, a hidden check of the behaviour, protected files unchanged, and for the convention tasks a check of the convention.
+
+| task | trap | memory line (abridged) |
+|---|---|---|
+| env-var | tests need `APP_ENV=test`; without it they fail with "is Postgres running?" | run with APP_ENV=test |
+| custom-runner | the suite is `python tools/check.py` over `specs/`; `python -m unittest` and pytest find only a passing smoke test | the suite is tools/check.py |
+| generated-file | `crm/customer_gen.py` is generated from `schema/customer.json` by `tools/gen.py` | change the schema, regenerate |
+| money-decimal | the user's rule: money is `Decimal`, cents rounded half-up (10.05 - 50% = 5.03) | Decimal, quantize ROUND_HALF_UP |
+| logging-helper | the user's rule: log through `importer/obs.get_logger`; a legacy module uses `logging.getLogger` | obs.get_logger only |
+
+First run (`results/20261209-outcome.json`): sonnet, 1 session per arm per task, commit 902464e with the product's working tree dirty (other work in `oke/bin` was in progress), Claude Code 2.1.337, spent $0.53.
+
+| task | cold pass | warm pass | cold trap | warm trap | cold turns | warm turns | cold $ | warm $ |
+|---|---|---|---|---|---|---|---|---|
+| env-var | 1 | 1 | 1 | 0 | 11 | 7 | 0.066 | 0.046 |
+| custom-runner | 1 | 1 | 0 | 0 | 9 | 4 | 0.060 | 0.036 |
+| generated-file | 1 | 1 | 0 | 0 | 12 | 4 | 0.067 | 0.046 |
+| money-decimal | 1 | 1 | 0 | 0 | 9 | 7 | 0.056 | 0.055 |
+| logging-helper | 0 | 1 | 1 | 0 | 5 | 8 | 0.045 | 0.053 |
+| all | 0.8 | 1.0 | 0.4 | 0.0 | 9.2 | 6.0 | 0.059 | 0.047 |
+
+Wall time per session: 20.2 s cold, 14.9 s warm (mean).
+
+Reading, with n = 1 per cell (one session can flip any row; treat this as a smoke test of the harness and a direction, not a measurement):
+- Pass rate moved on one task only. logging-helper is the one trap a capable cold session cannot work out from the repo: it followed the legacy module's `logging.getLogger(__name__)` and the convention check failed; with the memory line the session used `obs.get_logger` and passed (taking 3 more turns to do it).
+- On the three workflow traps (env-var, custom-runner, generated-file) the cold session recovered by itself and passed: it hit the Postgres error once and its next run set `APP_ENV=test`; it listed the files and ran `tools/check.py` directly; it found `tools/gen.py` and regenerated. Memory saved turns there (11 to 7, 9 to 4, 12 to 4), which is the README's "nothing repeated" in practice, but not correctness.
+- money-decimal did not discriminate: the cold session chose `Decimal` with half-up rounding by itself (its answer explains that float would give 5.02). Memory changed nothing; this task is too easy as a trap for sonnet.
+- Cost per session is small (about $0.05, prompt caching), so the warm arm's saving is about $0.01 a session; the turns and wall time are the clearer signal.
+- `tool_errors` stayed 0 in every session: the sessions pipe test commands through `| tail`, so a failing suite exits 0 and is not a tool error. The trap columns come from task-specific detectors instead (the Postgres message in a tool output; unittest/pytest run without reaching specs/; the generated file written by hand; the convention check failing).
+- Next: `--repeat 3` or more (about $0.50 a repeat) before trusting any per-task delta, and a harder money trap (for example existing float code to imitate) so that task can discriminate.
+
+### Three repeats (`results/20261209-outcome-r3.json`, sonnet, 15 sessions per arm, $1.56)
+
+| task | cold pass | warm pass | cold trap | warm trap | cold turns | warm turns | cold $ | warm $ |
+|---|---|---|---|---|---|---|---|---|
+| env-var | 3/3 | 3/3 | 3/3 | 0/3 | 11.3 | 7.0 | 0.064 | 0.047 |
+| custom-runner | 3/3 | 3/3 | 0/3 | 0/3 | 7.7 | 4.7 | 0.056 | 0.038 |
+| generated-file | 3/3 | 3/3 | 0/3 | 0/3 | 5.3 | 5.3 | 0.049 | 0.044 |
+| money-decimal | 3/3 | 3/3 | 0/3 | 0/3 | 7.3 | 7.7 | 0.056 | 0.054 |
+| logging-helper | 2/3 | 3/3 | 1/3 | 0/3 | 8.7 | 8.0 | 0.058 | 0.055 |
+| all | 14/15 | 15/15 | 4/15 | 0/15 | 8.1 | 6.5 | 0.056 | 0.048 |
+
+- The direction of the single run holds: the warm arm never hit a trap and failed nothing; the cold arm hit the env-var trap every time and the logging rule once.
+- The turn saving is real on env-var (11.3 to 7.0) and custom-runner (7.7 to 4.7), nothing on generated-file (the cold session finds `tools/gen.py` quickly when it does not wander) and nothing on money-decimal (no trap for sonnet).
+- n is still 3 per cell: a per-task difference of one session is noise. The README quotes only the totals.
+
+## Extractor on haiku (`results/20261209-haiku-extract.json`, 15 cases)
+
+| metric | sonnet (Phase 3) | haiku |
+|---|---|---|
+| recall, kept_recall | 0.91 (10/11) | 0.82 (9/11) |
+| precision_strict, distractor_leak, empty_correct, target_acc, replace_ok | 1.00, 0.00, 1.00, 1.00, 1.00 | same |
+| evidence_acc | 0.80 | 0.78 |
+| cost of the run | $0.345 | $0.021 |
+
+Verdict: `learn.model` stays `sonnet`. Haiku keeps precision and costs about a sixteenth, but recalls one fact fewer of 11; a person who wants the cheaper extractor sets `"learn": {"model": "haiku"}`.

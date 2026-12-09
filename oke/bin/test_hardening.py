@@ -5,7 +5,7 @@ import json
 import os
 import unittest
 
-import oke
+import team as oke
 import runtime_herdr
 from test_oke import put_pm, SpawnBase
 

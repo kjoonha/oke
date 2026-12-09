@@ -6,7 +6,7 @@ import shutil
 import stat
 import unittest
 
-import oke
+import team as oke
 import runtime_herdr
 from test_oke import J, E, OK, SpawnBase  # noqa: F401
 

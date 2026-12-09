@@ -7,7 +7,7 @@ import subprocess
 import unittest
 
 from test_oke import put_pm, SpawnBase
-import oke
+import team as oke
 import runtime_bg
 
 ROWS = [

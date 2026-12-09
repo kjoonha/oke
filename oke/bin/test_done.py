@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 
-import oke
+import team as oke
 import testutil
 from test_oke import SpawnBase
 
@@ -217,7 +217,7 @@ class TestClean(DoneBase):
 
     def test_a_done_job_stays_on_the_board_until_the_user_clears_it(self):
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
-        key = json.loads(open(os.path.join(self.home, "board-done.json")).read())["fix-a"]["pm"]
+        key = json.loads(testutil.read_text(os.path.join(self.home, "board-done.json")))["fix-a"]["pm"]
         card = [j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"] if j["job"] == "fix-a"]
         self.assertEqual(len(card), 1)
         self.assertEqual((card[0]["phase"], card[0]["archived"]), ("done", True))

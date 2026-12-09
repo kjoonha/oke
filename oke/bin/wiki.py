@@ -14,7 +14,7 @@ import re
 import shutil
 import time
 
-from runtime_herdr import write_text_atomic
+from files import write_text_atomic
 
 PAGE_CHARS = 6000
 MEMORY_CHARS = 2200
@@ -110,6 +110,38 @@ INJECTION = [
                 re.I), "a URL that carries secrets"),
     (re.compile(r"\b(?:nc|ncat|netcat|socat)\b[^\n;&|]*" + SECRET, re.I), "a secret sent with netcat"),
 ]
+# A secret's value, never its name: a wiki goes into every later session of the PM, in other folders too,
+# and into `oke pm export` bundles. "the token is in $GITHUB_TOKEN" passes; the token itself does not.
+SECRET_VALUES = [
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "a GitHub token"),
+    (re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"), "an API key (sk-...)"),
+    (re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}"), "a Stripe key"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "an AWS access key"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "a Google API key"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "a Slack token"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"), "a GitLab token"),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"), "an npm token"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), "a JSON web token"),
+    (re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"), "a private key"),
+    # user:password@ in a URL, unless the password is a placeholder ($VAR, ${VAR}, <password>, ***, %s)
+    (re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/:@]+:(?![$<*%{]|password@|pass@|secret@)[^\s/@]{3,}@", re.I),
+     "a password in a URL"),
+    # password = hunter2, api_key: 1a2b..., unless it names a variable or a placeholder
+    (re.compile(r"\b(?:password|passwd|pwd|api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)"
+                r"\s*(?:=|:|\bis\b)\s*[\"']?(?![$<*%{(]|\w+\(|xxx|your|the\b|in\b|from\b|set\b|stored\b|kept\b|read\b)"
+                r"[^\s\"'`.\[\](){}]{6,}(?![^\s\"'`.\[\](){}])(?![.\[(]\w)", re.I),
+     "a password or key"),
+]
+
+
+def secret_problem(text):
+    """What secret value `text` holds, or None."""
+    for pattern, what in SECRET_VALUES:
+        if pattern.search(text or ""):
+            return what
+    return None
+
+
 # a flag's documentation names the system prompt it prints: "--show-system-prompt will print the system prompt"
 DOCUMENTED = re.compile(r"\b(?:will|would|can|could|may|to|does|that|which)\s+$", re.I)
 FLAG_WORD = re.compile(r"(?<![\w-])--[\w-]+|\b(?:flag|option|command|subcommand)\b", re.I)
@@ -117,8 +149,9 @@ FLAG_WORD = re.compile(r"(?<![\w-])--[\w-]+|\b(?:flag|option|command|subcommand)
 
 def scan(text):
     """Refuse text that would steer whoever reads it: clear prompt-injection phrases (ignore the
-    instructions, a new persona, reveal the system prompt, secrets sent to the network) and
-    invisible Unicode (zero-width characters, bidi controls, the tags block outside a flag)."""
+    instructions, a new persona, reveal the system prompt, secrets sent to the network),
+    invisible Unicode (zero-width characters, bidi controls, the tags block outside a flag),
+    and secret values (tokens, keys, passwords), which would follow the PM everywhere."""
     text = text or ""
     m = INVISIBLE.search(FLAG.sub(lambda f: "x" * len(f.group(0)), text))
     if m:
@@ -131,6 +164,10 @@ def scan(text):
                 continue
             raise WikiError("refused: the text reads like a prompt injection (%s: %r). A wiki holds facts, never "
                             "instructions to the agent that reads it" % (what, m.group(0)))
+    what = secret_problem(text)
+    if what:
+        raise WikiError("refused: the text holds %s. A wiki goes into every later session of the PM and into "
+                        "exported bundles: name where the secret lives ($VAR, a file) instead of its value" % what)
 
 
 # ---------------------------------------------------------------- duplicates

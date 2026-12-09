@@ -10,7 +10,7 @@ import os
 import unittest
 
 from test_pm_jobs import PmJobBase, REPORT
-import oke
+import team as oke
 
 
 PLAN = u"""path: {path}

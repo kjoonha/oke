@@ -10,7 +10,7 @@ from unittest import mock
 from test_oke import SpawnBase, HERE
 import basic
 import learn
-import oke
+import team as oke
 
 
 def line(kind, content, **extra):
@@ -20,6 +20,10 @@ def line(kind, content, **extra):
 class LearnBase(SpawnBase):
     def setUp(self):
         SpawnBase.setUp(self)
+        # the tests' transcripts are a few lines: no size floor, one growth step (TestCosts tests them)
+        patch = mock.patch.dict(learn.LEARN_DEFAULTS, {"min_chars": 0, "first_kb": 0})
+        patch.start()
+        self.addCleanup(patch.stop)
         for k in ("OKE_TEAM", "OKE_LEARNER"):
             os.environ.pop(k, None)
         self.transcript = self.path("t.jsonl")
@@ -1346,15 +1350,17 @@ class TestHooks(LearnBase):
     def test_hooks_json_wires_both(self):
         with io.open(os.path.join(oke.plugin_root(), "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
-        for event, arg in (("PreCompact", "pre-compact"), ("SessionEnd", "session-end"),
-                           ("Stop", "stop"), ("UserPromptSubmit", "prompt"),
-                           ("SubagentStop", "subagent-stop")):
+        for event, arg in (("SessionStart", "session-start"), ("PreCompact", "pre-compact"),
+                           ("SessionEnd", "session-end"), ("Stop", "stop"), ("SubagentStop", "subagent-stop")):
             cmd = hooks[event][0]["hooks"][0]["command"]
             self.assertIn("hook " + arg, cmd)
-            # python3 when it runs, else python: never both (a failed hook ran again with its stdin used up)
-            self.assertIn("if python3 -c '' 2>/dev/null; then python3 ", cmd)
-            self.assertIn("; else python ", cmd)
+            # python3, else python, picked by a PATH lookup that starts no process (the Windows Store's python3
+            # stub took a second to fail on every hook); never both (a failed hook ran again with its stdin used up)
+            self.assertIn('p=python3; case "$(command -v python3 2>/dev/null)" in ""|*WindowsApps*) p=python;; esac; ', cmd)
+            self.assertIn('"$p" "${CLAUDE_PLUGIN_ROOT}/bin/oke.py" hook ', cmd)
             self.assertNotIn("||", cmd)
+        # the mod hands a prompt its PM's news (learnedNews): no Python starts on every prompt
+        self.assertNotIn("UserPromptSubmit", hooks)
 
 
 class TestSharedLearning(LearnBase):
@@ -1688,6 +1694,174 @@ class TestProvenance(LearnBase):
         self.assertEqual(r["evidence"], "unknown")  # not under ~/.claude
         self.assertNotIn("files", r)
         self.assertNotIn("repo", r)
+
+
+class TestControls(LearnBase):
+    """What a session costs and where OKe never reads: the size floor, the daily cap, pause and exclude."""
+
+    def config(self, **learn_keys):
+        with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"learn": learn_keys}, f)
+
+    def short_story(self, cwd=None):
+        extra = {"cwd": cwd} if cwd else {}
+        self.append(line("user", "run the tests for the shop", **extra),
+                    line("assistant", "They need SHOP_ENV=test: set, and they pass.", **extra))
+
+    def test_a_tiny_session_asks_no_model_and_is_not_read_again(self):
+        self.add_pm("backend", "the API")
+        self.append(line("user", "hi"), line("assistant", "Hello!"))
+        self.bind(pm="backend")
+        self.config(min_chars=150)
+        self.answer(None, {"target": "memory", "text": "never asked"})
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.offset(), os.path.getsize(self.transcript))
+        self.config(min_chars=10)  # a session long enough is read as before
+        self.short_story()
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_the_daily_cap_stops_extraction_keeps_the_offset_and_says_it_once(self):
+        self.add_pm("backend", "the API")
+        self.short_story()
+        self.bind(pm="backend")
+        self.config(daily_usd=0.05)
+        self.say(result=json.dumps({"pm": None, "items": [{"target": "memory", "text": "Run tests with SHOP_ENV=test"}]}),
+                 envelope={"total_cost_usd": 0.06})
+        self.assertEqual(self.extract(), 0, self.err)  # under the cap before the call: it runs
+        self.short_story()
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(len(self.calls()), 1)  # over it now: no second call
+        offset = self.offset()
+        self.assertLess(offset, os.path.getsize(self.transcript))
+        self.assertIn("learn.daily_usd", learn.take_notice(oke, "s1"))
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(learn.take_notice(oke, "s1"), "")  # once a day
+        self.config(daily_usd=0)  # 0: no cap
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_pause_and_an_excluded_folder_read_nothing(self):
+        self.add_pm("backend", "the API")
+        secret = self.path("client-a")
+        os.makedirs(os.path.join(secret, "sub"))
+        self.short_story(cwd=os.path.join(secret, "sub"))
+        self.bind(pm="backend")
+        self.assertEqual(self.cli("learn", "exclude", secret), 0, self.err)
+        self.assertEqual(json.loads(self.out)["exclude"], [secret.replace("\\", "/")])
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.offset(), os.path.getsize(self.transcript))  # never read, also not later
+        self.assertEqual(self.cli("learn", "exclude", secret, "--remove"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["exclude"], [])
+        self.assertEqual(self.cli("learn", "pause"), 0, self.err)
+        self.assertFalse(json.loads(self.out)["enabled"])
+        self.short_story()
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.cli("learn", "resume"), 0, self.err)
+        self.assertTrue(json.loads(self.out)["enabled"])
+        self.answer(None, {"target": "memory", "text": "Run tests with SHOP_ENV=test"})
+        self.short_story()
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_pause_keeps_the_users_other_settings(self):
+        with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"theme": "slime", "learn": {"model": "haiku"}}, f)
+        self.assertEqual(self.cli("learn", "pause"), 0, self.err)
+        with io.open(os.path.join(self.home, "config.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"theme": "slime", "learn": {"model": "haiku", "enabled": False}})
+        self.assertEqual(self.cli("learn", "resume"), 0, self.err)
+        with io.open(os.path.join(self.home, "config.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"theme": "slime", "learn": {"model": "haiku"}})
+
+    def test_an_excluded_folders_hooks_start_no_extractor(self):
+        folder = self.path("client-a")
+        os.makedirs(folder)
+        self.config(exclude=[folder])
+        old = sys.stdin
+        sys.stdin = io.StringIO(json.dumps({"session_id": "s1", "transcript_path": self.transcript, "cwd": folder}))
+        try:
+            with mock.patch.object(basic, "spawn_extract") as spawn:
+                self.assertEqual(self.cli("hook", "session-end"), 0, self.err)
+        finally:
+            sys.stdin = old
+        self.assertEqual(spawn.call_count, 0)
+
+    def test_a_sessions_first_extraction_comes_at_first_kb(self):
+        self.add_pm("backend", "the API")
+        self.bind(pm="backend")
+        self.config(first_kb=1, every_kb=4)
+        self.append(line("user", "x" * 1100))
+        self.assertTrue(basic.grown_enough(oke, "s1"))  # nothing read yet: first_kb
+        basic.touch_session(oke, "s1", offset=os.path.getsize(self.transcript))
+        self.append(line("user", "x" * 1100))
+        self.assertFalse(basic.grown_enough(oke, "s1"))  # after that: every_kb
+
+
+class TestAutoBind(LearnBase):
+    """A folder's sessions start as the PM it worked as: no model call, no command to allow."""
+
+    def start(self, sid, cwd):
+        old = sys.stdin
+        sys.stdin = io.StringIO(json.dumps({"session_id": sid, "transcript_path": self.transcript, "cwd": cwd,
+                                            "source": "startup"}))
+        try:
+            self.assertEqual(self.cli("hook", "session-start"), 0, self.err)
+        finally:
+            sys.stdin = old
+        return json.loads(self.out)["hookSpecificOutput"]["additionalContext"] if self.out.strip() else ""
+
+    def make_repo(self, name):
+        top = self.path(name)
+        os.makedirs(os.path.join(top, ".git"))
+        os.makedirs(os.path.join(top, "src", "deep"))
+        return top
+
+    def test_a_folder_bound_once_binds_its_next_sessions_and_subfolders(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("design", "the web UI")
+        api = self.make_repo("api")
+        self.assertIn("is not bound", self.start("s1", api))
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0, self.err)
+        text = self.start("s2", os.path.join(api, "src", "deep"))
+        self.assertIn("You are working as OKe's PM backend", text)
+        self.assertIn("OKe bound this session to PM backend by itself", text)
+        self.assertEqual(basic.read_session(oke, "s2")["pm"], "backend")
+        self.assertIn("working as backend", learn.take_notice(oke, "s2"))
+        self.assertIn("is not bound", self.start("s3", self.make_repo("web")))  # another folder: the model judges
+
+    def test_unbinding_forgets_the_folder_and_a_rename_follows(self):
+        self.add_pm("backend", "the API")
+        api = self.make_repo("api")
+        self.start("s1", api)
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0, self.err)
+        self.assertEqual(self.cli("pm", "rename", "backend", "server"), 0, self.err)
+        self.assertIn("PM server", self.start("s2", api))
+        self.assertEqual(self.cli("be", "--none", "--session", "s2"), 0, self.err)
+        self.assertIn("is not bound", self.start("s3", api))
+
+    def test_the_curator_remembers_the_folder_of_a_session_it_binds(self):
+        self.add_pm("backend", "the API and its database")
+        api = self.make_repo("api")
+        self.append(line("user", "run the tests", cwd=api), line("assistant", "They need SHOP_ENV=test.", cwd=api))
+        self.bind(pm=None)
+        self.answer("backend", {"target": "memory", "text": "Run tests with SHOP_ENV=test"})
+        self.assertEqual(self.extract(), 0, self.err)
+        self.assertEqual(basic.read_session(oke, "s1")["pm"], "backend")
+        self.assertIn("PM backend", self.start("s2", api))
+
+    def test_a_removed_pm_binds_nothing(self):
+        self.add_pm("backend", "the API")
+        api = self.make_repo("api")
+        self.start("s1", api)
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0, self.err)
+        st = oke.load_state()
+        del st["pms"]["backend"]
+        oke.save_state(st)
+        self.assertEqual(self.start("s2", api), "OKe session id: s2")
 
 
 if __name__ == "__main__":

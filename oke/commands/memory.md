@@ -1,0 +1,19 @@
+---
+description: See and control what OKe remembers - list, forget, undo, why, pause, resume, exclude a folder. Basic mode.
+disable-model-invocation: true
+argument-hint: "[forget <text> | undo | why <text> | pause | resume | exclude [folder] | include [folder] | status]"
+---
+
+`OKE='python3 "${CLAUDE_PLUGIN_ROOT}/bin/oke.py"'` (use `python` if `python3 -c 1` fails). The session id is in the SessionStart context ("session id ...", "OKe session id: ..." or "This session (id ...)"). The PM is the one this session works as; with none, `--pm` is left out (OKe picks the only PM) unless the user named one.
+
+Do what `$ARGUMENTS` asks, then show the result in a few lines, in the user's language. Change nothing else.
+
+- (nothing): `$OKE learned --session <id> --limit 10` (no id: `$OKE learned --limit 10`) and `$OKE learn status`. Show the newest facts, one per line, then one line: learning on or paused, excluded folders, today's cost. End with one line naming what the user can type: `/oke:memory forget <text>`, `undo`, `why <text>`, `pause`, `exclude`.
+- `forget <text>`: `$OKE forget "<text>" [--pm <pm>]`. Say which line was removed.
+- `undo`: `$OKE undo [--pm <pm>]`. Say what was put back; when it refuses (the files changed since), say why.
+- `why <text>`: `$OKE why "<text>" [--pm <pm>]`. Say when and from which session the line came, whether the user said it or the session saw it, and whether its files still match.
+- `pause` / `resume`: `$OKE learn pause` / `$OKE learn resume`. Paused, OKe reads no session at all until resumed.
+- `exclude [folder]` / `include [folder]`: `$OKE learn exclude "<folder>"` / `$OKE learn exclude "<folder>" --remove`; the folder defaults to the session's working folder. OKe never reads a session in an excluded folder or below it (a client's repository, say).
+- `status`: `$OKE learn status`.
+
+Quote the user's text exactly as given in `"..."`; if it holds `"`, `$` or a backtick, ask the user for a shorter piece of the line instead.

@@ -5,7 +5,7 @@ import os
 import subprocess
 import unittest
 
-import oke
+import team as oke
 from test_oke import AG, J, SpawnBase
 
 

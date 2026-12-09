@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Memory benchmark runner.  eval.py {extract,pick,fresh,latency,all,compare,build-cases} [options]
+"""Memory benchmark runner.  eval.py {extract,pick,fresh,latency,outcome,all,compare,build-cases} [options]
 Dev-only (not shipped in oke/). Imports the product from oke/bin with OKE_HOME pointed at a temp folder.
 Python 3.6+ stdlib only. Model calls go through learn.run_model, so every call is in learn/cost.log and capped by --budget-usd."""
 import argparse
@@ -16,6 +16,7 @@ import extract_eval
 import fresh
 import latency
 import metrics
+import outcome
 import pick_eval
 
 
@@ -160,6 +161,11 @@ def cmd_latency(args, P=None):
     return 0
 
 
+def cmd_outcome(args, P=None):
+    """Cold vs warm sessions on toy repos with a trap (outcome.py); not part of `all`: it runs real sessions."""
+    return outcome.cmd_outcome(args, save)
+
+
 def cmd_all(args):
     P = common.Product()
     code = 0
@@ -192,12 +198,14 @@ def cmd_compare(args):
 
 def parser():
     p = argparse.ArgumentParser(prog="eval.py", description=__doc__)
-    p.add_argument("what", choices=["extract", "pick", "fresh", "latency", "all", "compare", "build-cases"])
+    p.add_argument("what", choices=["extract", "pick", "fresh", "latency", "outcome", "all", "compare", "build-cases"])
     p.add_argument("files", nargs="*", help="compare: baseline and new result files")
-    p.add_argument("--model", help="extract default sonnet, pick default haiku")
+    p.add_argument("--model", help="extract and outcome default sonnet, pick default haiku")
     p.add_argument("--budget-usd", type=float, default=3.0)
     p.add_argument("--cases", help="extract: comma separated case ids or number prefixes")
     p.add_argument("--repeat", type=int, default=1)
+    p.add_argument("--tasks", help="outcome: comma separated task ids or prefixes (default all)")
+    p.add_argument("--max-turns", type=int, default=outcome.MAX_TURNS, help="outcome: --max-turns of each session")
     p.add_argument("--arms", default="1")
     p.add_argument("--split", default="test", choices=["dev", "test", "all"])
     p.add_argument("--positives", type=int, default=60)
@@ -216,7 +224,7 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    fn = {"extract": cmd_extract, "pick": cmd_pick, "fresh": cmd_fresh, "latency": cmd_latency, "all": cmd_all,
+    fn = {"extract": cmd_extract, "pick": cmd_pick, "fresh": cmd_fresh, "latency": cmd_latency, "outcome": cmd_outcome, "all": cmd_all,
           "compare": cmd_compare, "build-cases": cmd_build_cases}[args.what]
     return fn(args)
 

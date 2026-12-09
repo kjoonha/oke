@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 import learn
-import oke
+import team as oke
 from test_learn import LearnBase
 
 

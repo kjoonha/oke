@@ -9,7 +9,7 @@ from test_fewer_turns import FewerTurnsBase
 from test_oke import SpawnBase, spawn_ok
 from test_flow import FlowWait
 from test_oke import AGENT
-import oke
+import team as oke
 
 # the e2e's real answers (div-valueerror), as the mod saves them
 WORK_DONE = u"""type: done

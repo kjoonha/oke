@@ -146,6 +146,28 @@ export function withPython(command: string, py: string | null): string {
   return command.replace(/(^|[\s;&|(`$])python3(?=\s+["']?[^\s"']*oke\.py)/g, '$1python')
 }
 
+/** The OKe commands a session may run with no permission prompt: binding itself to a PM (`be`, which basic
+ * mode asks of every session) and commands that only read OKe's own files. Changing memory (`forget`,
+ * `undo`, `learn pause`) still goes through the person's permission mode. */
+const OWN_COMMANDS = /^(?:be|learned|why|learn\s+status|pm\s+list|wiki\s+read)(?:\s|$)/
+
+function unquote(s: string): string {
+  return /^(["']).*\1$/.test(s) ? s.slice(1, -1) : s
+}
+
+/** Whether `command` is `<python> <this plugin's oke.py> <one of OWN_COMMANDS>`, and nothing else: no shell
+ * operator, substitution or redirection, so no other command rides along. `script`: okeScript's path. */
+export function ownOkeCommand(command: string, script: string): boolean {
+  const c = command.trim()
+  if (/[;&|`$<>(){}\n\r]/.test(c)) return false
+  const m = c.match(/^("[^"]+"|'[^']+'|\S+)\s+("[^"]+"|'[^']+'|\S+)\s+(.+)$/)
+  if (!m) return false
+  const exe = fwd(unquote(m[1]!)).split('/').pop()!.toLowerCase()
+  if (!/^python(?:3(?:\.\d+)?)?(?:\.exe)?$/.test(exe)) return false
+  const same = (a: string, b: string) => /^[a-z]:\//i.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b
+  return same(fwd(unquote(m[2]!)), fwd(script)) && OWN_COMMANDS.test(m[3]!)
+}
+
 /** The Python that runs here, found once: python3, else python; null when neither does. */
 async function findPython($: any): Promise<string | null> {
   if (python) return python
@@ -272,6 +294,30 @@ async function refreshLearnedOnce($: any): Promise<void> {
     await update($, learned, old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
   } catch {
     // a failing call or write leaves the line as it was
+  }
+}
+
+/** What the PM this plain session works as learned in other sessions since its last prompt, for the model
+ * beside the prompt; null when nothing. Python runs only when learned.log grew past what the session has
+ * seen (`sessions/<id>.seen`, which `oke hook prompt` keeps), so a prompt with no news costs one stat. */
+async function learnedNews($: any): Promise<string | null> {
+  if (role !== null || child || !sessionId) return null
+  try {
+    if (!(await sessionBound($))) return null
+    const base = await okeBase($)
+    const size = (await $.fs.stat(nativePath(`${base}/learn/learned.log`)))?.size
+    let seen: number | null = null
+    try {
+      seen = Number(String(await $.fs.read(nativePath(`${base}/sessions/${sessionId}.seen`))).trim())
+    } catch {
+      seen = null  // not looked yet: oke starts it at the log's end
+    }
+    if (seen !== null && Number.isFinite(seen) && seen === size) return null
+    const out = await oke($, ['hook', 'prompt'], { stdin: JSON.stringify({ session_id: sessionId }) })
+    const text = out?.hookSpecificOutput?.additionalContext
+    return typeof text === 'string' && text ? text : null
+  } catch {
+    return null  // no log yet, or a failing call: the prompt goes in as it is
   }
 }
 
@@ -1707,9 +1753,13 @@ export const register: Register = on => {
       // a plain session bound to a PM: one line of what the PM learned today, opening to its last lines
       const got = await read($, learned)
       if (!got) return next(e)
-      const { Box, Text, Button } = $.ui.resolve(e) as any
+      const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
       const open = await read($, learnedOpen)
-      return (
+      // a notice (a new PM, the first fact, a folder's PM taken up) gets the theme's character, waving, for as
+      // long as the line says it: a moment, then the band is one quiet line again
+      bandId = got.notice ? e.requestId : null
+      if (got.notice) mood = 'wave'
+      const line = (
         <Box flexDirection="column">
           <Button key="learned" plain onPress={() => void update($, learnedOpen, v => !v)}>
             <Text dimColor wrap="truncate-end"><Text color="magenta">✦</Text>{got.notice
@@ -1722,6 +1772,13 @@ export const register: Register = on => {
               {l.removed ? '' : <Button key={`forget-${i}`} label=" ✕" onPress={() => void forget($, l.forget)} />}
             </Box>
           )) : null}
+        </Box>
+      )
+      if (!got.notice) return line
+      return (
+        <Box flexDirection="row">
+          <Raster key="conductor" columns={W} rows={4} cells={frameCells('wave', frame)} />
+          <Box flexDirection="column" marginLeft={1} justifyContent="center">{line}</Box>
         </Box>
       )
     }
@@ -1842,7 +1899,19 @@ export const register: Register = on => {
       named = true
       await update($, who, () => ({ role: said.role, folder: said.folder, named: true }))
     }
+    // a plain session: what its PM learned elsewhere goes in beside the prompt (the mod, not a hook, so a
+    // prompt with no news starts no Python)
+    const news = await learnedNews($)
+    if (news) return next({ ...e, context: [...((e as any).context ?? []), news] } as any)
     return next(e)
+  })
+
+  // binding a session to its PM, and reading OKe's own files, asks the person nothing
+  on('tool.check', { tool: 'Bash' }, async ($, e: any, next) => {
+    const command = String(e.input?.command ?? '')
+    return command.includes('oke.py') && ownOkeCommand(command, okeScript($))
+      ? { decision: 'allow', reason: 'OKe binds the session to its PM or reads its own files' }
+      : next(e)
   })
 
   on('turn.complete', async ($, e: any, next) => {

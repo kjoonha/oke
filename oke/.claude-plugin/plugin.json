@@ -1,6 +1,6 @@
 {
   "name": "oke",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Claude that knows the job better the more you use it: it remembers by role (a PM), not by folder.",
   "types": "./types/index.d.ts"
 }

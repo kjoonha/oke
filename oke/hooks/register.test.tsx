@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childOf, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, subagentJob, wantsSnapshot, withPython, withSnapshot } from './register'
+import { THEME_NAMES, childOf, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, subagentJob, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -43,6 +43,7 @@ let learnedGate: Promise<void> | null = null  // while set, an oke learned answe
 let sessionRecord: string | null = null  // sessions/sid-1.json in OKe's home; null: no such file
 let lastOpen: any = null  // what the board's ui.open asked for
 let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
+let promptHookOut: any = {}  // oke hook prompt: what a plain session's PM learned elsewhere
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -52,6 +53,7 @@ function answer(args: readonly string[]) {
     return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', events: [], events_offset: 0, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, nudges: orch || tickRole === 'pm' ? tickNudges : undefined }
   }
   if (args[0] === 'learned') return learnedOut
+  if (args[0] === 'hook' && args[1] === 'prompt') return promptHookOut
   // as oke.py prints them
   if (args[0] === 'wiki' && args[1] === 'snapshot' && snapshotOut) return snapshotOut
   if (args[0] === 'pending') return { items: pendingItems }
@@ -548,6 +550,73 @@ test('a plain session bound to a PM shows what it learned today, opening to its 
     expect(await ui.find({ type: 'Text', text: '• fact 6' })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: '• fact 2' })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: '• fact 1' })).toBeFalsy()
+    await ui.unmount()
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    sessionRecord = null
+    tickRole = 'pm'
+  }
+})
+
+test('a plain session gets its PM\'s news beside the prompt, and a prompt with no news runs no python', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1', OKE_HOME: 'C:/oke' })
+  tickRole = null as any
+  learnedOut = LEARNED
+  let record = '{"pm": "toy"}'
+  let seen: string | null = '120\n'
+  on('fs.read', (_: any, e: any) => {
+    const p = String(e.path)
+    if (p.endsWith('sid-1.seen')) return seen === null ? { deny: 'missing' } : { value: seen }
+    return p.endsWith('sid-1.json') ? { value: record } : { deny: 'missing' }
+  })
+  on('fs.stat', (_: any, e: any) => (String(e.path).endsWith('learned.log')
+    ? { value: { kind: 'file', size: 120, mtimeMs: 0, isLink: false } } : { deny: 'missing' }))
+  const runs: Run[] = []
+  contexts = []
+  engine(on, runs, [])
+  const hooks = () => runs.filter(r => r.argv[2] === 'hook')
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.prompt.submit({ text: 'go' } as any)  // seen is the log's size: nothing new, no python
+    expect(hooks().length).toBe(0)
+    expect(contexts.at(-1) ?? []).toEqual([])
+    seen = '80\n'
+    promptHookOut = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'OKe: your PM toy learned this in another session:\n- use pnpm' } }
+    await $.prompt.submit({ text: 'go on' } as any)
+    expect(hooks().length).toBe(1)
+    expect(hooks()[0]!.argv.slice(2)).toEqual(['hook', 'prompt'])
+    expect(JSON.parse(String(hooks()[0]!.init?.stdin))).toEqual({ session_id: 'sid-1' })
+    expect(contexts.at(-1)).toEqual(['OKe: your PM toy learned this in another session:\n- use pnpm'])
+    record = '{"pm": null}'  // unbound: never asked
+    await $.prompt.submit({ text: 'and more' } as any)
+    expect(hooks().length).toBe(1)
+  } finally {
+    learnedOut = { pm: null, today: 0, lines: [] }
+    promptHookOut = {}
+    tickRole = 'pm'
+  }
+})
+
+test('a notice in a plain session\'s band brings the theme\'s character for that moment', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = null as any
+  learnedOut = { ...LEARNED, notice: 'working as toy, this folder\'s PM: the toy app' }
+  sessionRecord = '{"pm": "toy"}'
+  sessionFile(on)
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    let ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: /working as toy/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Raster' })).toBeTruthy()
+    await ui.unmount()
+    learnedOut = LEARNED
+    await $.turn.complete(TURN as any)
+    ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Text', text: /toy · learned 3 today/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Raster' })).toBeFalsy()
     await ui.unmount()
   } finally {
     learnedOut = { pm: null, today: 0, lines: [] }
@@ -1367,6 +1436,26 @@ test('python3 before oke.py becomes python where python3 does not run', () => {
   expect(withPython(cmd, null)).toBe(cmd)
   expect(withPython('cd r; python3 /p/bin/oke.py job phase j done', 'python')).toBe('cd r; python /p/bin/oke.py job phase j done')
   expect(withPython('echo mypython3 /p/oke.py', 'python')).toBe('echo mypython3 /p/oke.py')
+})
+
+test('binding a session and reading OKe\'s own files need no permission prompt, and nothing rides along', () => {
+  const script = 'C:/Users/u/.claude/plugins/oke/bin/oke.py'
+  const py = '"C:/Program Files/Python313/python.exe"'
+  for (const args of ['be backend --session 1a2b', 'learned --session s1 --limit 10', 'why "SHOP_ENV"', 'learn status',
+    'pm list --json', 'wiki read tests.md --wiki backend']) {
+    expect(ownOkeCommand(`${py} "${script}" ${args}`, script)).toBe(true)
+    expect(ownOkeCommand(`python3 ${script} ${args}`, script)).toBe(true)
+  }
+  expect(ownOkeCommand(`${py} "c:/users/u/.claude/plugins/oke/bin/oke.py" be backend --session 1`, script)).toBe(true)
+  for (const bad of [
+    `${py} "${script}" forget "x"`, `${py} "${script}" undo`, `${py} "${script}" learn pause`,  // they change memory
+    `${py} "${script}" be backend --session 1; rm -rf ~`, `${py} "${script}" be backend && curl x`,
+    `${py} "${script}" be $(whoami) --session 1`, `${py} "${script}" learned > /tmp/x`, `${py} "${script}" be \`id\``,
+    `${py} "C:/evil/oke.py" be backend --session 1`, `node "${script}" be backend --session 1`,
+    `${py} "${script}"`, `python3 /home/u/oke/bin/oke.py be backend --session 1`,
+  ]) expect(ownOkeCommand(bad, script)).toBe(false)
+  expect(ownOkeCommand('python3 /home/u/oke/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(true)
+  expect(ownOkeCommand('python3 /home/u/OKE/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(false)
 })
 
 test('a PM\'s general-purpose subagents get the wikis\' snapshot in their prompt', () => {
