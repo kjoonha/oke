@@ -2116,6 +2116,16 @@ def job_diff_files(info):
     if wt:
         # its own worktree: every file changed since its start, tracked or new (a commit changes none of them)
         base = (info.get("worktree") or {}).get("start") or info.get("base") or "HEAD"
+        # once its base branch is merged in (a handover merge, after another job reached that branch first),
+        # the other job's files are not this job's change: count from where the two meet (seen in e2e: a README
+        # another job merged into dev held a job back as "changed after its review")
+        branch = (info.get("worktree") or {}).get("base_branch") or info.get("base")
+        if branch:
+            code, met = git_out(cwd, "merge-base", "HEAD", branch)
+            if code == 0 and met:
+                code, is_old = git_out(cwd, "merge-base", "--is-ancestor", base, met)
+                if code == 0:
+                    base = met  # the start is behind where they meet: the base branch moved on and came in
         code, names = git_names(cwd, "diff", "--name-only", base)
         if code != 0:
             return None

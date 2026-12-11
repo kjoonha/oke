@@ -130,3 +130,27 @@ class TestWorked(ChildBase):
         later = os.path.getmtime(path) + 5
         os.utime(path, (later, later))  # the next round's assignment
         self.assertEqual([n[2] for n in oke.job_flow("fix-a", "working")[1]], ["worker"])
+
+
+class TestDiffAfterBaseMerge(ChildBase):
+    def test_the_base_branchs_files_merged_in_are_not_the_jobs_change(self):
+        # e2e: job B merged into dev first; job A then merged dev in, and B's README counted as A's change
+        g = lambda *a: self.git(self.repo, *a)
+        g("checkout", "-q", "-b", "dev")
+        start = g("rev-parse", "HEAD")
+        wt = self.path("wt-a")
+        g("worktree", "add", "-q", "-b", "oke/fix-a", wt, "dev")
+        with io.open(os.path.join(wt, "a.py"), "w", encoding="utf-8") as f:
+            f.write(u"a = 1\n")
+        self.git(wt, "add", "-A")
+        self.git(wt, "commit", "-q", "-m", "a")
+        info = {"path": self.repo, "base": "dev",
+                "worktree": {"path": wt, "start": start, "base_branch": "dev"}}
+        before = oke.job_diff_files(info)
+        self.assertEqual(sorted(before), ["a.py"])
+        with io.open(os.path.join(self.repo, "README.md"), "a", encoding="utf-8") as f:
+            f.write(u"another job's line\n")
+        g("add", "-A")
+        g("commit", "-q", "-m", "b")
+        self.git(wt, "merge", "-q", "--no-edit", "dev")
+        self.assertEqual(oke.job_diff_files(info), before)  # README came from dev: not this job's
