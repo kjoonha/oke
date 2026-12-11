@@ -316,6 +316,77 @@ class TestNewWithIntake(FewerTurnsBase):
         self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo, "--intake", "## Goal\nx\n"), 1)
         self.assertNotIn("fix-c", oke.load_state()["jobs"])
 
+    def test_an_intake_given_as_a_path_says_it_takes_the_text(self):
+        path = self.put(os.path.join(self.home, "intake.md"), u"## User's words\nhi\n")
+        self.assertEqual(self.cli("job", "new", "fix-c", "--repo", self.repo, "--intake", path), 1)
+        self.assertIn("not a path", self.err)
+        self.assertNotIn("fix-c", oke.load_state()["jobs"])
+
+
+class TestReopen(FewerTurnsBase):
+    """Issue #4: a done job continues through reopen; a done job takes no assignment."""
+
+    def done(self, job, **extra):
+        self.job(job, "done")
+        s = oke.load_state()
+        s["jobs"][job].update(extra)
+        oke.save_state(s)
+
+    def test_a_done_job_takes_no_assignment_and_names_reopen(self):
+        self.done("fix-b")
+        for kind in ("design", "plan", "answer"):
+            self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", kind, "--text", "more"]), 1)
+            self.assertIn("job reopen fix-b", self.err)
+        self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md")))
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "done")
+
+    def test_reopen_sends_a_done_job_back_to_intake_and_its_design_reaches_pending(self):
+        self.done("fix-b", handover="waiting", approved=True, seen="done:1", plan_waits=1.0)
+        self.assertEqual(self.cli("job", "reopen", "fix-b"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual((out["phase"], out["dropped_handover"]), ("intake", "waiting"))
+        info = oke.load_state()["jobs"]["fix-b"]
+        self.assertEqual(info["phase"], "intake")
+        for gone in ("handover", "approved", "plan_waits"):
+            self.assertNotIn(gone, info)
+        self.put(os.path.join(self.home, "jobs", "fix-b", "design.md"), u"## What the user gets\nmore\n")
+        self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "design", "--text", "Review it"]), 0, self.err)
+        seq = oke.pm_job_report("fix-b")[0]
+        self.put(os.path.join(oke.pm_job_dir("fix-b"), "report.md"),
+                 "agent: pm-toy\nrole: pm\njob: fix-b\nseq: %d\ntype: done\n---\n## Summary\nfine\n" % seq)
+        item = oke.pending_item("fix-b", oke.load_state()["jobs"]["fix-b"])
+        self.assertEqual(item["kind"], "design_reply")
+
+    def test_the_report_from_before_the_reopen_is_not_shown_again_nor_owed(self):
+        # review: the old done report came back as report_done; for an answer job OKe finished it again
+        self.done("fix-b", answer=True)
+        self.pm_job("fix-b", 1, "agent: pm-toy\nrole: pm\njob: fix-b\nseq: 1\ntype: done\n---\n## Summary\nold\n")
+        self.plan("fix-b")
+        s = oke.load_state()
+        s["jobs"]["fix-b"]["seen"] = "done:1"
+        oke.save_state(s)
+        self.assertEqual(self.cli("job", "reopen", "fix-b"), 0, self.err)
+        state = oke.load_state()
+        self.assertIsNone(oke.pending_item("fix-b", state["jobs"]["fix-b"]))
+        self.assertFalse(oke.owes(state, "fix-b"))
+        self.assertEqual(oke.fresh_reports(state, "pm-toy"), [])
+        self.assertFalse(oke.is_answer(state["jobs"]["fix-b"]))  # a reopened answer may change things now
+
+    def test_a_job_being_delivered_does_not_reopen(self):
+        self.done("fix-b", handover="pr")
+        self.assertEqual(self.cli("job", "reopen", "fix-b"), 1)
+        self.assertIn("being delivered", self.err)
+        self.assertEqual(oke.load_state()["jobs"]["fix-b"]["handover"], "pr")
+
+    def test_only_a_done_job_reopens(self):
+        self.job("fix-b", "working")
+        self.assertEqual(self.cli("job", "reopen", "fix-b"), 1)
+        self.assertIn("not done", self.err)
+        self.job("fix-c", "failed")
+        self.assertEqual(self.cli("job", "reopen", "fix-c"), 1)
+        self.assertIn("new job", self.err)
+        self.assertEqual(self.cli("job", "reopen", "nope"), 1)
+
 
 class TestReviewer(FewerTurnsBase):
     def reviewer(self, slug, *argv):

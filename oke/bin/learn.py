@@ -1031,12 +1031,19 @@ def cmd_export(oke, args):
     if args.name not in oke.load_state()["pms"]:
         return oke.fail("no PM %s" % args.name)
     folder = oke.pm_wiki_path(args.name)
+    if not os.path.isdir(folder):
+        # seen live: after a home move, config's wiki_path named another place and the bundle came out empty
+        return oke.fail("PM %s has no wiki at %s: is config.json's wiki_path the right folder? Nothing exported"
+                        % (args.name, folder.replace("\\", "/")))
     bundle = {"format": BUNDLE, "version": 2, "name": args.name, "soul": w.soul_about(folder) or "",
               "memory": [e for _, e in w._rows(w._lines(folder, "memory"))],
               "pages": dict((n, w.read(folder, n)["text"]) for n in w.pages(folder))}
     if not getattr(args, "no_provenance", False):
         bundle["provenance"] = bundle_provenance(oke, folder)
     text = json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + NL
+    if not bundle["soul"] and not bundle["memory"] and not bundle["pages"]:
+        sys.stderr.write("warning: PM %s's wiki at %s is empty: the bundle holds nothing\n"
+                         % (args.name, folder.replace("\\", "/")))
     if not args.output:
         sys.stdout.write(text)
         return 0

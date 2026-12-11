@@ -128,6 +128,21 @@ class TestPmQuiet(WatchBase):
         self.quiet_all(21 * 60)
         self.assertEqual([n["text"] for n in self.nudges()], ["did nothing for 21 min (jobs: fix-a)"])
 
+    def test_a_quiet_pm_is_told_again_after_1_2_4_8_periods_not_every_one(self):
+        # issue #4: one finding fired 16 times on a PM mid-turn
+        self.pm_job("fix-a", 2)
+        self.quiet_all(11 * 60)
+        keys = [self.nudges(NOW + k * 10 * 60)[0]["key"] for k in range(16)]  # 1 to 16 periods quiet
+        self.assertEqual(len(set(keys)), 5)
+        self.assertEqual([oke.backed_off(n) for n in (1, 2, 3, 4, 7, 8, 15, 16)], [1, 2, 2, 4, 4, 8, 8, 16])
+
+    def test_a_pm_that_never_started_its_first_assignment_is_named(self):
+        # issue #4: a PM sat idle hours on a sent seq 1 in intake ("taking the request")
+        self.job("fix-b", "intake")
+        self.pm_job("fix-b", 1)
+        self.quiet_all(11 * 60)
+        self.assertIn("fix-b", self.nudges()[0]["text"])
+
     def test_the_minutes_come_from_config(self):
         self.put(os.path.join(self.home, "config.json"), '{"watch_minutes": 1}')
         self.pm_job("fix-a", 2)

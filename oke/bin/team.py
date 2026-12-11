@@ -1506,6 +1506,15 @@ def quiet(last, now):
     return int((now - last) // 60), int((now - last) // watch_seconds())
 
 
+def backed_off(periods):
+    """The period a nudge's key names: the last power of two up to `periods`, so a session that stays quiet
+    is told after 1, 2, 4, 8, ... periods, not every one (seen live: 16 nudges for one PM mid-turn)."""
+    told = 1
+    while told * 2 <= periods:
+        told *= 2
+    return told
+
+
 def child_watched(state, name):
     """The child roles of job `name` Rule 2 watches (its PM owes, it has a worker session, and its worker or
     reviewer owes an answer), or []."""
@@ -1529,7 +1538,7 @@ def child_nudges(state, key, now=None):
         last = max(last_active(child_folder(name, r)) for r in roles)
         minutes, periods = quiet(last, now)
         if periods >= 1:
-            out.append({"key": "%s:%d:%d" % (name, int(last), periods),
+            out.append({"key": "%s:%d:%d" % (name, int(last), backed_off(periods)),
                         "text": "job %s: its worker and reviewer did nothing for %d min" % (name, minutes)})
     return out
 
@@ -1553,7 +1562,7 @@ def quiet_nudges(state, now=None):
         if any(child_watched(state, n) for n in owed):
             periods -= 1
         if periods >= 1:
-            out.append({"pm": key, "key": "%s:%d:%d" % (key, int(last), periods),
+            out.append({"pm": key, "key": "%s:%d:%d" % (key, int(last), backed_off(periods)),
                         "text": "did nothing for %d min (jobs: %s)" % (minutes, ", ".join(owed))})
     return out
 
@@ -3321,6 +3330,11 @@ def give_job_locked(job, kind, text):
         return fail("kind %s needs its text (--text, or --text - with it on stdin)" % kind)
     if not info.get("pm") or info["pm"] not in state["pms"]:
         return fail("job %s has no PM" % job)
+    if info.get("phase") in DONE_PHASES:
+        # seen live: a design given to a done job stayed done, and its PM's replies never reached `pending`
+        return fail("job %s is %s: it takes no assignment. %s" % (job, info["phase"], (
+            "To continue it, `job reopen %s` first (it goes back to intake)" % job if info["phase"] == "done"
+            else "Start a new job")))
     phase = GIVE_PHASE.get(kind)
     old = (read_header(os.path.join(pm_job_dir(job), "assignment.md")) or {}).get("seq")
     kinds = send_kinds(phase or info.get("phase"), old + 1 if isinstance(old, int) else 1, info.get("sent_seq"))
@@ -3803,6 +3817,8 @@ def new_with_intake(args):
     """`job new --intake -`: the new job, its intake.md from stdin, in one call."""
     text = stdin_text() if args.intake == "-" else args.intake
     if not re.search(r"^## User's words\s*$", text or "", re.M):
+        if args.intake != "-" and "\n" not in args.intake and os.path.isfile(args.intake):
+            return fail("--intake takes the intake's text, not a path: `--intake - < %s`" % args.intake)
         return fail("the intake needs its `## User's words` section (the user's words, verbatim)")
     with locked():
         code, out = quietly(job_locked, args)
@@ -3959,7 +3975,43 @@ def cmd_reviewer(args):
     return 0
 
 
-JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned,
+# `seen` stays: the old final report was passed on, and must not be again (nor owed: no nudges for it)
+REOPEN_DROPS = ("handover", "design_waits", "design_later", "design_seen", "plan_waits", "plan_later",
+                "approved", "answer")
+
+
+def cmd_job_reopen(args):
+    """`job reopen <job>`: the user wants more of a done job (one not archived yet). It goes back to intake
+    with its intake.md, design.md, plan.md, path and worktree, so the usual steps (design, plan, their
+    approvals) carry the new request; a waiting handover is dropped: the next `job finish` asks again. Its
+    last assignment's report is old news (`reopened_seq`): pending shows none of it."""
+    with give_lock(args.slug), locked():
+        state = load_state()
+        info = state["jobs"].get(args.slug)
+        if info is None:
+            if archived_dirs(args.slug):
+                return fail("job %s is archived: start a new job (its intake.md and design.md are in the "
+                            "archive)" % args.slug)
+            return fail("unknown job: %s" % args.slug)
+        if info.get("phase") != "done":
+            return fail("job %s is not done (phase %s): only a done job reopens%s" % (
+                args.slug, info.get("phase"),
+                "; a failed one never does: start a new job" if info.get("phase") == "failed" else ""))
+        before = info.get("handover")
+        if before in DELIVERIES:
+            return fail("job %s is being delivered (%s): it reopens once that is done or given up; for changes, "
+                        "the handover's ask-for-changes" % (args.slug, before))
+        info["reopened_seq"] = pm_job_report(args.slug)[0]
+        for k in REOPEN_DROPS:
+            info.pop(k, None)
+        info["phase"], info["phase_at"] = "intake", time.time()
+        save_state(state)
+        log_event("reopen %s" % args.slug)
+    print(json.dumps({"job": args.slug, "phase": "intake", "dropped_handover": before}, ensure_ascii=False))
+    return 0
+
+
+JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reopen=cmd_job_reopen,
                     auto=cmd_job_auto, design=cmd_job_design, approve=cmd_job_approve, decided=cmd_job_decided)
 
 
@@ -5000,6 +5052,8 @@ def pending_item(name, job):
                 "plan": os.path.join(oke_home(), "jobs", name, "plan.md").replace("\\", "/"),
                 "text": "job %s's plan waits for the user's approval: ask (Plan approval)" % name}
     rtype = report.get("type") if seq is not None and report.get("seq") == seq else None
+    if seq is not None and seq == job.get("reopened_seq"):
+        rtype = None  # the report from before `job reopen`: told then, not an answer to anything since
     if rtype == "done" and note_block(name, job):
         rtype = None  # the user spoke after it: that report is not the PM's answer to their words
         mtime = None
@@ -5088,7 +5142,8 @@ def build_parser():
     new.add_argument("slug")
     new.add_argument("--pm", required=True, help="the PM the user picked")
     new.add_argument("--path", help="the folder the job changes, only when the user said it")
-    new.add_argument("--intake", help="the job's intake.md (- reads it from stdin): written")
+    new.add_argument("--intake", metavar="TEXT", help="the text of the job's intake.md (not a path; `-` reads it "
+                     "from stdin): it needs its `## User's words` section")
     ja = job_sub.add_parser("answer", help="the PM investigated and nothing needs to change: the job ends with "
                             "its done report (no plan or review)")
     ja.add_argument("slug")
@@ -5192,6 +5247,8 @@ def build_parser():
                              "the orchestrator answers its questions itself")
     jau.add_argument("slug")
     jau.add_argument("--off", action="store_true", help="ask again")
+    job_sub.add_parser("reopen", help="the user wants more of a done job: back to intake (design, then plan) "
+                       "with its files, path and worktree").add_argument("slug")
     jdg = job_sub.add_parser("design", help="the job's design.md waits for the user's approval")
     jdg.add_argument("slug")
     jap = job_sub.add_parser("approve", help="the user approved the job's design (its PM plans it) or its plan "

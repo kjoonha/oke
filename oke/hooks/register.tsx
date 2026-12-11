@@ -420,8 +420,8 @@ async function tick($: any, fresh = false) {
 
 // OKe's watch, by time (oke.py child_nudges, quiet_nudges): the agents one level down that owe an answer and did
 // nothing for a while. A PM hears about its job's worker and reviewer, the orchestrator about its PMs. Each
-// nudge's key changes each period and with any activity: told once, and only while the last tick still lists
-// it. Why, and what to do, is the one told's (its skill).
+// nudge's key changes after 1, 2, 4, 8, ... quiet periods and with any activity: told once, and only while the
+// last tick still lists it. Why, and what to do, is the one told's (its skill).
 const NUDGES_KEPT = 200
 const nudgeTold = new Set<string>()
 let nudgesNow: Nudge[] = []  // the last tick's list

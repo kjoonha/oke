@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import shutil
 import types
 import unittest
 from unittest import mock
@@ -56,6 +57,18 @@ class TestExport(ShareBase):
             self.assertEqual(json.load(f)["name"], "shop")
         self.assertEqual(self.json_out()["memory"], 2)
         self.assertEqual(self.cli("pm", "export", "nope"), 1)
+
+
+class TestExportFindsNoWiki(ShareBase):
+    def test_a_missing_wiki_fails_and_an_empty_one_warns(self):
+        # issue #4: after a home move wiki_path named another place and the bundle came out empty, exit 0
+        self.fill()
+        shutil.rmtree(oke.pm_wiki_path("shop"))
+        self.assertEqual(self.cli("pm", "export", "shop"), 1)
+        self.assertIn("wiki_path", self.err)
+        os.makedirs(oke.pm_wiki_path("shop"))
+        self.assertEqual(self.cli("pm", "export", "shop"), 0, self.err)
+        self.assertIn("empty", self.err)
 
 
 class TestImportBundle(ShareBase):
