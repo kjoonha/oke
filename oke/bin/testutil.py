@@ -41,12 +41,16 @@ def copy_template(key, build, dest):
     parent = os.path.dirname(dest)
     if parent and not os.path.isdir(parent):
         os.makedirs(parent)
-    shutil.copytree(src, dest)
+    # git may run its maintenance in the background after a commit (seen on macOS CI): its lock file can
+    # vanish between listing and copying, so lock files are never copied
+    shutil.copytree(src, dest, ignore=shutil.ignore_patterns("*.lock"))
     return dest
 
 
 def _git(cwd, *args):
-    return subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@t"] + list(args),
+    # no background maintenance in a template another test copies (see copy_template)
+    return subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false",
+                                    "-c", "gc.auto=0"] + list(args),
                                    cwd=cwd, stderr=subprocess.DEVNULL).decode().strip()
 
 
