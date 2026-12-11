@@ -122,6 +122,26 @@ class TestWorked(ChildBase):
         notes = oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["notes"]
         self.assertEqual(notes[0], {"kind": "check", "text": "run it on the real simulator: the test is a mock"})
 
+    def test_the_same_check_shows_once(self):
+        # seen live: the handover popup showed the PM's check and the worker's same check twice
+        self.child_files()
+        board = os.path.join(oke.pm_job_dir("fix-a"), "board.md")
+        if not os.path.isdir(os.path.dirname(board)):
+            os.makedirs(os.path.dirname(board))
+        with io.open(board, "w", encoding="utf-8") as f:
+            f.write(u"## To check\n- Run it on the real  simulator: the test is a mock.\n- the timeout on a slow\n"
+                    u"- .\n")
+        notes = oke.job_flow("fix-a", "done")[1]
+        self.assertEqual(notes, [["check", "Run it on the real  simulator: the test is a mock.", "pm"],
+                                 ["check", "the timeout on a slow disk", "reviewer"]])  # the longer one stays
+
+    def test_short_or_partly_alike_notes_stay_apart(self):
+        notes = []
+        for text in (u"Rebuild the docs", u"UI", u"Do not run the migration on prod", u"Run the migration", u"."):
+            oke.add_note(notes, ["check", text, "pm"])
+        self.assertEqual([n[1] for n in notes], [u"Rebuild the docs", u"UI", u"Do not run the migration on prod",
+                                                 u"Run the migration"])
+
     def test_an_earlier_rounds_verdict_shows_nothing(self):
         self.child_files()
         path = os.path.join(oke.child_folder("fix-a", "reviewer"), "assignment.md")

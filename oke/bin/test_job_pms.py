@@ -203,6 +203,82 @@ class TestLifecycle(JobPmBase):
         self.assertIn("fix-a-id", self.rt.closed)
         self.assertEqual(len(out["tell"]), 1)
 
+    def test_a_started_again_job_pm_is_told_the_users_language(self):
+        # seen live: a PM revived fresh wrote English to a Korean-speaking user
+        self.put(os.path.join(self.home, "jobs", "fix-a", "intake.md"), u"## User's words\n제목을 파랗게 해 줘\n")
+        self.record()
+        os.makedirs(oke.pm_job_dir("fix-a"))
+        self.put(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), "job: fix-a\nseq: 1\n---\n")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["sent_seq"] = 1
+        oke.save_state(s)
+        code, out = self.run_cli("job", "revive", "fix-a", "--fresh")
+        self.assertEqual((code, out["pm_started"]), (0, "spawned"), self.err)
+        self.assertIn(u"language of the job's intake", out["tell"])
+        self.assertIn(u"\"제목을 파랗게 해 줘\"", out["tell"])
+        argv = self.rt.started[-1][2]
+        system = io.open(argv[argv.index("--append-system-prompt-file") + 1], encoding="utf-8").read()
+        self.assertIn(u"\"제목을 파랗게 해 줘\"", system)  # every start carries it, the first one too
+
+    def test_a_job_pm_started_again_loses_its_subagents(self):
+        # seen live: a killed PM's subagents stayed running in subagents.json for good
+        self.subagent("oke:worker", "w-1")
+        self.subagent("oke:reviewer", "rv-old", ended=5)
+        self.record()
+        self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
+        rows = {r["id"]: r for r in oke.read_json(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"), [])}
+        self.assertTrue(rows["w-1"]["lost"])
+        self.assertIsNotNone(rows["w-1"]["ended"])
+        self.assertEqual(rows["rv-old"], {"id": "rv-old", "type": "oke:reviewer", "started": 1, "ended": 5})
+        self.assertIn("w-1 is no running oke:worker", oke.subagent_problem("fix-a", "w-1", "worked"))
+        self.assertEqual(oke.running_subagents(oke.pm_job_dir("fix-a")), 0)
+
+    def test_a_runtime_that_does_not_answer_loses_no_subagent(self):
+        # a herdr hiccup is no sign the PM is gone: its running reviewer keeps its row
+        self.subagent("oke:reviewer", "rv-1")
+        self.record()
+
+        def no_answer(*a):
+            raise HerdrError("herdr_unavailable", "no answer")
+        was = oke.live_agent
+        self.addCleanup(setattr, oke, "live_agent", was)
+        oke.live_agent = no_answer
+        try:
+            oke.job_pm_running("fix-a")
+        except (HerdrError, oke.StateError):
+            pass
+        rows = oke.read_json(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"), [])
+        self.assertEqual([(r["id"], r["ended"]) for r in rows], [("rv-1", None)])
+
+    def test_a_subagent_of_the_new_session_runs_on(self):
+        self.subagent("oke:worker", "w-old")
+        self.record()
+        path = os.path.join(oke.pm_job_dir("fix-a"), "subagents.json")
+        was = oke.spawn_quietly
+        self.addCleanup(setattr, oke, "spawn_quietly", was)
+
+        def spawn(*a):  # the new session starts a worker before OKe's start returns
+            got = was(*a)
+            self.put(path, json.dumps(oke.read_json(path, []) + [
+                {"id": "w-new", "type": "oke:worker", "started": time.time() + 5, "ended": None}]))
+            return got
+        oke.spawn_quietly = spawn
+        self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
+        rows = {r["id"]: r for r in oke.read_json(path, [])}
+        self.assertTrue(rows["w-old"]["lost"])
+        self.assertEqual((rows["w-new"]["ended"], rows["w-new"].get("lost")), (None, None))
+
+    def test_an_archived_job_pm_loses_its_subagents(self):
+        self.subagent("oke:worker", "w-1")
+        s = oke.load_state()
+        s["jobs"]["fix-a"].update(phase="failed", cancelled=True)
+        oke.save_state(s)
+        self.fake({})
+        self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        dst = self.out.strip().splitlines()[0]
+        rows = oke.read_json(os.path.join(dst, "pm", "subagents.json"), [])
+        self.assertEqual([(r["id"], r.get("lost")) for r in rows], [("w-1", True)])
+
     def test_the_job_pm_closes_with_its_archive_not_with_a_handover_put_off(self):
         self.record()
         self.rt.live = [("fix-a", "s-old")]

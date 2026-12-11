@@ -270,6 +270,62 @@ class TestClean(DoneBase):
         self.assertEqual(self.cli("job", "clean", "fix-a"), 1)  # an open job not delivering: refused
         self.assertIn("clean only a finished job", self.err)
 
+    def test_a_merged_branch_is_not_left_for_the_user_at_archive(self):
+        # seen live: after a handover merge `job finish` told the user to merge the branch and clean it
+        st = oke.load_state()
+        st["jobs"]["fix-a"].update(handover="merge", worked=True)
+        oke.save_state(st)
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        self.assertEqual(self.cli("job", "finish", "fix-a"), 0, self.err)
+        self.assertIn("worktree_closing: ", self.out)
+        self.assertNotIn("kept_worktree", self.out)
+        self.assertNotIn("for the user to merge", self.out)
+        self.assertEqual([c["job"] for c in oke.load_state()["cleans"]], ["fix-a"])  # the next tick removes it
+        oke.clean_later()
+        self.assertFalse(os.path.isdir(self.wt))
+
+    def test_a_merged_branch_with_ignored_files_or_another_head_stays_for_the_user(self):
+        st = oke.load_state()
+        st["jobs"]["fix-a"].update(worked=True)
+        oke.save_state(st)
+        self.commit_in(self.wt, ".gitignore", u".env\n", "ignore")
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        with io.open(os.path.join(self.wt, ".env"), "w") as f:
+            f.write(u"TOKEN=x\n")  # `git worktree remove` would delete it
+        state = oke.load_state()
+        self.assertFalse(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
+        os.remove(os.path.join(self.wt, ".env"))
+        self.assertTrue(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
+        self.git(self.wt, "checkout", "-q", "--detach", "HEAD~1")  # the worktree holds another commit
+        self.assertFalse(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
+
+    def test_a_removed_worktree_asks_the_main_checkout_for_a_remote(self):
+        self.git(self.repo, "remote", "add", "origin", self.path("nowhere.git"))
+        self.assertEqual(self.cli("job", "clean", "fix-a", "--force"), 0, self.err)
+        self.assertFalse(os.path.isdir(self.wt))
+        keys = lambda: [c["key"] for c in oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["choices"]]
+        self.assertIn("pr", keys())
+        self.git(self.repo, "remote", "remove", "origin")
+        self.assertNotIn("pr", keys())
+
+    def test_an_unmerged_branch_stays_for_the_user_at_archive(self):
+        st = oke.load_state()
+        st["jobs"]["fix-a"].update(handover="pr", worked=True)
+        oke.save_state(st)
+        self.assertEqual(self.cli("job", "finish", "fix-a"), 0, self.err)
+        self.assertIn("kept_worktree: ", self.out)
+        self.assertNotIn("cleans", oke.load_state())
+
+    def test_a_pull_request_is_offered_only_with_a_remote(self):
+        # seen live: a pull request offered for a repository with no remote
+        st = oke.load_state()
+        st["jobs"]["fix-a"]["worked"] = True
+        oke.save_state(st)
+        keys = lambda: [c["key"] for c in oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["choices"]]
+        self.assertEqual(keys(), ["revise", "merge", "later"])
+        self.git(self.repo, "remote", "add", "origin", self.path("nowhere.git"))
+        self.assertEqual(keys(), ["revise", "merge", "pr", "later"])
+
     def test_a_merged_branch_goes_without_force(self):
         self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
         self.assertEqual(self.cli("job", "clean", "fix-a"), 0, self.err)  # done, not archived yet

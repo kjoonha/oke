@@ -227,10 +227,25 @@ def pm_system_prompt(folder, job=None, out=None):
     text = u"%s\n\n# Your standing assignment (%s)\n\n%s\n" % (skill, standing.replace("\\", "/"), assignment)
     if job:
         text += (u"\n# Your job\n\nYou are the PM of job %s and of no other job: your session is named %s. Its "
-                 u"assignment and report are in %s.\n" % (job, job, pm_job_dir(job).replace("\\", "/")))
+                 u"assignment and report are in %s.%s\n" % (job, job, pm_job_dir(job).replace("\\", "/"),
+                                                            language_line(job)))
     path = os.path.join(out or folder, "system.md")
     write_text_atomic(path, text)
     return path
+
+
+LANGUAGE_WORDS = 200  # characters of the user's words a job PM's language line quotes
+
+
+def language_line(job):
+    """` Write ... in the language of ...`: the language a job PM writes to the user in, as each of its starts
+    and continues says it (seen live: a PM revived fresh, which got no intake in its messages, wrote English to
+    a Korean-speaking user). OKe records no language: the intake's `## User's words` show it."""
+    words = users_words(os.path.join(oke_home(), "jobs", job))
+    if len(words) > LANGUAGE_WORDS:
+        words = words[:LANGUAGE_WORDS].rstrip() + u"..."
+    rule = u" Write what the user reads in the language of the job's intake (its `## User's words`"
+    return rule + (u": \"%s\")." % words if words else u").")
 
 
 def folder_cost(folder):
@@ -1061,11 +1076,16 @@ def record_agents(record):
 
 def pm_alive(state, job):
     """Does job `job`'s PM session run?"""
+    return bool(pm_liveness(state, job))
+
+
+def pm_liveness(state, job):
+    """pm_alive, with None when the runtime gave no answer (HerdrError, StateError)."""
     record = job_pm_record(state, job)
     try:
         return bool(record.get("agent") and live_agent(record, record_agents(record)))
     except (HerdrError, StateError):
-        return False
+        return None
 
 
 STOP_POLLS = 10  # half seconds `job revive --fresh` waits for a closed PM to be gone
@@ -2095,6 +2115,24 @@ def subagent_problem(job, by, kind):
     return None
 
 
+def lose_subagents(job, before=None):
+    """Job `job`'s PM session is gone (closed, killed, or started again): its subagents died with it. Their rows
+    still running in subagents.json end now (`lost`), so the board counts none and `--by` takes none of them;
+    seen live: rows of a killed PM's subagents stayed running for good. `before`: only rows started before then
+    (a new session's own subagents run on)."""
+    path = os.path.join(pm_job_dir(job), SUBAGENTS_FILE)
+    rows = read_json(path, None)
+    lost = (lambda r: isinstance(r, dict) and r.get("ended") is None and (
+        before is None or not isinstance(r.get("started"), (int, float)) or r["started"] < before))
+    if not isinstance(rows, list) or not any(lost(r) for r in rows):
+        return
+    now = int(time.time())
+    try:
+        write_json_atomic(path, [dict(r, ended=now, lost=True) if lost(r) else r for r in rows])
+    except (IOError, OSError):
+        pass
+
+
 def job_diff_hash(info):
     """A fingerprint of the job's change as it is now (its diff and its new files), or None."""
     files = job_diff_files(info)
@@ -2454,9 +2492,43 @@ def job_flow(job, step):
         for title, kind in CHILD_NOTES:
             for line in (text_section(text, title) or "").splitlines():
                 line = LIST_MARK.sub("", line).strip()  # only the list mark: `__init__` stays as written
-                if line and line.lower() not in ("none", "-") and not any(n[1] == line for n in notes):
-                    notes.append([kind, line, by])
+                if line and line.lower() not in ("none", "-"):
+                    add_note(notes, [kind, line, by])
     return None, notes
+
+
+def note_words(text):
+    """A note's words as compared with another's: case, spacing and the end's punctuation do not count."""
+    return " ".join(text.lower().split()).rstrip(".!;:").split()
+
+
+NOTE_HOLDS_WORDS = 4  # a note this many words long or more says the same as a longer note holding it
+
+
+def holds(longer, shorter):
+    """Does word list `longer` hold `shorter` as a whole-word run?"""
+    k = len(shorter)
+    return any(longer[i:i + k] == shorter for i in range(len(longer) - k + 1))
+
+
+def add_note(notes, note):
+    """Add `note` to `notes` unless one says the same (seen live: the handover popup showed the PM's check and
+    the worker's same check twice): the same words, or one holding the other's whole words when the shorter has
+    at least NOTE_HOLDS_WORDS of them (a short "UI" says no more than its own words); the longer one stays."""
+    words = note_words(note[1])
+    if not words:
+        return  # only punctuation: nothing to show
+    for i, n in enumerate(notes):
+        have = note_words(n[1])
+        if n[0] != note[0] or not have:
+            continue
+        short, long_ = sorted((words, have), key=len)
+        if words != have and not (len(short) >= NOTE_HOLDS_WORDS and holds(long_, short)):
+            continue
+        if len(words) > len(have):
+            notes[i] = note
+        return
+    notes.append(note)
 
 
 def job_now(job, pm, pm_report):
@@ -3520,8 +3592,13 @@ def job_pm_running(job, fresh=False):
             raise StateError("the PM of job %s still runs in %s and could not be stopped there: stop it, then try "
                              "again" % (job, record_runtime(job_pm_record(state, job))))
         state = load_state()
-    if pm_alive(state, job):
+    live = pm_liveness(state, job)
+    if live:
         return "alive"
+    # a resumed session gets its conversation back, never its subagents: the rows of the old session's go once
+    # this one runs (gone), and only when the runtime said the old one was gone (a herdr hiccup is no answer)
+    t0 = time.time()
+    gone = (lambda how: (lose_subagents(job, before=t0) if live is False else None) or how)
     old = job_pm_record(state, job)
     old_pane, old_terminal = old.get("pane"), old.get("terminal")
     resume = old.get("session") if old.get("session") and not fresh else None
@@ -3532,7 +3609,7 @@ def job_pm_running(job, fresh=False):
     if code and resume:
         if "agent name in use" in said or agent_named(job):
             # another hand-off started it, or the resumed session showed up late: never a second copy
-            return "alive" if "agent name in use" in said else "resumed"
+            return "alive" if "agent name in use" in said else gone("resumed")
         log_feedback("dead", "the PM of job %s could not be resumed (%s): started fresh" % (job, said.strip()[:200]),
                      info.get("pm"), job)
         # the fresh start's place is worked out again for it (pm_home, as the job is now), never the failed
@@ -3563,7 +3640,7 @@ def job_pm_running(job, fresh=False):
             return "alive"
         raise StateError("the PM of job %s could not be started: %s" % (job, said.strip() or "spawn failed"))
     close_dead_place(old_pane, old_terminal, place)
-    return "resumed" if resume else "spawned"
+    return gone("resumed" if resume else "spawned")
 
 
 CONTINUE_TEXT = ("Job %s: continue (your session started again: read your assignment, report.md, plan.md and the "
@@ -3595,7 +3672,8 @@ def revive_job_pm(job, fresh=False):
     seq, header, _ = pm_job_report(job)
     owed = seq is not None and info.get("sent_seq") == seq and not final_report(seq, header)
     # a new or resumed session lost the turn its old one was in: it goes on with what it owes
-    tell = "SendMessage %s: %s" % (job, CONTINUE_TEXT % (job, reports_named(job))) if started != "alive" and owed else None
+    tell = ("SendMessage %s: %s%s" % (job, CONTINUE_TEXT % (job, reports_named(job)), language_line(job))
+            if started != "alive" and owed else None)
     return started, tell
 
 
@@ -3912,12 +3990,28 @@ def handover_line(st):
     return "branch %s: %s" % (st["branch"], ", ".join(bits))
 
 
+def has_remote(cwd, main=None):
+    """Does the repository at `cwd` have a remote (`git remote` names one)? `cwd` gone (a removed worktree):
+    its main checkout `main` says. A folder git cannot read counts as yes."""
+    for folder in (cwd, main):
+        if folder and os.path.isdir(folder):
+            code, names = git_out(folder, "remote")
+            if code == 0:
+                return bool(names.strip())
+    return True
+
+
 def handover_choices(job, info):
     """The handover question for a finished job: one line of where its change is, and always the same choices:
-    merge, PR, later for a worktree; commit, commit and push, later for a job in place. What the change's state
-    asks for (nothing left to merge, a PR open already) is the worker's to judge as it delivers."""
+    merge, PR (when the repository has a remote), later for a worktree; commit, commit and push, later for a job in
+    place. What the change's state asks for (nothing left to merge, a PR open already) is the worker's to judge
+    as it delivers."""
     st = branch_state(job, info)
     keys = ["revise", "commit", "commit-push", "later"] if st["in_place"] else ["revise", "merge", "pr", "later"]
+    if not has_remote(native_path(job_cwd(info) or ""), native_path(repo_dir(info.get("git_key")) or "")
+                      if info.get("git_key") else native_path(info.get("path") or "")):
+        # seen live: a pull request offered for a repository with nowhere to open one (nor to push to)
+        keys = [k for k in keys if k != "pr"]
     notes = [{"kind": n[0], "text": n[1]} for n in job_flow(job, "done")[1]]
     return {"state": handover_line(st), "pr": st["pr"], "notes": notes, "base": st["base"],
             "choices": [{"key": k, "label": HANDOVER_LABELS[k].format(base=st["base"])} for k in keys]}
@@ -4907,6 +5001,36 @@ def clean_job(job, force=False):
     return 0
 
 
+def goes_with_pm(job, info, state):
+    """Does the worktree of finished job `job` go once its job PM closes: a `job clean` waits for it
+    (state["cleans"]), or its branch is merged into its base already (a handover merge). The second queues
+    that clean in `state` (the caller saves it): a merged branch is nothing for the user to merge."""
+    if any(isinstance(c, dict) and c.get("job") == job for c in state.get("cleans") or []):
+        return True
+    if info.get("phase") != "done" or not (info.get("worked") or info.get("reviewed")):
+        return False  # a cancelled job's work, or a branch nothing was committed to yet
+    main = native_path(repo_dir(info["git_key"]) or "")
+    if not main or not os.path.isdir(main):
+        return False
+    base, branch = job_base(info, main), job_branch(job)
+    if git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] != 0:
+        return False
+    code, n = git_out(main, "rev-list", "--count", "%s..%s" % (base, branch))
+    if not (code == 0 and n.strip() == "0") and not squash_merged(main, base, branch):
+        return False
+    wt = native_path((info.get("worktree") or {}).get("path") or "")
+    if os.path.isdir(wt):
+        code, head = git_out(wt, "rev-parse", "HEAD")
+        if code != 0 or head.strip() != git_out(main, "rev-parse", "refs/heads/" + branch)[1].strip():
+            return False  # the worktree holds some other commit: the user's to look at
+        # changes nobody committed, and ignored files (a .env): `git worktree remove` would delete them
+        code, left = git_out(wt, "status", "--porcelain", "--ignored")
+        if code != 0 or left.strip():
+            return False
+    state["cleans"] = (state.get("cleans") or []) + [{"job": job, "force": False, "at": time.time()}]
+    return True
+
+
 def archive_refusal(job, state):
     """Why `job archive` must not take this job yet, or None: only a finished job moves to the
     archive (an open one would lose its state; seen live after a refused `job phase done`)."""
@@ -5054,6 +5178,7 @@ def job_locked(args):
         if key in state["pms"] and os.path.isdir(src):
             record_wiki_use(src, key)
         cleaned = clean_wikis([key] if key in state["pms"] else [])
+        lose_subagents(args.slug)  # its job PM closed with the archive (move_job): its subagents with it
         if os.path.isdir(src):
             if not os.path.isdir(os.path.dirname(dst)):
                 os.makedirs(os.path.dirname(dst))
@@ -5074,10 +5199,16 @@ def job_locked(args):
                 done[args.slug] = {"pm": key, "folder": dst}
                 write_json_atomic(board_done_path(), done)
         info_was = state["jobs"].pop(args.slug)
+        wt = (info_was.get("worktree") or {}).get("path")
+        closing = bool(wt) and bool(info_was.get("git_key")) and not info_was.get("worktree_removed") \
+            and goes_with_pm(args.slug, info_was, state)
         save_state(state)
         print(dst)
-        wt = (info_was.get("worktree") or {}).get("path")
-        if wt and info_was.get("git_key") and not info_was.get("worktree_removed"):
+        if closing:
+            # seen live: after a handover merge the orchestrator told the user to merge a branch merged already
+            print("worktree_closing: %s (branch %s, delivered: OKe removes the worktree once the job PM closes; "
+                  "the user merges and cleans nothing)" % (wt, job_branch(args.slug)))
+        elif wt and info_was.get("git_key") and not info_was.get("worktree_removed"):
             why = "for the user to merge" if info_was.get("phase") == "done" else "the cancelled job's work"
             print("kept_worktree: %s (branch %s, %s: remove it with `$OKE job clean %s` when "
                   "the user says so)" % (wt, job_branch(args.slug), why, args.slug))
