@@ -212,7 +212,7 @@ class TestBoardWords(S3Base):
                 "summary": "", "steps": ["plan", "work", "review", "done"], "at": 3, "handover": "waiting"}
         lines = [t for _, t in oke.board_lines([{"name": "toy", "key": "toy", "pm": None, "jobs": [card]}])]
         self.assertEqual(lines[0], u"To do for you: 1 question")
-        self.assertIn("job fix-a: done, waiting for your handover choice (merge, PR or later)", lines)
+        self.assertIn("job fix-a: done, waiting for your handover choice (merge, PR, close or later)", lines)
         card["handover"] = "later"
         lines = [t for _, t in oke.board_lines([{"name": "toy", "key": "toy", "pm": None, "jobs": [card]}])]
         self.assertEqual(lines[0], u"To do for you: 0 questions")

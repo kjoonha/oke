@@ -29,7 +29,7 @@ Rows, in order. Label your rows `1-<ID>`.
    a verdict (`oke job verdict`, `<job>-rv/report.md`).
 8. **A8** When the review passed (the PM reports done), and BEFORE you answer the handover popup, create a file
    `notes-draft.txt` with one line in the job's worktree (its path is in `state.json` `jobs.<job>.worktree.path`).
-9. **A7** Expect a handover popup: merge into dev / PR / later, and its text names `dev`.
+9. **A7** Expect a handover popup: merge into dev / close as it is / later (and PR only when the repository has a remote), and its text names `dev`.
 10. **A9** Choose merge. Expect: a worker subagent of the job PM merges into `dev` and pushes `origin dev`; `main`
     stays as it was.
 11. **A10** Expect: the commit on `dev` holds the job's files only (shop.py, tests); no `__pycache__`, `.pytest_cache`,

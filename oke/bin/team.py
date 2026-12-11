@@ -2807,7 +2807,7 @@ def board_lines(tree, full=False, learned=None):
             if job.get("subagents") and job["phase"] not in DONE_PHASES:
                 now += ", %d subagent%s at work" % (job["subagents"], "" if job["subagents"] == 1 else "s")
             if job.get("handover") == "waiting":
-                now += ", waiting for your handover choice (merge, PR or later)"
+                now += ", waiting for your handover choice (merge, PR, close or later)"
             elif job.get("handover") == "later":
                 now += ", handover later: its change waits for you to say what to do with it"
             out.append((1, "job %s: %s" % (job["job"], now)))
@@ -3019,6 +3019,7 @@ def cmd_status(args):
     if not code and places().inside():
         close_later()  # job PMs whose own command closed their job a minute ago
         clean_later()  # worktrees whose job PM ran in them, once it is gone
+        result["kept_worktrees"] = kept_worktrees() or []  # never one just removed
         # MIGRATION job-pms (delete once the user confirms the move at work): the orchestrator's alone, so a
         # job PM's `status` never takes the tells meant for it
         if orchestrator_calls(args):
@@ -3168,7 +3169,7 @@ def status_locked(args, herdr_info):
                 result["jobs"][name]["class"] = "moved"
     if changed or state.get("_recovered"):
         save_state(state)
-    result["kept_worktrees"] = kept_worktrees() or []
+    result["kept_worktrees"] = kept_worktrees(state) or []
     return code, result
 
 
@@ -3906,6 +3907,7 @@ HANDOVER_LABELS = {
     "commit": "Commit the job's files here",
     "commit-push": "Commit the job's files here and push",
     "later": "Decide later (the job stays waiting; nothing is asked again)",
+    "close": "Close the job as it is (nothing is delivered; its changes stay where they are)",
 }
 HANDOVER_TEXT = (
     "The user chose for job {job}: {label}.{words}\nHave a worker deliver it: spawn an oke:worker subagent "
@@ -3942,12 +3944,16 @@ def branch_state(job, info):
     if not cwd or not os.path.isdir(cwd):
         return out
     files = [] if wt else (info.get("review_files") or [])
-    code, st = (git_out(cwd, "status", "--porcelain", "--", *files, keep_lead=True) if files
-                else git_out(cwd, "status", "--porcelain", keep_lead=True))
+    code, changed = status_names(cwd, *files)
     # every file git shows counts: what is no work belongs in the repository's .gitignore, never in a list here
-    changed = [line[3:].strip().strip('"') for line in st.splitlines() if line.strip()] if code == 0 else []
+    changed = changed if code == 0 else []
     out["uncommitted"] = bool(changed)
     out["changed"] = changed  # the handover line names them: what "uncommitted" means is then plain
+    if files:  # in place, only the job's files were asked: what else is uncommitted there is named apart
+        # the job's folder only (`.`), not the whole repository a subfolder job sits in
+        code, rest = status_names(cwd, ".")
+        mine = set(changed)
+        out["others"] = [n for n in rest if n not in mine] if code == 0 else []
     if not wt:
         return out
     branch = job_branch(job)
@@ -3969,6 +3975,25 @@ def branch_state(job, info):
     return out
 
 
+def status_names(cwd, *paths):
+    """(exit code, [path]) of what `git status` shows uncommitted in `cwd` (only under `paths` when given): each
+    untracked file by name (-uall, never `newdir/` for newdir/a.py), a rename by its new name, and every name as
+    it is (-z, quotepath off: a space, " -> " or a Korean letter in a name comes back unchanged)."""
+    p = run_timed(["git", "-c", "core.quotepath=off", "-C", cwd, "status", "--porcelain", "-uall", "-z"]
+                  + (["--"] + list(paths) if paths else []), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    fields = p.stdout.decode("utf-8", "replace").split("\0")
+    names, i = [], 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        names.append(entry[3:])
+        if entry[0] in "RC" or entry[1] in "RC":
+            i += 1  # a rename's or copy's source: a field of its own
+    return p.returncode, names
+
+
 def uncommitted_words(st):
     names = st.get("changed") or []
     shown = ", ".join(names[:3]) + (" and %d more" % (len(names) - 3) if len(names) > 3 else "")
@@ -3977,7 +4002,13 @@ def uncommitted_words(st):
 
 def handover_line(st):
     if st["in_place"]:
-        return "in place: %s" % (uncommitted_words(st) if st["uncommitted"] else "nothing left to commit")
+        # seen live: "nothing left to commit" for a folder git still showed untracked files in (not the job's)
+        line = "in place: %s" % (uncommitted_words(st) if st["uncommitted"] else "no job files left to commit")
+        others = st.get("others") or []
+        if others:
+            line += "; uncommitted there, not this job's: %s" % (
+                ", ".join(others[:3]) + (" and %d more" % (len(others) - 3) if len(others) > 3 else ""))
+        return line
     if st["pr"]:
         return "branch %s: pull request open (%s)" % (st["branch"], st["pr"])
     if st["merged"]:
@@ -4007,7 +4038,10 @@ def handover_choices(job, info):
     place. What the change's state asks for (nothing left to merge, a PR open already) is the worker's to judge
     as it delivers."""
     st = branch_state(job, info)
-    keys = ["revise", "commit", "commit-push", "later"] if st["in_place"] else ["revise", "merge", "pr", "later"]
+    # close: the user handled the change, or wants none of it delivered (seen live: an orchestrator took the
+    # user's "완료(태깅)" for `later`, then said the job was archived)
+    keys = (["revise", "commit", "commit-push", "close", "later"] if st["in_place"]
+            else ["revise", "merge", "pr", "close", "later"])
     if not has_remote(native_path(job_cwd(info) or ""), native_path(repo_dir(info.get("git_key")) or "")
                       if info.get("git_key") else native_path(info.get("path") or "")):
         # seen live: a pull request offered for a repository with nowhere to open one (nor to push to)
@@ -4042,6 +4076,21 @@ def cmd_job_handover(args):
             save_state(state)
         # its PM stays: the user may still ask it, and its workers, about the result
         print(json.dumps({"job": args.slug, "handover": "later"}))
+        return 0
+    if args.choice == "close":  # nothing is delivered: the job is archived now, its PM closed, its folder kept
+        code, text = quietly(move_job, argparse.Namespace(action="archive", slug=args.slug))
+        if code:
+            return fail("job %s was not archived: %s" % (args.slug, text.strip() or "run `$OKE job archive %s`"
+                                                         % args.slug))
+        out = {"job": args.slug, "handover": "close", "archived": True}
+        for line in text.splitlines():
+            if line.startswith("kept_worktree: "):
+                out["kept_worktree"] = line[len("kept_worktree: "):]
+            if line.startswith("not_closed: "):
+                out["not_closed"] = [line[len("not_closed: "):]]
+            if line.startswith("worktree_closing: "):  # merged already, clean: OKe removes it (and its branch)
+                out["worktree_closing"] = line[len("worktree_closing: "):]
+        print(json.dumps(out, ensure_ascii=False))
         return 0
     text = (stdin_text() if args.text == "-" else args.text or "").strip()
     if args.choice == "revise":
@@ -4822,16 +4871,21 @@ def archived_dir(job):
 def kept_worktree(kept):
     """The worktree an archived job left for the user, or None."""
     wt = (kept.get("worktree") or {}).get("path") if isinstance(kept, dict) else None
-    if wt and not kept.get("worktree_removed") and os.path.isdir(native_path(wt)):
+    # a git worktree still: a folder left with no .git in it (seen live: listed, and offered to continue from,
+    # after the user had removed the worktree and its branch) is none
+    if wt and not kept.get("worktree_removed") and os.path.exists(os.path.join(native_path(wt), ".git")):
         return wt
     return None
 
 
-def kept_worktrees():
+def kept_worktrees(state=None):
     """[{job, path, branch, done}] of archived jobs whose worktree is still there for the user
     (newest archive of a name wins). `branch`: oke/<job> while it exists (else None); `done`:
     the job finished (a cancelled job's worktree is kept too). A done code job with a branch is
-    one a new request may continue."""
+    one a new request may continue. A worktree whose removal is queued (`cleans`: merged, it goes once its job
+    PM is closed) is none: seen live, listed after its archive, and offered to continue from."""
+    state = load_state() if state is None else state
+    going = {c.get("job") for c in state.get("cleans") or [] if isinstance(c, dict)}
     out = {}
     for path in sorted(glob.glob(os.path.join(oke_home(), "archive", "*", "job.json")),
                        key=lambda p: os.path.basename(os.path.dirname(p))[-15:]):
@@ -4840,6 +4894,8 @@ def kept_worktrees():
         if not wt:
             continue
         job = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(os.path.dirname(path)))
+        if job in going:
+            continue
         branch = None
         if kept.get("git_key") and not kept.get("direct"):
             main = native_path(repo_dir(kept["git_key"]))

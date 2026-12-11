@@ -284,6 +284,28 @@ class TestClean(DoneBase):
         oke.clean_later()
         self.assertFalse(os.path.isdir(self.wt))
 
+    def test_close_of_a_merged_worktree_job_says_oke_removes_it_and_never_lists_it(self):
+        # the user merged the branch themselves and said so: `close`
+        st = oke.load_state()
+        st["jobs"]["fix-a"].update(phase="done", handover="waiting", worked=True)
+        oke.save_state(st)
+        self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
+        self.assertEqual(self.cli("job", "handover", "fix-a", "close"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertTrue(out["archived"])
+        self.assertIn("worktree_closing", out)
+        self.assertNotIn("kept_worktree", out)
+        self.assertEqual(oke.kept_worktrees(), [])  # queued for removal: no branch to continue from
+
+    def test_close_of_an_unmerged_worktree_job_keeps_it(self):
+        st = oke.load_state()
+        st["jobs"]["fix-a"].update(phase="done", handover="later", worked=True)
+        oke.save_state(st)
+        self.assertEqual(self.cli("job", "handover", "fix-a", "close"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertIn("kept_worktree", out)
+        self.assertEqual([k["job"] for k in oke.kept_worktrees()], ["fix-a"])
+
     def test_a_merged_branch_with_ignored_files_or_another_head_stays_for_the_user(self):
         st = oke.load_state()
         st["jobs"]["fix-a"].update(worked=True)
@@ -322,9 +344,9 @@ class TestClean(DoneBase):
         st["jobs"]["fix-a"]["worked"] = True
         oke.save_state(st)
         keys = lambda: [c["key"] for c in oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["choices"]]
-        self.assertEqual(keys(), ["revise", "merge", "later"])
+        self.assertEqual(keys(), ["revise", "merge", "close", "later"])
         self.git(self.repo, "remote", "add", "origin", self.path("nowhere.git"))
-        self.assertEqual(keys(), ["revise", "merge", "pr", "later"])
+        self.assertEqual(keys(), ["revise", "merge", "pr", "close", "later"])
 
     def test_a_merged_branch_goes_without_force(self):
         self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")
@@ -473,6 +495,15 @@ class TestContinue(DoneBase):
         self.assertEqual(self.tip("oke/fix-b"), self.a_tip)
         self.git(self.repo, "update-ref", "-d", "refs/heads/oke/fix-a")  # merged and deleted by the user
         self.assertEqual(oke.kept_worktrees()[0]["branch"], None)
+
+    def test_a_removed_worktree_whose_folder_came_back_is_not_listed(self):
+        # seen live: listed, and offered to continue from, after the user removed the worktree and branch;
+        # something then made the folder again (a session left in it), with no .git
+        self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        self.git(self.repo, "worktree", "remove", "--force", self.wt)
+        self.git(self.repo, "branch", "-q", "-D", "oke/fix-a")
+        os.makedirs(os.path.join(self.wt, ".claude"))
+        self.assertEqual(oke.kept_worktrees(), [])
 
 
 class TestRunTimed(unittest.TestCase):

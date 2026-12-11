@@ -178,7 +178,7 @@ class TestFinish(FewerTurnsBase):
         self.assertEqual((info["phase"], info["handover"]), ("done", "waiting"))
         out = json.loads(self.out.strip().splitlines()[-1])
         keys = [c["key"] for c in out["handover"]["choices"]]
-        self.assertEqual(keys, ["revise", "commit", "commit-push", "later"])  # in place
+        self.assertEqual(keys, ["revise", "commit", "commit-push", "close", "later"])  # in place
         self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "later"]), 0, self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["handover"], "later")
 
@@ -205,6 +205,61 @@ class TestFinish(FewerTurnsBase):
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
         self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
         self.assertNotIn("fix-a", oke.load_state()["jobs"])  # delivered: archived
+
+    def test_close_archives_the_job_and_delivers_nothing(self):
+        self.verified("fix-a")
+        with io.open(os.path.join(self.repo, "change.txt"), "w", encoding="utf-8") as f:
+            f.write(u"the job's change, the user tags and commits it")
+        self.as_orchestrator(["job", "finish", "fix-a"])
+        given = []
+        was = oke.give_job
+        self.addCleanup(setattr, oke, "give_job", was)
+        oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "close"]), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertEqual((out["handover"], out["archived"]), ("close", True))
+        self.assertEqual(given, [])  # no worker, nothing delivered
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "change.txt")))  # the change stays where it is
+
+    def test_close_after_later(self):
+        self.verified("fix-a")
+        self.as_orchestrator(["job", "finish", "fix-a"])
+        self.as_orchestrator(["job", "handover", "fix-a", "later"])
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "close"]), 0, self.err)
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
+
+    def test_in_place_line_names_what_is_not_the_jobs(self):
+        st = {"in_place": True, "uncommitted": False, "changed": [], "others": ["Cellar/paseo/", "bin/paseo"]}
+        line = oke.handover_line(st)
+        self.assertIn("no job files left to commit", line)
+        self.assertIn("not this job's: Cellar/paseo/, bin/paseo", line)
+        self.assertNotIn("nothing left", oke.handover_line(dict(st, others=[])))
+
+    def test_status_names_every_name_as_it_is(self):
+        odd = u"x -> y.txt" if os.name != "nt" else u"x - y.txt"  # Windows has no ">" in a name
+        for name in (u"a b.txt", odd, u"한글.txt"):
+            with io.open(os.path.join(self.repo, name), "w", encoding="utf-8") as f:
+                f.write(u"x")
+        oke.git_out(self.repo, "add", "-A")
+        oke.git_out(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "names")
+        oke.git_out(self.repo, "mv", "a b.txt", "c d.txt")
+        for name in (odd, u"한글.txt"):
+            with io.open(os.path.join(self.repo, name), "a", encoding="utf-8") as f:
+                f.write(u"y")
+        code, names = oke.status_names(self.repo)
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(names), sorted([u"c d.txt", odd, u"한글.txt"]))
+
+    def test_a_new_folder_of_the_job_is_not_called_someone_elses(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["review_files"] = ["newdir/a.py"]
+        oke.save_state(s)
+        os.makedirs(os.path.join(self.repo, "newdir"))
+        with io.open(os.path.join(self.repo, "newdir", "a.py"), "w", encoding="utf-8") as f:
+            f.write(u"x = 1")
+        st = oke.branch_state("fix-a", oke.load_state()["jobs"]["fix-a"])
+        self.assertEqual((st["changed"], st["others"]), (["newdir/a.py"], []))
 
     def test_a_job_outside_git_is_archived_at_once(self):
         s = oke.load_state()
