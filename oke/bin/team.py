@@ -3950,10 +3950,12 @@ def branch_state(job, info):
     out["uncommitted"] = bool(changed)
     out["changed"] = changed  # the handover line names them: what "uncommitted" means is then plain
     if files:  # in place, only the job's files were asked: what else is uncommitted there is named apart
-        # the job's folder only (`.`), not the whole repository a subfolder job sits in
-        code, rest = status_names(cwd, ".")
+        # the job's folder only (`.`), not the whole repository a subfolder job sits in; an untracked folder as one
+        # name (a Homebrew Cellar/ can hold tens of thousands of files), and none that holds a file of the job's
+        code, rest = status_names(cwd, ".", each_file=False)
         mine = set(changed)
-        out["others"] = [n for n in rest if n not in mine] if code == 0 else []
+        out["others"] = [n for n in rest if n not in mine
+                         and not (n.endswith("/") and any(m.startswith(n) for m in mine))] if code == 0 else []
     if not wt:
         return out
     branch = job_branch(job)
@@ -3975,11 +3977,14 @@ def branch_state(job, info):
     return out
 
 
-def status_names(cwd, *paths):
+def status_names(cwd, *paths, **kw):
     """(exit code, [path]) of what `git status` shows uncommitted in `cwd` (only under `paths` when given): each
     untracked file by name (-uall, never `newdir/` for newdir/a.py), a rename by its new name, and every name as
-    it is (-z, quotepath off: a space, " -> " or a Korean letter in a name comes back unchanged)."""
-    p = run_timed(["git", "-c", "core.quotepath=off", "-C", cwd, "status", "--porcelain", "-uall", "-z"]
+    it is (-z, quotepath off: a space, " -> " or a Korean letter in a name comes back unchanged).
+    `each_file=False`: an untracked folder comes back as one name, `dir/` (git's default)."""
+    p = run_timed(["git", "-c", "core.quotepath=off", "-C", cwd, "status", "--porcelain", "-z"]
+                  # -unormal, never the user's status.showUntrackedFiles=no: untracked files are always shown
+                  + (["-uall"] if kw.get("each_file", True) else ["-unormal"])
                   + (["--"] + list(paths) if paths else []), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     fields = p.stdout.decode("utf-8", "replace").split("\0")
     names, i = [], 0
@@ -4078,10 +4083,13 @@ def cmd_job_handover(args):
         print(json.dumps({"job": args.slug, "handover": "later"}))
         return 0
     if args.choice == "close":  # nothing is delivered: the job is archived now, its PM closed, its folder kept
-        code, text = quietly(move_job, argparse.Namespace(action="archive", slug=args.slug))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):  # its reason, said once in the refusal below
+            code, text = quietly(move_job, argparse.Namespace(action="archive", slug=args.slug))
         if code:
-            return fail("job %s was not archived: %s" % (args.slug, text.strip() or "run `$OKE job archive %s`"
-                                                         % args.slug))
+            why = re.sub(r"^(oke: )?(error: )?", "", err.getvalue().strip() or text.strip())
+            return fail("job %s was not archived%s; it still waits for its handover: run `$OKE job handover %s "
+                        "close` again" % (args.slug, ": " + why if why else "", args.slug))
         out = {"job": args.slug, "handover": "close", "archived": True}
         for line in text.splitlines():
             if line.startswith("kept_worktree: "):

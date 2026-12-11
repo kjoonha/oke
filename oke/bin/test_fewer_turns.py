@@ -222,6 +222,17 @@ class TestFinish(FewerTurnsBase):
         self.assertNotIn("fix-a", oke.load_state()["jobs"])
         self.assertTrue(os.path.exists(os.path.join(self.repo, "change.txt")))  # the change stays where it is
 
+    def test_a_refused_close_says_why_once(self):
+        self.verified("fix-a")
+        self.as_orchestrator(["job", "finish", "fix-a"])
+        was = oke.move_job
+        self.addCleanup(setattr, oke, "move_job", was)
+        oke.move_job = lambda args: oke.fail("the folder is in use")
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "close"]), 1)
+        self.assertEqual(self.err.count("the folder is in use"), 1)
+        self.assertEqual(self.err.count("not archived"), 1)
+        self.assertIn("fix-a", oke.load_state()["jobs"])
+
     def test_close_after_later(self):
         self.verified("fix-a")
         self.as_orchestrator(["job", "finish", "fix-a"])
@@ -260,6 +271,18 @@ class TestFinish(FewerTurnsBase):
             f.write(u"x = 1")
         st = oke.branch_state("fix-a", oke.load_state()["jobs"]["fix-a"])
         self.assertEqual((st["changed"], st["others"]), (["newdir/a.py"], []))
+
+    def test_an_untracked_folder_not_the_jobs_is_named_once(self):
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["review_files"] = ["newdir/a.py"]
+        oke.save_state(s)
+        for d, n in (("newdir", "a.py"), ("Cellar", "1.txt"), ("Cellar", "2.txt")):
+            if not os.path.isdir(os.path.join(self.repo, d)):
+                os.makedirs(os.path.join(self.repo, d))
+            with io.open(os.path.join(self.repo, d, n), "w", encoding="utf-8") as f:
+                f.write(u"x")
+        st = oke.branch_state("fix-a", oke.load_state()["jobs"]["fix-a"])
+        self.assertEqual(st["others"], ["Cellar/"])
 
     def test_a_job_outside_git_is_archived_at_once(self):
         s = oke.load_state()
