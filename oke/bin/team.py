@@ -939,6 +939,10 @@ def path_clash(state, name, folder, direct, branch_taken=None):
             return ("job %s already changes %s in place (no git, no undo), which overlaps %s: "
                     "finish or archive it first" % (busy[0], state["jobs"][busy[0]]["path"], folder))
         return None
+    if ((state["jobs"].get(name) or {}).get("worktree") or {}).get("path"):
+        # its worktree, made at intake, holds that branch: the job's own, not an earlier job's (seen in e2e:
+        # `job planned` refused a job its own branch)
+        return None
     if call_timed(["git", "-C", native_path(folder), "show-ref", "--verify", "--quiet",
                    "refs/heads/" + job_branch(name)]) == 0:
         return (branch_taken % {"job": name, "checkout": folder} if branch_taken else

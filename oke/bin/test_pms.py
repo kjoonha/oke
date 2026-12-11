@@ -462,6 +462,17 @@ class TestJobPath(PmBase):
         self.assertTrue(json.loads(self.out)["unchanged"])
         self.assertEqual(oke.job_cwd(info), drive.lower() + "/")  # where its work subagent runs
 
+    def test_a_jobs_own_worktree_branch_is_not_an_earlier_jobs(self):
+        # e2e: the worktree is made at intake, so oke/<job> exists before `job planned` moves it to working
+        self.assertEqual(self.new("fix-b", "a", "--path", self.repo), 0, self.err)
+        self.git(self.repo, "branch", "oke/fix-b")
+        st = oke.load_state()
+        st["jobs"]["fix-b"]["worktree"] = {"path": os.path.join(self.home, "wt-fix-b"), "base_branch": "main"}
+        oke.save_state(st)
+        self.advance("fix-b", "planning")
+        self.planned("fix-b")
+        self.assertEqual(self.cli("job", "phase", "fix-b", "working"), 0, self.err)
+
     def test_a_taken_branch_counts_once_the_plan_goes_to_the_user(self):
         self.git(self.repo, "branch", "oke/fix-b")
         # a job still investigating only reads: it gets its path
