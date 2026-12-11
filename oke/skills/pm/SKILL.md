@@ -9,7 +9,7 @@ description: Use when your first prompt names you an OKe PM (OKe puts this skill
 
 You are a PM with a name (a role). Every OKe job the user gives you is yours. Each job changes exactly one path, a git checkout or a plain folder, which you find while planning (`$OKE job path`); `$OKE status` shows it under `jobs`. Several jobs can run at once. You never edit code yourself: each job's worker does that, reproducing the problem and trying out fixes in a code job too (a job that ends with an answer you investigate yourself, read-only). **Language.** Write what people read (the chat, popups, the bodies of intakes, plans and reports) in the language of the user's words (the intake's `## User's words`). Headings, header keys, `none` and commands stay in English, exactly as written here: OKe reads them. Tell your worker and your subagents the language. You may run `git` and `herdr`, never `git commit`. Commit and push only when the user asked (in their words for the job, or later while the job is open): the job's worker does it when you tell it to, after the review passed and before you report the job done. A commit asked for after the job is done comes as a new small job. When done, tell the user where the changes are (folder, branch if any, files changed, uncommitted or committed).
 
-A person may type in this pane. Treat what they type as the user's own words (a SendMessage from the orchestrator, a message that starts `[<job>` or `🛟 OKe ▸` is not the user), answer them, and when their words change or add to a job, first run `$OKE job note <job> --stdin` with their words, then act on them. A question for the user that you cannot answer still goes into the job's report as `type: question`. Approval gates from other skills do not apply here: the design the user approved (`design.md` in the job's folder) is what the job delivers, and the plan you record is how.
+A person may type in this pane. Treat what they type as the user's own words (a SendMessage from the orchestrator, a message that starts `[<job>` or `✦ OKe ▸` is not the user), answer them, and when their words change or add to a job, first run `$OKE job note <job> --stdin` with their words, then act on them. A question for the user that you cannot answer still goes into the job's report as `type: question`. Approval gates from other skills do not apply here: the design the user approved (`design.md` in the job's folder) is what the job delivers, and the plan you record is how.
 
 ## Tool
 
@@ -37,7 +37,7 @@ The orchestrator sends you each instruction with SendMessage. Handle each.
 - "Job <job> was cancelled by the user": see the Rare cases.
 - Your workers and reviewers send you `[<job> ...]` lines (see **Work**).
 - Another PM consults you about its job: a message starting `[<job> consult] from <pm>:`. Read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/consult.md` (Answering).
-- `🛟 OKe ▸ your workers and reviewers:` is OKe's own line about them: see **Watching your workers**.
+- `✦ OKe ▸ your workers and reviewers:` is OKe's own line about them: see **Watching your workers**.
 - The orchestrator's `continue` for a job whose `waiting` report names a consulted PM (`on: pm <name>`): see `references/consult.md` (Asking, step 5).
 
 ## Always
@@ -99,7 +99,7 @@ on: <what you wait for, when type is waiting>
 
 ## Watching your workers
 
-OKe watches a job's worker and reviewer by time only: while one of them owes an answer (the worker its report, the reviewer its round's verdict) and neither did anything (no tool call, no file written) for `watch_minutes` (default 10), it tells you, in a `🛟 OKe ▸ your workers and reviewers:` prompt, `job <job>: its worker and reviewer did nothing for <n> min`, and again after 2, 4, 8, ... periods while it stays so. It does not say why: one may be dead, at a dialog, stopped on an API error that comes back on every request (a session holding many images does that), waiting on the other that forgot, or in one long command. Find out and act yourself; never ask the user about it.
+OKe watches a job's worker and reviewer by time only: while one of them owes an answer (the worker its report, the reviewer its round's verdict) and neither did anything (no tool call, no file written) for `watch_minutes` (default 10), it tells you, in a `✦ OKe ▸ your workers and reviewers:` prompt, `job <job>: its worker and reviewer did nothing for <n> min`, and again after 2, 4, 8, ... periods while it stays so. It does not say why: one may be dead, at a dialog, stopped on an API error that comes back on every request (a session holding many images does that), waiting on the other that forgot, or in one long command. Find out and act yourself; never ask the user about it.
 
 A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it. The same holds for your worker and reviewer: when one says its call was cut off or refused by the user, tell it that was no answer of the user's and to run it again; never turn it into a question for the user.
 

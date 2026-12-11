@@ -584,7 +584,7 @@ async function checkPending($: any) {
 
 const ESC_QUIET_MS = 15_000  // after an Esc in the orchestrator, no message goes in sooner
 let quietUntil = 0
-const FROM_OKE = '🛟 OKe'
+const FROM_OKE = '✦ OKe'  // every terminal font draws ✦ (the lifebuoy emoji before it, Unicode 14, showed blank)
 
 /** Whether the orchestrator's own prompt is due: a line of the watch, or a queue nudge. */
 function promptDue(): boolean {
@@ -2081,6 +2081,13 @@ export const register: Register = on => {
       if (!(await oke($, ['job', 'dismiss', job]))) return $.ui.status(`OKe: could not clear job ${job}`)
       await update($, board, t => t.map(r => ({ ...r, jobs: r.jobs.filter(j => !(j.job === job && j.archived)) })))
     }
+    // a job's auto (no design or plan approval, no questions) on or off from its card, as `job auto` does
+    const toggleAuto = async (job: string, want: boolean) => {
+      const out = await oke($, want ? ['job', 'auto', job] : ['job', 'auto', job, '--off'])
+      if (!out) return $.ui.status(`OKe: could not turn auto ${want ? 'on' : 'off'} for job ${job}`)
+      await update($, board, t => t.map(r => ({ ...r, jobs: r.jobs.map(j => (j.job === job ? { ...j, auto: want } : j)) })))
+      $.ui.toast(`OKe: job ${job} ${want ? 'runs without asking' : 'asks again'}${out.note ? ` (${out.note})` : ''}`)
+    }
     // herdr focuses the pane; a background session can only be attached by the user
     const focus = async (agent: string) => {
       const out = await oke($, ['attach', agent])
@@ -2258,12 +2265,14 @@ export const register: Register = on => {
                   <Text color={INK.ink} backgroundColor={chipColor} bold>{chip}</Text>
                   {job.since && !done ? <Text color={INK.dim}>{` ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
                   {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
-                  {job.auto && !done ? <Text color={INK.dim}>{'  auto'}</Text> : ''}
                   <Text color={INK.dim}>{isOpenJob ? '  ▾' : '  ▸'}</Text>
                 </Button>
                 {cheers ? [<Text> </Text>, <Raster key={`spark-${job.job}`} columns={3} rows={1} cells={sparkCells(spinAt)} />] : []}
               </Box>
               <Box flexDirection="row" flexShrink={0}>
+                {/* auto or not, and the switch: shown on every open job */}
+                {!done ? <Button key={`auto-${key}`} label={job.auto ? 'auto' : 'ask'}
+                  onPress={() => void toggleAuto(job.job, !job.auto)} /> : ''}
                 {/* to the session that works the job: its PM's */}
                 {pm ? <Button key={`go-${key}`} label="go" onPress={() => void focus(pm.agent)} /> : ''}
                 {/* the X of a finished job's card, on its top right */}

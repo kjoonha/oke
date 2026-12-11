@@ -91,7 +91,7 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('prompt.submit', (_: any, e: any) => {
-    if (dropAlert && String(e.text).startsWith('🛟 OKe ▸ your workers')) return { drop: 'a Stop stands' }
+    if (dropAlert && String(e.text).startsWith('✦ OKe ▸ your workers')) return { drop: 'a Stop stands' }
     prompts.push(e.text)
     contexts.push(e.context)
     return { text: e.text }
@@ -184,6 +184,28 @@ test('the board lists an agent and expands its board.md', async ($, on) => {
     await ui.unmount()
   }
   tickRole = 'pm'
+})
+
+test('a job card says auto or ask, and its button switches it with `job auto`', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  const runs: Run[] = []
+  engine(on, runs, [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ key: 'auto-job:calc-sub' }))?.text).toMatch(/ask/)
+    await ui.press({ key: 'auto-job:calc-sub' })
+    expect(runs.some(r => r.argv.slice(2).join(' ') === 'job auto calc-sub')).toBe(true)
+    expect((await ui.find({ key: 'auto-job:calc-sub' }))?.text).toMatch(/auto/)
+    await ui.press({ key: 'auto-job:calc-sub' })
+    expect(runs.some(r => r.argv.slice(2).join(' ') === 'job auto calc-sub --off')).toBe(true)
+    expect((await ui.find({ key: 'auto-job:calc-sub' }))?.text).toMatch(/ask/)
+    await ui.unmount()
+  } finally {
+    tickRole = 'pm'
+  }
 })
 
 test('a job or PM spins only while someone works on it now', () => {
@@ -1198,7 +1220,7 @@ async function okeSession($: any, on: any, as: string, setup?: () => void) {
 }
 
 const GONE = { key: 'fix-a:1000:1', text: 'job fix-a: its worker and reviewer did nothing for 10 min' }
-const alerted = (prompts: string[]) => prompts.filter(p => p.startsWith('🛟 OKe ▸ your workers'))
+const alerted = (prompts: string[]) => prompts.filter(p => p.startsWith('✦ OKe ▸ your workers'))
 
 test('a PM is told a nudge about its job once, after its turn ended', async ($, on) => {
   const s = await okeSession($, on, 'pm')
@@ -1306,7 +1328,7 @@ test('a nudge about a PM goes to the orchestrator after its turn, with the queue
     expect(s.prompts.some(p => p.includes('PM calc'))).toBe(false)  // its turn still runs
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
+    expect(s.prompts.at(-1)).toBe('✦ OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
     expect(s.told()).toContain("OKe's watch found:\nPM calc: did nothing for 10 min (jobs: add-mod)")
     expect(s.runs.some(r => r.argv[2] === 'pending' && r.argv.includes('--full'))).toBe(true)
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
@@ -1328,7 +1350,7 @@ test('a quiet nudge that no longer holds at the turn end is not told', async ($,
     await s.clock.advance(10_000)
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.filter(p => p.startsWith('🛟 OKe ▸ PM calc'))).toEqual([])
+    expect(s.prompts.filter(p => p.startsWith('✦ OKe ▸ PM calc'))).toEqual([])
   } finally {
     tickNudges = []
     tickRole = 'pm'
@@ -1368,7 +1390,7 @@ test('an item still pending when the orchestrator ends its turn gets it a prompt
   pendingItems = [{ job: 'add-mod', kind: 'report_done', key: 'k1', text: 'still in phase intake' }]
   await $.turn.complete({ ...TURN, reason: 'answer' } as any)
   await s.clock.advance(1)
-  expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ 1 item still wait for the user')
+  expect(s.prompts.at(-1)).toBe('✦ OKe ▸ 1 item still wait for the user')
   const p = s.told()
   expect(p).toContain('job add-mod, read the PM report: still in phase intake')
   expect(p).toContain('AskUserQuestion')
@@ -1535,7 +1557,7 @@ test('the orchestrator\'s prompt from a nudge carries the queue', async ($, on) 
     await s.clock.advance(20_000)  // the end check's nudge goes in first, then the watch's
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     await s.clock.advance(1)
-    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
+    expect(s.prompts.at(-1)).toBe('✦ OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
     const p = s.told()
     expect(p).toContain('PM calc: did nothing')
     expect(p).toContain('"job": "add-mod"')
@@ -1565,7 +1587,7 @@ test('after an Esc the orchestrator\'s alerts go in once the quiet time passed, 
     await s.clock.advance(1)
     expect(s.prompts.some(p => p.includes('PM calc'))).toBe(false)  // not right away
     await s.clock.advance(15_000)
-    expect(s.prompts.at(-1)).toBe('🛟 OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
+    expect(s.prompts.at(-1)).toBe('✦ OKe ▸ PM calc: did nothing for 10 min (jobs: add-mod)')
   } finally {
     draft = ''
     tickNudges = []
@@ -1843,5 +1865,5 @@ test('an OKe subagent is told how to log a problem with OKe itself', () => {
 
 
 test('the person sees the first line of what the watch found', () => {
-  expect(okeLine('PM shop: did nothing for 10 min (jobs: fix-a)\nmore')).toBe('🛟 OKe ▸ PM shop: did nothing for 10 min (jobs: fix-a)')
+  expect(okeLine('PM shop: did nothing for 10 min (jobs: fix-a)\nmore')).toBe('✦ OKe ▸ PM shop: did nothing for 10 min (jobs: fix-a)')
 })
