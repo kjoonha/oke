@@ -111,7 +111,7 @@ class TestDesign(FewerTurnsBase):
                  "agent: pm-toy\nrole: pm\njob: fix-b\nseq: 1\n---\n## Instruction\nkind: plan\n")
         self.assertEqual(self.cli("send", "pm-toy", "--job", "fix-b", "Job fix-b: assignment updated (seq 1)"), 1)
 
-    def test_design_approval_gives_the_plan_and_remembers_show_plan(self):
+    def test_design_approval_gives_the_plan_the_user_reviews_next(self):
         self.job("fix-b", "intake")
         self.assertEqual(self.cli("job", "design", "fix-b"), 1)  # no design.md yet
         self.design("fix-b")
@@ -124,10 +124,9 @@ class TestDesign(FewerTurnsBase):
         was = oke.give_job
         self.addCleanup(setattr, oke, "give_job", was)
         oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
-        self.assertEqual(self.cli("job", "approve", "fix-b", "--show-plan", "--text", "keep it short"), 0, self.err)
+        self.assertEqual(self.cli("job", "approve", "fix-b", "--text", "keep it short"), 0, self.err)
         info = oke.load_state()["jobs"]["fix-b"]
-        self.assertEqual((info.get("design_waits"), info.get("design_later"), info.get("show_plan")),
-                         (None, None, True))
+        self.assertEqual((info.get("design_waits"), info.get("design_later")), (None, None))
         self.assertEqual(given[0][:2], ("fix-b", "plan"))
         self.assertIn("approved the design", given[0][2])
         self.assertIn("reviews the plan", given[0][2])
@@ -237,7 +236,8 @@ class TestPlanned(FewerTurnsBase):
         self.assertTrue(info["worked"])
         self.assertFalse(os.path.exists(os.path.join(oke.pm_job_dir("fix-b"), "report.md")))  # no PM report
 
-    def test_a_plan_goes_to_work_unless_the_user_asked_to_see_it(self):
+    def test_a_plan_on_auto_goes_to_work(self):
+        self.assertEqual(self.cli("job", "auto", "fix-b"), 0, self.err)
         self.put(os.path.join(self.home, "jobs", "fix-b", "design.md"), u"## What the user gets\nhello\n")
         self.plan("fix-b")
         self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
@@ -245,11 +245,8 @@ class TestPlanned(FewerTurnsBase):
         self.assertEqual(out["phase"], "working")
         self.assertNotIn("plan_waits", oke.load_state()["jobs"]["fix-b"])
 
-    def test_a_plan_the_user_asked_to_see_waits_for_the_users_approval_then_goes_to_work(self):
-        with oke.locked():
-            st = oke.load_state()
-            st["jobs"]["fix-b"]["show_plan"] = True
-            oke.save_state(st)
+    def test_a_plan_off_auto_waits_for_the_users_approval_then_goes_to_work(self):
+        self.put(os.path.join(self.home, "jobs", "fix-b", "design.md"), u"## What the user gets\nhello\n")
         self.plan("fix-b")
         self.assertEqual(self.cli("job", "planned", "fix-b"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])

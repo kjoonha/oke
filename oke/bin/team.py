@@ -3618,8 +3618,8 @@ def plan_problems(job, state):
 def cmd_planned(args):
     """`job planned`: the PM wrote plan.md. OKe records its path (the header's `path:`) and size (Approach's
     first line), checks that the plan names a path, and either keeps the job waiting for the user's approval
-    (`plan_waits`: the user asked to see the plan, `show_plan`) or moves it to working: the PM goes on with the
-    work in the same turn."""
+    (`plan_waits`: every plan off auto) or, on auto, moves it to working: the PM goes on with the work in the
+    same turn."""
     info = load_state()["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
@@ -3663,10 +3663,7 @@ def cmd_planned(args):
                           "note": "its Questions for the user are not none: report `question` with them"},
                          ensure_ascii=False))
         return 0
-    # a job from before designs (no design.md) keeps its plan approval
-    go = bool(state["jobs"][args.slug].get("auto")) or (
-        not state["jobs"][args.slug].get("show_plan")
-        and os.path.isfile(os.path.join(oke_home(), "jobs", args.slug, "design.md")))
+    go = bool(state["jobs"][args.slug].get("auto"))  # off auto, the user approves every plan
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         with locked():
@@ -3734,9 +3731,9 @@ def cmd_job_design(args):
 
 
 def cmd_job_approve(args):
-    """`job approve <job> [--show-plan] [--later] [--text -]`: the user approved the job's design (the PM gets
-    `kind: plan`; `--show-plan`: the user reviews the plan too) or its plan (the job goes to work and its PM
-    gets the word). `--later`: the user decides later."""
+    """`job approve <job> [--later] [--text -]`: the user approved the job's design (the PM gets `kind: plan`,
+    and the plan waits for the user's approval in turn) or its plan (the job goes to work and its PM gets the
+    word). `--later`: the user decides later."""
     state = load_state()
     info = state["jobs"].get(args.slug)
     if info is None:
@@ -3752,16 +3749,8 @@ def cmd_job_approve(args):
             print(json.dumps({"job": args.slug, "later": True}))
             return 0
         design = os.path.join(oke_home(), "jobs", args.slug, "design.md").replace("\\", "/")
-        with locked():
-            state = load_state()
-            j = state["jobs"][args.slug]
-            if args.show_plan:
-                j["show_plan"] = True
-            else:
-                j.pop("show_plan", None)
-            save_state(state)
-        code = give_job(args.slug, "plan", "The user approved the design: %s. Plan it.%s%s" % (
-            design, " The user reviews the plan before the work starts." if args.show_plan else "", noted))
+        code = give_job(args.slug, "plan", "The user approved the design: %s. Plan it. The user reviews the plan "
+                        "before the work starts.%s" % (design, noted))
         if code == 0:  # refused: the design still waits for its approval
             with locked():
                 state = load_state()
@@ -3771,8 +3760,6 @@ def cmd_job_approve(args):
         return code
     if not (info.get("phase") == "planning" and info.get("plan_waits")):
         return fail("job %s has no design or plan waiting for approval (phase %s)" % (args.slug, info.get("phase")))
-    if args.show_plan:
-        return fail("--show-plan is for a design's approval: job %s's plan waits now" % args.slug)
     if args.later:
         with locked():
             state = load_state()
@@ -5210,7 +5197,6 @@ def build_parser():
     jap = job_sub.add_parser("approve", help="the user approved the job's design (its PM plans it) or its plan "
                              "(it goes to work)")
     jap.add_argument("slug")
-    jap.add_argument("--show-plan", action="store_true", help="design approval: the user reviews the plan too")
     jap.add_argument("--later", action="store_true", help="the user decides later: not asked again unasked")
     jap.add_argument("--text", help="the user's note with the approval, for the PM; - reads stdin")
     jde = job_sub.add_parser("decided", help="what the orchestrator chose for the user on a job on auto")
