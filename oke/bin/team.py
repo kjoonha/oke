@@ -1559,11 +1559,38 @@ def quiet_nudges(state, now=None):
                                                                    for r in CHILD_ROLES]
         last = max(last_active(f) for f in folders)
         minutes, periods = quiet(last, now)
-        if any(child_watched(state, n) for n in owed):
+        if periods >= 1 and any(child_watched(state, n) for n in owed):
             periods -= 1
+            if periods < 1:
+                continue  # its own nudge about its worker comes first
         if periods >= 1:
             out.append({"pm": key, "key": "%s:%d:%d" % (key, int(last), backed_off(periods)),
                         "text": "did nothing for %d min (jobs: %s)" % (minutes, ", ".join(owed))})
+            continue
+        for name, seq, minutes, periods, since in neglected(owed, now):
+            out.append({"pm": key, "key": "%s:%s:%d:%d" % (key, name, int(since), backed_off(periods)),
+                        "text": "job %s: its assignment (seq %s) got no report for %d min while the PM works on "
+                                "other jobs" % (name, seq, minutes)})
+    return out
+
+
+def neglected(owed, now):
+    """[(job, seq, minutes, periods, since)]: a busy PM's owed jobs it seems to have left: no report at all for
+    the assignment, and nothing in the job's own folders for a period: its PM channel (the assignment, and the
+    job's own heartbeat, which the PM's mod writes on each tool call it can place in the job), its worker and
+    reviewer. The PM's heartbeat in its own folder is one for all its jobs: it kept a PM busy on one job looking
+    at work while another waited unseen (#7)."""
+    if len(owed) < 2:
+        return []  # its one job is what it works on
+    out = []
+    for name in owed:
+        seq, header, _ = pm_job_report(name)
+        if header.get("seq") == seq:
+            continue  # its PM answered this assignment (a `waiting` too): the whole-PM rule watches it
+        since = max(last_active(f) for f in [pm_job_dir(name)] + [child_folder(name, r) for r in CHILD_ROLES])
+        minutes, periods = quiet(since, now)
+        if periods >= 1:
+            out.append((name, seq, minutes, periods, since))
     return out
 
 

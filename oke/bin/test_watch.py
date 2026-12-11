@@ -143,6 +143,50 @@ class TestPmQuiet(WatchBase):
         self.quiet_all(11 * 60)
         self.assertIn("fix-b", self.nudges()[0]["text"])
 
+    def busy_with_two(self):
+        """fix-a answered (its PM waits on purpose), fix-b sent and never answered; all quiet 30 min, but the PM
+        itself worked a minute ago."""
+        self.job("fix-b", "intake")
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.pm_job("fix-b", 1)
+        self.quiet_all(30 * 60)
+        self.beat(oke.pm_dir("pm-toy"), 60)
+
+    def test_a_busy_pm_that_left_one_job_is_named_for_that_job(self):
+        # #7: the PM's heartbeat is one for all its jobs; busy elsewhere, it never took up fix-b
+        self.busy_with_two()
+        got = self.nudges()
+        self.assertEqual([n["text"] for n in got], ["job fix-b: its assignment (seq 1) got no report for 30 min "
+                                                    "while the PM works on other jobs"])
+        self.assertEqual(self.nudges()[0]["key"], got[0]["key"])  # told once
+        self.assertEqual(self.nudges(NOW + 5 * 60)[0]["key"], got[0]["key"])  # 3 periods: still the key of 2
+        self.assertNotEqual(self.nudges(NOW + 15 * 60)[0]["key"], got[0]["key"])  # 4 periods: told again
+
+    def test_the_jobs_own_heartbeat_shows_the_pm_works_on_it(self):
+        # review: a PM planning a job writes nothing in its channel until its turn ends; the mod's job heartbeat does
+        self.busy_with_two()
+        self.beat(oke.pm_job_dir("fix-b"), 60)
+        self.assertEqual(self.nudges(), [])
+
+    def test_a_busy_pm_with_one_job_is_never_named(self):
+        self.pm_job("fix-a", 2)
+        self.quiet_all(30 * 60)
+        self.beat(oke.pm_dir("pm-toy"), 60)
+        self.assertEqual(self.nudges(), [])
+
+    def test_a_quiet_pm_whose_worker_owes_waits_a_period_for_both_rules(self):
+        # the whole-PM rule's one period for the PM's own nudge holds the per-job rule back too
+        self.busy_with_two()
+        self.with_worker()
+        self.quiet_all(11 * 60)
+        self.assertEqual(self.nudges(), [])
+
+    def test_a_busy_pm_whose_other_job_has_a_working_worker_is_still_named_for_the_left_one(self):
+        self.busy_with_two()
+        self.with_worker()
+        self.beat(oke.child_folder("fix-a", "worker"), 30)
+        self.assertEqual([n["text"].split(":")[0] for n in self.nudges()], ["job fix-b"])
+
     def test_the_minutes_come_from_config(self):
         self.put(os.path.join(self.home, "config.json"), '{"watch_minutes": 1}')
         self.pm_job("fix-a", 2)

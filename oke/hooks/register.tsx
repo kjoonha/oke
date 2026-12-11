@@ -120,6 +120,27 @@ function loopId(e: any): string | undefined {
 
 /** The job a PM's Agent call works for (`Job <job>: ...`) and the kind of subagent it starts (research,
  * explore), else null: its prompt does not name a job in a form OKe reads. */
+/** The one open job of `jobs` a tool call works for, by what its input names: a path under `jobs/<job>/`, or a
+ * `job <verb> <job>` command. null when it names none, or more than one. */
+export function callJob(e: any, jobs: string[]): string | null {
+  const text = ['file_path', 'notebook_path', 'path', 'command', 'pattern', 'prompt']
+    .map(k => (typeof e?.[k] === 'string' ? e[k] : '')).join('\n').replace(/\\/g, '/')
+  const hits = jobs.filter(j => {
+    const name = j.replace(/[^a-z0-9-]/g, '')
+    if (!name) return false
+    const end = '(?![a-z0-9-])'
+    return new RegExp(`/jobs/${name}${end}`).test(text) || new RegExp(`\\bjob\\s+[a-z]+\\s+${name}${end}`).test(text)
+  })
+  return hits.length === 1 ? hits[0]! : null
+}
+
+/** The open job a message to a PM is about: `Job <job>: ...` or `[<job>] ...`, one of `jobs`, or null. */
+export function promptJob(text: string, jobs: string[]): string | null {
+  const m = /(?:^|\n)\s*(?:Job\s+([a-z0-9][a-z0-9-]*)\s*:|\[([a-z0-9][a-z0-9-]*)(?:\]|\s))/i.exec(text)
+  const job = m ? (m[1] ?? m[2])!.toLowerCase() : null
+  return job && jobs.includes(job) ? job : null
+}
+
 export function subagentJob(type: string, prompt: string): { job: string, kind: string } | null {
   const named = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
   if (!named) return null
@@ -489,6 +510,29 @@ async function touchActive($: any) {
   }
 }
 const ACTIVE_EVERY_MS = 30_000
+
+// a PM's heartbeat is one for all its jobs, so it kept a PM busy on one job looking at work while another
+// waited unseen (#7): each tool call it can place also touches that job's own, in jobs/<job>/pm
+const jobActiveAt = new Map<string, number>()
+let turnJob: string | null = null  // the job this PM turn is about: its message named it, or a call since
+
+async function touchJob($: any, e: any) {
+  if (role !== 'pm' || !home) return
+  const jobs = Object.keys(jobInfo)
+  const sub = e.agentId !== undefined ? usageJobs.get(String(e.agentId)) ?? null : null
+  const named = sub ? null : callJob(e, jobs)
+  if (named && e.agentId === undefined) turnJob = named
+  const job = sub ?? named ?? (e.agentId === undefined ? turnJob : null)
+  if (!job || !(job in jobInfo)) return
+  const now = Date.now()
+  if (now - (jobActiveAt.get(job) ?? 0) < ACTIVE_EVERY_MS) return
+  jobActiveAt.set(job, now)
+  try {
+    await $.fs.write(fwd(`${home}/jobs/${job}/pm/active`), String(Math.floor(now / 1000)))
+  } catch {
+    jobActiveAt.delete(job)
+  }
+}
 
 /** The PM's nudges as one prompt once its turn ended (a message goes in beside what the person may be
  * typing: Claude Code keeps their draft). */
@@ -1686,6 +1730,7 @@ export const register: Register = on => {
   // Each agent's own task list goes to its folder, where the board reads it.
   on('tool.call', async ($, e: any, next) => {
       void touchActive($)  // a subagent's call too: the agent is at work
+      void touchJob($, e)  // and the job it works for, when the call names it
       if (aliases.length) {
         const fix: Record<string, string> = {}
         for (const k of ['file_path', 'notebook_path', 'path', 'command']) {
@@ -1890,6 +1935,7 @@ export const register: Register = on => {
 
   on('prompt.submit', async ($, e, next) => {
     inTurn = true
+    if (role === 'pm') turnJob = promptJob(String((e as any).text ?? ''), Object.keys(jobInfo))
     quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
     // a new PM's first turn can run before spawn records it: its guardrails hold from the first tool call
     const said = role === null ? promptRole(String((e as any).text ?? '')) : null

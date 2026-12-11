@@ -119,6 +119,7 @@ OKe's mod watches every PM with open jobs for you, by time only. A PM owes a job
 | `report <type> <job>` | Run the queue (the prompt holds it) |
 | `finished <job> (an answer...)` | OKe finished an answer job (done, then archive); the PM's report follows the line. Act as "Flow" says for a PM's answer, with no `job finish` |
 | `did nothing for <n> min (jobs: <job>, ...)` | Find out why and act, in this order, never asking the user: (1) run the queue (the prompt holds it): a report the PM wrote and never told is there now; act on it. (2) Read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/stuck-agent.md` for the PM (its screen, a dialog, starting it again). (3) Nothing there to act on: SendMessage it `Job <job>: continue` for each job of the line. Tell the user in one line when you started it again. When revive fails, show the user its message; to drop the job, cancel it (see "Giving up"). The user says OKe was updated, or a PM works the way an older OKe did (starts work subagents): `$OKE pm revive <pm> --fresh` too |
+| `job <job>: its assignment (seq <seq>) got no report for <n> min while the PM works on other jobs` | Its PM is busy with another job and left this one. Run the queue first (a report may be there). Then SendMessage it `Job <job>: your assignment (seq <seq>) waits: take it up, or report waiting with what it waits on`. Never ask the user |
 
 ## Queue
 
