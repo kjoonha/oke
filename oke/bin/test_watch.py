@@ -102,7 +102,7 @@ class TestPmQuiet(WatchBase):
         self.assertEqual(self.nudges()[0]["key"], got[0]["key"])  # the same period: the same key
 
     def test_any_activity_of_the_pm_or_its_children_starts_the_count_again(self):
-        self.pm_job("fix-a", 2)
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))  # answered: only the whole-PM rule watches it
         self.quiet_all(30 * 60)
         self.beat(oke.pm_dir("pm-toy"), 60)
         self.assertEqual(self.nudges(), [])
@@ -143,49 +143,70 @@ class TestPmQuiet(WatchBase):
         self.quiet_all(11 * 60)
         self.assertIn("fix-b", self.nudges()[0]["text"])
 
-    def busy_with_two(self):
-        """fix-a answered (its PM waits on purpose), fix-b sent and never answered; all quiet 30 min, but the PM
-        itself worked a minute ago."""
+    def two_jobs_one_unanswered(self):
+        """fix-a answered (`waiting`), fix-b sent and answered nothing; all quiet 30 min, the PM at work 1 min ago."""
         self.job("fix-b", "intake")
         self.pm_job("fix-a", 2, REPORT("waiting", 2))
         self.pm_job("fix-b", 1)
         self.quiet_all(30 * 60)
         self.beat(oke.pm_dir("pm-toy"), 60)
 
-    def test_a_busy_pm_that_left_one_job_is_named_for_that_job(self):
-        # #7: the PM's heartbeat is one for all its jobs; busy elsewhere, it never took up fix-b
-        self.busy_with_two()
+    def test_a_sent_assignment_with_no_answer_at_its_seq_is_named_however_busy_the_pm_is(self):
+        # #7: a PM at work on one job never looked quiet while another's assignment had no answer at all
+        self.two_jobs_one_unanswered()
         got = self.nudges()
-        self.assertEqual([n["text"] for n in got], ["job fix-b: its assignment (seq 1) got no report for 30 min "
-                                                    "while the PM works on other jobs"])
-        self.assertEqual(self.nudges()[0]["key"], got[0]["key"])  # told once
-        self.assertEqual(self.nudges(NOW + 5 * 60)[0]["key"], got[0]["key"])  # 3 periods: still the key of 2
-        self.assertNotEqual(self.nudges(NOW + 15 * 60)[0]["key"], got[0]["key"])  # 4 periods: told again
+        self.assertEqual([n["text"] for n in got],
+                         ["job fix-b: no answer to its assignment (seq 1) for 30 min: no `job ack`, no `waiting`"])
+        self.assertEqual(self.nudges(NOW + 5 * 60)[0]["key"], got[0]["key"])  # 3 periods: the key of 2
+        self.assertNotEqual(self.nudges(NOW + 15 * 60)[0]["key"], got[0]["key"])  # 4: told again
 
-    def test_the_jobs_own_heartbeat_shows_the_pm_works_on_it(self):
-        # review: a PM planning a job writes nothing in its channel until its turn ends; the mod's job heartbeat does
-        self.busy_with_two()
-        self.beat(oke.pm_job_dir("fix-b"), 60)
+    def test_an_ack_or_a_waiting_at_the_seq_answers_it(self):
+        self.two_jobs_one_unanswered()
+        self.assertEqual(self.cli("job", "ack", "fix-b"), 0, self.err)
+        self.assertEqual(oke.pm_job_report("fix-b")[1].get("type"), "started")
         self.assertEqual(self.nudges(), [])
+        self.pm_job("fix-b", 1, REPORT("waiting", 1))
+        self.assertEqual(self.nudges(), [])
+        self.pm_job("fix-b", 2)  # the next seq: answered nothing yet
+        self.pm_job("fix-b", 2, REPORT("waiting", 1))
+        age(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md"), 11 * 60)
+        self.assertEqual([n["text"].split(":")[0] for n in self.nudges()], ["job fix-b"])
 
-    def test_a_busy_pm_with_one_job_is_never_named(self):
-        self.pm_job("fix-a", 2)
+    def test_a_quiet_pm_gets_one_line_not_one_per_job_too(self):
+        self.two_jobs_one_unanswered()
+        self.quiet_all(30 * 60)  # the PM too
+        self.assertEqual([n["text"] for n in self.nudges()], ["did nothing for 30 min (jobs: fix-a, fix-b)"])
+
+    def test_an_assignment_not_sent_yet_is_not_named(self):
+        self.job("fix-b", "intake")
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.pm_job("fix-b", 1, sent=False)
         self.quiet_all(30 * 60)
         self.beat(oke.pm_dir("pm-toy"), 60)
         self.assertEqual(self.nudges(), [])
+        self.assertEqual(self.cli("job", "ack", "fix-b"), 1)  # not sent: nothing to start
 
-    def test_a_quiet_pm_whose_worker_owes_waits_a_period_for_both_rules(self):
-        # the whole-PM rule's one period for the PM's own nudge holds the per-job rule back too
-        self.busy_with_two()
-        self.with_worker()
-        self.quiet_all(11 * 60)
+    def test_a_pm_with_one_job_is_named_too(self):
+        self.pm_job("fix-a", 2)
+        self.quiet_all(30 * 60)
+        self.beat(oke.pm_dir("pm-toy"), 60)
+        self.assertEqual([n["text"].split(":")[0] for n in self.nudges()], ["job fix-a"])
+
+    def test_ack_keeps_a_report_that_says_more_and_refuses_what_it_cannot_start(self):
+        self.pm_job("fix-a", 2, REPORT("done", 2))
+        self.assertEqual(self.cli("job", "ack", "fix-a"), 0, self.err)
+        self.assertEqual(oke.pm_job_report("fix-a")[1].get("type"), "done")
+        self.assertEqual(self.cli("job", "ack", "nope"), 1)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["phase"] = "done"
+        oke.save_state(s)
+        self.assertEqual(self.cli("job", "ack", "fix-a"), 1)
+        self.assertIn("nothing to start", self.err)
+
+    def test_an_answer_not_yet_due_is_not_named(self):
+        self.two_jobs_one_unanswered()
+        age(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md"), 5 * 60)
         self.assertEqual(self.nudges(), [])
-
-    def test_a_busy_pm_whose_other_job_has_a_working_worker_is_still_named_for_the_left_one(self):
-        self.busy_with_two()
-        self.with_worker()
-        self.beat(oke.child_folder("fix-a", "worker"), 30)
-        self.assertEqual([n["text"].split(":")[0] for n in self.nudges()], ["job fix-b"])
 
     def test_the_minutes_come_from_config(self):
         self.put(os.path.join(self.home, "config.json"), '{"watch_minutes": 1}')

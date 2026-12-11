@@ -1559,39 +1559,33 @@ def quiet_nudges(state, now=None):
                                                                    for r in CHILD_ROLES]
         last = max(last_active(f) for f in folders)
         minutes, periods = quiet(last, now)
-        if periods >= 1 and any(child_watched(state, n) for n in owed):
+        if any(child_watched(state, n) for n in owed):
             periods -= 1
-            if periods < 1:
-                continue  # its own nudge about its worker comes first
         if periods >= 1:
             out.append({"pm": key, "key": "%s:%d:%d" % (key, int(last), backed_off(periods)),
                         "text": "did nothing for %d min (jobs: %s)" % (minutes, ", ".join(owed))})
-            continue
-        for name, seq, minutes, periods, since in neglected(owed, now):
-            out.append({"pm": key, "key": "%s:%s:%d:%d" % (key, name, int(since), backed_off(periods)),
-                        "text": "job %s: its assignment (seq %s) got no report for %d min while the PM works on "
-                                "other jobs" % (name, seq, minutes)})
+            continue  # that line names every job it owes: no line per job besides it
+        for name in owed:
+            got = unanswered(name, now)
+            if got:
+                seq, minutes, periods, since = got
+                out.append({"pm": key, "key": "unanswered:%s:%s:%d:%d" % (key, name, int(since), backed_off(periods)),
+                            "text": "job %s: no answer to its assignment (seq %s) for %d min: no `job ack`, no "
+                                    "`waiting`" % (name, seq, minutes)})
     return out
 
 
-def neglected(owed, now):
-    """[(job, seq, minutes, periods, since)]: a busy PM's owed jobs it seems to have left: no report at all for
-    the assignment, and nothing in the job's own folders for a period: its PM channel (the assignment, and the
-    job's own heartbeat, which the PM's mod writes on each tool call it can place in the job), its worker and
-    reviewer. The PM's heartbeat in its own folder is one for all its jobs: it kept a PM busy on one job looking
-    at work while another waited unseen (#7)."""
-    if len(owed) < 2:
-        return []  # its one job is what it works on
-    out = []
-    for name in owed:
-        seq, header, _ = pm_job_report(name)
-        if header.get("seq") == seq:
-            continue  # its PM answered this assignment (a `waiting` too): the whole-PM rule watches it
-        since = max(last_active(f) for f in [pm_job_dir(name)] + [child_folder(name, r) for r in CHILD_ROLES])
-        minutes, periods = quiet(since, now)
-        if periods >= 1:
-            out.append((name, seq, minutes, periods, since))
-    return out
+def unanswered(name, now):
+    """(seq, minutes, periods, since) when job `name`'s sent assignment has no report of any type at its seq a
+    period after it was written, else None. A PM states every assignment it gets at once: `job ack` when it
+    starts it, `waiting` (`on: job <the one it works on>`) when it is busy with another. Whether it is busy, and
+    with what, is never guessed (#7)."""
+    seq, header, _ = pm_job_report(name)
+    if seq is None or header.get("seq") == seq:
+        return None
+    since = file_time(os.path.join(pm_job_dir(name), "assignment.md"))
+    minutes, periods = quiet(since, now)
+    return (seq, minutes, periods, since) if periods >= 1 else None
 
 
 def pass_on_untold(state):
@@ -2453,7 +2447,11 @@ def job_now(job, pm, pm_report, alone):
         if t.get("status") == "in_progress" and t.get("content") and mine(t["content"]):
             return t["content"].strip()
     if pm_report.get("type") == "waiting" and (pm_report.get("on") or "").strip():
-        return "waits on " + pm_report["on"].strip().strip("`")
+        on = pm_report["on"].strip().strip("`")
+        ahead = re.match(r"job\s+(\S+)$", on, re.I)
+        if ahead:  # its PM works on another job first (#7): this one waits its turn
+            return "queued (after %s)" % ahead.group(1)
+        return "waits on " + on
     for line in (text_section((pm or {}).get("board") or "", "Now") or "").splitlines():
         line = LEAD.sub("", line).strip().rstrip("*_`").strip()
         if line and line.lower() not in ("none", "-") and mine(line):
@@ -4038,7 +4036,29 @@ def cmd_job_reopen(args):
     return 0
 
 
-JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reopen=cmd_job_reopen,
+def cmd_job_ack(args):
+    """`job ack <job>`: the PM starts the job's assignment now: report.md says so at its seq (`type: started`),
+    so the watch knows it got it (#7). A report already at that seq is kept: it says more."""
+    state = load_state()
+    info = state["jobs"].get(args.slug)
+    if info is None:
+        return fail("unknown job: %s" % args.slug)
+    if info.get("phase") in DONE_PHASES:
+        return fail("job %s is %s: nothing to start" % (args.slug, info["phase"]))
+    seq, header, _ = pm_job_report(args.slug)
+    if not isinstance(seq, int) or info.get("sent_seq") != seq:
+        return fail("job %s has no assignment sent to you to start" % args.slug)
+    if header.get("seq") == seq and header.get("type") != "waiting":
+        print(json.dumps({"job": args.slug, "seq": seq, "kept": header.get("type")}))
+        return 0
+    path = os.path.join(pm_job_dir(args.slug), "report.md")
+    write_text_atomic(path, u"agent: %s\nrole: pm\njob: %s\nseq: %d\ntype: started\n---\n## Summary\nstarted\n"
+                      % (info.get("pm") or "", args.slug, seq))
+    print(json.dumps({"job": args.slug, "seq": seq, "type": "started"}))
+    return 0
+
+
+JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reopen=cmd_job_reopen, ack=cmd_job_ack,
                     auto=cmd_job_auto, design=cmd_job_design, approve=cmd_job_approve, decided=cmd_job_decided)
 
 
@@ -5274,6 +5294,8 @@ def build_parser():
                              "the orchestrator answers its questions itself")
     jau.add_argument("slug")
     jau.add_argument("--off", action="store_true", help="ask again")
+    job_sub.add_parser("ack", help="the PM: it starts the job's assignment now (report.md `type: started` at its "
+                       "seq)").add_argument("slug")
     job_sub.add_parser("reopen", help="the user wants more of a done job: back to intake (design, then plan) "
                        "with its files, path and worktree").add_argument("slug")
     jdg = job_sub.add_parser("design", help="the job's design.md waits for the user's approval")

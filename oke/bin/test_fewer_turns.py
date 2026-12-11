@@ -590,6 +590,9 @@ class TestJobNow(FewerTurnsBase):
         self.assertEqual(oke.job_now("fix-b", pm, {}, False), u"waits on the user's answer")
         self.assertEqual(oke.job_now("fix-b", pm, {"type": "waiting", "on": "`work subagent`"}, False),
                          "waits on work subagent")
+        # #7: its PM works on another job first, and said so
+        self.assertEqual(oke.job_now("fix-b", None, {"type": "waiting", "on": "job fix-a"}, False),
+                         "queued (after fix-a)")
         # its PM's only open job: a task naming no job is its own
         self.assertEqual(oke.job_now("fix-c", {"todos": [{"content": "run the check", "status": "in_progress"}]},
                                      {}, True), "run the check")

@@ -32,6 +32,8 @@ OKE='python3 "${CLAUDE_PLUGIN_ROOT}/bin/oke.py"'     # use python if `python3 -c
 
 The orchestrator sends you each instruction with SendMessage. Handle each.
 
+**Answer every assignment at once.** Before anything else in the turn, for each `assignment updated` or `Job <job>: continue` message it brings: the job you take up now, `$OKE job ack <job>` (its report says `started` at that seq); each other one, a `waiting` report at its seq with `on: job <the job you work on>`. When you take up a job you left waiting so, `$OKE job ack <job>` first (it replaces that `waiting`). You handle one job at a time, and a message for another job sits unread until your turn ends: these lines are how the user sees it waits its turn (the board shows `queued (after <job>)`). With no answer at a seq, OKe tells the orchestrator after `watch_minutes`.
+
 - "Job <job>: assignment updated (seq <n>). Re-read <path>." What the message holds you need not read again: `Its Instruction: <its lines, joined by ; >` (a short assignment), and for `kind: plan` and `kind: design` `Its intake: ...` (or `Its intake is long: read <path>`) and `Its path: ...; direct: ...`.
 - `Job <job>: continue`: that job owes a report for its assignment (you were started again, or you stopped without one): go on with it. `Job <job>: rewrite <report path>: <why>`: fix that report.
 - "Job <job> was cancelled by the user": see the Rare cases.
@@ -63,7 +65,7 @@ Write `none` in a section with nothing in it. A job's worker and reviewer keep i
 3. Before every turn ends, every open job you work on has a `report.md` in its `pm` folder with the `seq` of its assignment. Overwrite it:
 
 ```
-type: done | question | blocked | failed | waiting
+type: done | question | blocked | failed | waiting   (`started` is `job ack`'s, never written by hand)
 seq: <seq from that job's assignment>
 on: <what you wait for, when type is waiting>
 ---

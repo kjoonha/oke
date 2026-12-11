@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, childOf, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, subagentJob, callJob, promptJob, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
+import { THEME_NAMES, childOf, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, subagentJob, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1527,25 +1527,6 @@ test('a subagent prompt names its job and kind', () => {
   expect(subagentJob('fork', 'Plan job fix-a. Read')).toBeNull()
   expect(subagentJob('oke:researcher', 'Job fix-a: what does the API say')).toEqual({ job: 'fix-a', kind: 'research' })
   expect(subagentJob('general-purpose', 'look around')).toBeNull()
-})
-
-test('a PM\'s tool call is placed in the one open job it names (#7)', () => {
-  const jobs = ['fix-a', 'fix-ab']
-  expect(callJob({ file_path: '/h/.oke/jobs/fix-a/plan.md' }, jobs)).toBe('fix-a')
-  expect(callJob({ file_path: 'C:\\h\\.oke\\jobs\\fix-ab\\pm\\report.md' }, jobs)).toBe('fix-ab')
-  expect(callJob({ command: 'python3 oke.py job planned fix-a' }, jobs)).toBe('fix-a')
-  expect(callJob({ command: 'python3 oke.py job planned fix-a-2' }, jobs)).toBeNull()  // not an open job
-  expect(callJob({ command: 'cat jobs/fix-a/x jobs/fix-ab/y' }, jobs)).toBeNull()  // two: neither
-  expect(callJob({ file_path: '/repo/src/a.ts' }, jobs)).toBeNull()
-})
-
-test('a message to a PM names the job its turn is about', () => {
-  const jobs = ['fix-a']
-  expect(promptJob('Job fix-a: assignment updated (seq 2). Re-read x', jobs)).toBe('fix-a')
-  expect(promptJob('[fix-a] the worker reports done', jobs)).toBe('fix-a')
-  expect(promptJob('The coordinator sent a message:\nJob fix-a: continue', jobs)).toBe('fix-a')
-  expect(promptJob('Job fix-z: continue', jobs)).toBeNull()
-  expect(promptJob('hello', jobs)).toBeNull()
 })
 
 test('the orchestrator\'s prompt from a nudge carries the queue', async ($, on) => {
