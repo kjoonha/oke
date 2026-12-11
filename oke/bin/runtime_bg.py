@@ -228,9 +228,11 @@ class BgRuntime(object):
             raise HerdrError("agent_not_ready", "%s did not show up in claude agents" % name)
         except HerdrError as e:
             if e.code in ("agent_not_ready", "claude_failed") and trusted_by_claude(place) is False:
-                raise HerdrError(e.code, "%s. Claude Code has not trusted %s, and a background session cannot "
-                                 "answer the trust dialog: open `claude` in that folder (or the OKe home "
-                                 "above it) once, accept, and try again" % (e.message, place))
+                # the user's own folder (a repository) is theirs to trust: OKe answers no dialog for them
+                raise HerdrError(e.code, "%s. Claude Code has not trusted %s yet, and a background session "
+                                 "cannot answer its trust dialog. To trust it: in a terminal, `cd \"%s\"`, run "
+                                 "`claude`, choose \"Yes, I trust this folder\", then `/exit`; then start it "
+                                 "again (`$OKE job revive %s`)" % (e.message, place, place, name))
             raise
 
     def keys(self, name, keys):
@@ -274,6 +276,13 @@ class BgRuntime(object):
 
     def place_for_pm(self, folder, label, near=None):
         return self.place_for_repo(folder, label)
+
+    def place_for_job_pm(self, job, near=None):
+        """A job PM's background session runs in the folder its job works in (`job`: {"name", "cwd", "folder",
+        "git"}; team.pm_home: its worktree once it has one, else its path), else in its role's folder: never the
+        job's own PM folder, which `job archive` moves (Windows refuses to move a folder a process runs in)."""
+        cwd = job.get("cwd")
+        return cwd if cwd and os.path.isdir(cwd) else job["folder"]
 
     def worktree_create(self, repo, branch, label, start=None, near=None):
         """A worktree inside the repository: a folder in a trusted folder is trusted,

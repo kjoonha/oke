@@ -64,14 +64,14 @@ class CodeDoneBase(FewerTurnsBase):
 
 
 class TestPmStart(SpawnBase):
-    """A PM starts with its skill and standing assignment in its system prompt, and its first job in its first
-    prompt: no Skill call, no Read of the assignment, no turn to set up."""
+    """A job PM starts with its skill and its role's standing assignment in its system prompt, and its job's
+    assignment named in its first prompt: no Skill call, no Read of the standing assignment, no turn to set up."""
 
     def started(self):
-        self.assignment("pm-toy", "pm")  # the PM OKe knows
-        a = oke.write_pm_assignment(oke.load_state(), "pm-toy")  # its standing assignment, in its folder
+        job = self.assignment("pm-toy", "pm")  # a job OKe knows; its PM session takes its name
         self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
+        self.assertEqual(self.cli("spawn", job, "--pane", "w1:p9"), 0, self.err)
+        a = os.path.join(oke.pm_job_dir(job), "assignment.md")
         return a, self.argv_of("agent", "start")[0], self.argv_of("agent", "prompt")[0][3]
 
     def test_the_skill_and_standing_assignment_are_in_the_system_prompt(self):
@@ -83,48 +83,28 @@ class TestPmStart(SpawnBase):
         self.assertNotIn(u"name: pm", system.split(u"# OKe PM")[0])
         self.assertNotIn(u"${CLAUDE_PLUGIN_ROOT}", system)
         self.assertIn(oke.plugin_root().replace("\\", "/") + u"/bin/oke.py", system)
-        self.assertIn(u"agent: pm-toy", system)  # the standing assignment
+        self.assertIn(u"agent: %s" % oke.repo_key(self.repo), system)  # its role's standing assignment
+        self.assertIn(u"You are the PM of job pm-toy", system)
         self.assertNotIn(u"Call the Skill tool", prompt)
-        self.assertIn(a.replace("\\", "/"), prompt)  # the mod reads the PM's role and folder from it
+        # the mod reads the job PM's folder from it
+        self.assertIn(u"Your job's assignment is %s" % a.replace("\\", "/"), prompt)
+
 
 class TestFirstJobBeforeTheStart(FewerTurnsBase):
-    def test_a_never_started_pm_is_started_then_sent_its_first_job(self):
-        state = oke.load_state()
-        state["pms"]["pm-toy"]["pm"] = {}  # never started
-        oke.save_state(state)
-        def start(pm):
+    def test_the_first_give_starts_the_job_pm_then_the_orchestrator_sends_it_the_job(self):
+        def start(job, fresh=False):
             state = oke.load_state()
-            state["pms"][pm]["pm"] = {"agent": pm, "pane": "w1:p9", "session": "s-2"}
+            state["jobs"][job]["session"] = {"agent": job, "pane": "w1:p9", "session": "s-2"}
             oke.save_state(state)
             return "spawned"
-        oke.pm_running = start
+        oke.job_pm_running = start
         self.job("fix-b", "intake")
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertEqual(out["pm_started"], "spawned")
-        # started first, then the orchestrator sends it the job itself
-        self.assertTrue(out["tell"].startswith(u"SendMessage pm-toy: Job fix-b: assignment updated (seq 1)"), out)
-
-
-class TestFreshPmWakesItsOtherJobs(FewerTurnsBase):
-    def test_a_respawned_pm_is_told_to_continue_each_other_open_job(self):
-        self.job("fix-b", "working")
-        self.job("fix-c", "working")
-        for name in ("fix-b", "fix-c"):
-            self.put(os.path.join(self.home, "jobs", name, "pm", "assignment.md"),
-                     "agent: pm-toy\nrole: pm\njob: %s\nseq: 1\n---\n" % name)
-            self.put(os.path.join(self.home, "jobs", name, "pm", "report.md"),
-                     "type: waiting\nseq: 1\non: subagent fix-b-w1\n---\n" if name == "fix-b"
-                     else "type: done\nseq: 1\n---\nx\n")
-            s = oke.load_state()
-            s["jobs"][name]["sent_seq"] = 1
-            oke.save_state(s)
-        oke.pm_running = lambda pm: "spawned"
-        self.job("fix-d", "intake")
-        self.assertEqual(self.as_orchestrator(["job", "give", "fix-d", "plan"]), 0, self.err)
-        tell = json.loads(self.out.strip().splitlines()[-1])["tell"]
-        self.assertIn("then SendMessage pm-toy for each of fix-b: `Job <job>: continue`", tell)
-        self.assertNotIn("fix-c", tell)  # it reported done already
+        self.assertEqual((out["pm_started"], out["pm_agent"]), ("spawned", "fix-b"))
+        # started first, then the orchestrator sends it the job itself, by the job's name
+        self.assertTrue(out["tell"].startswith(u"SendMessage fix-b: Job fix-b: assignment updated (seq 1)"), out)
+        self.assertNotIn("for each of", out["tell"])  # its other jobs have PMs of their own
 
 
 class TestIntakeInThePlanMessage(FewerTurnsBase):
@@ -139,7 +119,7 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         s["jobs"]["fix-b"].update({"path": self.repo})
         oke.save_state(s)
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
-        return [t for t in self.texts("pm-toy") if "assignment updated" in t][-1]
+        return [t for t in self.texts("fix-b") if "assignment updated" in t][-1]
 
     def test_a_short_intake_rides_in_the_message(self):
         mail = self.plan_mail(u"div(a, 0) raises ValueError \ub300\uc2e0")
@@ -150,13 +130,15 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
 
     def test_the_pms_to_consult_ride_in_the_message(self):
         mail = self.plan_mail(u"show the new field", header=u"consult: web, docs\n")
-        self.assertIn(u"Consult PMs: web, docs.", mail)
+        self.assertIn(u"Consult PMs: web (wiki: %s), docs (wiki: %s) (read their wikis, never write them)."
+                      % (oke.pm_wiki_path("web").replace("\\", "/"), oke.pm_wiki_path("docs").replace("\\", "/")),
+                      mail)
 
     def test_no_pms_to_consult_says_nothing(self):
         self.assertNotIn(u"Consult PMs", self.plan_mail(u"show it", header=u"consult: none\n"))
 
     def test_a_long_intake_still_names_the_pms_to_consult(self):
-        self.assertIn(u"Consult PMs: web.", self.plan_mail(u"change the parser " * 200, header=u"consult: web\n"))
+        self.assertIn(u"Consult PMs: web (wiki: ", self.plan_mail(u"change the parser " * 200, header=u"consult: web\n"))
 
     def test_a_long_intake_stays_in_its_file(self):
         mail = self.plan_mail(u"change the parser " * 200)

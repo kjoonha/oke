@@ -1,8 +1,9 @@
 # OKe drill: you are the user
 
 You play the USER of an OKe orchestrator (a Claude Code session in team mode) and you record evidence. OKe runs a
-team of Claude sessions: the orchestrator (talks to the user), PMs (own a kind of work), and per job a worker and a
-reviewer. They message each other with SendMessage; OKe only watches and tells. You never edit OKe's code, never do
+team of Claude sessions: the orchestrator (talks to the user) and one PM session per job (named after the job; its
+role, such as `shop`, owns a kind of work). A job PM's workers and reviewers are its subagents, with no panes of their
+own. The orchestrator and the job PMs message each other with SendMessage; OKe only watches and tells. You never edit OKe's code, never do
 a job's work yourself, never touch `~/.oke` or any herdr session but `{SESSION}`.
 
 ## The environment (already running)
@@ -31,8 +32,8 @@ a job's work yourself, never touch `~/.oke` or any herdr session but `{SESSION}`
 - Waiting: never poll in a tight loop. One Bash command with a loop of `sleep 20` and a screen read, at most 9
   minutes, that stops as soon as a popup shows or the turn ended (`esc to interrupt` gone). Long silences are
   normal: a test sleeps 90 s, a review takes minutes.
-- Other panes: `herdr --session {SESSION} pane list` and `agent list` (JSON); a job's worker is named after the job,
-  its reviewer `<job>-rv`, a PM after itself. `herdr --session {SESSION} pane read <pane>` shows any of them.
+- Other panes: `herdr --session {SESSION} pane list` and `agent list` (JSON); a job's PM is named after the job (its
+  workers and reviewers are its subagents: no panes). `herdr --session {SESSION} pane read <pane>` shows any of them.
 - A dialog in a child pane (a folder-trust question): answer it there (`herdr --session {SESSION} pane send-keys <pane> enter` on "Yes").
   Any other dialog in a child pane: do NOT answer it; record it (it is a finding: OKe should have handled it).
 
@@ -50,10 +51,11 @@ a job's work yourself, never touch `~/.oke` or any herdr session but `{SESSION}`
 ## Evidence: files, not screens
 
 - Transcripts: `~/.claude/projects/<folder>/<session id>.jsonl`. Session ids are in `{RUN}/home/state.json`
-  (`orchestrator.session`, `pms.<pm>.pm.session`, `jobs.<job>.worker` / `.reviewer`) and, for archived jobs, in
+  (`orchestrator.session`, `jobs.<job>.session.session`; a job PM's subagents are in `<session id>/subagents/` beside
+  its transcript, listed in `{RUN}/home/jobs/<job>/pm/subagents.json`) and, for archived jobs, in
   `{RUN}/home/archive/<job>-<stamp>/job.json`. Search them with grep or python; never print a whole file.
-- Also: the job folders (intake.md, design.md, plan.md, report.md, the worker's and reviewer's folders, review
-  rounds), `git log` / `git worktree list` / `git branch` of the repos and `{RUN}/origin/shop.git`, and
+- Also: the job folders (intake.md, design.md, plan.md, report.md, the worker's last report `<job>-w/report.md`, review
+  rounds and verdicts in `<job>-rv/`), `git log` / `git worktree list` / `git branch` of the repos and `{RUN}/origin/shop.git`, and
   `python {OKE} status|board|cost`.
 
 ## Limits

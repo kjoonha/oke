@@ -206,14 +206,16 @@ def name_taken_problem(name):
 
 AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # "Call the Skill tool" outright: seen live, a model told only "use the skill" read files and did the job itself
-FIRST_PROMPT = ("You are OKe PM {agent}. Your oke:{role} skill and your standing assignment file {path} are in "
-                "your system prompt already: do not load the skill or read that file. End your turn: the "
-                "orchestrator sends you each job with SendMessage.")
+FIRST_PROMPT = ("You are OKe PM {agent}, the PM of job {agent} only (role {role}). Your oke:pm skill and your "
+                "role's standing assignment are in your system prompt already: do not load the skill. Your job's "
+                "assignment is {path}. End your turn: the orchestrator sends you each step of the job with "
+                "SendMessage.")
 
 
-def pm_system_prompt(folder):
-    """The file a PM session's system prompt gets (`--append-system-prompt-file`): the oke:pm skill, with
-    the plugin's folder written in, and the standing assignment as it is now. Rewritten at each start."""
+def pm_system_prompt(folder, job=None, out=None):
+    """The file a job PM session's system prompt gets (`--append-system-prompt-file`): the oke:pm skill, with
+    the plugin's folder written in, its role's standing assignment as it is now (`folder`: the role's folder),
+    and the one job it is the PM of. Written to `out` (default: `folder`), again at each start."""
     with io.open(os.path.join(plugin_root(), "skills", "pm", "SKILL.md"), encoding="utf-8") as f:
         skill = f.read().replace(u"\r\n", u"\n")
     if skill.startswith(u"---\n"):
@@ -222,8 +224,12 @@ def pm_system_prompt(folder):
     standing = os.path.join(folder, "assignment.md")
     with io.open(standing, encoding="utf-8") as f:
         assignment = f.read().strip()
-    path = os.path.join(folder, "system.md")
-    write_text_atomic(path, u"%s\n\n# Your standing assignment (%s)\n\n%s\n" % (skill, standing.replace("\\", "/"), assignment))
+    text = u"%s\n\n# Your standing assignment (%s)\n\n%s\n" % (skill, standing.replace("\\", "/"), assignment)
+    if job:
+        text += (u"\n# Your job\n\nYou are the PM of job %s and of no other job: your session is named %s. Its "
+                 u"assignment and report are in %s.\n" % (job, job, pm_job_dir(job).replace("\\", "/")))
+    path = os.path.join(out or folder, "system.md")
+    write_text_atomic(path, text)
     return path
 
 
@@ -336,8 +342,8 @@ def launcher_bypasses():
     return False
 
 
-def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, allow=()):
-    """Settings for a lean child: only the user's herdr hooks (herdr learns the session
+def write_lean_settings(folder, plugins=(), dirs=(), bypass=False, allow=()):
+    """Settings for a lean session (a job PM): only the user's herdr hooks (herdr learns the session
     id from them), PreToolUse guards, deny rules, env, and the plugins
     its assignment asks for.
     Returns the file path, or None if unwritable."""
@@ -350,11 +356,7 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, al
             hooks[event] = kept
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)  # the user's own mods would load in every child
-    # basic mode's hooks skip a team agent; a worker and a reviewer get their PM's memory: empty, over the
-    # OKE_TEAM=1 of the PM whose command starts them
-    env["OKE_TEAM"] = "1" if team else ""
-    if not team:
-        env["OKE_FOLDER"] = folder  # a worker's or reviewer's mod keeps its task list there, for the board
+    env["OKE_TEAM"] = "1"  # basic mode's hooks skip a team agent
     env["OKE_HOME"] = oke_home()  # the skills say $OKE_HOME; a herdr pane does not inherit it
     settings = {"hooks": hooks, "env": env}
     if bypass:
@@ -391,8 +393,8 @@ def write_lean_settings(folder, plugins=(), dirs=(), team=True, bypass=False, al
     return path
 
 
-def write_dirs_settings(folder, dirs, child=False, allow=()):
-    """Settings for a child started without lean_launch: the folders it may read beyond its own and its
+def write_dirs_settings(folder, dirs, allow=()):
+    """Settings for a job PM started without lean_launch: the folders it may read beyond its own and its
     allow rules, laid over the user's settings (which it reads as usual). Returns the file path,
     or None if unwritable."""
     path = os.path.join(folder, "dirs-settings.json")
@@ -401,9 +403,7 @@ def write_dirs_settings(folder, dirs, child=False, allow=()):
         settings["permissions"]["allow"] = list(allow)
     # as a lean child's: a herdr pane does not inherit OKE_HOME, and without it the agent's mod looked
     # its job up in ~/.oke ("unknown job": seen live); basic mode's hooks skip a team agent
-    settings["env"] = dict(OKE_HOME=oke_home(), OKE_TEAM="" if child else "1")
-    if child:
-        settings["env"]["OKE_FOLDER"] = folder  # its mod keeps its task list there, for the board
+    settings["env"] = dict(OKE_HOME=oke_home(), OKE_TEAM="1")
     try:
         write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
     except (IOError, OSError):
@@ -414,19 +414,13 @@ def write_dirs_settings(folder, dirs, child=False, allow=()):
 # Built-in tools a lean child gets; an assignment's `tools:` adds more. Measured 2026-12-04 (sonnet,
 # /context): a lean PM starts at 21.8k tokens, 14.2k of them these tools; a full launch at 41.4k.
 ROLE_TOOLS = {
-    # SendMessage: the PM messages its worker, reviewer and subagents. PowerShell on Windows: a Windows
-    # job's commands, which Git Bash mangles (the worker's own list names it too)
+    # Agent: the job PM's worker and reviewer are its subagents (oke:worker, oke:reviewer); SendMessage: it
+    # messages the orchestrator and its running subagents. PowerShell on Windows: a Windows job's commands,
+    # which Git Bash mangles
     "pm": ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent", "TaskStop",
            "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "WebFetch", "WebSearch", "SendMessage"]
           + (["PowerShell"] if os.name == "nt" else []),
 }
-# a job's worker and reviewer, each its own session (`job work`, `job review`): the PM's extras come on top
-ROLE_TOOLS["worker"] = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "SendMessage", "Agent",
-                        "TaskCreate", "TaskUpdate", "TaskList"] + (["PowerShell"] if os.name == "nt" else [])
-# read-only: no Edit or Write; its commands run the job's checks
-ROLE_TOOLS["reviewer"] = ["Bash", "Read", "Glob", "Grep", "SendMessage", "TaskCreate", "TaskUpdate",
-                          "TaskList"] + (["PowerShell"] if os.name == "nt" else [])
-CHILD_ROLES = ("worker", "reviewer")
 # Always on, whatever the PM writes: built-in tools only (user's choice). MCP servers
 # and plugins come only from the assignment header.
 
@@ -562,20 +556,15 @@ def cmd_feedback(args):
 
 
 def known_agent(name):
-    """(its runtime's name, its record) of the OKe agent `name`: a PM by its name or its agent's, the
-    orchestrator, a job's worker or reviewer; None for a name OKe never gave."""
+    """(its runtime's name, its record) of the OKe agent `name`: a job's PM by its job's name, or the
+    orchestrator; None for a name OKe never gave."""
     state = load_state()
     for role, n, key, rec in records(state):
         if role == "orchestrator":
             if name == rec.get("agent"):  # never the word `orchestrator`: a pane id or a name only
                 return record_runtime(rec), rec
-        elif name in (n, key):
+        elif name in (n, rec.get("agent")):
             return record_runtime(rec), rec
-    for info in state["jobs"].values():
-        for role in CHILD_ROLES:
-            rec = info.get(role)
-            if isinstance(rec, dict) and rec.get("agent") == name:
-                return rec.get("runtime") or "bg", rec
     return None
 
 
@@ -630,9 +619,9 @@ def cmd_rt(args):
             if e.code not in ("agent_not_found", "pane_not_found"):
                 raise
             state = load_state()
-            pm = next((k for k, r in state["pms"].items()
-                       if args.agent in (k, ((r or {}).get("pm") or {}).get("agent"))), None)
-            again = "`$OKE pm revive %s`" % pm if pm else "start it again"
+            job = next((n for n, j in state["jobs"].items()
+                        if args.agent in (n, ((j or {}).get("session") or {}).get("agent"))), None)
+            again = "`$OKE job revive %s`" % job if job else "start it again"
             print(json.dumps({"agent": args.agent, "attached": False,
                               "hint": "%s does not run now: %s" % (args.agent, again)}))
             return 1
@@ -666,12 +655,10 @@ def cmd_rt(args):
             print(json.dumps({"closed": closed, "failed": failed}, ensure_ascii=False))
             return 1 if failed else 0
     elif args.rt == "place":
-        if args.pm not in load_state()["pms"]:
-            return fail("no PM %s: `$OKE pm add %s --about \"<what it is for>\"` first" % (args.pm, args.pm))
-        folder = pm_dir(args.pm)
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        out = {"place": rt.place_for_pm(folder, args.pm, orchestrator_pane(load_state()))}
+        state = load_state()
+        if args.pm not in state["jobs"]:
+            return fail("unknown job %s" % args.pm)
+        out = {"place": rt.place_for_job_pm(job_place(args.pm, state["jobs"][args.pm]), orchestrator_pane(state))}
     elif args.rt == "worktree":
         if args.remove:
             # herdr reuses tab and workspace ids after a restart: never another job's (--job), or
@@ -738,9 +725,13 @@ def cmd_rt(args):
                 return fail("job %s changes a folder outside git: no worktree" % args.job)
             if is_answer(info):
                 return fail("job %s is an answer: it changes nothing, so it gets no worktree" % args.job)
-            if info.get("phase") in ("intake", "planning") and not (info.get("approved") or info.get("worked")):
-                return fail("job %s is %s and has no plan yet: its worktree comes with the work, after "
-                            "`job planned`" % (args.job, info.get("phase")))
+            if job_pm_record(load_state(), args.job).get("agent") and not args.force:
+                # the orchestrator sets where a job works at intake, before its first `job give`: its PM starts
+                # there and never moves (a PM's folder is the one its conversation is kept under)
+                return fail("job %s's PM runs already: where a job works is set at intake, before its first "
+                            "`job give`. Report a question if it must change; the orchestrator may then run "
+                            "`$OKE worktree %s --force` and `$OKE job revive %s --fresh` (a new PM session there)"
+                            % (args.job, args.job, args.job))
             if not (info.get("worktree") or {}).get("path") \
                     and os.path.isfile(os.path.join(child_folder(args.job, "worker"), "report.md")):
                 # seen live: a PM made one for a job that worked in place, and the change it reviewed
@@ -798,6 +789,9 @@ def cmd_rt(args):
                     save_state(state)
             if start:
                 out["start"] = start  # its own work is after this commit (--from): the review diff starts there
+            if job_pm_record(load_state(), args.job).get("agent"):
+                out["next"] = ("its PM still runs where it started: `$OKE job revive %s --fresh` starts a new PM "
+                               "session in the worktree" % args.job)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -841,7 +835,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     # and 40 rules took minutes to type on a busy machine (agents timed out starting: seen live)
     plain = None
     settings = lean and write_lean_settings(folder, header_list(header, "plugins"), dirs,
-                                            team=role not in CHILD_ROLES, bypass=bypass, allow=allow)
+                                            bypass=bypass, allow=allow)
     if settings:
         args += ["--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings,
                  "--tools", ",".join(tools)]
@@ -855,7 +849,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     else:
         # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
         # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
-        plain = write_dirs_settings(folder, dirs, child=role in CHILD_ROLES, allow=allow)
+        plain = write_dirs_settings(folder, dirs, allow=allow)
         if plain:
             args += ["--settings", plain]
         else:  # unwritable: on the command line
@@ -982,6 +976,8 @@ def record_runtime(record):
     pane = record.get("pane") or ""
     if not pane:
         return None
+    if record.get("runtime") in RUNTIMES:
+        return record["runtime"]  # a job PM's record names it (a bg place may be a folder, c:/x)
     return "herdr" if ":" in pane and not pane.startswith("session:") else "bg"
 
 
@@ -1016,19 +1012,24 @@ def close_other_pm(record, pm):
         return False
 
 
-def retire_other_pm(pm):
-    """Stop PM `pm` where it ran before (another runtime), then forget that place: True when it is
+def job_pm_record(state, job):
+    """Job `job`'s PM session record ({agent, pane, session, runtime, terminal}), or {}."""
+    rec = (state["jobs"].get(job) or {}).get("session")
+    return rec if isinstance(rec, dict) else {}
+
+
+def retire_other_pm(job):
+    """Stop job `job`'s PM where it ran before (another runtime), then forget that place: True when it is
     stopped (or was not there), False when it may still run there."""
-    state = load_state()
-    record = (state["pms"].get(pm) or {}).get("pm") or {}
+    record = job_pm_record(load_state(), job)
     if not other_era(record):
         return True
-    if not close_other_pm(dict(record), pm):
+    if not close_other_pm(dict(record), job):
         return False
     with locked():
         state = load_state()
-        now = (state["pms"].get(pm) or {}).get("pm") or {}
-        if now.get("pane") == record.get("pane"):
+        now = job_pm_record(state, job)
+        if now and now.get("pane") == record.get("pane"):
             now["pane"] = None
             save_state(state)
     return True
@@ -1049,40 +1050,85 @@ def place_holds_agent(place, name):
         return None
 
 
-def pm_alive(state, name):
-    record = (state["pms"].get(name) or {}).get("pm") or {}
+def record_agents(record):
+    """The agents of the runtime the session of `record` runs in (OKe's own when it names none)."""
+    return runtime_named(record_runtime(record) or places().name).agents()
+
+
+def pm_alive(state, job):
+    """Does job `job`'s PM session run?"""
+    record = job_pm_record(state, job)
     try:
-        return bool(record.get("agent") and live_agent(record, list_agents()))
-    except HerdrError:
+        return bool(record.get("agent") and live_agent(record, record_agents(record)))
+    except (HerdrError, StateError):
         return False
 
 
-STOP_POLLS = 10  # half seconds `pm revive --fresh` waits for a closed PM to be gone
+STOP_POLLS = 10  # half seconds `job revive --fresh` waits for a closed PM to be gone
+CLOSE_DELAY = 60  # seconds a job PM that closed its own job keeps running: it sends its last message first
 
 
-def stop_pm(state, name):
-    """Close a PM's session (best effort). Returns its pane when it may still run (the runtime
-    did not answer or did not close it), else None."""
-    record = (state["pms"].get(name) or {}).get("pm") or {}
-    if other_era(record):
-        close_other_pm(record, name)
+def close_record(record):
+    """Close the session of `record` (a job PM's, or an older layout's PM, worker or reviewer) in the runtime
+    it runs in (best effort). Returns its pane when it may still run (the runtime did not answer or did not
+    close it), else None."""
+    if not record.get("agent") and not record.get("session"):
         return None
-    if not record.get("pane") or not record.get("agent"):
-        return None
+    there = record_runtime(record) or places().name
     try:
-        live = live_agent(record, list_agents())
-        if not live:
-            return None
-    except HerdrError:
-        return record["pane"]  # the runtime did not say: it may still run
+        rt = runtime_named(there)
+        live = live_agent(record, rt.agents())
+    except HerdrError as e:
+        if e.code == "herdr_unavailable" and there != places().name:
+            return None  # a runtime OKe left, and it is gone: its sessions went with it
+        return record.get("pane") or record.get("agent")  # the runtime did not say: it may still run
+    except StateError:
+        return record.get("pane") or record.get("agent")
+    if not live:
+        return None
     try:
         # the pane it runs in now: after a herdr restart the recorded pane id may be another's
-        places().close(live.get("pane_id") or record["pane"])
-    except HerdrError as e:
-        if e.code == "herdr_unavailable":
-            raise
-        return live.get("pane_id") or record["pane"]
+        rt.close(live.get("pane_id") or record["pane"])
+    except (HerdrError, KeyError):
+        return live.get("pane_id") or record.get("pane") or record.get("agent")
     return None
+
+
+def close_job_pm(job):
+    """Close job `job`'s PM session as the job closes (archive, cancel). When the job PM's own command closes
+    the job (an answer's `job tell` finishes it), it ends its turn first: the orchestrator's next tick or
+    status closes it (`closing`). Returns its pane when it may still run."""
+    rec = job_pm_record(load_state(), job)
+    if not rec.get("agent"):
+        return None
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if sid and sid == rec.get("session"):
+        with locked():
+            state = load_state()
+            # its role too: until it closes, whoami still knows it as that job's PM (closing_records)
+            state.setdefault("closing", []).append(dict(rec, at=time.time(), role=(state["jobs"].get(job) or {}).get("pm")))
+            save_state(state)
+        return None
+    return close_record(rec)
+
+
+def close_later(now=None):
+    """Close each job PM whose own command closed its job a while ago (close_job_pm); one the runtime did not
+    close stays for the next look."""
+    now = now or time.time()
+    state = load_state()
+    due = [r for r in state.get("closing") or [] if isinstance(r, dict) and now - (r.get("at") or 0) >= CLOSE_DELAY]
+    if not due:
+        return
+    left = [r for r in due if close_record(r)]
+    with locked():
+        state = load_state()
+        kept = [r for r in state.get("closing") or [] if r not in due or r in left]
+        if kept:
+            state["closing"] = kept
+        else:
+            state.pop("closing", None)
+        save_state(state)
 
 
 def cancel_for_pm(name, jobs):
@@ -1143,36 +1189,48 @@ def pm_jobs(state, name):
     return sorted(n for n, j in state["jobs"].items() if pm_owns(j, name) and j.get("phase") not in DONE_PHASES)
 
 
+def role_sessions(state, name):
+    """[(job, record)] of every job PM session of role `name` OKe has a record of: its open jobs', its done
+    jobs' (a handover put off keeps one running), and those closing a minute after their archive. A pathless
+    job's PM runs in the role's folder (pm_dir), which rename and remove move: Windows refuses to move a folder
+    a process runs in."""
+    out = [(j, i["session"]) for j, i in sorted(state["jobs"].items())
+           if i.get("pm") == name and isinstance(i.get("session"), dict) and i["session"].get("agent")]
+    return out + [(r[1], r[3]) for r in closing_records(state) if r[2] == name]
+
+
+def live_role_sessions(state, name):
+    """role_sessions of role `name` whose session runs now (or the runtime cannot say: it may)."""
+    live = []
+    for job, rec in role_sessions(state, name):
+        try:
+            if live_agent(rec, record_agents(rec)):
+                live.append(job)
+        except (HerdrError, StateError):
+            live.append(job)
+    return live
+
+
 def cmd_pm(args):
     if args.action == "revive":
-        # a PM whose session died: back with its last conversation while it has an open job
-        if args.name not in load_state()["pms"]:
+        # every open job PM of the role (after an OKe update): `job revive` for each job handed over
+        state = load_state()
+        if args.name not in state["pms"]:
             return fail("no PM %s" % args.name)
-        if args.fresh:
-            # a resumed session keeps the conversation it had, and with it the way an older OKe worked (seen
-            # live after an update: a PM kept starting work subagents): a new session, the jobs told again.
+        out = {"pm": args.name, "jobs": {}, "tell": [], "failed": {}}
+        for job in pm_jobs(state, args.name):
+            if not state["jobs"][job].get("sent_seq"):
+                continue  # never handed over: its first `job give` starts its PM
             try:
-                left = stop_pm(load_state(), args.name)
-            except HerdrError as e:
-                return fail(str(e))
-            if left:
-                return fail("PM %s still runs in %s: close it, then run this again" % (args.name, left))
-            for _ in range(STOP_POLLS):
-                if not pm_alive(load_state(), args.name):
-                    break
-                time.sleep(0.5)
-            else:
-                return fail("PM %s still runs: close it, then run this again" % args.name)
-        try:
-            started = pm_running(args.name, fresh=args.fresh)
-        except (StateError, HerdrError, DialogError) as e:
-            return fail(str(e))
-        out = {"pm": args.name, "pm_started": started}
-        others = other_open_jobs(args.name, None) if started != "alive" else []
-        if others:  # its new session lost what its old one ran for them
-            out["tell"] = "SendMessage %s for each of %s: `Job <job>: continue`" % (args.name, ", ".join(others))
-        print(json.dumps(out))
-        return 0
+                started, tell = revive_job_pm(job, args.fresh)
+            except (StateError, HerdrError, DialogError) as e:
+                out["failed"][job] = str(e)
+                continue
+            out["jobs"][job] = started
+            if tell:
+                out["tell"].append(tell)
+        print(json.dumps(out, ensure_ascii=False))
+        return 1 if out["failed"] else 0
     if args.action == "list":
         state = load_state()
         want = real_dir(args.path) if args.path else None  # resolved, as places are
@@ -1185,7 +1243,7 @@ def cmd_pm(args):
         for name in sorted(state["pms"]):
             places = state["pms"][name].get("places") or []
             entry = {"name": name, "about": wiki.soul_about(pm_wiki_path(name)),
-                     "places": places, "alive": pm_alive(state, name),
+                     "places": places,
                      "open_jobs": sorted(open_jobs(state, name)),
                      "pm_dir": pm_dir(name).replace("\\", "/"),
                      "memory_lines": len(wiki._rows(wiki._lines(pm_wiki_path(name), "memory"))),
@@ -1224,7 +1282,8 @@ def cmd_pm(args):
                 about = wiki.write_soul(wiki_dir(args.name), args.name, args.about)
             except wiki.WikiError as e:
                 return fail(str(e))
-            state["pms"][args.name] = {"pm": {}, "places": []}
+            mark_new_layout(state)  # MIGRATION job-pms: before the role, which comes after any move
+            state["pms"][args.name] = {"places": []}  # a role: its sessions are its jobs' PMs
             save_state(state)
             write_pm_assignment(state, args.name)
             out = {"name": args.name, "about": about, "pm_dir": pm_dir(args.name).replace("\\", "/"),
@@ -1259,17 +1318,20 @@ def cmd_pm(args):
             if busy:
                 return fail("PM %s has open jobs: %s. Rename it when they are done or cancelled"
                             % (args.name, ", ".join(busy)))
+            live = live_role_sessions(state, args.name)
+            if live:  # a done job whose handover was put off keeps its PM running, maybe in the role's folder
+                return fail("PM %s still has job PMs running: %s. Rename it when their jobs are archived (or "
+                            "their sessions closed)" % (args.name, ", ".join(live)))
             old_wiki, new_wiki = pm_wiki_path(args.name), pm_wiki_path(args.new)
             if os.path.exists(new_wiki) and os.path.exists(old_wiki) and os.listdir(new_wiki):
                 return fail("a wiki named %s exists already" % args.new)
-            left = stop_pm(state, args.name)
             try:
                 move_folders([(pm_dir(args.name), pm_dir(args.new)), (old_wiki, new_wiki)])
             except OSError as e:
                 return fail("PM %s was not renamed, nothing changed: %s. Close what holds it and run this "
                             "again" % (args.name, e))
             entry = state["pms"].pop(args.name)
-            entry["pm"] = {}  # a new name starts a new session
+            entry.pop("pm", None)
             state["pms"][args.new] = entry
             for j in state["jobs"].values():
                 if j.get("pm") == args.name:
@@ -1294,8 +1356,6 @@ def cmd_pm(args):
             except (IOError, OSError) as e:
                 out["soul_not_renamed"] = "soul.md still names %s in its heading: %s" % (args.name, e)
             write_pm_assignment(state, args.new)
-            if left:
-                out["not_closed"] = [left]  # the old session may still run: the user closes it
             print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.action != "remove":
@@ -1315,7 +1375,9 @@ def cmd_pm(args):
         if new:  # the PM made them while its jobs were cancelled
             return fail("PM %s got new jobs meanwhile: %s. Nothing was removed; jobs cancelled so far stay "
                         "cancelled. Ask the user again, then run this again" % (args.name, ", ".join(new)))
-        left = stop_pm(state, args.name)
+        # its finished jobs' PMs (a handover put off keeps one running) and those closing close first: one that
+        # runs in the role's folder (a pathless job's) would keep Windows from moving it
+        left = [p for p in (close_record(r) for _, r in role_sessions(state, args.name)) if p]
         # a later PM of this name starts clean, with none of this one's files; the
         # folders move first, so a failed move leaves the PM as it was (run it again)
         gone = pm_dir(args.name) + ".removed-" + time.strftime("%Y%m%d-%H%M%S")
@@ -1336,105 +1398,152 @@ def cmd_pm(args):
         save_state(state)
     out = {"removed": args.name, "cancelled": busy, "archive": archive}
     if left:
-        out["not_closed"] = [left]  # the runtime did not close it: the user closes it
+        out["not_closed"] = left  # the runtime did not close them: the user closes them
     print(json.dumps(out))
     return 0
 
 
+def pm_home(info):
+    """Where a job PM runs (forward slashes), or None: its role's folder (pm_dir) then. The folder its job works
+    in (job_cwd), which the orchestrator settles at intake, before the first `job give`: the worktree OKe made
+    for it (`oke worktree`), else its path as given (a main checkout, a linked worktree the user named, a
+    direct folder). The PM never moves: `oke worktree` refuses once it started. Never the job's own PM folder:
+    `job archive` moves it while its PM may still run."""
+    return job_cwd(info)
+
+
+def in_worktree(info, path):
+    """Is `path` the worktree OKe made for the job (`oke worktree`), or inside it?"""
+    wt = (info.get("worktree") or {}).get("path")
+    if not wt or not path:
+        return False
+    try:
+        return under(real_dir(path), real_dir(wt))
+    except (ValueError, TypeError, OSError):
+        return under(normalize_path(path), normalize_path(wt))
+
+
+def job_place(job, info, record=None):
+    """What the runtime places a job's PM by (place_for_job_pm): its name, the folder it runs in (pm_home; None
+    before it has a path), its role's folder for a job with none, and whether it is in git. `record`: its
+    session's record; a session resumes in the folder it started in (`cwd`), as Claude Code finds a
+    conversation by its project folder, even when the job got a path since (a job with no folder, which got
+    one), or the orchestrator changed its worktree (then `job revive --fresh` starts it in the new place)."""
+    cwd = pm_home(info)
+    git = bool(cwd) and bool(info.get("git_key")) and not info.get("direct")
+    started = (record or {}).get("cwd")
+    if started:
+        home = pm_dir(info.get("pm") or "")
+        cwd = None if same_dir(started, home) else started
+        git = git and cwd is not None
+    return {"name": job, "cwd": native_path(cwd) if cwd else None, "folder": pm_dir(info.get("pm") or ""),
+            "git": git}
+
+
+def same_dir(a, b):
+    """Do two paths name the same folder (resolved; False when either cannot be)?"""
+    try:
+        return real_dir(a) == real_dir(b)
+    except (ValueError, TypeError, OSError):
+        return False
+
+
 def cmd_spawn(args):
-    path = os.path.abspath(native_path(args.assignment)).replace("\\", "/")
-    header = read_header(path)
-    if header is None:
-        return fail("cannot read assignment header: %s" % path)
-    for field in ("agent", "role", "cwd", "seq"):
-        if field not in header:
-            return fail("assignment is missing %r: %s" % (field, path))
-    agent, role, cwd = header["agent"], header["role"], native_path(header["cwd"])
-    if not AGENT_NAME.match(agent):
-        return fail("bad agent name %r: must match %s" % (agent, AGENT_NAME.pattern))
-    if role != "pm":
-        return fail("bad role %r: OKe starts only PMs in panes" % role)
-    config = load_config()
-
+    """`spawn <job> --pane <place> [--resume <session>]`: start job `job`'s PM session in `place` (a place
+    place_for_job_pm made; job_pm_running does both). Its agent name is the job's name; it has its
+    role's PM skill and standing assignment in its system prompt and the job named in its first prompt. It runs in the folder its job works in (pm_home), settled
+    at intake."""
+    job = args.job
     state = load_state()
-    if agent not in state["pms"]:
-        return fail("no PM %s: `$OKE pm add %s --about \"<what it is for>\"` first" % (agent, agent))
-    key = agent
-
-    if any(a.get("name") == agent for a in list_agents()):
-        return fail("agent name in use: %s" % agent)
-
+    info = state["jobs"].get(job)
+    if info is None:
+        return fail("unknown job %s" % job)
+    role = info.get("pm")
+    if role not in state["pms"]:
+        return fail("job %s has no PM: `$OKE pm add %s --about \"<what it is for>\"` first" % (job, role))
+    if not AGENT_NAME.match(job):
+        return fail("bad agent name %r: must match %s" % (job, AGENT_NAME.pattern))
+    rt = places()
+    if any(a.get("name") == job for a in rt.agents()):
+        return fail("agent name in use: %s" % job)
+    config = load_config()
+    folder = pm_job_dir(job)
+    if not os.path.isdir(folder):
+        os.makedirs(folder)
     # what the wikis hold as this session starts: frozen for the session
-    if real_dir(os.path.dirname(path)) == real_dir(pm_dir(key)):
-        write_pm_assignment(state, key, bump=False)
-
-    # A report left by an earlier run would read as this session's.
-    stale = os.path.join(os.path.dirname(path), "report.md")
-    if os.path.exists(stale):
-        os.remove(stale)
-
+    write_pm_assignment(state, role, bump=False)
+    # where it runs: the job's folder (its worktree, made at intake, else its path), else its role's folder
+    # (never its own PM folder: see pm_home); a resumed session where it started, as Claude Code keeps a
+    # conversation under its project folder
+    home = pm_dir(role)
+    if not os.path.isdir(home):
+        os.makedirs(home)
+    started = job_pm_record(state, job).get("cwd") if args.resume else None
+    cwd = native_path(started or pm_home(info) or home)
+    if not os.path.isdir(cwd):
+        cwd = native_path(home)  # where the runtime places it then (place_for_job_pm)
     pane = args.pane
-    record = {"agent": agent, "pane": pane, "session": None, "seq": header["seq"], "role": role}
+    record = {"agent": job, "pane": pane, "session": None, "runtime": rt.name, "cwd": cwd.replace("\\", "/")}
 
     def save_record():
-        """Save the record; False when the PM was removed meanwhile."""
+        """Save the record; False when the job was archived meanwhile."""
         with locked():
             current = load_state()
-            if key not in current["pms"]:
+            if job not in current["jobs"]:
                 return False
-            current["pms"][key]["pm"] = record
+            current["jobs"][job]["session"] = record
             save_state(current)
             return True
 
-    def gone_pm(place):
-        """The PM was removed while it started: close its new pane (best effort)."""
+    def gone_job(place):
+        """The job was archived while its PM started: close its new place (best effort)."""
         try:
-            places().close(place)
+            rt.close(place)
         except HerdrError:
-            return fail("PM %s was removed while it started; close pane %s" % (agent, place))
-        return fail("PM %s was removed while it started: closed it" % agent)
+            return fail("job %s was removed while its PM started; close pane %s" % (job, place))
+        return fail("job %s was removed while its PM started: closed it" % job)
 
     def trusted_folder():
-        """The trust dialog is answered only for the PM's own folder, and only when the pane
-        really sits in it."""
+        """The trust dialog is answered only when the pane really sits in the job's folder (or its role's
+        folder): the user named that folder for the job, as a worker session's was answered before."""
         try:
-            if real_dir(cwd) != real_dir(pm_dir(key)):
-                return False
-            return real_dir(places().place_cwd(pane)) == real_dir(pm_dir(key))
+            return real_dir(rt.place_cwd(pane)) in (real_dir(cwd), real_dir(home))
         except (ValueError, HerdrError, TypeError):
             return False
 
-    # a PM started from its standing assignment reads the whole file system, and gets its skill and that
-    # assignment in its system prompt: no turn to load them
-    folder = os.path.dirname(path)
-    bank_usage(folder)
-    standing = read_header(os.path.join(folder, "assignment.md"))
-    own = bool(standing and standing.get("agent"))
-    cli_args = launch_args(role, config, oke_home(), plugin_root(), args.resume, folder, standing,
-                           fs_roots() if own else [])
-    if own:
-        cli_args = ["--append-system-prompt-file", pm_system_prompt(folder).replace("\\", "/")] + cli_args
-    if places().name != "bg":
-        cli_args = ["--name", agent] + cli_args  # the name the orchestrator and its workers SendMessage to (bg adds it)
+    bank_usage(folder)  # its mod counts from zero again
+    # the role's standing assignment, with the extra tools, MCP servers and plugins this job asked for: its
+    # subagents (workers, reviewers) inherit them, as they start with no session of their own
+    standing = with_extras(read_header(os.path.join(pm_dir(role), "assignment.md")), job_extras(job, info))
+    cli_args = launch_args("pm", config, oke_home(), plugin_root(), args.resume, folder, standing, fs_roots())
+    cli_args = ["--append-system-prompt-file",
+                pm_system_prompt(pm_dir(role), job, folder).replace("\\", "/")] + cli_args
+    if not args.resume:
+        # its id before it starts: the learning knows its role from its first hook on, the watch its record
+        record["session"] = str(uuid.uuid4())
+        cli_args = ["--session-id", record["session"]] + cli_args
+    if rt.name != "bg":
+        cli_args = ["--name", job] + cli_args  # the name the orchestrator SendMessages to (bg adds it)
+    assignment = os.path.join(folder, "assignment.md").replace("\\", "/")
     try:
-        prompt = FIRST_PROMPT.format(agent=agent, role=role, path=path)
-        info = places().start(agent, pane, cli_args, prompt, trusted_folder, save_record)
+        prompt = FIRST_PROMPT.format(agent=job, role=role, path=assignment)
+        got = rt.start(job, pane, cli_args, prompt, trusted_folder, save_record)
     except DialogError as e:
         # The record stays: the user may answer the dialog.
-        record["terminal"] = places().place_id(pane)
+        record["terminal"] = rt.place_id(pane)
         if not save_record():
-            return gone_pm(pane)
-        return fail("agent %s is stopped at a dialog in pane %s:\n%s" % (agent, pane, e))
+            return gone_job(pane)
+        return fail("agent %s is stopped at a dialog in pane %s:\n%s" % (job, pane, e))
     except HerdrError as e:
         if e.code == "herdr_unavailable":
             raise
-        return fail("spawn of %s failed in pane %s: %s" % (agent, pane, e))
-    record["pane"] = info.get("pane_id", pane)
-    record["session"] = session_of(info)
-    record["terminal"] = places().place_id(record["pane"])
+        return fail("spawn of %s failed in pane %s: %s" % (job, pane, e))
+    record["pane"] = got.get("pane_id", pane)
+    record["session"] = session_of(got) or record["session"] or args.resume
+    record["terminal"] = rt.place_id(record["pane"])
     if not save_record():
-        return gone_pm(record["pane"])
-    print(json.dumps({"agent": agent, "pane": record["pane"], "session": record["session"]}))
+        return gone_job(record["pane"])
+    print(json.dumps({"agent": job, "pane": record["pane"], "session": record["session"]}))
     return 0
 
 
@@ -1487,20 +1596,6 @@ def owes(state, name):
     return True
 
 
-def child_owes(name, role):
-    """Job `name`'s reviewer owes its round's verdict, or its worker its report (a work report has no seq:
-    one older than the assignment answers an earlier one)."""
-    folder = child_folder(name, role)
-    assignment = os.path.join(folder, "assignment.md")
-    report = os.path.join(folder, "report.md")
-    if not os.path.exists(assignment):
-        return False
-    if role == "reviewer":
-        seq = (read_header(assignment) or {}).get("seq")
-        return seq is not None and (read_header(report) or {}).get("seq") != seq
-    return file_time(report) < file_time(assignment)
-
-
 def quiet(last, now):
     """(minutes quiet, whole periods quiet) since `last`."""
     return int((now - last) // 60), int((now - last) // watch_seconds())
@@ -1515,71 +1610,46 @@ def backed_off(periods):
     return told
 
 
-def child_watched(state, name):
-    """The child roles of job `name` Rule 2 watches (its PM owes, it has a worker session, and its worker or
-    reviewer owes an answer), or []."""
-    job = state["jobs"].get(name) or {}
-    roles = [r for r in CHILD_ROLES if (job.get(r) or {}).get("agent")]
-    if "worker" not in roles or not owes(state, name) or not any(child_owes(name, r) for r in roles):
-        return []
-    return roles
-
-
-def child_nudges(state, key, now=None):
-    """Rule 2, for PM `key`'s mod: each job it owes whose worker or reviewer owes an answer and neither did
-    anything for a period. [{"key", "text"}]; the key changes each period and with any activity, and the mod
-    tells each key once. Why and what to do is the PM's (its skill)."""
-    now = now or time.time()
-    out = []
-    for name in sorted(open_jobs(state, key)):
-        roles = child_watched(state, name)
-        if not roles:
-            continue
-        last = max(last_active(child_folder(name, r)) for r in roles)
-        minutes, periods = quiet(last, now)
-        if periods >= 1:
-            out.append({"key": "%s:%d:%d" % (name, int(last), backed_off(periods)),
-                        "text": "job %s: its worker and reviewer did nothing for %d min" % (name, minutes)})
-    return out
+def folder_active(folder):
+    """When anything in a job PM's folder last changed: its files (assignment, report, board.md, todos.json,
+    usage.json) and `active`, which its mod touches on its own and its subagents' tool calls."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 0
+    return max([file_time(os.path.join(folder, n)) for n in names] or [0])
 
 
 def quiet_nudges(state, now=None):
-    """Rule 1, for the orchestrator's mod: each PM with a job it owes, when neither it nor any of its workers
-    and reviewers did anything for a period. [{"pm", "key", "text"}], told once per key as above. Why and
-    what to do is the orchestrator's (its skill). A PM with a job Rule 2 watches is told about one period later:
-    its own nudge about that job comes first, and a PM that acts on it is no longer quiet."""
+    """Rule 1, for the orchestrator's mod: each job PM that owes its job a report and did nothing for a period
+    (nothing in its folder changed), else each job whose assignment its PM never answered (unanswered).
+    [{"pm", "job", "key", "text"}] ("pm": the job PM's name, the job's), told once per key: the key changes
+    with each period and with any activity. Why and what to do is the orchestrator's (its skill)."""
     now = now or time.time()
     out = []
-    for key in sorted(state["pms"]):
-        jobs = sorted(open_jobs(state, key))
-        owed = [n for n in jobs if owes(state, n)]
-        if not owed:
+    for name in sorted(open_jobs(state)):
+        if not owes(state, name):
             continue
-        folders = [pm_dir(key)] + [pm_job_dir(n) for n in jobs] + [child_folder(n, r) for n in jobs
-                                                                   for r in CHILD_ROLES]
-        last = max(last_active(f) for f in folders)
+        last = folder_active(pm_job_dir(name))
         minutes, periods = quiet(last, now)
-        if any(child_watched(state, n) for n in owed):
-            periods -= 1
         if periods >= 1:
-            out.append({"pm": key, "key": "%s:%d:%d" % (key, int(last), backed_off(periods)),
-                        "text": "did nothing for %d min (jobs: %s)" % (minutes, ", ".join(owed))})
-            continue  # that line names every job it owes: no line per job besides it
-        for name in owed:
-            got = unanswered(name, now)
-            if got:
-                seq, minutes, periods, since = got
-                out.append({"pm": key, "key": "unanswered:%s:%s:%d:%d" % (key, name, int(since), backed_off(periods)),
-                            "text": "job %s: no answer to its assignment (seq %s) for %d min: no `job ack`, no "
-                                    "`waiting`" % (name, seq, minutes)})
+            out.append({"pm": name, "job": name, "key": "%s:%d:%d" % (name, int(last), backed_off(periods)),
+                        "text": "job %s: its PM did nothing for %d min" % (name, minutes)})
+            continue  # that line says it all: no unanswered line besides it
+        got = unanswered(name, now)
+        if got:
+            seq, minutes, periods, since = got
+            out.append({"pm": name, "job": name,
+                        "key": "unanswered:%s:%d:%d" % (name, int(since), backed_off(periods)),
+                        "text": "job %s: no answer to its assignment (seq %s) for %d min: no `job ack`"
+                                % (name, seq, minutes)})
     return out
 
 
 def unanswered(name, now):
     """(seq, minutes, periods, since) when job `name`'s sent assignment has no report of any type at its seq a
-    period after it was written, else None. A PM states every assignment it gets at once: `job ack` when it
-    starts it, `waiting` (`on: job <the one it works on>`) when it is busy with another. Whether it is busy, and
-    with what, is never guessed (#7)."""
+    period after it was written, else None. A job PM states every assignment it gets at once: `job ack` when it
+    starts it (#7)."""
     seq, header, _ = pm_job_report(name)
     if seq is None or header.get("seq") == seq:
         return None
@@ -1677,10 +1747,6 @@ def question_problem(report):
 
 def pm_question_problem(job):
     return question_problem(os.path.join(pm_job_dir(job), "report.md"))
-
-
-def wait_target(header):
-    return (header.get("on") or "").strip().strip("`").strip().lower()
 
 
 def seen_mark(header):
@@ -1800,218 +1866,43 @@ def cmd_job_tell(args):
     return 0
 
 
-WORKER_PROMPT = ("You are OKe's worker for job {job} (PM {pm}, reviewer {reviewer}; cwd {cwd}; the job's folder "
-                 "{jobdir}; the OKe command `{cmd}`). Your PM sends you the job with SendMessage: wait for it.")
-REVIEWER_PROMPT = ("You are OKe's reviewer for job {job} (PM {pm}, worker {worker}; cwd {cwd}; the job's folder "
-                   "{jobdir}; the OKe command `{cmd}`). Your worker sends you each round's request with "
-                   "SendMessage: wait for it.")
-REVIEW_ROUNDS = 3  # rounds of changes before the reviewer hands the job to the PM
+REVIEW_ROUNDS = 3  # rounds of changes before the review is stuck and the job PM asks the user
+NO_LONGER = ("--fresh",)  # a `job work` / `job review` flag of worker sessions
+EXTRA_FIELDS = ("tools", "mcp", "plugins")  # what `oke extras` lists, switched on for one job's PM session
 
 
-def child_name(job, role):
-    return job[:29] + ("-rv" if role == "reviewer" else "")
+def job_extras(job, info):
+    """{field: [names]} of the extra tools, MCP servers and plugins job `job`'s PM session starts with (its
+    worker and reviewer subagents inherit them): the `tools:`, `mcp:` and `plugins:` lines of the intake's or
+    the plan's header (comma separated, as `oke extras` names them), and what `job work --tools/--mcp/--plugins`
+    recorded on the job. A job PM starts with no MCP server or plugin of the user's otherwise (lean launch)."""
+    out = {}
+    job_dir = os.path.join(oke_home(), "jobs", job)
+    headers = [read_header(os.path.join(job_dir, name)) for name in ("intake.md", "plan.md")]
+    for header in headers + [(info or {}).get("extras") or {}]:
+        for field in EXTRA_FIELDS:
+            got = header.get(field) if isinstance(header, dict) else None
+            names = got if isinstance(got, list) else header_list(header, field)
+            for name in names:
+                if name not in out.setdefault(field, []):
+                    out[field].append(name)
+    return dict((f, n) for f, n in out.items() if n)
 
 
-def child_alive(rec):
-    """The runtime's agent for a worker or reviewer record, or None."""
-    if not isinstance(rec, dict) or not rec.get("agent"):
-        return None
-    try:
-        return live_agent(rec, runtime_named(rec.get("runtime") or "bg").agents())
-    except (HerdrError, StateError):
-        return None
+def with_extras(header, extras):
+    """A copy of the standing assignment's `header` with the job's extras added to its own lists."""
+    out = dict(header or {})
+    for field, names in extras.items():
+        mine = header_list(out, field)
+        out[field] = ", ".join(mine + [n for n in names if n not in mine])
+    return out
 
 
-def free_place(rt, place):
-    """Place `place` is still there and no agent runs in it."""
-    return rt.place_exists(place) and not any(a.get("pane_id") == place for a in rt.agents())
-
-
-def child_place(rt, info, role, label, cwd, avoid=None):
-    """Where a job's worker or reviewer starts. herdr: the worker in its worktree's first pane (when no agent
-    runs there and it is not `avoid`), else a new tab named `label` next to the worker's (the reviewer) or in
-    the workspace of a pane in the job's folder; a background session: the folder. `avoid`: the pane a dead
-    session of this child ran in: a claude killed there leaves its shell garbled, and the start command
-    typed into it never runs (seen live: a resumed worker stuck at PowerShell's `>>`)."""
-    if rt.name != "herdr":
-        return cwd
-    wt = info.get("worktree") or {}
-    if role == "worker" and wt.get("place") and wt["place"] != avoid and free_place(rt, wt["place"]):
-        return wt["place"]
-    near = (info.get("worker") or {}).get("pane") if role == "reviewer" else wt.get("place")
-    return rt.new_tab(cwd, label, near)
-
-
-def child_system_prompt(role, pm, folder):
-    """The file a worker's or reviewer's session gets as its system prompt, written fresh at each start: a
-    worker's holds its rules (agents/worker.md) and what its PM's wikis hold now; a reviewer's holds its rules
-    (agents/reviewer.md) and no wiki, so it judges the code by what it reads, not by what anyone remembers."""
-    with io.open(os.path.join(plugin_root(), "agents", role + ".md"), encoding="utf-8") as f:
-        text = re.sub(r"\A---\n.*?\n---\n", u"", f.read().replace(u"\r\n", u"\n"), flags=re.S)
-    if role == "worker" and pm:
-        text = text.strip() + u"\n\n" + memory_snapshot(pm)
-    path = os.path.join(folder, "system.md")
-    write_text_atomic(path, text.strip() + u"\n")
-    return path
-
-
-FRESH_WAIT = 15  # seconds a closed child may take to leave the runtime's list
-
-
-def start_child(job, role, assignment, label, fresh=False):
-    """Start job `job`'s worker or reviewer session (or resume its last one), with its PM's soul and memory.
-    Returns its record, with "alive": True when it already runs. One start at a time per child. `fresh`: close
-    it if it runs and start a new conversation (one that fails on every request stays broken when resumed)."""
-    with locked("child-%s-%s" % (job, role), timeout=120):
-        info = load_state()["jobs"].get(job) or {}
-        rec = info.get(role) or {}
-        live = child_alive(rec)
-        if live and fresh:
-            try:
-                runtime_named(rec.get("runtime") or "bg").close(live.get("pane_id") or rec["pane"])
-            except (HerdrError, StateError) as e:
-                raise StateError("the %s of job %s could not be closed: %s" % (role, job, e))
-            end = time.time() + FRESH_WAIT
-            while child_alive(rec) and time.time() < end:
-                time.sleep(1)
-            if child_alive(rec):
-                raise StateError("the %s of job %s still runs after it was closed: close it, then try again"
-                                 % (role, job))
-            live = None
-        if live:
-            return dict(rec, alive=True)
-        if rec.get("pane") and rec.get("runtime") == "herdr" and rec["pane"] != (info.get("worktree") or {}).get("place"):
-            # the dead session's own tab: its shell is no place to start again, and it would stay behind
-            try:
-                rt = places()
-                if rt.name == "herdr" and free_place(rt, rec["pane"]):
-                    rt.close(rec["pane"])
-            except (HerdrError, StateError):
-                pass
-        if rec.get("session") and not fresh:
-            try:
-                return start_child_once(job, role, assignment, label, rec["session"])
-            except StateError as e:
-                # its conversation is gone (it never had a turn: stopped at a dialog): a fresh session
-                log_feedback("dead", "the %s of job %s could not be resumed (%s): started fresh" % (role, job, e),
-                             role, job)
-        return start_child_once(job, role, assignment, label, None)
-
-
-def start_child_once(job, role, assignment, label, resume):
-    state = load_state()
-    info = state["jobs"][job]
-    pm = info.get("pm")
-    cwd = native_path(job_cwd(info))
-    rt = places()
-    name = child_name(job, role)
-    if not AGENT_NAME.match(name):
-        raise StateError("job name %s does not make an agent name" % job)
-    same = [a for a in rt.agents() if a.get("name") == name]
-    if same:
-        # a session of this name runs, though OKe has no record of it: a start cut off after the session came
-        # up and before its record was saved (seen live: an Esc in the PM's `job work`). It is this child:
-        # adopt it, so the PM reaches it and its watch sees it
-        record = {"agent": name, "pane": same[0].get("pane_id"), "session": session_of(same[0]) or resume,
-                  "runtime": rt.name, "role": role}
-        with locked():
-            current = load_state()
-            if job in current["jobs"]:
-                current["jobs"][job][role] = record
-                save_state(current)
-        return dict(record, alive=True)
-    folder = os.path.dirname(assignment)
-    header = read_header(assignment) or {}
-    config = load_config()
-    args = launch_args(role, config, oke_home(), plugin_root(), resume, folder, header, [cwd])
-    args = ["--append-system-prompt-file", child_system_prompt(role, pm, folder).replace("\\", "/")] + args
-    sid = None
-    if not resume:
-        sid = str(uuid.uuid4())  # bound to its PM before it starts: basic mode gives it the PM's memory
-        args = ["--session-id", sid] + args
-        basic.touch_session(sys.modules[__name__], sid, pm=pm)
-    prompt = (WORKER_PROMPT if role == "worker" else REVIEWER_PROMPT).format(
-        job=job, pm=pm, worker=child_name(job, "worker"), reviewer=child_name(job, "reviewer"),
-        cwd=shown_path(job_cwd(info)), jobdir=os.path.join(oke_home(), "jobs", job).replace("\\", "/"),
-        cmd=basic.oke_command(sys.modules[__name__]))
-    # never the pane its last session ran in, resumed or fresh (seen live: `--fresh` typed into a dead worker's shell)
-    place = child_place(rt, info, role, label, cwd, avoid=(info.get(role) or {}).get("pane"))
-    made = place not in (cwd, (info.get("worktree") or {}).get("place"))  # a tab of its own
-    if rt.name != "bg":
-        args = ["--name", name] + args  # the name the PM, the worker and the reviewer SendMessage to (bg adds it)
-    record = {"agent": name, "pane": place, "session": sid or resume, "runtime": rt.name, "role": role}
-
-    def save_record():
-        with locked():
-            current = load_state()
-            if job in current["jobs"]:
-                current["jobs"][job][role] = record
-                save_state(current)
-
-    # saved before the start: a caller cut off while it starts (an Esc in the PM's turn) leaves a record of the
-    # session, so its watch sees it and the next `job work` finds it, never a session OKe does not know
-    save_record()
-    try:
-        got = rt.start(name, place, args, prompt, lambda: True, save_record)
-    except DialogError as e:
-        save_record()  # the user may answer it
-        raise StateError("the %s of job %s is stopped at a dialog in %s:\n%s" % (role, job, place, e))
-    except HerdrError as e:
-        if made:
-            try:
-                rt.close(place)
-            except HerdrError:
-                pass
-        raise StateError("the %s of job %s did not start: %s" % (role, job, e))
-    record["pane"] = got.get("pane_id", place)
-    session = session_of(got)
-    if session and session != record["session"]:
-        basic.touch_session(sys.modules[__name__], session, pm=pm)  # a resume runs under a new id
-        record["session"] = session
-    save_record()
-    # its first prompt goes first: the PM sends the job as soon as this returns, and a message that came while
-    # the typed prompt still sat queued became the session's first turn (seen live: the worker spent a turn on
-    # its late launch prompt). Return once its transcript holds the prompt
-    wait = getattr(rt, "wait_first_turn", None)
-    if wait and sid and not wait(sid, prompt.split(" (", 1)[0], name):
-        sys.stderr.write("the %s of job %s has not taken its first prompt yet: its job may come first\n"
-                         % (role, job))
-    return record
-
-
-def stop_children(job):
-    """Close job `job`'s worker and reviewer sessions (best effort)."""
-    info = load_state()["jobs"].get(job) or {}
-    for role in CHILD_ROLES:
-        rec = info.get(role) or {}
-        if child_alive(rec):
-            try:
-                runtime_named(rec.get("runtime") or "bg").close(rec["pane"])
-            except (HerdrError, StateError):
-                pass
-
-
-def worker_assignment(job, info, extras):
-    """The worker's identity file: who it is, where it works, and the tools its launch adds."""
-    folder = child_folder(job, "worker")
-    if not os.path.isdir(folder):
-        os.makedirs(folder)
-    cmd = basic.oke_command(sys.modules[__name__])
-    jdir = os.path.join(oke_home(), "jobs", job).replace("\\", "/")
-    pm = info.get("pm")
-    worker = child_name(job, "worker")
-    reviewer = child_name(job, "reviewer")
-    head = [u"agent: %s" % worker, u"role: worker", u"job: %s" % job, u"pm: %s" % pm,
-            u"cwd: %s" % shown_path(job_cwd(info))]
-    for k in ("tools", "mcp", "plugins"):
-        if extras.get(k):
-            head.append(u"%s: %s" % (k, extras[k]))
-    # who it is and how it starts, only: its rules are agents/worker.md (its system prompt), and what to do
-    # now its PM sends it with SendMessage
-    lines = head + [u"reviewer: %s" % reviewer, u"jobdir: %s" % jdir, u"oke: %s" % cmd, u"---"]
-    path = os.path.join(folder, "assignment.md")
-    write_text_atomic(path, u"\n".join(lines) + u"\n")
-    return path
+def gone_flags(args):
+    """The note for flags of the worker and reviewer sessions a caller still passes (they are subagents
+    now: their tools are agents/worker.md's and reviewer.md's), or None."""
+    used = [f for f in NO_LONGER if getattr(args, f[2:], None)]
+    return ("%s no longer apply: workers and reviewers are your subagents" % ", ".join(used)) if used else None
 
 
 def cmd_job_work(args):
@@ -2019,14 +1910,14 @@ def cmd_job_work(args):
         return job_work(args)
     except (IOError, OSError):
         if args.slug not in load_state()["jobs"]:
-            # cancelled while its worker started (seen live): its folder went to the archive
+            # cancelled meanwhile (seen live): its folder went to the archive
             return fail("job %s is gone (the user cancelled it): forget it and write no report for it" % args.slug)
         raise
 
 
 def job_work(args):
-    """`job work <job>` (the PM): start the job's worker session (or resume it), which works, gets its own
-    reviewer and reports back to the PM with SendMessage."""
+    """`job work <job>` (the job PM): the job goes to work. Its workers are the job PM's subagents
+    (oke:worker): what to spawn, and how each reports, comes back as `next`."""
     state = load_state()
     info = state["jobs"].get(args.slug)
     if not info:
@@ -2036,13 +1927,9 @@ def job_work(args):
     if info.get("plan_waits"):
         return fail("job %s's plan waits for the user's approval: start no work until the orchestrator sends it "
                     "(report done with the plan and `job tell`, if you have not)" % args.slug)
-    extras = {"tools": args.tools, "mcp": args.mcp, "plugins": args.plugins}
-    path = worker_assignment(args.slug, info, extras)
-    try:
-        rec = start_child(args.slug, "worker", path, args.slug, fresh=getattr(args, "fresh", False))
-    except (StateError, HerdrError) as e:
-        log_feedback("cli", "job work %s failed: %s" % (args.slug, str(e)[:200]), info.get("pm"), args.slug)
-        return fail(str(e))
+    if info.get("phase") in DONE_PHASES and info.get("handover") not in DELIVERIES:
+        return fail("job %s is %s: no work now (a change the user asks for opens it again)"
+                    % (args.slug, info.get("phase")))
     with locked():
         state = load_state()
         job = state["jobs"].get(args.slug)
@@ -2057,76 +1944,151 @@ def job_work(args):
                     job["rules_base"] = {"commit": sha,
                                          "prefix": git_out(native_path(cwd), "rev-parse", "--show-prefix")[1]}
             save_state(state)
-    out = {"worker": rec["agent"], "where": rec.get("pane"), "runtime": rec.get("runtime")}
-    if rec.get("alive"):
-        out["alive"] = True
-        out["tell"] = "it runs already: SendMessage %s what changed" % rec["agent"]
-    else:
-        out["tell"] = ("it waits for its job: SendMessage %s `[%s] work:` what to do now (do the plan, or what "
-                       "is left of it, and anything the plan does not say)" % (rec["agent"], args.slug))
+    # the reports from here on are this work's (work_reports): the next worker's report is report-1.md
+    stamp_dir = child_folder(args.slug, "worker")
+    if not os.path.isdir(stamp_dir):
+        os.makedirs(stamp_dir)
+    write_text_atomic(os.path.join(stamp_dir, WORK_STAMP), u"%d\n" % int(time.time()))
+    cmd = basic.oke_command(sys.modules[__name__])
+    out = {"job": args.slug, "phase": (load_state()["jobs"].get(args.slug) or {}).get("phase"),
+           "cwd": shown_path(job_cwd(info)),
+           "worker_prompt": "Job %s: <what this worker does>. Your oke command: %s" % (args.slug, cmd),
+           "next": ("spawn oke:worker subagents (the Agent tool, in the background), as many as the work needs, "
+                    "split as you judge. Each prompt starts `Job %s: ` and names the oke command `%s`; each "
+                    "worker reports with `%s job worked %s --text -` and its final answer. For a review round, "
+                    "`%s job review %s`" % (args.slug, cmd, cmd, args.slug, cmd, args.slug))}
+    note = gone_flags(args)
+    if note:
+        out["note"] = note
+    asked = dict((f, header_list({f: getattr(args, f, None)}, f)) for f in EXTRA_FIELDS)
+    if any(asked.values()):
+        # the session's tools are set as it starts: recorded on the job, they come with its next start
+        with locked():
+            state = load_state()
+            j = state["jobs"].get(args.slug)
+            if j is not None:
+                kept = j.setdefault("extras", {})
+                for field, names in asked.items():
+                    kept[field] = kept.get(field, []) + [n for n in names if n not in kept.get(field, [])]
+                    if not kept[field]:
+                        kept.pop(field)
+                save_state(state)
+        out["extras"] = job_extras(args.slug, load_state()["jobs"].get(args.slug) or {})
+        out["extras_note"] = ("recorded for job %s: they apply after `$OKE job revive %s --fresh` (a new "
+                              "conversation: your session's tools are set as it starts), and your subagents get "
+                              "them then" % (args.slug, args.slug))
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
 
 def cmd_job_review(args):
-    """`job review <job>` (the worker): write the next review round's assignment and start the reviewer
-    session (or say it runs, for the worker to message)."""
+    """`job review <job>` (the job PM): write the next review round's assignment, and print the prompt the
+    job PM gives its oke:reviewer subagent, exactly (the mod refuses a reviewer with another prompt)."""
     state = load_state()
     info = state["jobs"].get(args.slug)
     if not info:
         return fail("unknown job %s" % args.slug)
-    if info.get("phase") in DONE_PHASES:
+    if info.get("phase") in DONE_PHASES and info.get("handover") not in DELIVERIES:
         return fail("job %s is %s: no review now (a change the user asks for opens it again)"
                     % (args.slug, info.get("phase")))
+    step = getattr(args, "step", None)
+    if step and not re.match(r"^\d+/\d+$", step):
+        return fail("--step is <k>/<n>: the plan's step k of n (subagent-driven)")
     code, out = quietly(cmd_reviewer, argparse.Namespace(slug=args.slug, files=args.files, earlier=None))
     if code:
         return code
     made = json.loads(out)
     path = native_path(made["assignment"])
-    if args.files:
-        with locked():
-            state = load_state()
-            if args.slug in state["jobs"]:
-                state["jobs"][args.slug]["review_files"] = [f.replace("\\", "/") for f in args.files]
-                save_state(state)
-            info = state["jobs"].get(args.slug) or info
-    step = getattr(args, "step", None)
-    if step and not re.match(r"^\d+/\d+$", step):
-        return fail("--step is <k>/<n>: the plan's step k of n (subagent-driven)")
-    with locked():
-        state = load_state()
-        if args.slug in state["jobs"]:
-            if step:
-                state["jobs"][args.slug]["review_step"] = step
-            else:
-                state["jobs"][args.slug].pop("review_step", None)
-            save_state(state)
     if step:
         with io.open(path, "a", encoding="utf-8", newline="\n") as f:
             f.write(u"## Scope\nThis round reviews step %s of the plan only (mode subagent-driven): grade that "
                     u"step's change and the tests run so far, nothing a later step will do. The plan's acceptance "
-                    u"criteria are for the final review. A pass goes to the worker only.\n" % step)
-    try:
-        rec = start_child(args.slug, "reviewer", path, args.slug + "-review", fresh=getattr(args, "fresh", False))
-    except StateError as e:
-        return fail(str(e))
+                    u"criteria are for the final review. A pass goes to the PM only.\n" % step)
+    # the round's own copy, which no later round rewrites: the reviewer's prompt names it
+    round_path = os.path.join(os.path.dirname(path), "assignment-%s.md" % made["seq"])
+    shutil.copyfile(path, round_path)
+    round_path = round_path.replace("\\", "/")
+    cmd = basic.oke_command(sys.modules[__name__])
+    prompt = "Job %s r%s: review %s. Your oke command: %s" % (args.slug, made["seq"], round_path, cmd)
     with locked():
         state = load_state()
-        if args.slug in state["jobs"]:
-            state["jobs"][args.slug]["phase"] = "reviewing"
+        j = state["jobs"].get(args.slug)
+        if j is not None:
+            if args.files:
+                j["review_files"] = [f.replace("\\", "/") for f in args.files]
+            if step:
+                j["review_step"] = step
+            else:
+                j.pop("review_step", None)
+            if j.get("phase") not in DONE_PHASES:
+                j["phase"] = "reviewing"
+            j["review_round"] = made["seq"]
+            # the line its reviewer is spawned with, exactly: the mod refuses any other (the PM cannot steer it)
+            j["reviewer_prompt"] = prompt
+            # what the reviewer reads, as it was given: a change to any of it before the verdict is steering
+            j["review_seal"] = review_seal(args.slug, round_path)
             save_state(state)
-    res = {"reviewer": rec["agent"], "round": made["seq"], "assignment": made["assignment"]}
-    if rec.get("alive"):
-        res["alive"] = True
-    else:
-        res["started"] = True
-    # the request is the worker's own: OKe copies nothing of the change into it
-    res["tell"] = ("SendMessage %s `[%s r%s] ready: %s`, what you changed and why, the tests you ran and their "
-                   "result, and what to look at hardest" % (rec["agent"], args.slug, made["seq"], made["assignment"]))
-    # seen live: a worker also ran a review subagent of its own, so the round was reviewed twice
-    res["next"] = "wait for the reviewer's findings (it sends them with SendMessage); do not review it yourself"
+    res = {"job": args.slug, "round": made["seq"], "assignment": round_path,
+           "reviewer_prompt": prompt,
+           # seen live: a worker also ran a review subagent of its own, so the round was reviewed twice
+           "next": ("spawn one oke:reviewer subagent (the Agent tool, in the background) with exactly "
+                    "reviewer_prompt as its prompt, nothing added: it reads the change itself and gives its "
+                    "verdict with `job verdict`. Do not review it yourself. On `changes`, give the findings to a "
+                    "worker, then `job review %s` again" % args.slug)}
+    if made.get("other_changes"):
+        res["other_changes"] = made["other_changes"]
+    note = gone_flags(args)
+    if note:
+        res["note"] = note
     print(json.dumps(res, ensure_ascii=False))
     return 0
+
+
+def review_inputs(job, round_path):
+    """The files a review round reads that OKe wrote or the job's own agents did: the round's assignment, plan.md
+    and the workers' reports it points to (review_pointers)."""
+    out = [round_path, os.path.join(oke_home(), "jobs", job, "plan.md")]
+    out += work_reports(child_folder(job, "worker"))
+    return [p.replace("\\", "/") for p in out]
+
+
+def file_sha256(path):
+    """The sha256 of a file's bytes, or None when it is not there."""
+    try:
+        with open(native_path(path), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except (IOError, OSError):
+        return None
+
+
+def review_seal(job, round_path):
+    """{path: sha256} of what review round `round_path` reads (review_inputs), as `job review` gave it."""
+    return dict((p, file_sha256(p)) for p in review_inputs(job, round_path))
+
+
+def seal_broken(seal):
+    """The files of a review's seal changed since `job review` (changed, made or gone), else []."""
+    return sorted(p for p, h in (seal or {}).items() if file_sha256(p) != h)
+
+
+SUBAGENTS_FILE = "subagents.json"  # in a job's PM folder: the mod's rows of its subagents ({id, type, ended})
+
+
+def subagent_problem(job, by, kind):
+    """Why `--by <by>` may not run `job <kind>` (verdict: an oke:reviewer's, worked: an oke:worker's) for job
+    `job`, else None: `by` names a subagent of the job's PM that runs now (its `ended` null) and is of that
+    type, as the job PM's mod wrote it. The mod adds `--by` to the command of each oke:reviewer and oke:worker
+    subagent, so a verdict or a work report only comes from one: the job PM cannot write either itself."""
+    want = "oke:reviewer" if kind == "verdict" else "oke:worker"
+    who = ("the round's oke:reviewer subagent, started with the reviewer_prompt `job review` printed"
+           if kind == "verdict" else "an oke:worker subagent of the job's PM")
+    if not by:
+        return "only %s runs `job %s` (its mod adds who it is)" % (who, kind)
+    rows = read_json(os.path.join(pm_job_dir(job), SUBAGENTS_FILE), [])
+    row = next((r for r in rows if isinstance(r, dict) and r.get("id") == by), None) if isinstance(rows, list) else None
+    if row is None or row.get("type") != want or row.get("ended") is not None:
+        return "%s is no running %s of job %s's PM: only %s runs `job %s`" % (by, want, job, who, kind)
+    return None
 
 
 def job_diff_hash(info):
@@ -2189,10 +2151,25 @@ def cmd_job_verdict(args):
     folder = child_folder(args.slug, "reviewer")
     round_ = (read_header(os.path.join(folder, "assignment.md")) or {}).get("seq")
     if not round_:
-        return fail("job %s has no review assignment: the worker runs `job review %s` first" % (args.slug, args.slug))
+        return fail("job %s has no review assignment: its PM runs `job review %s` first" % (args.slug, args.slug))
+    problem = subagent_problem(args.slug, getattr(args, "by", None), "verdict")
+    if problem:
+        return fail(problem)
+    if str(getattr(args, "round", None) or "") != str(round_) or str(info.get("review_round") or round_) != str(round_):
+        return fail("round %s is not job %s's review round now (%s): give the verdict of the round your prompt "
+                    "names (`--round <N>` from `Job %s r<N>: ...`); a later round has its own reviewer"
+                    % (getattr(args, "round", None), args.slug, round_, args.slug))
+    broken = seal_broken(info.get("review_seal"))
+    if broken:
+        return fail("what this review round reads changed after `job review`: %s. Its PM runs `job review %s` "
+                    "again, for a new round and a new reviewer" % (", ".join(broken), args.slug))
+    if str((read_header(os.path.join(folder, "report.md")) or {}).get("seq")) == str(round_):
+        # one verdict per round: a second reviewer of the same round could only overwrite the first one's
+        return fail("round %s of job %s has its verdict already: one verdict per round. A new review is a new "
+                    "round: its PM runs `job review %s`" % (round_, args.slug, args.slug))
     text = (stdin_text() if args.text == "-" else args.text or "").strip() or u"(no findings)"
-    report = u"agent: %s\nrole: reviewer\njob: %s\nseq: %s\ntype: done\n---\nverdict: %s\n%s\n" % (
-        child_name(args.slug, "reviewer"), args.slug, round_, args.verdict, text)
+    report = u"agent: reviewer\nrole: reviewer\njob: %s\nseq: %s\ntype: done\n---\nverdict: %s\n%s\n" % (
+        args.slug, round_, args.verdict, text)
     path = os.path.join(folder, "report.md")
     write_text_atomic(path, report)
     stamp_files = job_diff_files(info)
@@ -2213,26 +2190,58 @@ def cmd_job_verdict(args):
             save_state(state)
     out = {"job": args.slug, "round": round_, "verdict": args.verdict, "report": path.replace("\\", "/")}
     if args.verdict == "changes" and failed >= REVIEW_ROUNDS:
-        out["escalate"] = "%d rounds of changes: SendMessage the PM %s that the review is stuck" % (
-            failed, info.get("pm"))
+        # the reviewer's result goes to the job PM, which runs the rounds: it is the one to act
+        out["escalate"] = ("%d rounds of changes: the review is stuck. The job PM reports a `question` to the "
+                           "orchestrator (the findings, and what the user may decide) and starts no new round"
+                           % failed)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
 
+WORK_STAMP = "work"  # in a job's <job>-w folder: each `job work` writes it; the reports after it are that work's
+REPORT_N = re.compile(r"^report-(\d+)\.md$")
+
+
+def work_reports(folder):
+    """The worker reports in `folder` (a job's <job>-w, open or archived) since the last `job work`, as paths in
+    the order they were written: report-<n>.md, one per `job worked` (parallel workers each leave their own).
+    A job from before them has report.md alone."""
+    since = file_time(os.path.join(folder, WORK_STAMP)) - FS_CLOCK_SLACK
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    found = sorted((int(m.group(1)), os.path.join(folder, n)) for n, m in ((n, REPORT_N.match(n)) for n in names)
+                   if m and file_time(os.path.join(folder, n)) >= since)
+    if found:
+        return [p for _, p in found]
+    last = os.path.join(folder, "report.md")
+    return [last] if os.path.isfile(last) else []
+
+
 def cmd_job_worked(args):
-    """`job worked <job>` (the worker): its report, to `<job>-w/report.md`."""
+    """`job worked <job>` (a worker subagent): its report, to `<job>-w/report-<n>.md` (n counts up from 1 after
+    each `job work`, so parallel workers' reports all stay) and to `report.md` (the last one, as before)."""
     state = load_state()
     if args.slug not in state["jobs"]:
         return fail("unknown job %s" % args.slug)
+    problem = subagent_problem(args.slug, getattr(args, "by", None), "worked")
+    if problem:
+        return fail(problem)
     text = (stdin_text() if args.text == "-" else args.text or "").strip()
     if not re.match(r"^type:\s*(done|question|failed)\b", text) or not re.search(r"^---\s*$", text, re.M):
         return fail("a work report starts `type: done` (or question, failed), then a `---` line, then the body")
     folder = child_folder(args.slug, "worker")
     if not os.path.isdir(folder):
         os.makedirs(folder)
-    path = os.path.join(folder, "report.md")
-    write_text_atomic(path, text + u"\n")
-    print(json.dumps({"job": args.slug, "report": path.replace("\\", "/")}))
+    with locked("worked-%s" % args.slug):  # two workers at once: each its own number
+        taken = [int(REPORT_N.match(os.path.basename(p)).group(1)) for p in work_reports(folder)
+                 if REPORT_N.match(os.path.basename(p))]
+        own = os.path.join(folder, "report-%d.md" % (max(taken or [0]) + 1))
+        write_text_atomic(own, text + u"\n")
+        path = os.path.join(folder, "report.md")
+        write_text_atomic(path, text + u"\n")
+    print(json.dumps({"job": args.slug, "report": own.replace("\\", "/"), "last": path.replace("\\", "/")}))
     return 0
 
 
@@ -2266,8 +2275,15 @@ def review_round(job):
 
 
 def agent_folder(role, name, key, record):
+    """The folder of an OKe agent's files for its mod: a job PM's is its job's PM folder (forward slashes). A job
+    PM closing after its job was archived (closing_records): the archived job's PM folder, else None (the mod
+    writes nothing then: never a jobs/<job>/pm made again)."""
     if role == "pm":
-        return pm_dir(key)
+        folder = pm_job_dir(name)
+        if not os.path.isdir(os.path.dirname(folder)):  # jobs/<job> is gone: archived
+            moved = archived_dir(name)
+            folder = os.path.join(moved, "pm") if moved and os.path.isdir(os.path.join(moved, "pm")) else None
+        return folder.replace("\\", "/") if folder else None
     return None
 
 
@@ -2295,9 +2311,22 @@ def update_record(role, key, name, fields):
             save_state(state)
         else:
             state = load_state()
-            if key in state["pms"]:  # a PM removed meanwhile stays removed
-                state["pms"][key].setdefault("pm", {}).update(fields)
+            rec = (state["jobs"].get(name) or {}).get("session")
+            if isinstance(rec, dict):  # a job archived meanwhile stays archived
+                rec.update(fields)
             save_state(state)
+
+
+def closing_records(state):
+    """The job PMs whose own command archived their job, closed a minute later (close_job_pm), as records()
+    gives them: until then each is still its job's PM (its mod keeps its guards and role)."""
+    return [("pm", r["agent"], r.get("role"), r) for r in state.get("closing") or []
+            if isinstance(r, dict) and r.get("agent")]
+
+
+def agent_records(state):
+    """records(), and the job PMs closing a minute after their job was archived."""
+    return records(state) + closing_records(state)
 
 
 def whoami(state, pane, session=None):
@@ -2307,13 +2336,13 @@ def whoami(state, pane, session=None):
     if pane and pane.startswith("session:"):
         # a session id is never reused: no need to ask the runtime who is there
         sid = pane[len("session:"):]
-        mine = [r for r in records(state) if r[3].get("pane") == pane or r[3].get("session") == sid]
+        mine = [r for r in agent_records(state) if r[3].get("pane") == pane or r[3].get("session") == sid]
         return (mine[0] if mine else None), list_agents()
-    mine = [r for r in records(state) if r[3].get("pane") == pane]
+    mine = [r for r in agent_records(state) if r[3].get("pane") == pane]
     if not mine and session:
         # an orchestrator in a herdr pane is recorded by its session (its agents run as bg sessions):
         # its mod still names its herdr pane
-        mine = [r for r in records(state) if r[3].get("session") == session]
+        mine = [r for r in agent_records(state) if r[3].get("session") == session]
         if mine:
             return mine[0], list_agents()
     if not mine:
@@ -2373,36 +2402,17 @@ CHILD_NOTES = (("Decision needed", "decide"), ("Blocked", "blocked"), ("To check
 
 
 def child_folder(job, role):
+    """Where a job's worker or reviewer subagents leave their files: the workers' last report (`job worked`),
+    the review rounds' assignments and the reviewer's verdict (`job review`, `job verdict`)."""
     return os.path.join(oke_home(), "jobs", job, job + ("-w" if role == "worker" else "-rv"))
 
 
 def job_flow(job, step):
-    """(flow, notes) of a job's own sessions. flow: the task list its worker keeps (its reviewer's while it
-    reviews), {by, tasks: [{content, status}], at}, or None; notes: [[kind, text, by]] from the board.md each
-    keeps in its folder (`decide`, `blocked`, `check`). They go with the job: an archived job shows none."""
-    def fresh(path, role):
-        """`path` was written in the round its session works now: after its assignment."""
-        try:
-            return os.path.getmtime(path) >= os.path.getmtime(os.path.join(child_folder(job, role), "assignment.md"))
-        except OSError:
-            return os.path.exists(path)
-
-    flows = {}
-    for role in CHILD_ROLES:
-        path = os.path.join(child_folder(job, role), "todos.json")
-        if not fresh(path, role):
-            continue
-        todos = read_json(path, [])
-        todos = [{"content": str(t.get("content") or "").strip(), "status": str(t.get("status") or "pending")}
-                 for t in (todos if isinstance(todos, list) else []) if isinstance(t, dict)]
-        todos = [t for t in todos if t["content"]]
-        if todos:
-            try:
-                at = os.path.getmtime(path)
-            except OSError:
-                at = None
-            flows[role] = {"by": role, "tasks": todos, "at": at}
-    flow = (flows.get("reviewer") if step == "reviewing" else None) or flows.get("worker") or flows.get("reviewer")
+    """(flow, notes) of a job. flow: None (the job PM's own task list is its card's node; its workers and
+    reviewers are its subagents, with no list of their own); notes: [[kind, text, by]]: what the orchestrator
+    decided for it (decided.md), and the `decide`, `blocked` and `check` lines of its PM's board.md, of its
+    workers' reports since the last `job work` (`job worked`) and of the reviewer's last verdict. They go with the job: an archived
+    job shows none."""
     notes = []
     try:
         with io.open(decided_path(job), encoding="utf-8") as f:
@@ -2412,49 +2422,40 @@ def job_flow(job, step):
                     notes.append(["decided", line, "orchestrator"])
     except (IOError, OSError):
         pass
-    for role in CHILD_ROLES:
-        path = os.path.join(child_folder(job, role), "board.md" if role == "worker" else "report.md")
-        if not fresh(path, role):
-            continue
+    review = child_folder(job, "reviewer")
+    try:  # the verdict of the round asked last, not an earlier round's
+        fresh = os.path.getmtime(os.path.join(review, "report.md")) >= os.path.getmtime(
+            os.path.join(review, "assignment.md"))
+    except OSError:
+        fresh = False
+    # every worker's report since the last `job work` (parallel workers each leave one), not only the last
+    for path, by in ([(os.path.join(pm_job_dir(job), "board.md"), "pm")]
+                     + [(p, "worker") for p in work_reports(child_folder(job, "worker"))]
+                     + [(os.path.join(review, "report.md") if fresh else None, "reviewer")]):
         try:
             with io.open(path, encoding="utf-8") as f:
                 text = f.read()
-        except (IOError, OSError):
+        except (IOError, OSError, TypeError):
             continue
         for title, kind in CHILD_NOTES:
             for line in (text_section(text, title) or "").splitlines():
                 line = LIST_MARK.sub("", line).strip()  # only the list mark: `__init__` stays as written
                 if line and line.lower() not in ("none", "-") and not any(n[1] == line for n in notes):
-                    notes.append([kind, line, role])
-    return flow, notes
+                    notes.append([kind, line, by])
+    return None, notes
 
 
-def flow_now(flow):
-    """The task the job's session is on now, or ""."""
-    for t in (flow or {}).get("tasks") or []:
-        if t["status"] == "in_progress":
-            return t["content"]
-    return ""
-
-
-def job_now(job, pm, pm_report, alone):
-    """What an open job does now, on one line ("" when nothing says): the PM's task in progress that
-    names the job, then what its `waiting` report waits on, then its PM's board.md `## Now` line that names
-    it. `alone`: it is the PM's only open job, so a task or Now line that names no job is its own."""
-    def mine(line):
-        return alone or re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(job), line)
+def job_now(job, pm, pm_report):
+    """What an open job does now, on one line ("" when nothing says): its PM's task in progress, then what
+    its `waiting` report waits on, then its PM's board.md `## Now` line."""
     for t in (pm or {}).get("todos") or []:
-        if t.get("status") == "in_progress" and t.get("content") and mine(t["content"]):
+        if t.get("status") == "in_progress" and t.get("content"):
             return t["content"].strip()
     if pm_report.get("type") == "waiting" and (pm_report.get("on") or "").strip():
-        on = pm_report["on"].strip().strip("`")
-        ahead = re.match(r"job\s+(\S+)$", on, re.I)
-        if ahead:  # its PM works on another job first (#7): this one waits its turn
-            return "queued (after %s)" % ahead.group(1)
-        return "waits on " + on
+        return "waits on " + pm_report["on"].strip().strip("`")
     for line in (text_section((pm or {}).get("board") or "", "Now") or "").splitlines():
         line = LEAD.sub("", line).strip().rstrip("*_`").strip()
-        if line and line.lower() not in ("none", "-") and mine(line):
+        if line and line.lower() not in ("none", "-"):
             return re.sub(r"^%s\s*[:\-—]\s*" % re.escape(job), "", line)
     return ""
 
@@ -2489,72 +2490,75 @@ def job_step(job, info, pm_report):
     elif phase == "planning":
         step = "planning"
     else:
-        on = wait_target(pm_report) if pm_report.get("type") == "waiting" else ""
-        reviewing = phase == "reviewing" or bool(re.match(re.escape(job) + r"-rv", on))
-        step = "reviewing" if reviewing else "working"
+        step = "reviewing" if phase == "reviewing" else "working"
     return step
 
 
-def board_node(name, key, record, agents):
-    """A PM's node on the board (it reports per job: its node carries no report)."""
-    role = "pm"
-    folder = agent_folder(role, name, key, record)
-    a = live_agent(record, agents)
+def board_node(job, record, agents):
+    """Job `job`'s PM on the board: its status in the runtime (`agents`: that runtime's list; None: not
+    listed), its board.md, task list and cost from its folder, and its running subagents (subagents.json).
+    It reports per job: the node carries no report."""
+    folder = pm_job_dir(job)
+    a = live_agent(record, agents or []) if record.get("agent") else None
     try:
         with io.open(os.path.join(folder, "board.md"), encoding="utf-8") as f:
             board = f.read()
-    except (IOError, OSError, TypeError, UnicodeDecodeError):
+    except (IOError, OSError, UnicodeDecodeError):
         board = ""
     # the agent's own task list, written by its OKe mod
-    todos = read_json(os.path.join(folder, "todos.json"), []) if folder else []
+    todos = read_json(os.path.join(folder, "todos.json"), [])
     todos = [t for t in todos if isinstance(t, dict)] if isinstance(todos, list) else []
     # what the agent's session has cost so far, written by its OKe mod after each turn
-    cost = folder_cost(folder) if folder and (os.path.exists(os.path.join(folder, "usage.json"))
-                                              or os.path.exists(os.path.join(folder, "usage-prev.json"))) else None
-    return {"agent": name, "role": role, "status": a.get("agent_status") if a else "dead",
+    cost = folder_cost(folder) if (os.path.exists(os.path.join(folder, "usage.json"))
+                                   or os.path.exists(os.path.join(folder, "usage-prev.json"))) else None
+    status = (a.get("agent_status") if a else "dead") if record.get("agent") else "never"
+    return {"agent": job, "role": "pm", "status": status,
             "pane": (a or {}).get("pane_id") or record.get("pane"),
-            "report": None, "board": board,
+            "report": None, "board": board, "subagents": running_subagents(folder),
             "cost": cost if isinstance(cost, (int, float)) else None,
             "todos": [{"content": str(t.get("content", "")), "status": str(t.get("status", "pending"))}
                       for t in todos]}
 
 
-def child_nodes(info, live):
-    """The board's nodes for a job's worker and reviewer sessions: [{role, agent, alive, runtime}].
-    `live`: {runtime name: its agents}, filled as needed (one agents call per runtime)."""
-    out = []
-    for role in ("worker", "reviewer"):
-        rec = info.get(role)
-        if not isinstance(rec, dict) or not rec.get("agent"):
-            continue
-        name = rec.get("runtime") or "bg"
-        if name not in live:
-            try:
-                live[name] = runtime_named(name).agents()
-            except (HerdrError, StateError):
-                live[name] = []
-        out.append({"role": role, "agent": rec["agent"], "runtime": name,
-                    "alive": live_agent(rec, live[name]) is not None})
-    return out
+def running_subagents(folder):
+    """How many of a job PM's subagents run now: the entries of its subagents.json (the mod's list:
+    [{"id", "type", "started", "ended"}]) with no `ended`. 0 when there is none or it cannot be read."""
+    rows = read_json(os.path.join(folder, "subagents.json"), [])
+    return len([r for r in rows if isinstance(r, dict) and not r.get("ended")]) if isinstance(rows, list) else 0
 
 
-def board_tree(state, agents, only_key=None):
+def board_tree(state, agents, only_key=None, only_job=None):
+    """The board: one entry per role ({name, key, jobs, pm: None}), its jobs under it, each card with its job
+    PM's node (`pm`, also in `agents`) and its running subagents' count. `agents`: OKe's runtime's list (a job
+    PM recorded in another runtime is asked there). `only_key`: one role's; `only_job`: one job's card."""
     tree = []
     done = board_done()
     live = {places().name: agents}  # the list in hand: no second call for the same runtime
+
+    def listed(record):
+        there = record_runtime(record) or places().name
+        if there not in live:
+            try:
+                live[there] = runtime_named(there).agents()
+            except (HerdrError, StateError):
+                live[there] = []
+        return live[there]
+
     for key in all_keys(state):
         if only_key and key != only_key:
             continue
         if key not in state["pms"] and not any(pm_owns(j, key) and j.get("phase") not in DONE_PHASES
                                                for j in state["jobs"].values()):
             continue  # a removed PM's closed jobs: no line for it
-        entry = state["pms"].get(key) or {}
-        pm = entry.get("pm")
-        node = board_node(pm["agent"], key, pm, agents) if pm and pm.get("agent") else None
-        alone = len(open_jobs(state, key)) == 1
         jobs = []
         for job in sorted(n for n, j in state["jobs"].items() if pm_owns(j, key)):
+            if only_job and job != only_job:
+                continue
             info = state["jobs"][job]
+            record = job_pm_record(state, job)
+            node = board_node(job, record, listed(record) if record.get("agent") else None)
+            if node["status"] in ("dead", "never") and info.get("phase") in DONE_PHASES:
+                node["status"] = "off"  # its job is done: nothing for it to do, not stuck
             waiting = (pending_items(job, info) or [None])[0]
             pm_report = read_header(os.path.join(pm_job_dir(job), "report.md")) or {}
             # the PM waits on a research or explore subagent of its own
@@ -2562,15 +2566,13 @@ def board_tree(state, agents, only_key=None):
             step = job_step(job, info, pm_report)
             steps, at = job_steps(step, is_answer(info))
             flow, notes = job_flow(job, step)
-            now = "" if info.get("phase") in DONE_PHASES else job_now(job, node, pm_report, alone)
-            if step in ("working", "reviewing") and flow_now(flow):
-                now = flow_now(flow)  # what the worker (or reviewer) does, in its own words
+            now = "" if info.get("phase") in DONE_PHASES else job_now(job, node, pm_report)
             seq, _, report_at = pm_job_report(job)
             # when this step began: the PM's `waiting` report for it (planner, worker, review), else the phase
             since = report_at if pm_report.get("type") == "waiting" and pm_report.get("seq") == seq \
                 and report_at else info.get("phase_at")
             jobs.append({"since": since,
-                         "job": job, "phase": info.get("phase"), "agents": [],
+                         "job": job, "phase": info.get("phase"), "agents": [node], "pm": node,
                          "words": users_words(os.path.join(oke_home(), "jobs", job)), "step": step,
                          "summary": job_summary(os.path.join(oke_home(), "jobs", job)), "steps": steps, "at": at,
                          "now": now, "flow": flow, "notes": notes,
@@ -2578,8 +2580,7 @@ def board_tree(state, agents, only_key=None):
                          if info.get("phase") == "done" else "",
                          "size": info.get("size"), "direct": bool(info.get("direct")),
                          "auto": bool(info.get("auto")),
-                         "subagent": subagent,
-                         "sessions": child_nodes(info, live),
+                         "subagent": subagent, "subagents": node["subagents"],
                          "handover": info.get("handover") if info.get("phase") == "done" else None,
                          "pending": waiting["kind"] if waiting else None,
                          "note": info.get("note_at"),
@@ -2587,10 +2588,9 @@ def board_tree(state, agents, only_key=None):
                          # where it works: its worktree, or the path itself
                          "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
                          if info.get("path") else "path?"})
-        jobs.extend(board_done_jobs(key, set(state["jobs"]), done))
-        if node and node["status"] == "dead" and not open_jobs(state, key):
-            node["status"] = "off"  # nothing for it to do (its jobs are done): not stuck
-        tree.append({"name": key, "key": key, "jobs": jobs, "pm": node})
+        if not only_job:
+            jobs.extend(board_done_jobs(key, set(state["jobs"]), done))
+        tree.append({"name": key, "key": key, "jobs": jobs, "pm": None})
     return tree
 
 
@@ -2620,7 +2620,7 @@ def board_done_jobs(key, live, done):
                     "words": users_words(folder), "step": "done", "summary": job_summary(folder),
                     "now": "", "result": job_result(folder),
                     "steps": steps, "at": at, "size": info.get("size"), "direct": bool(info.get("direct")),
-                    "subagent": False, "pending": None,
+                    "subagent": False, "subagents": 0, "pending": None,
                     "oke_rule": False, "archived": True,
                     "path": native_path((info.get("worktree") or {}).get("path") or info["path"])
                     if info.get("path") else "path?", "_at": os.path.basename(folder)[-15:]})
@@ -2718,6 +2718,8 @@ def board_lines(tree, full=False, learned=None):
                 now += ", blocked by an OKe rule"  # not a dialog: the orchestrator reports it
             elif job.get("pending") in WAITING_WORDS:
                 now += ", waiting for %s" % WAITING_WORDS[job["pending"]]
+            if job.get("subagents") and job["phase"] not in DONE_PHASES:
+                now += ", %d subagent%s at work" % (job["subagents"], "" if job["subagents"] == 1 else "s")
             if job.get("handover") == "waiting":
                 now += ", waiting for your handover choice (merge, PR or later)"
             elif job.get("handover") == "later":
@@ -2782,19 +2784,29 @@ def cmd_tick(args):
         # another disk): the mod reads a path under either as the one above
         out["aliases"] = path_aliases([out["home"], config["wiki_path"]])
         if role == "pm":
-            # where each job works and its phase
-            out["job_info"] = dict((n, {"cwd": shown_path(job_cwd(state["jobs"][n])),
-                                        "phase": state["jobs"][n].get("phase")})
-                                   for n in open_jobs(state, key))
-            try:  # the status line's memory and learned-today of this PM; the tick goes on without them
+            # a job PM: its one job, where it works, its phase and its review round (the mod lets an
+            # oke:reviewer start only with that round's prompt)
+            info = state["jobs"].get(name) or {}
+            cwd = job_cwd(info)
+            out["pm"] = key  # its role: the mod gives its workers the role's wiki snapshot
+            out["job_info"] = {name: {"cwd": shown_path(cwd) if cwd else None, "phase": info.get("phase"),
+                                      "review_round": info.get("review_round"),
+                                      "reviewer_prompt": info.get("reviewer_prompt")}}
+            if name not in state["jobs"]:
+                out["job_info"] = {}  # closing after its archive (closing_records): no job is open for it
+            try:  # the status line's memory and learned-today of its role; the tick goes on without them
                 import learn  # imports basic: not at the top
-                out["self"] = {"memory": learn.memory_use(sys.modules[__name__], name),
-                               "today": learn.learned_today(sys.modules[__name__], name)}
+                out["self"] = {"memory": learn.memory_use(sys.modules[__name__], key),
+                               "today": learn.learned_today(sys.modules[__name__], key)}
             except Exception:
                 out["self"] = None
-            out["nudges"] = child_nudges(state, key)  # its jobs whose worker and reviewer did nothing a while
+            out["nudges"] = []  # a stuck subagent is the job PM's own to see
         if role == "orchestrator":
-            out["nudges"] = quiet_nudges(state)  # PMs that did nothing a while
+            close_later()  # job PMs whose own command closed their job a minute ago
+            clean_later()  # worktrees whose job PM ran in them, once it is gone
+            migrate_job_pms()  # MIGRATION job-pms (delete once the user confirms the move at work)
+            state = load_state()
+            out["nudges"] = quiet_nudges(state)  # job PMs that did nothing a while
             daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
             targets = [r for r in records(state) if r[0] == "pm"]
         elif role == "pm":
@@ -2806,7 +2818,8 @@ def cmd_tick(args):
             if a and not t_rec.get("session") and session_of(a):  # spawn could not see it yet
                 update_record(t_role, t_key, t_name, {"session": session_of(a)})
         if args.board and role in ("orchestrator", "pm"):
-            out["board"] = board_tree(state, agents, key if role == "pm" else None)
+            out["board"] = board_tree(state, agents, key if role == "pm" else None,
+                                      name if role == "pm" else None)
     elif args.board:
         # a plain session's board: every PM's jobs. whoami lists no agents for a pane it has no record of,
         # and without them every PM would read dead
@@ -2851,7 +2864,7 @@ def next_work(open_jobs):
 
 
 def cmd_boundary(args):
-    """The assignments this PM has answered, as `job:seq`. A new
+    """The assignments this job PM has answered, as `job:seq`. A new
     one since the mod last looked is a task boundary, where the mod compacts when the
     context is at least `min_percent` full, keeping what `next` needs."""
     state = load_state()
@@ -2861,7 +2874,7 @@ def cmd_boundary(args):
         out["role"] = me[0]
     if me is not None and me[0] == "pm":
         open_jobs = []
-        for job in sorted(n for n, j in state["jobs"].items() if pm_owns(j, me[2])):
+        for job in [me[1]] if me[1] in state["jobs"] else []:
             folder = pm_job_dir(job)
             seq = answered(folder)
             if seq is not None:
@@ -2876,23 +2889,6 @@ def cmd_boundary(args):
 
 
 # ---------------------------------------------------------------- status
-
-def find_agent(record, agents, folder):
-    """Find a recorded PM among live ones: by name, then pane, then session.
-    A match whose cwd is not the PM's folder is someone else's work."""
-    tests = (
-        lambda a: record.get("agent") and a.get("name") == record.get("agent"),
-        lambda a: record.get("pane") and a.get("pane_id") == record.get("pane"),
-        lambda a: record.get("session") and session_of(a) == record.get("session"),
-    )
-    for test in tests:
-        for a in agents:
-            if test(a):
-                if a.get("cwd") and real_dir(a["cwd"]) == real_dir(folder):
-                    return a
-                return None
-    return None
-
 
 def cmd_status(args):
     # herdr calls are slow (seconds each): make them before taking the lock, so
@@ -2924,14 +2920,24 @@ def cmd_status(args):
             places().name_tab(tab, ORCH_TAB)
         except HerdrError:
             pass  # only its name: the orchestrator works without it
-    for key in result.pop("_move", []):
-        # one copy of each PM: stopped where it ran, then resumed here (an open job) with its conversation
+    for job in result.pop("_move", []):
+        # one copy of each job PM: stopped where it ran, then resumed here (an open job) with its conversation
         try:
-            how = pm_running(key) if open_jobs(load_state(), key) else ("moved" if retire_other_pm(key) else None)
-            result["pms"][key]["pm"] = "alive" if how in ("alive", "resumed", "spawned") else how or "dead"
-        except StateError as e:
-            result["pms"][key]["pm"] = "dead"
-            result["pms"][key]["why"] = str(e)
+            how = job_pm_running(job) if job in open_jobs(load_state()) else (
+                "closed" if retire_other_pm(job) else None)
+            result["jobs"][job]["class"] = "alive" if how in ("alive", "resumed", "spawned") else how or "disconnected"
+        except (StateError, HerdrError, DialogError) as e:
+            result["jobs"][job]["class"] = "disconnected"
+            result["jobs"][job]["why"] = str(e)
+    result["tells"] = []
+    if not code and places().inside():
+        close_later()  # job PMs whose own command closed their job a minute ago
+        clean_later()  # worktrees whose job PM ran in them, once it is gone
+        # MIGRATION job-pms (delete once the user confirms the move at work): the orchestrator's alone, so a
+        # job PM's `status` never takes the tells meant for it
+        if orchestrator_calls(args):
+            migrate_job_pms(force=True)
+            result["tells"] = take_migrated_tells()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return code
 
@@ -2994,32 +3000,35 @@ def status_locked(args, herdr_info):
     changed = False
 
     for key, repo in state["pms"].items():
-        record = repo.setdefault("pm", {})
-        found = find_agent(record, agents, pm_dir(key)) if record else None
-        if found:
-            name, pane = found.get("name") or record.get("agent"), found.get("pane_id")
-            if (name, pane) != (record.get("agent"), record.get("pane")):
-                record["agent"], record["pane"] = name, pane
-                changed = True
-            # the session id does not exist yet when spawn records a fresh agent
-            if session_of(found) and session_of(found) != record.get("session"):
-                record["session"] = session_of(found)
-                changed = True
-        result["pms"][key] = {"pm": "alive" if found else (dead if record.get("agent") else "never"),
-                              "agent": record.get("agent") or key, "pane": record.get("pane"),
-                              "session": record.get("session"),
-                              "pm_dir": pm_dir(key).replace("\\", "/"),
-                              "places": repo.get("places") or []}
+        # a role: its sessions are its jobs' PMs (each job below)
+        result["pms"][key] = {"pm_dir": pm_dir(key).replace("\\", "/"), "places": repo.get("places") or [],
+                              "open_jobs": sorted(open_jobs(state, key))}
 
     for name, job in state["jobs"].items():
         key = job.get("pm")
-        if job.get("phase") in DONE_PHASES and (not key or key not in state["pms"]):
-            cls = "closed"  # nothing to resume: its PM is gone (or it is an old OKe's job)
-        elif result["pms"].get(key, {}).get("pm") == "alive":
+        record = job_pm_record(state, name)
+        here = (record_runtime(record) or places().name) == places().name
+        found = live_agent(record, agents) if record.get("agent") and here else None
+        if found:
+            pane = found.get("pane_id")
+            if pane and pane != record.get("pane"):
+                record["pane"] = pane
+                changed = True
+            # the session id does not exist yet when spawn records a resumed agent
+            if session_of(found) and session_of(found) != record.get("session"):
+                record["session"] = session_of(found)
+                changed = True
+        if found:
             cls = "alive"
+        elif job.get("phase") in DONE_PHASES:
+            cls = "closed"  # nothing to resume: its job is finished
+        elif not record.get("agent"):
+            cls = "not_started"  # its PM starts with its first `job give`
         else:
             cls = "disconnected" if dead == "dead" else "unknown"
         result["jobs"][name] = {"phase": job.get("phase"), "class": cls, "pm": key,
+                                "pm_agent": name, "pm_pane": record.get("pane"),
+                                "pm_session": record.get("session"),
                                 "path": job.get("path"),
                                 "pm_seq": pm_job_report(name)[0],
                                 "pm_job_dir": pm_job_dir(name).replace("\\", "/"),
@@ -3066,17 +3075,166 @@ def status_locked(args, herdr_info):
                 state["orchestrator"]["agent"] = None
             changed = True
             result["_name_tab"] = here  # its tab is named oke, after the lock (a slow call)
-        for key in sorted(state["pms"]) if not code else []:
-            if other_era((state["pms"][key] or {}).get("pm") or {}):
-                result.setdefault("_move", []).append(key)  # moved after the lock (slow calls)
-                result["pms"][key]["pm"] = "moved"  # not dead: it comes back here with its conversation
-                for name, j in result["jobs"].items():
-                    if j.get("pm") == key and j.get("class") in ("disconnected", "unknown"):
-                        j["class"] = "alive"
+        for name in sorted(state["jobs"]) if not code else []:
+            if other_era(job_pm_record(state, name)):
+                result.setdefault("_move", []).append(name)  # moved after the lock (slow calls)
+                # not dead: it comes back here with its conversation
+                result["jobs"][name]["class"] = "moved"
     if changed or state.get("_recovered"):
         save_state(state)
     result["kept_worktrees"] = kept_worktrees() or []
     return code, result
+
+
+# ---------------------------------------------------------------- MIGRATION job-pms
+# MIGRATION job-pms (delete once the user confirms the move at work): this whole section, its calls in cmd_tick,
+# cmd_status and cmd_pending, and "layout", "layout_tried", "migrated_tells" in core.KEPT_KEYS
+
+MIGRATE_EVERY = 300  # MIGRATION job-pms: seconds between the orchestrator's ticks' tries of a move left unfinished
+MOVED_TEXT = ("Job %s: continue (moved to a job PM: read your assignment, report.md, plan.md and the worker's last "
+              "report%s)")  # MIGRATION job-pms
+
+
+def migrate_job_pms(force=False, now=None):
+    """MIGRATION job-pms (delete once the user confirms the move at work). The move from one PM session per
+    role, with a worker and a reviewer session per job, to one PM session per job, done once (state["layout"]
+    = 2) on the orchestrator's first tick or status under this code: each role's PM session and each job's
+    worker and reviewer session closes and its record goes; the PM of each open job that was handed over
+    under the older layout starts, and a tell for it waits for the orchestrator (take_migrated_tells), unless
+    its job PM already ran (it lost no turn). A job whose role is gone is skipped for good (it has no PM to
+    start). What a runtime could not do now (it did not answer) is tried again later: at the next status
+    (`force`), or a tick MIGRATE_EVERY seconds on. True when the move is done."""
+    state = load_state()
+    if state.get("layout") == 2:
+        return True
+    if not state["pms"] and not state["jobs"]:
+        # nothing from before: this home starts in the new layout, so no later job reads as moved
+        with locked():
+            current = load_state()
+            if not current["pms"] and not current["jobs"] and current.get("layout") != 2:
+                current["layout"] = 2
+                save_state(current)
+        return True
+    now = now or time.time()
+    if not force and now - (state.get("layout_tried") or 0) < MIGRATE_EVERY:
+        return False
+    if not try_lock("migrate-job-pms"):
+        return False  # another tick moves it now
+    try:
+        with locked():
+            current = load_state()
+            current["layout_tried"] = now
+            for job, info in current["jobs"].items():
+                # marked before its records go: a later try still knows it
+                if older_job(current, info):
+                    info["old_layout"] = True
+            save_state(current)
+        failed = []
+        old = [("pm", key, (entry or {}).get("pm")) for key, entry in sorted(state["pms"].items())]
+        old += [(role, job, (info or {}).get(role)) for job, info in sorted(state["jobs"].items())
+                for role in ("worker", "reviewer")]
+        for role, name, rec in old:
+            if rec is None:
+                continue
+            if isinstance(rec, dict) and close_record(rec):
+                failed.append("%s %s" % (role, name))  # it may still run: kept, closed at the next try
+                continue
+            with locked():
+                current = load_state()
+                holder = (current["pms"] if role == "pm" else current["jobs"]).get(name)
+                if isinstance(holder, dict) and holder.get(role) == rec:
+                    holder.pop(role)
+                    save_state(current)
+        roles = load_state()["pms"]
+        for job, info in sorted(load_state()["jobs"].items()):
+            if (info.get("phase") in DONE_PHASES or not info.get("sent_seq") or info.get("migrated")
+                    or not info.get("old_layout")):
+                continue
+            how, tell = None, False
+            if info.get("pm") not in roles:
+                # its role was removed: no PM to start, and trying again would never end
+                log_feedback("dead", "moving job %s to a job PM: its role %s is gone; skipped"
+                             % (job, info.get("pm")), info.get("pm"), job)
+                how = "skipped"
+            else:
+                try:
+                    how = job_pm_running(job)
+                except (StateError, HerdrError, DialogError) as e:
+                    failed.append("job %s" % job)
+                    log_feedback("dead", "moving job %s to a job PM: %s" % (job, str(e)[:200]), info.get("pm"), job)
+                    continue
+                tell = how != "alive"  # a job PM that already ran lost no turn: nothing to tell it
+            with locked():
+                current = load_state()
+                j = current["jobs"].get(job)
+                if j is not None:
+                    j["migrated"] = how  # started (and told), or skipped: a later try leaves it
+                    line = "SendMessage %s: %s" % (job, MOVED_TEXT % (job, reports_named(job)))
+                    tells = current.setdefault("migrated_tells", [])
+                    if tell and line not in tells:
+                        tells.append(line)
+                    if not tells:
+                        current.pop("migrated_tells", None)
+                    save_state(current)
+        if failed:
+            return False
+        with locked():
+            current = load_state()
+            current["layout"] = 2
+            current.pop("layout_tried", None)
+            for j in current["jobs"].values():
+                j.pop("migrated", None)
+                j.pop("old_layout", None)
+            save_state(current)
+        return True
+    finally:
+        unlock("migrate-job-pms")
+
+
+def older_job(state, info):
+    """MIGRATION job-pms: does job record `info` come from the older layout: a worker or reviewer session, or,
+    with no job PM record of its own, its role's PM session or a hand-off (a job PM's first hand-off records it)?"""
+    if info.get("worker") or info.get("reviewer"):
+        return True
+    return not info.get("session") and bool((state["pms"].get(info.get("pm")) or {}).get("pm") or info.get("sent_seq"))
+
+
+def mark_new_layout(state):
+    """MIGRATION job-pms: a home with no record of the older layout is in the new one (state["layout"] = 2; the
+    caller saves it), so its jobs never get a move's tell. A role or job made here comes after the move."""
+    if state.get("layout") == 2:
+        return
+    if not any((e or {}).get("pm") for e in state["pms"].values()) and \
+            not any(older_job(state, j) for j in state["jobs"].values()):
+        state["layout"] = 2
+
+
+def orchestrator_calls(args):
+    """MIGRATION job-pms: is the caller the orchestrator (`status --claim`, or its session or place)? The move's
+    tells are for it alone. A mod's call names its place (`--pane`, `--session`)."""
+    if getattr(args, "claim", False):
+        return True
+    try:
+        state = load_state()
+        if getattr(args, "pane", None):
+            me = whoami(state, args.pane, getattr(args, "session", None))[0]
+        else:
+            me = calling_agent(state)
+    except (StateError, HerdrError):
+        return False
+    return bool(me) and me[0] == "orchestrator"
+
+
+def take_migrated_tells():
+    """MIGRATION job-pms: the tells the move queued for the orchestrator, once: they go as they are shown
+    (`status`, `pending --full`)."""
+    if not load_state().get("migrated_tells"):
+        return []
+    with locked():
+        current = load_state()
+        tells = current.pop("migrated_tells", None) or []
+        save_state(current)
+    return tells
 
 
 # ---------------------------------------------------------------- job
@@ -3126,19 +3284,21 @@ def cmd_job(args):
             code = job_locked(args)
         if code:
             return code
-        key = load_state()["jobs"][args.slug].get("pm")
-        agent = ((load_state()["pms"].get(key) or {}).get("pm") or {}).get("agent") or key
-        # closed for good: its worker and reviewer stop and its folder goes to the archive (seen live: a
+        # closed for good: its PM's session closes and its folder goes to the archive (seen live: a
         # cancelled job stayed open, and the orchestrator brought it up at every start). Its worktree stays.
         code, text = quietly(move_job, argparse.Namespace(action="archive", slug=args.slug))
-        out = {"job": args.slug, "cancelled": True,
-               "tell": "SendMessage %s: Job %s was cancelled by the user. Forget it, close what is left "
-                       "of it, and write no report for it." % (agent, args.slug)}
+        out = {"job": args.slug, "cancelled": True}
+        closed = not any(line.startswith("not_closed: ") for line in text.splitlines())
         if code:
             out["archive_failed"] = "run `$OKE job archive %s` again later" % args.slug
+        if code or not closed:  # its job PM may still run: it stops on this message
+            out["tell"] = ("SendMessage %s: Job %s was cancelled by the user. Stop its work and write no report "
+                           "for it." % (args.slug, args.slug))
         for line in text.splitlines():
             if line.startswith("kept_worktree: "):
                 out["kept_worktree"] = line[len("kept_worktree: "):]
+            if line.startswith("not_closed: "):  # the runtime did not close its PM: the user closes it
+                out["not_closed"] = [line[len("not_closed: "):]]
         print(json.dumps(out))
         return 0
     return move_job(args)
@@ -3151,14 +3311,104 @@ def move_job(args):
         if open_phase:
             return fail(open_phase)
     now = load_state()["jobs"].get(args.slug) or {}
-    if args.action == "archive" or (args.action == "clean" and (
-            now.get("phase") in DONE_PHASES or now.get("handover") in DELIVERIES)):
-        stop_children(args.slug)
+    if args.action == "archive" or (args.action == "clean" and now.get("phase") in DONE_PHASES
+                                     and now.get("handover") not in DELIVERIES):
+        # the job closes (a finished job's worktree goes, too): its PM with it. A handover the PM still
+        # delivers keeps it. One the runtime did not close is named (`not_closed`): the user closes it
+        left = close_job_pm(args.slug)
+    else:
+        left = None
     if args.action == "clean":  # runtime and git, and only a finished job: no state lock
-        return clean_job(args.slug, args.force)
+        if pm_holds_worktree(args.slug, wait=not own_pm_calls(args.slug)):
+            return defer_clean(args.slug, args.force)
+        if not left:
+            return clean_job(args.slug, args.force)
+        code, text = quietly(lambda _: clean_job(args.slug, args.force), None)
+        try:
+            out = json.loads(text)
+            out["not_closed"] = [left]
+            text = json.dumps(out, ensure_ascii=False) + "\n"
+        except ValueError:
+            pass  # a refusal: it said why on stderr
+        sys.stdout.write(text)
+        return code
     with locked():
         code = job_locked(args)
+    if left and not code:
+        print("not_closed: %s" % left)  # the job's PM may still run there: the user closes it
     return code
+
+
+def pm_session_of(state, job):
+    """Job `job`'s PM session record: its job's, else the one closing after its archive (closing_records)."""
+    rec = job_pm_record(state, job)
+    if rec.get("agent"):
+        return rec
+    return next((r[3] for r in closing_records(state) if r[1] == job), {})
+
+
+def own_pm_calls(job):
+    """Does job `job`'s own PM run this command (its Claude Code session)?"""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return bool(sid) and sid == pm_session_of(load_state(), job).get("session")
+
+
+def pm_holds_worktree(job, wait=False):
+    """Does job `job`'s PM run in the worktree OKe made for it (Windows cannot delete a folder a process runs
+    in)? `wait`: its PM was just closed: give it STOP_POLLS half seconds to be gone. The runtime that cannot
+    say counts as yes."""
+    for attempt in range(STOP_POLLS if wait else 1):
+        state = load_state()
+        rec = pm_session_of(state, job)
+        info = state["jobs"].get(job) or job_record(job)[0] or {}
+        if not rec.get("agent") or not in_worktree(info, rec.get("cwd")):
+            return False
+        try:
+            if not live_agent(rec, record_agents(rec)):
+                return False
+        except (HerdrError, StateError):
+            pass
+        if attempt + 1 < (STOP_POLLS if wait else 1):
+            time.sleep(0.5)
+    return True
+
+
+def defer_clean(job, force):
+    """`job clean` while job `job`'s PM still runs in its worktree (its own command, or it is closing): the
+    orchestrator's next look removes it once the PM is gone (clean_later)."""
+    with locked():
+        state = load_state()
+        cleans = [c for c in state.get("cleans") or [] if isinstance(c, dict) and c.get("job") != job]
+        state["cleans"] = cleans + [{"job": job, "force": bool(force), "at": time.time()}]
+        save_state(state)
+    print(json.dumps({"job": job, "result": "deferred",
+                      "note": "its PM runs in the worktree, and Windows cannot delete a folder a process runs in: "
+                              "OKe removes the worktree and the branch once the PM is closed (the orchestrator's "
+                              "next look), and logs the result as an event"}, ensure_ascii=False))
+    return 0
+
+
+def clean_later():
+    """Run each deferred `job clean` (defer_clean) whose job PM is gone now; one whose PM still runs waits."""
+    state = load_state()
+    due = [c for c in state.get("cleans") or [] if isinstance(c, dict) and c.get("job")
+           and not pm_holds_worktree(c["job"])]
+    if not due:
+        return
+    for c in due:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, text = quietly(lambda _: clean_job(c["job"], c.get("force")), None)
+        log_event("job %s: worktree %s" % (c["job"], "removed" if not code else
+                                             "not removed: " + err.getvalue().strip()[:300]))
+    with locked():
+        state = load_state()
+        left = [c for c in state.get("cleans") or [] if c not in due]
+        if left:
+            state["cleans"] = left
+        else:
+            state.pop("cleans", None)
+        save_state(state)
 
 
 # ---------------------------------------------------------------- routine steps in one command
@@ -3216,57 +3466,149 @@ def orchestrator_pane(state):
     return None
 
 
-def pm_running(pm, fresh=False):
-    """Make sure PM `pm` runs: alive, or started again: with its last session's conversation (`--resume`)
-    while it has an open job, else a fresh session (its first prompt). `fresh`: a new session even
-    with open jobs (`pm revive --fresh`). Returns how; raises StateError with what to tell the user."""
-    state = load_state()
-    if other_era((state["pms"].get(pm) or {}).get("pm") or {}):
-        if not retire_other_pm(pm):
-            raise StateError("PM %s still runs in %s and could not be stopped there: stop it, then try again"
-                             % (pm, record_runtime((state["pms"].get(pm) or {}).get("pm") or {})))
-        state = load_state()
-    if pm_alive(state, pm):
-        return "alive"
-    old = (state["pms"].get(pm) or {}).get("pm") or {}
-    old_pane, old_terminal = old.get("pane"), old.get("terminal")
-    last = ((state["pms"].get(pm) or {}).get("pm") or {}).get("session")
-    resume = last if last and open_jobs(state, pm) and not fresh else None
-    if not os.path.isdir(pm_dir(pm)):
-        os.makedirs(pm_dir(pm))
-    place = places().place_for_pm(pm_dir(pm), pm, orchestrator_pane(state))
+def spawn_quietly(job, place, resume):
+    """(exit code, what spawn said on stderr) of starting job `job`'s PM in `place`."""
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
-        code, _ = quietly(cmd_spawn, argparse.Namespace(
-            assignment=os.path.join(pm_dir(pm), "assignment.md"), pane=place, resume=resume))
+        code, _ = quietly(cmd_spawn, argparse.Namespace(job=job, pane=place, resume=resume))
+    return code, err.getvalue()
+
+
+def job_pm_place(job, info, state, avoid=None, record=None):
+    """Where job `job`'s PM starts: in herdr the first pane of its worktree's workspace while it is free (as its
+    worker's session started there before; never `avoid`, a dead claude's pane, whose shell it leaves
+    garbled), else the place place_for_job_pm makes. `record`: the session to resume (job_place)."""
+    rt = places()
+    where = job_place(job, info, record)
+    spare = (info.get("worktree") or {}).get("place")
+    if rt.name == "herdr" and spare and spare != avoid and where["cwd"]:
+        try:
+            if free_place(rt, spare) and same_dir(rt.place_cwd(spare), where["cwd"]):
+                return spare
+        except HerdrError:
+            pass
+    return rt.place_for_job_pm(where, orchestrator_pane(state))
+
+
+def job_pm_running(job, fresh=False):
+    """Make sure job `job`'s PM runs: alive, or started again: with its last session's conversation
+    (`--resume`) when it has one, else a fresh session (its first prompt). `fresh`: a new session even then
+    (`job revive --fresh`). Returns how ("alive", "resumed", "spawned"); raises StateError with what to tell
+    the user."""
+    state = load_state()
+    info = state["jobs"].get(job)
+    if info is None:
+        raise StateError("unknown job %s" % job)
+    if info.get("pm") not in state["pms"]:
+        raise StateError("job %s has no PM: `$OKE pm add` one, then give it the job" % job)
+    if other_era(job_pm_record(state, job)):
+        if not retire_other_pm(job):
+            raise StateError("the PM of job %s still runs in %s and could not be stopped there: stop it, then try "
+                             "again" % (job, record_runtime(job_pm_record(state, job))))
+        state = load_state()
+    if pm_alive(state, job):
+        return "alive"
+    old = job_pm_record(state, job)
+    old_pane, old_terminal = old.get("pane"), old.get("terminal")
+    resume = old.get("session") if old.get("session") and not fresh else None
+    if not os.path.isdir(pm_job_dir(job)):
+        os.makedirs(pm_job_dir(job))
+    place = job_pm_place(job, info, state, old_pane, old if resume else None)
+    code, said = spawn_quietly(job, place, resume)
     if code and resume:
-        if "agent name in use" in err.getvalue() or agent_named((
-                (load_state()["pms"].get(pm) or {}).get("pm") or {}).get("agent") or pm):
+        if "agent name in use" in said or agent_named(job):
             # another hand-off started it, or the resumed session showed up late: never a second copy
-            return "alive" if "agent name in use" in err.getvalue() else "resumed"
-        log_feedback("dead", "PM %s could not be resumed (%s): started fresh" % (pm, err.getvalue().strip()[:200]), pm)
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code, _ = quietly(cmd_spawn, argparse.Namespace(
-                assignment=os.path.join(pm_dir(pm), "assignment.md"), pane=place, resume=None))
+            return "alive" if "agent name in use" in said else "resumed"
+        log_feedback("dead", "the PM of job %s could not be resumed (%s): started fresh" % (job, said.strip()[:200]),
+                     info.get("pm"), job)
+        # the fresh start's place is worked out again for it (pm_home, as the job is now), never the failed
+        # resume's pane (a failed claude leaves its shell garbled); the record says the folder it really runs
+        # in (cmd_spawn)
+        info = load_state()["jobs"].get(job) or info
+        fresh_place = job_pm_place(job, info, state, place)
+        if fresh_place != place and places().name == "herdr" and place != (info.get("worktree") or {}).get("place")                 and place_holds_agent(place, job) is False:
+            try:
+                places().close(place)  # the failed resume's tab (herdr makes a new one every time)
+            except HerdrError:
+                pass
+        place = fresh_place
+        code, said = spawn_quietly(job, place, None)
         resume = None
     if code:
-        said = err.getvalue()
-        held = place_holds_agent(place, ((load_state()["pms"].get(pm) or {}).get("pm") or {}).get("agent") or pm)
+        held = place_holds_agent(place, job)
         if "stopped at a dialog" not in said and "removed while it started" not in said and held is False:
-            # the place was made for this start (place_for_pm makes a new tab, pane or workspace every
-            # time): a failed claude left in it piles up tabs (seen live: four calcpm tabs). It stays at a
-            # dialog, for the user to answer, and when an agent runs there or under the PM's name (the start
-            # only looked failed) or the runtime cannot say (a closed PM is worse than a spare tab)
+            # the place was made for this start (place_for_job_pm makes a new tab every time): a failed claude
+            # left in it piles up tabs (seen live: four calcpm tabs). It stays at a dialog, for the user to
+            # answer, and when an agent runs there or under the job's name (the start only looked failed) or
+            # the runtime cannot say (a closed PM is worse than a spare tab)
             try:
                 places().close(place)
             except HerdrError:
                 pass
-        if pm_alive(load_state(), pm):  # another hand-off started it meanwhile
+        if pm_alive(load_state(), job):  # another hand-off started it meanwhile
             return "alive"
-        raise StateError("PM %s could not be started: %s" % (pm, err.getvalue().strip() or "spawn failed"))
+        raise StateError("the PM of job %s could not be started: %s" % (job, said.strip() or "spawn failed"))
     close_dead_place(old_pane, old_terminal, place)
     return "resumed" if resume else "spawned"
+
+
+CONTINUE_TEXT = ("Job %s: continue (your session started again: read your assignment, report.md, plan.md and the "
+                 "worker's last report%s)")
+
+
+def reports_named(job):
+    """`: <path>` (`s: <path>, <path>`): the workers' reports of job `job`'s work since its last `job work`
+    (work_reports), for a line that sends a job PM or a new worker back to them; "" before any."""
+    paths = [p.replace("\\", "/") for p in work_reports(child_folder(job, "worker"))]
+    return (("s: " if len(paths) > 1 else ": ") + ", ".join(paths)) if paths else ""
+
+
+def revive_job_pm(job, fresh=False):
+    """`job revive` of one job: (how its PM runs now, the tell for the orchestrator or None). `fresh`: close
+    it if it runs and start a new conversation (after an OKe update, so it works by the new rules)."""
+    if fresh:
+        left = stop_pm(load_state(), job)
+        if left:
+            raise StateError("the PM of job %s still runs in %s: close it, then run this again" % (job, left))
+        for _ in range(STOP_POLLS):
+            if not pm_alive(load_state(), job):
+                break
+            time.sleep(0.5)
+        else:
+            raise StateError("the PM of job %s still runs: close it, then run this again" % job)
+    started = job_pm_running(job, fresh=fresh)
+    info = load_state()["jobs"].get(job) or {}
+    seq, header, _ = pm_job_report(job)
+    owed = seq is not None and info.get("sent_seq") == seq and not final_report(seq, header)
+    # a new or resumed session lost the turn its old one was in: it goes on with what it owes
+    tell = "SendMessage %s: %s" % (job, CONTINUE_TEXT % (job, reports_named(job))) if started != "alive" and owed else None
+    return started, tell
+
+
+def stop_pm(state, job):
+    """Close job `job`'s PM session now (best effort). Returns its pane when it may still run."""
+    return close_record(job_pm_record(state, job))
+
+
+def cmd_job_revive(args):
+    """`job revive <job> [--fresh]`: start job `job`'s PM again (its last conversation, or a new one)."""
+    info = load_state()["jobs"].get(args.slug)
+    if info is None:
+        return fail("unknown job %s" % args.slug)
+    try:
+        started, tell = revive_job_pm(args.slug, args.fresh)
+    except (StateError, HerdrError, DialogError) as e:
+        return fail(str(e))
+    out = {"job": args.slug, "pm": info.get("pm"), "pm_agent": args.slug, "pm_started": started}
+    if tell:
+        out["tell"] = tell
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def free_place(rt, place):
+    """Place `place` is still there and no agent runs in it."""
+    return rt.place_exists(place) and not any(a.get("pane_id") == place for a in rt.agents())
 
 
 def close_dead_place(pane, terminal, new):
@@ -3331,10 +3673,13 @@ def intake_in_message(job):
     info = load_state()["jobs"].get(job) or {}
     known = u" Its path: %s; direct: %s." % (
         (info.get("path") or "none").replace("\\", "/"), bool(info.get("direct")))
-    # the PMs to consult are in the intake's header, which the message leaves out
+    # the PMs to consult are in the intake's header, which the message leaves out: the job PM reads their
+    # wikis itself, read-only (no PM-to-PM messages)
     consult = str(((read_header(intake) or {}) if text is not None else {}).get("consult") or "").strip()
     if consult and consult.lower() != "none":
-        known += u" Consult PMs: %s." % consult
+        roles = [r for r in re.split(r"[,\s]+", consult) if r]
+        known += u" Consult PMs: %s (read their wikis, never write them)." % ", ".join(
+            u"%s (wiki: %s)" % (r, pm_wiki_path(r).replace("\\", "/")) for r in roles)
     if body is None:
         return known
     flat = u"; ".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
@@ -3360,6 +3705,11 @@ def give_job_locked(job, kind, text):
         return fail("job %s is %s: it takes no assignment. %s" % (job, info["phase"], (
             "To continue it, `job reopen %s` first (it goes back to intake)" % job if info["phase"] == "done"
             else "Start a new job")))
+    if kind == "plan" and not (info.get("path") and info.get("git_key")) and not pathless(job, info):
+        # the job's PM opens where the job works, so the path comes first: the PM no longer looks for it
+        return fail("job %s has no path: set the job's path first (`job path %s <path>`; ask the user when you "
+                    "cannot tell). A job that reads no folder at all: `path: none` in its intake's header"
+                    % (job, job))
     phase = GIVE_PHASE.get(kind)
     old = (read_header(os.path.join(pm_job_dir(job), "assignment.md")) or {}).get("seq")
     kinds = send_kinds(phase or info.get("phase"), old + 1 if isinstance(old, int) else 1, info.get("sent_seq"))
@@ -3386,19 +3736,24 @@ def give_job_locked(job, kind, text):
     if code:
         return code
     try:
-        started = pm_running(info["pm"])
+        started = job_pm_running(job)
     except (StateError, HerdrError, DialogError) as e:
-        return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once the PM runs, "
-                    "SendMessage it: %s" % (job, seq, e, message))
-    agent = ((load_state()["pms"].get(info["pm"]) or {}).get("pm") or {}).get("agent") or info["pm"]
-    tell = "SendMessage %s: %s" % (agent, message)
-    others = other_open_jobs(info["pm"], job) if started in ("spawned", "resumed") else []
-    if others:  # its new session lost what its old one ran for them
-        tell += " | then SendMessage %s for each of %s: `Job <job>: continue`" % (agent, ", ".join(others))
+        return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once its PM runs (`job revive "
+                    "%s`), SendMessage %s: %s" % (job, seq, e, job, job, message))
+    # the job's PM is named after the job
     print(json.dumps({"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
-                      "pm": info["pm"], "pm_started": started, "assignment": shown, "tell": tell},
-                     ensure_ascii=False))
+                      "pm": info["pm"], "pm_agent": job, "pm_started": started, "assignment": shown,
+                      "tell": "SendMessage %s: %s" % (job, message)}, ensure_ascii=False))
     return 0
+
+
+def pathless(job, info):
+    """A job that may be planned with no path: an answer, or one whose intake's header says `path: none`
+    (a question that reads no folder). Its PM opens beside the orchestrator."""
+    if is_answer(info):
+        return True
+    head = read_header(os.path.join(oke_home(), "jobs", job, "intake.md")) or {}
+    return str(head.get("path") or "").strip().strip("`").lower() in ("none", "no", "-")
 
 
 def cmd_give(args):
@@ -3461,12 +3816,13 @@ HANDOVER_LABELS = {
     "later": "Decide later (the job stays waiting; nothing is asked again)",
 }
 HANDOVER_TEXT = (
-    "The user chose for job {job}: {label}.{words}\nPass it to the job's worker as it is: SendMessage `{worker}` "
-    "`[{job}] handover: {choice}{base_word}`{words_tail} (its session is gone: `$OKE job work {job}` resumes it, "
-    "then send it). The worker delivers it and reports to you. After a merge, clean up as your skill says (Handover). "
-    "Then report done.")
-REVISE_TEXT = ("The user wants changes to the finished job: {text}\nSend them to the job's worker (it still runs, or "
-               "`$OKE job work {job}` resumes it). It works and gets its review as before. Report done again.")
+    "The user chose for job {job}: {label}.{words}\nHave a worker deliver it: spawn an oke:worker subagent "
+    "(`$OKE job work {job}` says how) with `Job {job}: handover: {choice}{base_word}`{words_tail} and the work's "
+    "report{reports}. It delivers it "
+    "and reports to you. After a merge, clean up as your skill says (Handover). Then report done.")
+REVISE_TEXT = ("The user wants changes to the finished job: {text}\nGive them to a worker subagent (`$OKE job work "
+               "{job}` says how), with the work's report{reports}. It works and gets its review as before. Report "
+               "done again.")
 
 
 def default_branch(cwd):
@@ -3576,18 +3932,18 @@ def cmd_job_handover(args):
             state = load_state()
             state["jobs"][args.slug]["handover"] = "later"
             save_state(state)
-        stop_children(args.slug)  # nothing to do for days: `job work` resumes the worker when asked
+        # its PM stays: the user may still ask it, and its workers, about the result
         print(json.dumps({"job": args.slug, "handover": "later"}))
         return 0
     text = (stdin_text() if args.text == "-" else args.text or "").strip()
     if args.choice == "revise":
         if not text:
             return fail("revise needs the user's words (--text, or --text - with them on stdin)")
-        message = REVISE_TEXT.format(job=args.slug, text=text)
+        message = REVISE_TEXT.format(job=args.slug, text=text, reports=reports_named(args.slug))
     else:
         label = [c["label"] for c in offer["choices"] if c["key"] == args.choice][0]
         message = HANDOVER_TEXT.format(
-            job=args.slug, label=label, choice=args.choice, worker=child_name(args.slug, "worker"),
+            job=args.slug, label=label, choice=args.choice, reports=reports_named(args.slug),
             base_word=" into %s" % offer["base"] if offer["base"] else "",
             words="\nThe user's words: %s" % text if text else "",
             words_tail=" and the user's words" if text else "")
@@ -3912,9 +4268,11 @@ def review_pointers(job, cwd, diff_args, base=None, prefix=""):
     if diff_args is not None:
         out.append(u"- New files are not in the diff: `git -C %s status --short` lists them (`??`); read each "
                    u"whole." % shlex.quote(cwd))
-    work = os.path.join(child_folder(job, "worker"), "report.md").replace("\\", "/")
-    out.append(u"- The worker's Test output: `## Test output` in %s once it is written, else what the worker "
-               u"tells you it ran." % work)
+    # every report of this work (parallel workers each wrote one); report.md alone before any is written
+    work = [p.replace("\\", "/") for p in work_reports(child_folder(job, "worker"))] or [
+        os.path.join(child_folder(job, "worker"), "report.md").replace("\\", "/")]
+    out.append(u"- The workers' Test output: `## Test output` in %s once it is written, else what the worker "
+               u"tells you it ran." % u", ".join(work))
     if base and diff_args is not None:
         rels = ([prefix + "REVIEW.md"] if prefix else []) + ["REVIEW.md"]
         out.append(u"- Review rules: `git -C %s show %s:<file>` for %s, the first that exists (none is fine). "
@@ -3985,9 +4343,8 @@ def cmd_reviewer(args):
     earlier_seq = (read_header(path) or {}).get("seq")
     if earlier_seq and str(earlier_seq) != str(round_) and os.path.isfile(path):
         shutil.copyfile(path, os.path.join(folder, "assignment-%s.md" % earlier_seq))  # the round before stays
-    lines = [u"agent: %s-rv" % args.slug, u"role: reviewer", u"job: %s" % args.slug, u"seq: %d" % round_,
-             u"cwd: %s" % cwd, u"base: %s" % base, u"pm: %s" % info.get("pm"),
-             u"worker: %s" % child_name(args.slug, "worker"), u"---", u"## Instruction"] + what + [
+    lines = [u"agent: reviewer", u"role: reviewer", u"job: %s" % args.slug, u"seq: %d" % round_,
+             u"cwd: %s" % cwd, u"base: %s" % base, u"pm: %s" % args.slug, u"---", u"## Instruction"] + what + [
         u"## Earlier findings", earlier or u"none"]
     rb = info.get("rules_base") or {}  # REVIEW.md as it was when the work began
     lines += review_pointers(args.slug, cwd, diff_args,
@@ -4059,6 +4416,7 @@ def cmd_job_ack(args):
 
 
 JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reopen=cmd_job_reopen, ack=cmd_job_ack,
+                    revive=cmd_job_revive,
                     auto=cmd_job_auto, design=cmd_job_design, approve=cmd_job_approve, decided=cmd_job_decided)
 
 
@@ -4127,7 +4485,7 @@ def note_block(job, info=None):
         return None
     return ("the user added words to job %s after its PM's report (they are in its intake.md): the PM must "
             "write a new report that covers them: SendMessage %s `Job %s: read the user's words in intake.md, then "
-            "report again.`, then wait" % (job, info.get("pm"), job))
+            "report again.`, then wait" % (job, job, job))  # the job PM's name is the job's
 
 
 def review_block(job):
@@ -4141,13 +4499,13 @@ def review_block(job):
     review = (file_time(path), path) if os.path.isfile(path) else None
     if not review:
         return ("job %s has no review report: done comes after a passing review, in %s/%s-rv/report.md "
-                "(the worker runs `job review %s`)" % (job, job_dir.replace("\\", "/"), job, job))
+                "(the job PM runs `job review %s`)" % (job, job_dir.replace("\\", "/"), job, job))
     if review_verdict(review[1]) != "pass":
         return "the last review of job %s did not pass: %s" % (job, review[1].replace("\\", "/"))
     reviewed = info.get("reviewed") or {}
     newest = str((read_header(review[1]) or {}).get("seq"))
     if reviewed.get("step") and str(reviewed.get("round")) == newest:
-        return ("the last review of job %s covered step %s only: the worker runs `job review %s` (no --step) for "
+        return ("the last review of job %s covered step %s only: the job PM runs `job review %s` (no --step) for "
                 "the whole change" % (job, reviewed["step"], job))
     seen = reviewed.get("hash") if reviewed.get("verdict") == "pass" and str(reviewed.get("round")) == newest else None
     if seen and job_diff_hash(info) not in (None, seen):
@@ -4156,7 +4514,7 @@ def review_block(job):
         changed = files_changed_since(reviewed.get("files"), job_diff_files(info)) if reviewed.get("files") else []
         shown = ", ".join(changed[:8]) + (" and %d more" % (len(changed) - 8) if len(changed) > 8 else "")
         return ("job %s changed after its review passed%s. Files a run made that are no work (caches, logs, "
-                "output): delete them and try again; anything else: the worker runs `job review %s` again"
+                "output): delete them and try again; anything else: the job PM runs `job review %s` again"
                 % (job, ": " + shown if shown else "", job))
     if info.get("note_at") and review[0] < info["note_at"] - FS_CLOCK_SLACK:
         return ("the user added words to job %s after its last review passed: the PM must have it reviewed "
@@ -4568,6 +4926,7 @@ def job_locked(args):
             return fail("no PM %s: pick one of %s, or `$OKE pm add <name> --about \"<what it is for>\"` a new one"
                         % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)"))
         os.makedirs(job_dir)
+        mark_new_layout(state)  # MIGRATION job-pms: before the job, which comes after any move
         state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
                                     "phase_at": time.time(), "base": None}
         if args.path:
@@ -4582,7 +4941,7 @@ def job_locked(args):
                "direct": bool(info.get("direct")) if info.get("path") else None,
                "pm_job_dir": pm_job_dir(args.slug).replace("\\", "/"),
                "pm_dir": pm_dir(args.pm).replace("\\", "/"),
-               "pm_agent": args.pm,
+               "pm": args.pm, "pm_agent": args.slug,  # its PM session takes the job's name
                "wiki": wiki_dir(args.pm).replace("\\", "/"),
                "shared_wiki": shared_wiki().replace("\\", "/")}
         if wiki.soul_about(pm_wiki_path(args.pm)) is None:
@@ -4789,11 +5148,15 @@ def record_wiki_use(job_dir, key):
     page and any other path count for nothing."""
     entries, root = [], load_config()["wiki_path"]
     for name in sorted(os.listdir(job_dir)):
-        try:
-            with io.open(os.path.join(job_dir, name, "report.md"), encoding="utf-8") as f:
-                entries += wiki.report_entries(f.read(), root)
-        except (IOError, OSError, UnicodeDecodeError):
-            pass
+        # a workers' folder: each worker's report of the last work (parallel workers each wrote one)
+        paths = work_reports(os.path.join(job_dir, name)) if name.endswith("-w") else [
+            os.path.join(job_dir, name, "report.md")]
+        for path in paths:
+            try:
+                with io.open(path, encoding="utf-8") as f:
+                    entries += wiki.report_entries(f.read(), root)
+            except (IOError, OSError, UnicodeDecodeError):
+                pass
     own, shared, pms = wiki_dir(key), shared_wiki(), load_state()["pms"]
     counts = {}
     for where, page, verdict, why in entries:
@@ -5002,23 +5365,6 @@ def record_handed(job):
     return 0
 
 
-def other_open_jobs(pm, job):
-    """PM `pm`'s other open jobs whose assignment was handed over and has no final report: a PM started again
-    lost what its old session ran for them, so the orchestrator tells it to continue each."""
-    state = load_state()
-    out = []
-    for name in sorted(open_jobs(state, pm)):
-        if name == job:
-            continue
-        seq, header, _ = pm_job_report(name)
-        if seq is None or state["jobs"][name].get("sent_seq") != seq:
-            continue  # nothing handed over yet: its own hand-off tells the PM
-        if header.get("seq") == seq and header.get("type") in FINAL_TYPES:
-            continue
-        out.append(name)
-    return out
-
-
 # ---------------------------------------------------------------- pending
 
 # an assignment written (an answer acted on) but not sent yet comes before anything else:
@@ -5131,9 +5477,10 @@ def pending_item(name, job):
                         "`kind: answer`: \"Have it reviewed, then report done again.\""
                         % (job.get("pm"), name, review_block(name)))
     if kind == "rewrite":
-        item["text"] = ("PM %s's question for job %s cannot go to the user as it is (%s). SendMessage it `Job %s: "
+        # SendMessage goes to the job PM, named after the job (its role has no session)
+        item["text"] = ("Job %s's question cannot go to the user as it is (%s). SendMessage %s `Job %s: "
                         "rewrite %s: <why>`, never ask the user it" % (
-                            job.get("pm"), name, pm_question_problem(name).split(" ", 1)[1], name,
+                            name, pm_question_problem(name).split(" ", 1)[1], name, name,
                             os.path.join(pm_job_dir(name), "report.md").replace("\\", "/")))
     if kind == "design_reply":
         item["text"] = ("PM %s answered about job %s's design: read its report and go on with the design "
@@ -5171,7 +5518,11 @@ def cmd_pending(args):
                 if i["kind"] == "design_reply" and i["job"] in state["jobs"]:
                     state["jobs"][i["job"]]["design_seen"] = state["jobs"][i["job"]].get("sent_seq")
             save_state(state)
-    print(json.dumps({"items": items}, ensure_ascii=False, indent=2))
+    out = {"items": items}
+    if getattr(args, "full", False):
+        # MIGRATION job-pms (delete once the user confirms the move at work): only the orchestrator takes them
+        out["tells"] = take_migrated_tells() if orchestrator_calls(args) else []
+    print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -5208,26 +5559,31 @@ def build_parser():
     jh.add_argument("slug")
     jh.add_argument("choice", nargs="?")
     jh.add_argument("--text", help="the user's words (`-`: stdin)")
-    jw = job_sub.add_parser("work", help="the PM: start the job's worker session")
+    jw = job_sub.add_parser("work", help="the job PM: the job goes to work; how to spawn its oke:worker subagents")
     jw.add_argument("slug")
-    jw.add_argument("--tools", help="extra built-in tools for the worker (comma separated)")
-    jw.add_argument("--mcp", help="MCP servers for the worker, from `oke extras` (comma separated)")
-    jw.add_argument("--plugins", help="plugins for the worker, from `oke extras` (comma separated)")
-    jw.add_argument("--fresh", action="store_true", help="close it if it runs and start a new session, not its "
-                    "last conversation (one that fails on every request)")
-    jrv = job_sub.add_parser("review", help="the worker: the next review round, with a reviewer session")
+    # what `oke extras` lists, for this job's PM session (its subagents inherit them): from its next start
+    for flag in ("--tools", "--mcp", "--plugins"):
+        jw.add_argument(flag, help="comma separated (`oke extras`): applies after `job revive <job> --fresh`")
+    jw.add_argument("--fresh", action="store_true", help=argparse.SUPPRESS)
+    jrv = job_sub.add_parser("review", help="the job PM: the next review round, and its oke:reviewer's prompt")
     jrv.add_argument("slug")
     jrv.add_argument("--files", nargs="*", help="a job in place: the files it changed")
     jrv.add_argument("--step", help="k/n: a review of the plan's step k of n only (subagent-driven)")
-    jrv.add_argument("--fresh", action="store_true", help="close the reviewer if it runs and start a new session "
-                     "for this round, not its last conversation")
+    jrv.add_argument("--fresh", action="store_true", help=argparse.SUPPRESS)
+    jrevive = job_sub.add_parser("revive", help="start the job's PM again (its last conversation)")
+    jrevive.add_argument("slug")
+    jrevive.add_argument("--fresh", action="store_true", help="close it if it runs and start a new session, not its "
+                         "last conversation (after an OKe update, so it works by the new rules)")
     jv = job_sub.add_parser("verdict", help="the reviewer: the round's verdict, findings on stdin")
     jv.add_argument("slug")
     jv.add_argument("verdict", choices=("pass", "changes"))
     jv.add_argument("--text", default="-", help="the findings (`-`: stdin)")
+    jv.add_argument("--round", help="the round your prompt names (`Job <job> r<N>: ...`)")
+    jv.add_argument("--by", help=argparse.SUPPRESS)  # the reviewer subagent's id: its mod adds it
     jwd = job_sub.add_parser("worked", help="the worker: its report, on stdin")
     jwd.add_argument("slug")
     jwd.add_argument("--text", default="-", help="the report (`-`: stdin)")
+    jwd.add_argument("--by", help=argparse.SUPPRESS)  # the worker subagent's id: its mod adds it
     jn = job_sub.add_parser("note", help="the user spoke to a PM or a subagent directly: record their words")
     jn.add_argument("slug")
     jn.add_argument("--stdin", action="store_true", help="their words come on stdin")
@@ -5308,8 +5664,8 @@ def build_parser():
     jde = job_sub.add_parser("decided", help="what the orchestrator chose for the user on a job on auto")
     jde.add_argument("slug")
     jde.add_argument("--text", required=True, help="the question and the choice; - reads stdin")
-    spawn = sub.add_parser("spawn", help="start a PM in a place `oke place` made (pm_running does both)")
-    spawn.add_argument("assignment")
+    spawn = sub.add_parser("spawn", help="start a job's PM in a place `oke place` made (job give does both)")
+    spawn.add_argument("job")
     spawn.add_argument("--pane", required=True)
     spawn.add_argument("--resume")
     spawn.set_defaults(func=cmd_spawn)
@@ -5332,6 +5688,8 @@ def build_parser():
 
     pending = sub.add_parser("pending")
     pending.add_argument("--full", action="store_true", help="with each item's report (the mod)")
+    pending.add_argument("--pane", help="the caller's place (the mod)")
+    pending.add_argument("--session", help="the session the mod runs in")
     pending.set_defaults(func=cmd_pending)
 
     sub.add_parser("extras", help="the extra tools, MCP servers and plugins there are").set_defaults(func=cmd_extras)
@@ -5351,7 +5709,7 @@ def build_parser():
     for name, helptext in (("agents", "names of the running agents"),
                            ("read", "the agent's screen"), ("keys", "press keys in the agent"),
                            ("attach", "show the agent to the user"), ("close", "close a place"),
-                           ("place", "a place for a PM that never ran"),
+                           ("place", "a place for a job's PM that never ran"),
                            ("worktree", "create or remove a job's worktree")):
         p = sub.add_parser(name, help=helptext)
         p.set_defaults(func=cmd_rt, rt=name)
@@ -5362,11 +5720,13 @@ def build_parser():
         if name == "close":
             p.add_argument("place", nargs="+")
         if name == "place":
-            p.add_argument("pm", help="the PM's name")
+            p.add_argument("pm", metavar="job", help="the job's name")
         if name == "worktree":
             p.add_argument("job", nargs="?")
             p.add_argument("--remove", metavar="ID")
             p.add_argument("--job", dest="remove_job", help="with --remove: the job the worktree is for")
+            p.add_argument("--force", action="store_true",
+                           help="make it although the job's PM runs (then `job revive <job> --fresh`)")
             p.add_argument("--from", dest="start_from", metavar="REF",
                            help="the new branch oke/<job> starts at this branch or commit (another job's "
                                 "branch oke/<job>), else at the checkout's HEAD")
@@ -5381,12 +5741,11 @@ def build_parser():
     ps = pm_sub.add_parser("soul", help="change a PM's soul.md (only when the user asks)")
     ps.add_argument("name")
     ps.add_argument("--about", required=True)
-    pv = pm_sub.add_parser("revive", help="start a PM whose session died again (its last conversation while it "
-                                         "has an open job)")
+    pv = pm_sub.add_parser("revive", help="start every open job PM of this role again (`job revive` each)")
     pv.add_argument("name")
     pv.add_argument("--fresh", action="store_true",
-                    help="close it if it runs and start a new session, not its last conversation (after an OKe "
-                         "update, so it works by the new rules); its open jobs are told to continue")
+                    help="close each if it runs and start a new session, not its last conversation (after an OKe "
+                         "update, so it works by the new rules); each is told to continue")
     pm_sub.add_parser("list").add_argument("--path", help="mark the PM whose places hold this path as recommended")
     p = pm_sub.add_parser("rename")
     p.add_argument("name")

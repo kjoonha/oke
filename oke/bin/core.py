@@ -23,6 +23,11 @@ OLD_PHASES = {"awaiting_approval": "planning"}
 
 
 EMPTY_STATE = {"orchestrator": {}, "pms": {}, "jobs": {}}
+# more top-level keys state.json keeps when it has them: which layout of sessions it was written for, and
+# what that layout's move left to do
+# MIGRATION job-pms (delete once the user confirms the move at work): "layout", "layout_tried", "migrated_tells".
+# "closing": job PMs that closed their own job, closed a minute later; "cleans": `job clean`s that wait for them
+KEPT_KEYS = ("layout", "layout_tried", "migrated_tells", "closing", "cleans")
 
 
 CURRENT_COMMAND = []  # the running command's first words, for the feedback log (set by main)
@@ -153,6 +158,8 @@ def load_state(recover=False):
     path = state_path()
     state = json.loads(json.dumps(EMPTY_STATE))
     if not os.path.exists(path):
+        # a new home starts in the layout of one PM session per job: nothing of an older one to move
+        state["layout"] = 2  # MIGRATION job-pms (delete once the user confirms the move at work)
         return state
     try:
         with io.open(path, encoding="utf-8") as f:
@@ -168,6 +175,7 @@ def load_state(recover=False):
             raise StateError("state.json is unreadable: run `$OKE status` in the orchestrator")
         os.replace(path, path + ".bad")
         state["_recovered"] = True
+        state["layout"] = 2  # MIGRATION job-pms: no record of an older layout is left to move
         return state
     for key in EMPTY_STATE:
         if isinstance(loaded.get(key), dict):
@@ -177,6 +185,9 @@ def load_state(recover=False):
             job["phase"] = OLD_PHASES[job["phase"]]
     if loaded.get("runtime") in RUNTIME_NAMES:
         state["runtime"] = loaded["runtime"]
+    for key in KEPT_KEYS:
+        if key in loaded:
+            state[key] = loaded[key]
     return state
 
 
@@ -458,12 +469,14 @@ def all_keys(state):
 
 
 def records(state):
-    """Every recorded OKe agent as (role, name, key, record)."""
+    """Every recorded OKe agent as (role, name, key, record): the orchestrator, and each job's PM session
+    (role "pm", name the job's name, key the job's role: `jobs[job]["session"]`)."""
     out = [("orchestrator", "orchestrator", None, state["orchestrator"])]
-    for key in all_keys(state):
-        pm = (state["pms"].get(key) or {}).get("pm")
-        if pm and pm.get("agent"):
-            out.append(("pm", pm["agent"], key, pm))
+    for job in sorted(state["jobs"]):
+        info = state["jobs"][job]
+        rec = info.get("session") if isinstance(info, dict) else None
+        if isinstance(rec, dict) and rec.get("agent"):
+            out.append(("pm", job, info.get("pm"), rec))
     return out
 
 

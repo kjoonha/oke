@@ -134,6 +134,7 @@ class TestQuestionForm(FlowWait):
         item = oke.pending_item("fix-a", oke.load_state()["jobs"]["fix-a"])
         self.assertEqual(item["kind"], "rewrite")  # the orchestrator sends it back to the PM, never to the user
         self.assertIn("its Questions section holds no question", item["text"])
+        self.assertIn("SendMessage fix-a `Job fix-a: rewrite ", item["text"])  # the job PM, named after the job
         self.assertTrue(oke.owes(oke.load_state(), "fix-a"))  # the PM still owes its answer
         self.pm_job("fix-a", 2, QUESTION(2, GOOD_Q))
         self.assertEqual(self.wait(), "report question fix-a")
@@ -173,9 +174,9 @@ class TestBoardWords(S3Base):
         self.assertEqual(oke.job_steps("done"), (["plan", "work", "review", "done"], 3))
         self.assertEqual(oke.job_steps("done", answer=True), (["plan", "answer", "done"], 2))
         info = dict(info, phase="working")
-        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-rv"}), "reviewing")
+        self.assertEqual(oke.job_step("fix-a", info, {}), "working")
+        self.assertEqual(oke.job_step("fix-a", dict(info, phase="reviewing"), {}), "reviewing")  # `job review` sets it
         self.assertEqual(oke.job_steps("reviewing")[1], 2)
-        self.assertEqual(oke.job_step("fix-a", info, {"type": "waiting", "on": "fix-a-w1"}), "working")
         self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}), "answering")
         self.assertEqual(oke.job_steps("answering"), (["plan", "answer", "done"], 1))
         self.intake("fix-a", "x y")
@@ -258,10 +259,8 @@ class TestReviewRound1(S3Base):
         self.put(os.path.join(self.home, "jobs", job, "plan.md"),
                  u"job: %s\n---\n## Acceptance criteria\n1. x\n## Check command\n%s\n" % (job, check))
 
-    def test_no_worktree_before_the_plan_or_for_an_answer(self):
-        self.job("fix-a", "planning")
-        self.assertEqual(self.cli("worktree", "fix-a"), 1)
-        self.assertIn("no plan yet", self.err)
+    def test_no_worktree_for_an_answer(self):
+        # a job's worktree is made at intake, before its plan (its PM starts there): only an answer has none
         self.job("look", "planning")
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)
         self.assertEqual(self.cli("worktree", "look"), 1)

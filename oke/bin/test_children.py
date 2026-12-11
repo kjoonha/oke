@@ -1,50 +1,17 @@
-"""A job's worker and reviewer as sessions of their own: `job work`, `job review`, `job verdict`, `job worked`."""
+"""A job's worker and reviewer as subagents of its job PM: `job review`, `job verdict`, `job worked` and the
+notes their reports leave on the job's card."""
 import io
 import json
-import time
 import os
 
-from test_pm_jobs import PmJobBase
-import basic
+from test_job_pms import JobPmBase
 import team as oke
 
 
-class FakeRuntime(object):
-    name = "bg"
-
-    def __init__(self):
-        self.live = []
-        self.started = []
-        self.closed = []
-
-    def agents(self):
-        return [{"name": n, "pane_id": n + "-id", "agent_status": "idle", "agent_session": {"value": s}}
-                for n, s in self.live]
-
-    def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
-        sid = argv[argv.index("--session-id") + 1] if "--session-id" in argv else "s-resumed"
-        self.started.append((name, place, argv, prompt))
-        self.live.append((name, sid))
-        registered()
-        return {"name": name, "pane_id": name + "-id", "agent_session": {"value": sid}}
-
-    def close(self, place):
-        self.closed.append(place)
-        self.live = [(n, s) for n, s in self.live if n + "-id" != place]
-
-    def new_tab(self, cwd, label, near=None):
-        return cwd
-
-
-class ChildBase(PmJobBase):
+class ChildBase(JobPmBase):
     def setUp(self):
-        PmJobBase.setUp(self)
-        self.rt = FakeRuntime()
-        was_places, was_named = oke.places, oke.runtime_named
-        self.addCleanup(setattr, oke, "places", was_places)
-        self.addCleanup(setattr, oke, "runtime_named", was_named)
-        oke.places = lambda: self.rt
-        oke.runtime_named = lambda name: self.rt if name == "bg" else was_named(name)
+        JobPmBase.setUp(self)
+        self.advance("fix-a", "working")
         s = oke.load_state()
         s["jobs"]["fix-a"]["path"] = self.repo
         oke.save_state(s)
@@ -55,143 +22,10 @@ class ChildBase(PmJobBase):
         if stdin is not None:
             oke.stdin_text = lambda: stdin
         try:
-            code = self.cli(*args)
+            code = self.cli(*self.by(args))
         finally:
             oke.stdin_text = was
         return code, (json.loads(self.out) if self.out.strip() else None)
-
-
-class TestWork(ChildBase):
-    def test_the_worker_starts_once_bound_to_its_pm(self):
-        code, out = self.run_cli("job", "work", "fix-a")
-        self.assertEqual(code, 0, self.err)
-        self.assertEqual(out["worker"], "fix-a")
-        name, place, argv, prompt = self.rt.started[0]
-        self.assertIn("worker for job fix-a (PM pm-toy, reviewer fix-a-rv;", prompt)
-        self.assertIn("Your PM sends you the job with SendMessage: wait for it.", prompt)
-        sid = argv[argv.index("--session-id") + 1]
-        self.assertEqual((basic.read_session(oke, sid) or {}).get("pm"), "pm-toy")
-        settings = argv[argv.index("--settings") + 1]
-        with io.open(settings, encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["env"]["OKE_TEAM"], "")  # over the PM's: basic mode gives it the PM's memory
-        self.assertIn("Agent", argv[argv.index("--tools") + 1].split(","))  # subagent-driven: a subagent per step
-        # its PM's wikis are its system prompt; the session-start hook adds none
-        with io.open(argv[argv.index("--append-system-prompt-file") + 1], encoding="utf-8") as f:
-            self.assertIn("## Memory snapshot", f.read())
-        folder = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w")
-        self.assertEqual(basic.child_role({"OKE_FOLDER": folder}), "worker")
-        self.assertEqual(basic.child_role({"OKE_FOLDER": folder + "/../fix-a-rv"}), "reviewer")
-        self.assertIsNone(basic.child_role({}))
-        rec = oke.load_state()["jobs"]["fix-a"]["worker"]
-        self.assertEqual((rec["agent"], rec["session"]), ("fix-a", sid))
-        code, out = self.run_cli("job", "work", "fix-a")  # it runs: the PM messages it
-        self.assertEqual((code, out.get("alive"), len(self.rt.started)), (0, True, 1))
-
-    def test_a_worker_in_a_herdr_tab_gets_its_session_name(self):
-        self.rt.name = "herdr"
-        self.run_cli("job", "work", "fix-a")
-        argv = self.rt.started[0][2]
-        self.assertEqual(argv[argv.index("--name") + 1], "fix-a")  # the reviewer messages it by name
-
-    def test_a_dead_worker_resumes_its_conversation(self):
-        self.run_cli("job", "work", "fix-a")
-        sid = oke.load_state()["jobs"]["fix-a"]["worker"]["session"]
-        self.rt.live = []
-        self.run_cli("job", "work", "fix-a")
-        argv = self.rt.started[1][2]
-        self.assertEqual(argv[argv.index("--resume") + 1], sid)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["worker"]["session"], "s-resumed")
-
-    def test_a_worker_whose_resume_fails_starts_fresh(self):
-        self.run_cli("job", "work", "fix-a")
-        self.rt.live = []
-        start = self.rt.start
-
-        def no_resume(name, place, argv, prompt, trusted, registered=lambda: None):
-            if "--resume" in argv:
-                raise oke.HerdrError("agent_not_ready", "no conversation")
-            return start(name, place, argv, prompt, trusted, registered)
-        self.rt.start = no_resume
-        code, out = self.run_cli("job", "work", "fix-a")
-        self.assertEqual(code, 0, self.err)
-        self.assertIn("--session-id", self.rt.started[-1][2])
-        self.assertIn("dead", [e["kind"] for e in oke.read_feedback()])
-
-    def test_its_record_is_saved_before_the_start_so_a_cut_off_start_leaves_it_known(self):
-        start = self.rt.start
-        seen = []
-
-        def look(name, place, argv, prompt, trusted, registered=lambda: None):
-            seen.append((oke.load_state()["jobs"]["fix-a"].get("worker") or {}).get("agent"))
-            return start(name, place, argv, prompt, trusted, registered)
-        self.rt.start = look
-        self.run_cli("job", "work", "fix-a")
-        self.assertEqual(seen, ["fix-a"])
-
-    def test_a_running_session_of_its_name_that_oke_lost_is_adopted(self):
-        # seen live: an Esc in the PM's `job work` after the session came up and before its record was saved
-        self.rt.live = [("fix-a", "s-orphan")]
-        code, out = self.run_cli("job", "work", "fix-a")
-        self.assertEqual((code, out.get("alive"), self.rt.started), (0, True, []), self.err)
-        rec = oke.load_state()["jobs"]["fix-a"]["worker"]
-        self.assertEqual((rec["agent"], rec["pane"], rec["session"]), ("fix-a", "fix-a-id", "s-orphan"))
-
-    def test_a_restart_never_types_into_the_tab_its_dead_session_ran_in(self):
-        # seen live: a claude killed in a pane garbles its shell; the start typed there never ran
-        self.rt.name = "herdr"
-        self.rt.place_exists = lambda place: True
-        tabs = []
-        self.rt.new_tab = lambda cwd, label, near=None: tabs.append(label) or "w9:p%d" % len(tabs)
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["worktree"] = {"path": self.repo, "place": "w9:p0"}
-        oke.save_state(s)
-        self.run_cli("job", "work", "fix-a")
-        self.assertEqual(self.rt.started[0][1], "w9:p0")  # the first start: the worktree's own pane
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["worker"]["pane"] = "w9:p0"  # where herdr ran it
-        oke.save_state(s)
-        self.rt.live = []
-        self.run_cli("job", "work", "fix-a")
-        self.assertEqual(self.rt.started[1][1], "w9:p1")  # the restart: a new tab
-        self.assertNotIn("w9:p0", self.rt.closed)  # the worktree's own pane stays (it roots the worktree)
-        rec = oke.load_state()["jobs"]["fix-a"]["worker"]
-        self.assertEqual(rec["pane"], "fix-a-id")
-        self.rt.live = []
-        self.run_cli("job", "work", "fix-a")
-        self.assertIn("fix-a-id", self.rt.closed)  # a dead session's own tab closes before the next start
-
-    def test_a_fresh_start_never_types_into_the_pane_its_dead_session_ran_in(self):
-        # seen live: `job work --fresh` after a killed worker typed into its garbled shell and timed out twice
-        self.rt.name = "herdr"
-        self.rt.place_exists = lambda place: True
-        tabs = []
-        self.rt.new_tab = lambda cwd, label, near=None: tabs.append(label) or "w9:p%d" % len(tabs)
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["worktree"] = {"path": self.repo, "place": "w9:p0"}
-        oke.save_state(s)
-        self.run_cli("job", "work", "fix-a")
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["worker"]["pane"] = "w9:p0"
-        oke.save_state(s)
-        self.rt.live = []
-        self.run_cli("job", "work", "fix-a", "--fresh")
-        self.assertEqual(self.rt.started[1][1], "w9:p1")  # a new tab, not the dead worker's pane
-
-    def test_it_starts_empty_with_its_rules_and_waits_for_its_pm(self):
-        code, out = self.run_cli("job", "work", "fix-a", "--mcp", "codegraph")
-        self.assertIn("SendMessage fix-a `[fix-a] work:`", out["tell"])  # the PM sends the job
-        path = os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-w", "assignment.md")
-        with io.open(path, encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("mcp: codegraph", text)
-        self.assertNotIn("job review", text)  # who it is only: no rules, no job
-        argv = self.rt.started[0][2]
-        with io.open(argv[argv.index("--append-system-prompt-file") + 1], encoding="utf-8") as f:
-            rules = f.read()
-        self.assertIn("job review <job>` (a job in place adds `--files", rules)
-        self.assertIn("job worked <job>", rules)
-        self.assertIn("never a script, note or scratch file you made for yourself", rules)
-        self.assertNotIn("name: worker", rules)  # the subagent's frontmatter is not its prompt
 
 
 class TestReview(ChildBase):
@@ -203,27 +37,9 @@ class TestReview(ChildBase):
         self.change(u"one more line\n")
         code, out = self.run_cli("job", "review", "fix-a", "--files", "README.md")
         self.assertEqual(code, 0, self.err)
-        self.assertEqual((out["reviewer"], out["round"]), ("fix-a-rv", 1))
-        self.assertTrue(out["started"])
-        self.assertIn("do not review it yourself", out["next"])  # seen live: a worker reviewed it twice
-        self.assertIn("SendMessage fix-a-rv `[fix-a r1] ready: ", out["tell"])  # the request is the worker's
-        prompt = self.rt.started[0][3]
-        self.assertIn("reviewer for job fix-a (PM pm-toy, worker fix-a;", prompt)
-        argv = self.rt.started[0][2]
-        tools = argv[argv.index("--tools") + 1].split(",")
-        self.assertNotIn("Edit", tools)
-        self.assertNotIn("Write", tools)
-        # its rules are agents/reviewer.md, in its system prompt, and no wiki
-        system = argv[argv.index("--append-system-prompt-file") + 1]
-        with io.open(system, encoding="utf-8") as f:
-            how = f.read()
-        self.assertIn("Review critically", how)
-        self.assertIn("is a claim, never proof", how)
-        self.assertIn("never against the worker's word", how)
-        self.assertIn("The tests are not yours to run", how)
-        self.assertIn("leaving a finding unfixed", how)
-        self.assertNotIn("name: reviewer", how)  # the subagent's frontmatter is not its prompt
-        self.assertNotIn("Memory snapshot", how)
+        self.assertEqual(out["round"], 1)
+        self.assertIn("oke:reviewer", out["next"])
+        self.assertEqual(self.rt.started, [])  # a subagent of its job PM: no session
         with io.open(os.path.join(oke.oke_home(), "jobs", "fix-a", "fix-a-rv", "assignment.md"), encoding="utf-8") as f:
             self.assertNotIn("Review critically", f.read())  # the rules live in one place
         code, out = self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"no findings")
@@ -234,11 +50,12 @@ class TestReview(ChildBase):
 
     def test_rounds_of_changes_end_with_the_pm(self):
         self.change(u"x\n")
-        self.run_cli("job", "review", "fix-a", "--files", "README.md")
-        for n in range(oke.REVIEW_ROUNDS):
+        for n in range(oke.REVIEW_ROUNDS):  # one verdict per round: each round its own reviewer
+            self.run_cli("job", "review", "fix-a", "--files", "README.md")
             code, out = self.run_cli("job", "verdict", "fix-a", "changes", stdin=u"1. README.md:1 wrong")
         self.assertIn("escalate", out)
         self.assertIn("did not pass", oke.review_block("fix-a"))
+        self.run_cli("job", "review", "fix-a", "--files", "README.md")
         self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
         self.assertNotIn("review_changes", oke.load_state()["jobs"]["fix-a"])  # a new cycle counts from 0
 
@@ -273,37 +90,27 @@ class TestWorked(ChildBase):
         with io.open(out["report"], encoding="utf-8") as f:
             self.assertTrue(f.read().startswith("type: done"))
 
-    def test_the_sessions_close_with_the_job(self):
-        self.run_cli("job", "work", "fix-a")
-        oke.stop_children("fix-a")
-        self.assertEqual(self.rt.closed, ["fix-a-id"])
-
     def child_files(self):
         w, rv = oke.child_folder("fix-a", "worker"), oke.child_folder("fix-a", "reviewer")
         for d in (w, rv):
             if not os.path.isdir(d):
                 os.makedirs(d)
-        with io.open(os.path.join(w, "todos.json"), "w", encoding="utf-8") as f:
-            json.dump([{"id": "1", "content": "add neg", "status": "completed"},
-                       {"id": "2", "content": "test neg", "status": "in_progress"},
-                       {"id": "3", "content": "run the check", "status": "pending"}], f)
-        with io.open(os.path.join(w, "board.md"), "w", encoding="utf-8") as f:
-            f.write(u"## Decision needed\nnone\n## Blocked\nnone\n## To check\n- run it on the real simulator: "
+        with io.open(os.path.join(w, "report.md"), "w", encoding="utf-8") as f:
+            f.write(u"type: done\n---\n## Decision needed\nnone\n## Blocked\nnone\n## To check\n- run it on the real simulator: "
                     u"the test is a mock\n")
+        with io.open(os.path.join(rv, "assignment.md"), "w", encoding="utf-8") as f:
+            f.write(u"seq: 1\n---\n")  # the round its verdict answers
         with io.open(os.path.join(rv, "report.md"), "w", encoding="utf-8") as f:
             f.write(u"agent: fix-a-rv\n---\nverdict: pass\n1. fine\n## To check\n- the timeout on a slow disk\n")
 
-    def test_the_card_shows_the_workers_steps_and_notes_and_the_handover_asks_them(self):
-        self.run_cli("job", "work", "fix-a")
+    def test_the_card_shows_the_workers_and_reviewers_notes_and_the_handover_asks_them(self):
         self.child_files()
         s = oke.load_state()
         s["jobs"]["fix-a"]["phase"] = "working"
         oke.save_state(s)
         job = [j for repo in oke.board_tree(oke.load_state(), self.rt.agents()) for j in repo["jobs"]
                if j["job"] == "fix-a"][0]
-        self.assertEqual(job["flow"]["by"], "worker")
-        self.assertEqual([t["status"] for t in job["flow"]["tasks"]], ["completed", "in_progress", "pending"])
-        self.assertEqual(job["now"], "test neg")
+        self.assertIsNone(job["flow"])  # the job PM's own list is its node's
         self.assertEqual(job["notes"], [["check", "run it on the real simulator: the test is a mock", "worker"],
                                         ["check", "the timeout on a slow disk", "reviewer"]])
         s = oke.load_state()
@@ -315,163 +122,11 @@ class TestWorked(ChildBase):
         notes = oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["notes"]
         self.assertEqual(notes[0], {"kind": "check", "text": "run it on the real simulator: the test is a mock"})
 
-    def test_a_list_and_notes_from_an_earlier_round_show_nothing(self):
-        self.run_cli("job", "work", "fix-a")
+    def test_an_earlier_rounds_verdict_shows_nothing(self):
         self.child_files()
-        later = time.time() + 5
-        for role in ("worker", "reviewer"):
-            path = os.path.join(oke.child_folder("fix-a", role), "assignment.md")
-            with io.open(path, "a", encoding="utf-8") as f:
-                f.write(u"x")
-            os.utime(path, (later, later))  # the next round's assignment
-        self.assertEqual(oke.job_flow("fix-a", "working"), (None, []))
-
-    def test_a_child_launch_names_its_folder_for_its_task_list(self):
-        folder = oke.child_folder("fix-a", "worker")
-        os.makedirs(folder)
-        args = oke.launch_args("worker", oke.load_config(), oke.oke_home(), "plugin", folder=folder)
-        settings = args[args.index("--settings") + 1]
-        with io.open(settings, encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["env"]["OKE_FOLDER"], folder)
-
-    def test_the_board_shows_the_sessions_and_attach_finds_their_runtime(self):
-        self.run_cli("job", "work", "fix-a")
-        state = oke.load_state()
-        job = [j for repo in oke.board_tree(state, self.rt.agents()) for j in repo["jobs"] if j["job"] == "fix-a"][0]
-        self.assertEqual(job["sessions"], [{"role": "worker", "agent": "fix-a", "runtime": "bg", "alive": True}])
-        attached = []
-        self.rt.attach = lambda agent: attached.append(agent)
-        self.assertEqual(self.cli("attach", "fix-a"), 0, self.err)
-        self.assertEqual(attached, ["fix-a"])
-
-
-class TestHandover(ChildBase):
-    def worktree(self):
-        import subprocess
-        wt = os.path.join(self.home, "wt-fix-a")
-        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.check_call(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "oke/fix-a", wt])
-        s = oke.load_state()
-        head = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"]).decode().strip()
-        s["jobs"]["fix-a"]["worktree"] = {"path": wt, "start": head}
-        s["jobs"]["fix-a"]["worked"] = True
-        oke.save_state(s)
-        return wt, g
-
-    def keys(self):
-        info = oke.load_state()["jobs"]["fix-a"]
-        return [c["key"] for c in oke.handover_choices("fix-a", info)["choices"]],             oke.handover_choices("fix-a", info)["state"]
-
-    def test_a_worktree_job_always_gets_merge_pr_later(self):
-        import subprocess
-        wt, g = self.worktree()
-        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
-            f.write(u"x")
-        subprocess.check_call(["git", "-C", wt, "add", "new.txt"])
-        subprocess.check_call(g + ["-C", wt, "commit", "-qm", "x"])
-        keys, line = self.keys()
-        self.assertEqual(keys, ["revise", "merge", "pr", "later"])
-        self.assertIn("1 commit ahead", line)
-        self.assertIn("branch not pushed", line)
-        self.assertNotIn("uncommitted", line)
-        with io.open(os.path.join(wt, "left.txt"), "w", encoding="utf-8") as f:
-            f.write(u"x")
-        self.assertIn("uncommitted changes (left.txt)", self.keys()[1])  # it says which file
-        os.remove(os.path.join(wt, "left.txt"))
-        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
-            f.write(u"y")  # a tracked file changed: its status line starts with a space
-        self.assertIn("uncommitted changes (new.txt)", self.keys()[1])
-        subprocess.check_call(["git", "-C", wt, "checkout", "-q", "--", "new.txt"])
-        main = oke.default_branch(self.repo)
-        subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "oke/fix-a"])
-        keys, line = self.keys()
-        self.assertEqual(keys, ["revise", "merge", "pr", "later"])  # the same: the worker judges what is left
-        self.assertIn("already in %s" % main, line)
-
-    def test_the_base_is_the_branch_the_worktree_came_from(self):
-        import subprocess
-        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.check_call(g + ["-C", self.repo, "checkout", "-qb", "rebuild"])
-        wt, _ = self.worktree()
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["worktree"]["base_branch"] = "rebuild"
-        oke.save_state(s)
-        info = oke.load_state()["jobs"]["fix-a"]
-        offer = oke.handover_choices("fix-a", info)
-        self.assertEqual(offer["base"], "rebuild")
-        self.assertIn("into rebuild", [c["label"] for c in offer["choices"] if c["key"] == "merge"][0])
-        s["jobs"]["fix-a"]["worktree"].pop("base_branch")
-        s["jobs"]["fix-a"]["base"] = None
-        oke.save_state(s)  # a worktree from before the record: the repository's default branch
-        self.assertEqual(oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["base"],
-                         oke.default_branch(self.repo))
-
-
-    def test_a_commit_keeps_a_worktree_jobs_pass(self):
-        import subprocess
-        wt, g = self.worktree()
-        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
-            f.write(u"x")
-        self.run_cli("job", "review", "fix-a")
-        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
-        self.assertIsNone(oke.review_block("fix-a"))
-        subprocess.check_call(["git", "-C", wt, "add", "new.txt"])
-        subprocess.check_call(g + ["-C", wt, "commit", "-qm", "x"])
-        self.assertIsNone(oke.review_block("fix-a"))
-        main = oke.default_branch(self.repo)
-        subprocess.check_call(g + ["-C", self.repo, "merge", "-q", "--squash", "oke/fix-a"])
-        subprocess.check_call(g + ["-C", self.repo, "commit", "-qm", "squash"])
-        self.assertTrue(oke.squash_merged(self.repo, main, "oke/fix-a"))
-
-
-    def test_a_change_after_the_pass_is_named(self):
-        # seen live: a test run after the pass left cache files, and the refusal named none of them
-        wt, g = self.worktree()
-        with io.open(os.path.join(wt, "new.txt"), "w", encoding="utf-8") as f:
-            f.write(u"x")
-        self.run_cli("job", "review", "fix-a")
-        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
-        os.makedirs(os.path.join(wt, "cache"))
-        with io.open(os.path.join(wt, "cache", "run.bin"), "w", encoding="utf-8") as f:
-            f.write(u"made by a test run")
-        block = oke.review_block("fix-a")
-        self.assertIn("changed after its review passed: cache/run.bin.", block)
-        self.assertIn("delete them and try again", block)
-        import shutil
-        shutil.rmtree(os.path.join(wt, "cache"))
-        self.assertIsNone(oke.review_block("fix-a"))  # the run's files gone: the pass holds again
-
-    def test_names_with_spaces_and_korean_are_compared_as_they_are(self):
-        import subprocess
-        wt, g = self.worktree()
-        for name in (u"my file.txt", u"한.txt"):
-            with io.open(os.path.join(wt, name), "w", encoding="utf-8") as f:
-                f.write(u"x")
-        subprocess.check_call(["git", "-C", wt, "add", "-A"])
-        subprocess.check_call(g + ["-C", wt, "commit", "-qm", "x"])
-        main = oke.default_branch(self.repo)
-        self.assertFalse(oke.squash_merged(self.repo, main, "oke/fix-a"))  # main holds none of it
-        before = oke.job_diff_hash(oke.load_state()["jobs"]["fix-a"])
-        with io.open(os.path.join(wt, u"한.txt"), "w", encoding="utf-8") as f:
-            f.write(u"changed after the review")
-        self.assertNotEqual(oke.job_diff_hash(oke.load_state()["jobs"]["fix-a"]), before)
-
-    def test_a_done_job_is_not_reviewed_again(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "done"
-        oke.save_state(s)
-        self.assertEqual(self.run_cli("job", "review", "fix-a")[0], 1)
-
-
-    def test_only_an_offered_choice_is_taken(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"].update(phase="done", handover="waiting")
-        oke.save_state(s)
-        code, _ = self.run_cli("job", "handover", "fix-a", "pr")  # in place: no branch to open a PR from
-        self.assertEqual(code, 1)
-        self.assertIn("offers", self.err)
-
-
-if __name__ == "__main__":
-    import unittest
-    unittest.main()
+        path = os.path.join(oke.child_folder("fix-a", "reviewer"), "assignment.md")
+        with io.open(path, "w", encoding="utf-8") as f:
+            f.write(u"seq: 2\n---\n")
+        later = os.path.getmtime(path) + 5
+        os.utime(path, (later, later))  # the next round's assignment
+        self.assertEqual([n[2] for n in oke.job_flow("fix-a", "working")[1]], ["worker"])

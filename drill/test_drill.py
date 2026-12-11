@@ -102,6 +102,39 @@ class TestChecks(DrillBase):
                     "A11 worktree and branch removed"):
             self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
 
+    def test_one_pm_session_per_job_and_the_subagents_reports(self):
+        folder = self.archive("add-tax", "## User's words\nadd_tax(price, rate)\n",
+                              {"session": {"agent": "add-tax", "session": "s-tax"}})
+        put(os.path.join(folder, "add-tax-rv", "report.md"), "type: done\nseq: 1\n---\nverdict: pass\n")
+        put(os.path.join(folder, "add-tax-w", "report.md"), "type: done\n---\n## Test output\nok\n")
+        r = self.results()
+        self.assertEqual(r["P1 one PM session per job"][0], "PASS", r["P1 one PM session per job"])
+        self.assertEqual(r["P2 worker and reviewer reported"][0], "PASS", r["P2 worker and reviewer reported"])
+        # an older layout's job: a reviewer session record, no PM session of its own
+        put(os.path.join(folder, "job.json"), json.dumps({"reviewer": {"agent": "add-tax-rv"}}))
+        self.assertEqual(self.results()["P1 one PM session per job"][0], "FAIL")
+
+    def test_the_learned_fact_is_read_from_the_job_pms_worker_subagent(self):
+        folder = self.archive("discount", "## User's words\ndiscount(price, pct)\n",
+                              {"session": {"agent": "discount", "session": "s-disc"}})
+        put(os.path.join(folder, "pm", "subagents.json"), json.dumps([
+            {"id": "w1", "type": "oke:worker", "started": 1}, {"id": "r1", "type": "oke:reviewer", "started": 2}]))
+        projects = os.path.join(self.tmp, "claude", "projects", "x")
+        put(os.path.join(projects, "s-disc.jsonl"), "{}\n")
+        call = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "SHOP_ENV=test python -m pytest -q"}}]}}
+        put(os.path.join(projects, "s-disc", "subagents", "agent-w1.jsonl"), json.dumps(call) + "\n")
+        old = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")
+        try:
+            r = self.results()
+        finally:
+            if old is None:
+                del os.environ["CLAUDE_CONFIG_DIR"]
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = old
+        self.assertEqual(r["C1 worker used the learned fact"][0], "PASS", r["C1 worker used the learned fact"])
+
     def test_junk_in_the_merge_and_a_merge_into_main_fail(self):
         self.merge_into_dev({"shop.py": "def add_tax():\n    pass\n", "notes-draft.txt": "x\n",
                              "__pycache__/shop.cpython-313.pyc": "x"})

@@ -1,16 +1,28 @@
 # An agent that did nothing
 
-For the orchestrator (a PM OKe's watch says did nothing) and for a PM (a worker or reviewer that did not answer
-`where is it?`). `<name>` is the agent's name: the PM's, the job's name for its worker, `<job>-rv` for its reviewer.
+For the orchestrator (a job PM OKe's watch says did nothing) and for a job PM (a subagent of its own that seems
+stuck). A job PM's name is its job's.
 
-1. Read its screen: `$OKE read <name>`.
+## A job PM (the orchestrator)
+
+1. Read its screen: `$OKE read <job>`.
 2. At a dialog: a folder-trust dialog in its own folder (`Do you trust the files in this folder?`) gets
-   `$OKE keys <name> enter` (Esc there ends its session); a permission question for what its job needs gets
-   `$OKE keys <name> enter`, anything else `$OKE keys <name> esc`. Never a second key for the same dialog.
-3. Still at work in one long command: leave it.
+   `$OKE keys <job> enter` (Esc there ends its session); a permission question for what its job needs gets
+   `$OKE keys <job> enter`, anything else `$OKE keys <job> esc`. Never a second key for the same dialog.
+3. Still at work in one long command, or waiting on a subagent that runs (its screen shows it): leave it.
 4. Its last turn ended on an API error, its session is gone, or it did not answer by the next line about it: start
    it again in a new conversation, never its old one (one that fails on every request stays broken when resumed):
-   - a PM: `$OKE pm revive <pm> --fresh`, then send each message its `tell` names;
-   - a worker: `$OKE job work <job> --fresh`, then SendMessage it what it was doing (its plan step, what is left);
-   - a reviewer: tell the worker `[<job>] your reviewer stopped: run job review <job> --fresh with your OKe
-     command, and send it ready again`.
+   `$OKE job revive <job> --fresh`, then send the message its `tell` names.
+
+## A subagent (its job PM)
+
+A subagent runs in the background of your own session and ends with a completion notification.
+
+1. No notification yet and the job did nothing for a while: the subagent may be in one long command. The
+   Agent tool's task list (or its output file, when the call gave one) shows whether it still works: leave it then.
+2. It is stuck (it repeats a failing call, waits on something that will not come) or it ended with no report:
+   stop it (`TaskStop` with its id; an error that it already ended is fine) and spawn a new one of the same type
+   with the same part of the work and what the stuck one had done (`git -C <cwd> status --short` shows its
+   edits). A reviewer: run `$OKE job review <job>` again and spawn the new reviewer with the new
+   `reviewer_prompt` (OKe refuses the old round's).
+3. The same trouble three times in a row: report `failed` for the job, with what happened.

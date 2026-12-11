@@ -6,7 +6,7 @@ import os
 import subprocess
 import unittest
 
-from test_oke import put_pm, SpawnBase
+from test_oke import SpawnBase
 import team as oke
 import runtime_bg
 
@@ -98,6 +98,9 @@ class TestBgRuntime(BgBase):
             self.rt.start("backend", place, [], "go", trusted=lambda: False)
         self.assertEqual(c.exception.code, "claude_failed")
         self.assertIn("has not trusted", c.exception.message)  # the home folder's trust does not count
+        # what to do, step by step, and how to start it again
+        self.assertIn('`cd "%s"`, run `claude`, choose "Yes, I trust this folder"' % place, c.exception.message)
+        self.assertIn("`$OKE job revive backend`", c.exception.message)
         self.assertFalse(runtime_bg.trusted_by_claude(place))
         self.claude_json({self.path("home").replace("\\", "/"): {"hasTrustDialogAccepted": True}})
         self.assertTrue(runtime_bg.trusted_by_claude(place))  # trusted from the OKe home above it
@@ -185,23 +188,25 @@ class TestBgRuntime(BgBase):
 class TestSpawnInBg(BgBase):
     def test_spawn_records_the_session_id_as_the_place(self):
         os.environ["OKE_RUNTIME"] = "bg"
-        a = self.assignment("pm-toy", "pm")
-        os.makedirs(oke.pm_dir("pm-toy"))  # where the PM runs
-        prompt = oke.FIRST_PROMPT.format(agent="pm-toy", role="pm", path=a.replace("\\", "/"))
+        job = self.assignment("pm-toy", "pm")
+        os.makedirs(oke.pm_job_dir(job))  # where the job PM runs while its job has no path
+        path = os.path.join(oke.pm_job_dir(job), "assignment.md").replace("\\", "/")
+        prompt = oke.FIRST_PROMPT.format(agent=job, role=oke.repo_key(self.repo), path=path)
         self.fake({"agents --json": [OUT("[]"), OUT("[]"), OUT(json.dumps(ROWS))],
                    prompt: [OUT("started")]})
-        self.assertEqual(self.cli("spawn", a, "--pane", oke.pm_dir("pm-toy")), 0, self.err)  # as pm_running gives it
+        self.assertEqual(self.cli("spawn", job, "--pane", oke.pm_job_dir(job)), 0, self.err)  # as job_pm_running gives it
         self.assertEqual(json.loads(self.out), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
         rec = self.pm_record()
         self.assertEqual((rec["pane"], rec["terminal"]), ("a2", "a2"))
         self.assertEqual(self.argv()[1][0], prompt)
 
-    def start_dead_pm(self, spawn_codes, open_job=True):
+    def start_dead_pm(self, spawn_codes):
+        """Job fix-a, its PM's session s-old dead; spawn exits with `spawn_codes` in turn."""
         os.environ["OKE_RUNTIME"] = "bg"
         st = oke.load_state()
-        put_pm(st, "k", {"agent": "pm-toy", "pane": "a2", "session": "s-old", "role": "pm", "seq": 1})
-        if open_job:
-            st["jobs"]["fix-a"] = {"pm": "pm-toy", "phase": "working"}
+        st["pms"]["pm-toy"] = {"places": []}
+        st["jobs"]["fix-a"] = {"pm": "pm-toy", "phase": "working",
+                               "session": {"agent": "fix-a", "pane": "a2", "session": "s-old", "runtime": "bg"}}
         oke.save_state(st)
         seen = []
         was_spawn, was_alive = oke.cmd_spawn, oke.pm_alive
@@ -216,14 +221,17 @@ class TestSpawnInBg(BgBase):
         oke.cmd_spawn = spawn
         return seen
 
-    def test_a_dead_pm_with_an_open_job_comes_back_with_its_conversation(self):
+    def record(self):
+        return oke.load_state()["jobs"]["fix-a"]["session"]
+
+    def test_a_dead_job_pm_comes_back_with_its_conversation(self):
         seen = self.start_dead_pm([0])
-        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
         self.assertEqual(seen, ["s-old"])
 
-    def test_a_pm_whose_resume_fails_starts_fresh_and_it_is_logged(self):
+    def test_a_job_pm_whose_resume_fails_starts_fresh_and_it_is_logged(self):
         seen = self.start_dead_pm([1, 0])
-        self.assertEqual(oke.pm_running("pm-toy"), "spawned")
+        self.assertEqual(oke.job_pm_running("fix-a"), "spawned")
         self.assertEqual(seen, ["s-old", None])
         self.assertIn("dead", [e["kind"] for e in oke.read_feedback()])
 
@@ -232,33 +240,33 @@ class TestSpawnInBg(BgBase):
         was = oke.agent_named
         self.addCleanup(setattr, oke, "agent_named", was)
         oke.agent_named = lambda name: True
-        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
         self.assertEqual(seen, ["s-old"])
 
-    def test_a_herdr_era_pm_is_closed_and_resumed_once(self):
+    def test_a_herdr_era_job_pm_is_closed_and_resumed_once(self):
         seen = self.start_dead_pm([0])
         st = oke.load_state()
-        st["pms"]["pm-toy"]["pm"]["pane"] = "w1:p3"
+        st["jobs"]["fix-a"]["session"].update(pane="w1:p3", runtime="herdr")
         oke.save_state(st)
         closed = []
         was = oke.close_other_pm
         self.addCleanup(setattr, oke, "close_other_pm", was)
         oke.close_other_pm = lambda record, pm: closed.append(record["pane"]) or True
-        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
         self.assertEqual((closed, seen), (["w1:p3"], ["s-old"]))
-        self.assertIsNone(oke.load_state()["pms"]["pm-toy"]["pm"]["pane"])
 
-    def test_a_pm_that_could_not_be_stopped_there_is_not_started_twice(self):
-        self.start_dead_pm([0])
+    def test_a_job_pm_that_could_not_be_stopped_there_is_not_started_twice(self):
+        seen = self.start_dead_pm([0])
         st = oke.load_state()
-        st["pms"]["pm-toy"]["pm"]["pane"] = "w1:p3"
+        st["jobs"]["fix-a"]["session"].update(pane="w1:p3", runtime="herdr")
         oke.save_state(st)
         was = oke.close_other_pm
         self.addCleanup(setattr, oke, "close_other_pm", was)
         oke.close_other_pm = lambda record, pm: False
         with self.assertRaises(oke.StateError):
-            oke.pm_running("pm-toy")
-        self.assertEqual(oke.load_state()["pms"]["pm-toy"]["pm"]["pane"], "w1:p3")  # kept: it may still run
+            oke.job_pm_running("fix-a")
+        self.assertEqual(self.record()["pane"], "w1:p3")  # kept: it may still run
+        self.assertEqual(seen, [])
 
     def test_an_orchestrator_in_a_herdr_pane_is_known_by_its_session(self):
         st = oke.load_state()
@@ -269,11 +277,6 @@ class TestSpawnInBg(BgBase):
         oke.list_agents = lambda: []
         me, _ = oke.whoami(oke.load_state(), "w1:p1", "sid-o")
         self.assertEqual(me[0], "orchestrator")
-
-    def test_a_dead_pm_with_no_open_job_starts_fresh(self):
-        seen = self.start_dead_pm([0], open_job=False)
-        self.assertEqual(oke.pm_running("pm-toy"), "spawned")
-        self.assertEqual(seen, [None])
 
     def test_pms_run_in_herdr_tabs_inside_herdr(self):
         del os.environ["OKE_RUNTIME"]
@@ -306,28 +309,20 @@ class TestIdentityInBg(BgBase):
         self.assertEqual(st["orchestrator"]["pane"], "session:sid-orch")
 
     def bg_pm(self):
+        """Job fix-a, its PM a bg session (s-2)."""
         os.environ["OKE_RUNTIME"] = "bg"
         self.job("fix-a", "working")
         st = oke.load_state()
-        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
+        st["orchestrator"] = {"pane": "session:sid-orch"}
+        st["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": "a2", "session": "s-2", "runtime": "bg"}
         oke.save_state(st)
 
-    def test_tick_knows_a_bg_pm_by_its_session(self):
+    def test_a_bg_job_pms_tick_knows_it_by_its_session(self):
         self.bg_pm()
         self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
         self.assertEqual(self.cli("tick", "--pane", "session:s-2"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["agent"], "pm-toy")
-
-    def test_a_bg_pms_tick_names_it(self):
-        os.environ["OKE_RUNTIME"] = "bg"
-        st = oke.load_state()
-        st["orchestrator"] = {"pane": "session:sid-orch"}
-        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "a2", "session": "s-2"})
-        oke.save_state(st)
-        self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
-        self.assertEqual(self.cli("tick", "--pane", "session:s-2"), 0, self.err)
         out = json.loads(self.out)
-        self.assertEqual(out["role"], "pm")
+        self.assertEqual((out["role"], out["agent"]), ("pm", "fix-a"))
 
 
 class TestBoardAndScreen(BgBase):

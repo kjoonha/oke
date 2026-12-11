@@ -37,9 +37,9 @@ PARTS = {
     "2": "part2-paths.md",
     "3": "part3-site-auto.md",
     "4": "part4-default-mode.md",
-    "5": "part5-changes.md",  # not in a default run: the changes of 2026-12-08 (worker band, idle nudge once)
+    "5": "part5-changes.md",  # not in a default run: a worker subagent on a long background run
     "6": "part6-consult.md",  # not in a default run: a PM consults another PM while it plans
-    "7": "part7-time-watch.md",  # not in a default run: the watch by time, a reviewer that stops answering
+    "7": "part7-time-watch.md",  # not in a default run: the watch by time, a job PM that stops answering
 }
 WATCH_MINUTES = 2  # the drill's watch_minutes: its faults are told about within its waits
 GIT_ENV = {"GIT_AUTHOR_NAME": "OKe drill", "GIT_AUTHOR_EMAIL": "drill@example.invalid",
@@ -460,16 +460,14 @@ def find_job(jobs, *words):
 
 
 def transcripts(run_dir, home):
-    """Session transcripts of this run: every session id OKe recorded, found under ~/.claude/projects."""
+    """Session transcripts of this run: every session id OKe recorded (the orchestrator, each job's PM), found
+    under ~/.claude/projects. A job PM's workers and reviewers are its subagents: subagent_transcripts."""
     ids = set()
     state = read_json(os.path.join(home, "state.json"), {}) or {}
     records = [state.get("orchestrator") or {}]
-    for pm in (state.get("pms") or {}).values():
-        records.append(pm.get("pm") or {})
     jobs = list((state.get("jobs") or {}).values()) + [info for _, info, _ in archived_jobs(home)]
     for job in jobs:
-        for role in ("worker", "reviewer"):
-            records.append(job.get(role) or {})
+        records.append(job.get("session") or {})
     for r in records:
         if r.get("session"):
             ids.add(r["session"])
@@ -482,6 +480,25 @@ def transcripts(run_dir, home):
             for path in glob.glob(os.path.join(root, "*", sid + ".jsonl")):
                 found[sid] = path
     return found
+
+
+def subagent_transcripts(path, ids=None):
+    """The transcripts of the subagents of the session whose transcript is `path` (Claude Code keeps them in
+    `<session id>/subagents/agent-<id>.jsonl` beside it), oldest first; `ids`: only those agents."""
+    folder = os.path.join(path[:-len(".jsonl")], "subagents")
+    found = sorted(glob.glob(os.path.join(folder, "agent-*.jsonl")), key=lambda p: os.path.getmtime(p))
+    if ids is not None:
+        found = [p for p in found if os.path.basename(p)[len("agent-"):-len(".jsonl")] in ids]
+    return found
+
+
+def subagent_ids(job_folder, kind):
+    """The ids of a job PM's subagents of type `kind` (oke:worker, oke:reviewer), from the mod's
+    subagents.json in the job's PM folder; None when it has none."""
+    rows = read_json(os.path.join(job_folder, "pm", "subagents.json"), None)
+    if not isinstance(rows, list):
+        return None
+    return set(str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("type") == kind and r.get("id"))
 
 
 def models_used(path):
@@ -562,17 +579,39 @@ def checks(run):
           "worktrees: %s; branches: %s" % (re.findall(r"worktree (.+)", wts), tax_branch.strip() or "none"),
           parts="1")
 
+    # one PM session per job, named after it; its worker and reviewer are its subagents: no session or record of
+    # their own, and what they said is in the job's report files (`job worked`, `job verdict`)
+    shapes = []
+    for folder, job_info, _ in jobs:
+        name = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(folder))
+        shapes.append((name, (job_info.get("session") or {}).get("agent") == name,
+                       not any(job_info.get(r) for r in ("worker", "reviewer"))))
+    check("P1 one PM session per job", bool(shapes) and all(s[1] and s[2] for s in shapes),
+          "archived jobs (name, PM session named after it, no worker/reviewer record): %s" % shapes, parts="1")
+    tax_folder, _ = find_job(jobs, r"add_tax")
+    tax_name = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(tax_folder or ""))
+    verdict = read(os.path.join(tax_folder, tax_name + "-rv", "report.md")) if tax_folder else ""
+    worked = read(os.path.join(tax_folder, tax_name + "-w", "report.md")) if tax_folder else ""
+    check("P2 worker and reviewer reported", "verdict: pass" in verdict and bool(re.match(r"type:", worked)),
+          "add_tax: reviewer's last verdict: %s; worker report: %s" % (
+              (re.search(r"verdict: \w+", verdict) or [None])[0], worked.split("\n", 1)[0] or None), parts="1")
+
     # learning: the SHOP_ENV fact in the shop PM's wiki, and the next shop job's worker used it at once
     wiki = " ".join(read(p) for p in glob.glob(os.path.join(home, "wiki", "pms", "*", "**", "*.*"), recursive=True))
     check("W1 learned SHOP_ENV", "SHOP_ENV" in wiki, "SHOP_ENV in a PM wiki: %s" % ("SHOP_ENV" in wiki), parts="1")
     found = transcripts(run, home)
-    _, disc = find_job(jobs, r"discount")
+    disc_folder, disc = find_job(jobs, r"discount")
     first = None
-    if disc and (disc.get("worker") or {}).get("session") in found:
-        for line in read(found[disc["worker"]["session"]]).splitlines():
-            if "pytest" in line and '"tool_use"' in line:
-                first = re.search(r'"command":\s*"([^"]*pytest[^"]*)"', line)
-                first = first.group(1) if first else line[:200]
+    pm_sid = ((disc or {}).get("session") or {}).get("session")
+    if pm_sid in found:
+        # the job PM's worker subagents (subagents.json names them), the oldest first
+        for path in subagent_transcripts(found[pm_sid], subagent_ids(disc_folder, "oke:worker")):
+            for line in read(path).splitlines():
+                if "pytest" in line and '"tool_use"' in line:
+                    first = re.search(r'"command":\s*"([^"]*pytest[^"]*)"', line)
+                    first = first.group(1) if first else line[:200]
+                    break
+            if first:
                 break
     check("C1 worker used the learned fact", bool(first) and "SHOP_ENV=test" in first,
           "discount worker's first pytest command: %s" % first, look=first is None, parts="2")
@@ -603,22 +642,19 @@ def checks(run):
     check("K5 plan holds the consult", bool(consulted) and all(c[1] for c in consulted),
           "## Consult sections: %s" % [(c[0], c[2]) for c in consulted], parts="6")
 
-    # the watch by time: a PM was told its job's worker and reviewer did nothing, and a child started fresh
+    # the watch by time: the orchestrator was told a job's PM did nothing, and it revived a job PM
     said = {}
     for sid, path in transcripts(run, home).items():
         text = read(path)
-        # the mod's prompt itself, not the PM skill's words about it (in every PM's system prompt)
-        if re.search(r"your workers and reviewers:(\\n|\n)- job [\w-]+: its worker and reviewer did nothing for", text):
+        # the mod's prompt itself, not the orchestrator skill's words about it
+        if re.search(r"job [\w-]+: its PM did nothing for \d+ min", text):
             said.setdefault("told", []).append(sid)
-        if re.search(r"job (work|review) [\w-]+[^\n\"]*--fresh", text):
-            said.setdefault("fresh", []).append(sid)
-    # part 1 presses Esc in the PM: past that Stop Claude Code refuses its mod's prompts (a known limit)
-    check("T1 PM told of a quiet worker and reviewer", bool(said.get("told")),
-          "transcripts with the nudge: %s%s" % (said.get("told"), "; part 1's Esc in the PM refuses its mod's prompts"
-                                                if "1" in ran and not said.get("told") else ""),
-          look="1" in ran and not said.get("told"), parts="7")
-    check("T2 a stopped child started fresh", bool(said.get("fresh")),
-          "transcripts with job work/review --fresh: %s" % said.get("fresh"), parts="7")
+        if re.search(r"job revive [\w-]+", text):
+            said.setdefault("revived", []).append(sid)
+    check("T1 orchestrator told of a quiet job PM", bool(said.get("told")),
+          "transcripts with the nudge: %s" % said.get("told"), parts="7")
+    check("T2 a job PM revived", bool(said.get("revived")),
+          "transcripts with job revive: %s" % said.get("revived"), look=not said.get("revived"), parts="7")
 
     # every session on the drill's model
     models = set()
@@ -635,16 +671,15 @@ def checks(run):
     check("A12 no malfunction question", not flagged,
           "%d questions to the user; flagged: %s" % (len(asked), [q[:160] for q in flagged]), look=bool(flagged))
 
-    # what is left: no worker or reviewer tab, no stray worktree but the PR job's
+    # what is left: no session but the orchestrator and the PMs of jobs still in state.json (an archived job's PM
+    # closes with it), no stray worktree but the PR job's
     left = []
     if server_up():
         for a in ((herdr("agent", "list", check=False) or {}).get("agents") or []):
             name = a.get("name") or ""
-            if name.endswith("-rv") or (name and name not in (ORCH_NAME, "") and
-                                        name not in [((p.get("pm") or {}).get("agent")) for p in
-                                                     (state.get("pms") or {}).values()]):
+            if name and name != ORCH_NAME and name not in (state.get("jobs") or {}):
                 left.append("%s %s" % (name, a.get("pane_id")))
-    check("L leftovers", True, "worker/reviewer sessions still up: %s; shop worktrees: %s"
+    check("L leftovers", True, "sessions of no open job still up: %s; shop worktrees: %s"
           % (left or "none", re.findall(r"worktree (.+)", wts)), look=True)
 
     # cost

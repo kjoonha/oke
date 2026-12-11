@@ -7,7 +7,7 @@ import unittest
 
 import team as oke
 import runtime_herdr
-from test_oke import put_pm, SpawnBase
+from test_oke import SpawnBase
 
 
 class TestHerdrTimeout(SpawnBase):
@@ -118,9 +118,10 @@ class TestCancel(SpawnBase):
     def test_a_pm_never_cancels_a_job(self):
         self.job("fix-a", "working")
         st = oke.load_state()
-        put_pm(st, oke.repo_key(self.repo), {"agent": "pm-toy", "pane": "w2:p1", "session": "s-pm"})
+        st["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": "w2:p1", "session": "s-pm", "runtime": "herdr"}
         oke.save_state(st)
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s-pm"
+        self.fake({})
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 1)
         self.assertIn("only the user gives a job up", self.err)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")

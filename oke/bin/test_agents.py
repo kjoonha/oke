@@ -9,7 +9,6 @@ import unittest
 
 from test_oke import put_pm, AG, AGENT, E, J, SpawnBase, help_ok
 import team as oke
-import testutil
 
 
 def PINFO(*names):
@@ -31,8 +30,10 @@ class AgentBase(SpawnBase):
         self.key = oke.repo_key(self.repo)
         self.job("fix-a", "working")
         s = oke.load_state()
-        put_pm(s, self.key, {"agent": "pm-toy", "pane": "w1:p3", "session": "s-pm", "seq": 1,
-                             "terminal": "term-3"})
+        put_pm(s, self.key, {"agent": "pm-toy"})
+        # job fix-a's PM session (named after its job)
+        s["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": "w1:p3", "session": "s-pm", "terminal": "term-3",
+                                         "runtime": "herdr"}
         s["orchestrator"] = {"pane": "w7:p1", "session": "s-o", "cwd": self.repo}
         oke.save_state(s)
         os.makedirs(oke.pm_dir(self.pm))
@@ -50,11 +51,11 @@ class AgentBase(SpawnBase):
             f.write(text)
 
     def rec(self):
-        return oke.load_state()["pms"][self.pm]["pm"]
+        return oke.load_state()["jobs"]["fix-a"]["session"]
 
     def set_rec(self, **fields):
         s = oke.load_state()
-        s["pms"][self.pm]["pm"].update(fields)
+        s["jobs"]["fix-a"]["session"].update(fields)
         oke.save_state(s)
 
     def job_report(self, text):
@@ -72,12 +73,13 @@ class AgentBase(SpawnBase):
              "pane get": [J({"pane": {"pane_id": "w1:p3", "terminal_id": "term-3"}})],
              "pane process-info": [PINFO("bash")],
              "pane list": [J({"panes": []})],
-             "workspace create": [J({"root_pane": {"pane_id": "w9:p1"}})],
+             "workspace list": [J({"workspaces": []})],
+             "workspace create": [J({"workspace": {"workspace_id": "w9"}, "root_pane": {"pane_id": "w9:p1"}})],
              "pane split": [J({"pane": {"pane_id": "w1:p8"}})],
              "pane close": [J({"type": "ok"})],
              "agent start": [AGENT()], "agent wait": [AGENT()],
              "agent prompt": [J({"type": "agent_prompted"})],
-             "agent get": [AGENT("working", name="pm-toy", pane="w9:p1", session="s-pm2")]}
+             "agent get": [AGENT("working", name="fix-a", pane="w9:p1", session="s-pm2")]}
         s.update(over)
         self.fake(s)
 
@@ -117,7 +119,7 @@ class TestTick(AgentBase):
     def test_all_alive_writes_nothing(self):
         with io.open(oke.state_path(), encoding="utf-8") as f:
             before = f.read()
-        self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm"),
+        self.tick("w1:p3", [AG("fix-a", pane="w1:p3", session="s-pm"),
                             AG(None, pane="w7:p1", session="s-o")])
         with io.open(oke.state_path(), encoding="utf-8") as f:
             self.assertEqual(f.read(), before)
@@ -125,31 +127,32 @@ class TestTick(AgentBase):
     def test_records_a_pm_session_that_spawn_could_not_see(self):
         self.set_rec(session=None)
         self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"),
-                            AG("pm-toy", pane="w1:p3", session="s-new")])
+                            AG("fix-a", pane="w1:p3", session="s-new")])
         self.assertEqual(self.rec()["session"], "s-new")
 
     def test_new_events_from_offset(self):
-        oke.log_event("started pm-toy pane w1:p3")
+        oke.log_event("started fix-a pane w1:p3")
         # no offset yet: a mod that just started does not replay old events
-        first = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("pm-toy", pane="w1:p3")])
+        first = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("fix-a", pane="w1:p3")])
         self.assertEqual(first["events"], [])
-        oke.log_event("gave_up pm-toy")
-        again = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("pm-toy", pane="w1:p3")],
+        oke.log_event("gave_up fix-a")
+        again = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("fix-a", pane="w1:p3")],
                           "--events-from", str(first["events_offset"]))
         self.assertEqual(len(again["events"]), 1)
-        self.assertIn("gave_up pm-toy", again["events"][0])
+        self.assertIn("gave_up fix-a", again["events"][0])
 
     def test_board_tree(self):
-        self.write_file(os.path.join(oke.pm_dir(self.pm), "board.md"), "## Now\nplanning\n")
+        self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "board.md"), "## Now\nplanning\n")
         out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"),
-                                  AG("pm-toy", pane="w1:p3", status="working")], "--board")
+                                  AG("fix-a", pane="w1:p3", status="working")], "--board")
         repo = out["board"][0]
-        self.assertEqual(repo["pm"]["agent"], "pm-toy")
-        self.assertEqual(repo["pm"]["status"], "working")
-        self.assertIn("planning", repo["pm"]["board"])
+        self.assertIsNone(repo["pm"])  # a role has no session: each job has its PM
         job = repo["jobs"][0]
         self.assertEqual((job["job"], job["phase"]), ("fix-a", "working"))
-        self.assertEqual(job["agents"], [])
+        self.assertEqual([(a["agent"], a["role"], a["status"]) for a in job["agents"]], [("fix-a", "pm", "working")])
+        self.assertEqual(job["pm"]["agent"], "fix-a")
+        self.assertIn("planning", job["pm"]["board"])
+        self.assertEqual(job["subagents"], 0)
         self.assertIn("pending", job)
         self.assertFalse(job["subagent"])
         self.job_report("type: waiting\nseq: 2\non: work subagent a7\n---\n")
@@ -158,47 +161,48 @@ class TestTick(AgentBase):
 
     def test_a_plain_sessions_board_is_every_pms_jobs(self):
         # basic mode: no role, the board only when the mod asks for it
-        out = self.tick("w9:p9", [AG("pm-toy", pane="w1:p3", status="working")])
+        out = self.tick("w9:p9", [AG("fix-a", pane="w1:p3", status="working")])
         self.assertIsNone(out["board"])
-        out = self.tick("w9:p9", [AG("pm-toy", pane="w1:p3", status="working")], "--board")
+        out = self.tick("w9:p9", [AG("fix-a", pane="w1:p3", status="working")], "--board")
         self.assertIsNone(out["role"])
-        self.assertEqual((out["board"][0]["pm"]["agent"], out["board"][0]["pm"]["status"]), ("pm-toy", "working"))
-        self.assertEqual(out["board"][0]["jobs"][0]["job"], "fix-a")
+        job = out["board"][0]["jobs"][0]
+        self.assertEqual((job["job"], job["pm"]["agent"], job["pm"]["status"]), ("fix-a", "fix-a", "working"))
 
-    def test_board_shows_the_pms_todos_and_cost_and_tick_names_its_folder(self):
+    def test_board_shows_the_job_pms_todos_and_cost_and_tick_names_its_folder(self):
         todos = [{"content": "write test", "status": "completed"}, {"content": "fix", "status": "in_progress"},
                  "junk", {"content": "docs"}]
-        self.write_file(os.path.join(oke.pm_dir(self.pm), "todos.json"), json.dumps(todos))
-        self.write_file(os.path.join(oke.pm_dir(self.pm), "usage.json"), json.dumps({"usd": 0.42}))
-        out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("pm-toy", pane="w1:p3")], "--board")
-        pm = out["board"][0]["pm"]
+        self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "todos.json"), json.dumps(todos))
+        self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "usage.json"), json.dumps({"usd": 0.42}))
+        out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("fix-a", pane="w1:p3")], "--board")
+        pm = out["board"][0]["jobs"][0]["pm"]
         self.assertEqual(pm["todos"], [{"content": "write test", "status": "completed"},
                                        {"content": "fix", "status": "in_progress"},
                                        {"content": "docs", "status": "pending"}])
         self.assertEqual(pm["cost"], 0.42)
-        me = self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm")])
-        self.assertEqual(os.path.normcase(me["folder"]), os.path.normcase(oke.pm_dir(self.pm)))
+        self.assertEqual(out["board"][0]["jobs"][0]["now"], "fix")
+        me = self.tick("w1:p3", [AG("fix-a", pane="w1:p3", session="s-pm")])
+        self.assertEqual(os.path.normcase(me["folder"]), os.path.normcase(oke.pm_job_dir("fix-a").replace("\\", "/")))
 
-    def test_a_pms_tick_carries_its_quiet_jobs_nudge(self):
-        # Rule 2 reaches the PM through its own tick: the job's worker owes an answer and nobody did anything
+    def test_a_job_pms_tick_names_its_job_and_role_and_has_no_nudges(self):
         self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), "seq: 1\n---\nwork\n")
         s = oke.load_state()
-        s["jobs"]["fix-a"]["worker"] = {"agent": "fix-a", "session": "s-w"}
         s["jobs"]["fix-a"]["sent_seq"] = 1
         oke.save_state(s)
-        self.write_file(os.path.join(oke.child_folder("fix-a", "worker"), "assignment.md"), "agent: fix-a\n---\n")
         old = time.time() - 3 * 3600
         for d, _, fs in os.walk(self.home):
             for f in fs:
                 os.utime(os.path.join(d, f), (old, old))
-        me = self.tick("w1:p3", [AG("pm-toy", pane="w1:p3", session="s-pm")])
-        self.assertEqual(me["role"], "pm")
-        self.assertEqual([n["text"].split(":")[0] for n in me["nudges"]], ["job fix-a"])
+        me = self.tick("w1:p3", [AG("fix-a", pane="w1:p3", session="s-pm")])
+        self.assertEqual((me["role"], me["agent"], me["pm"]), ("pm", "fix-a", "pm-toy"))
+        self.assertEqual(list(me["job_info"]), ["fix-a"])
+        self.assertEqual(me["job_info"]["fix-a"]["phase"], "working")
+        self.assertIsNone(me["job_info"]["fix-a"]["review_round"])
+        self.assertEqual(me["nudges"], [])  # its workers are its subagents: it sees them itself
 
 
 class TestBoundary(AgentBase):
     def boundary(self, pane):
-        self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm"),
+        self.fake({"agent list": [J({"agents": [AG("fix-a", pane="w1:p3", session="s-pm"),
                                                 AG(None, pane="w7:p1", session="s-o")]})]})
         self.assertEqual(self.cli("boundary", "--pane", pane), 0)
         return json.loads(self.out)
@@ -224,7 +228,7 @@ class TestBoundary(AgentBase):
         self.write_file(os.path.join(self.home, "config.json"), '{"compact_min_percent": 50}')
         self.assertEqual(self.boundary("w1:p3")["min_percent"], 50)
 
-    def test_a_pms_next_work_is_its_other_open_jobs(self):
+    def test_a_job_pms_boundary_is_its_own_job_only(self):
         # in a checkout of its own: two jobs in one checkout take turns
         self.assertEqual(self.cli("job", "new", "fix-b", "--repo", self.git_repo("other")), 0, self.err)
         self.advance("fix-b", "working")
@@ -238,8 +242,7 @@ class TestBoundary(AgentBase):
                 self.write_file(os.path.join(folder, "report.md"), "seq: 1\n%s\n---\n.\n" % seq_line)
         out = self.boundary("w1:p3")
         self.assertEqual(out["answered"], ["fix-a:1"])
-        self.assertIn("job fix-b is open (", out["next"])
-        self.assertIn("fix-b goal", out["next"])
+        self.assertNotIn("fix-b", out["next"])  # fix-b has its own PM
         self.assertIn("job fix-a is open (", out["next"])  # answered, but it comes back
 
 
@@ -284,14 +287,15 @@ class TestSpawnTerminal(AgentBase):
     def spawn_scenario(self):
         self.fake({"agent list": [J({"agents": []})], "pane split": [J({"pane": {"pane_id": "w1:p9"}})],
                    "agent start": [AGENT()], "agent wait": [AGENT()], "agent prompt": [J({"type": "agent_prompted"})],
-                   "agent get": [AGENT("working", name="pm-toy", pane="w1:p9", session="s-pm9")],
+                   "agent get": [AGENT("working", name="fix-a", pane="w1:p9", session="s-pm9")],
                    "pane get": [J({"pane": {"pane_id": "w1:p9", "terminal_id": "term-9"}})]})
 
     def test_spawn_records_the_terminal_of_its_pane(self):
-        a = self.assignment("pm-toy", "pm")
+        self.set_rec(agent=None, session=None)
         self.spawn_scenario()
-        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
+        self.assertEqual(self.cli("spawn", "fix-a", "--pane", "w1:p9"), 0, self.err)
         self.assertEqual(self.rec()["terminal"], "term-9")
+
 
 class TestLock(AgentBase):
     def test_a_file_system_without_locks_is_an_error_not_a_held_lock(self):
@@ -355,24 +359,24 @@ class TestByName(AgentBase):
         # seen live: `oke close <pm>` -> pane_not_found; only the pane id worked
         self.fake({"agent list": [J({"agents": [AG(None, pane="w2C:p14", session="s-pm")]})],
                    "pane close": [J({})]})
-        self.assertEqual(self.cli("close", "pm-toy"), 0, self.err)
+        self.assertEqual(self.cli("close", "fix-a"), 0, self.err)
         self.assertIn(["pane", "close", "w2C:p14"], self.calls())
-        self.assertEqual(json.loads(self.out), {"closed": "pm-toy", "place": "w2C:p14"})
+        self.assertEqual(json.loads(self.out), {"closed": "fix-a", "place": "w2C:p14"})
 
     def test_keys_and_read_by_name_reach_a_session_herdr_knows_by_another_name(self):
         self.fake({"agent list": [J({"agents": [AG("claude-7", pane="w2C:p14", session="s-pm")]})],
                    "agent send-keys": [J({})], "agent read": [{"stdout": "screen\n", "exit": 0}]})
-        self.assertEqual(self.cli("keys", "pm-toy", "esc"), 0, self.err)
+        self.assertEqual(self.cli("keys", "fix-a", "esc"), 0, self.err)
         self.assertIn(["agent", "send-keys", "claude-7", "esc"], self.calls())
-        self.assertEqual(self.cli("read", "pm-toy"), 0, self.err)
+        self.assertEqual(self.cli("read", "fix-a"), 0, self.err)
         self.assertEqual(self.out, "screen\n")
 
     def test_close_by_name_of_an_agent_that_does_not_run_closes_nothing(self):
         # found in review: its recorded pane may hold another agent after a herdr restart
         self.fake({"agent list": [J({"agents": [AG("someone", pane="w1:p3", session="s-x")]})],
                    "pane close": [J({})]})
-        self.assertEqual(self.cli("close", "pm-toy"), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"closed": "pm-toy", "running": False})
+        self.assertEqual(self.cli("close", "fix-a"), 0, self.err)
+        self.assertEqual(json.loads(self.out), {"closed": "fix-a", "running": False})
         self.assertFalse([c for c in self.calls() if c[:2] == ["pane", "close"]])
 
     def test_the_word_orchestrator_names_no_agent(self):
@@ -381,15 +385,22 @@ class TestByName(AgentBase):
         self.assertNotIn(["pane", "close", "w7:p1"], self.calls())
 
     def test_attach_to_a_pm_that_does_not_run_says_how_to_start_it(self):
-        self.fake({"agent list": [J({"agents": []})], "agent focus": [E("agent_not_found", "pm-toy")]})
-        self.assertEqual(self.cli("attach", "pm-toy"), 1)
-        self.assertIn("pm revive", json.loads(self.out)["hint"])
+        self.fake({"agent list": [J({"agents": []})], "agent focus": [E("agent_not_found", "fix-a")]})
+        self.assertEqual(self.cli("attach", "fix-a"), 1)
+        self.assertIn("job revive fix-a", json.loads(self.out)["hint"])
 
 
 class TestDeadPmGetsAFreshSession(AgentBase):
+    def setUp(self):
+        AgentBase.setUp(self)
+        self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), "job: fix-a\nseq: 1\n---\n")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["sent_seq"] = 1  # handed to its PM: `pm revive` revives it
+        oke.save_state(s)
+
     def test_revive_fresh_closes_a_running_pm_and_starts_a_new_session(self):
         # seen live after an update: a resumed PM kept the old way of working; no way to start it fresh
-        self.scenario(**{"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]}),
+        self.scenario(**{"agent list": [J({"agents": [AG("fix-a", pane="w1:p3", session="s-pm")]}),
                                         J({"agents": []})]})
         self.assertEqual(self.cli("pm", "revive", self.pm, "--fresh"), 0, self.err)
         self.assertIn(["pane", "close", "w1:p3"], self.calls())
@@ -397,69 +408,69 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         self.assertEqual(len(start), 1)
         self.assertNotIn("--resume", start[0])
 
-
     def test_revive_fresh_stops_when_the_pm_will_not_close(self):
-        self.scenario(**{"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})
+        self.scenario(**{"agent list": [J({"agents": [AG("fix-a", pane="w1:p3", session="s-pm")]})]})
         oke.STOP_POLLS, old = 1, oke.STOP_POLLS
         self.addCleanup(setattr, oke, "STOP_POLLS", old)
         self.assertEqual(self.cli("pm", "revive", self.pm, "--fresh"), 1)
-        self.assertIn("still runs", self.err)
+        self.assertIn("still runs", json.loads(self.out)["failed"]["fix-a"])  # each job PM says its own
         self.assertFalse(started(self.calls()))
 
     def test_work_for_a_dead_pm_resumes_its_conversation(self):
         self.scenario()
-        self.assertEqual(oke.pm_running("pm-toy"), "resumed")  # an open job: its conversation goes on
+        self.assertEqual(oke.job_pm_running("fix-a"), "resumed")  # an open job: its conversation goes on
         start = started(self.calls())
         self.assertEqual(len(start), 1)
         self.assertIn("w9:p1", start[0])
         self.assertIn("--resume", start[0])
-        self.assertIn("pm-toy", start[0][start[0].index("--name"):][:30])  # its session's name: SendMessage reaches it
+        self.assertIn("fix-a", start[0][start[0].index("--name"):][:30])  # its session's name: SendMessage reaches it
         prompt = self.argv_of("agent", "prompt")[0][3]
-        self.assertIn("You are OKe PM pm-toy", prompt)
+        self.assertIn("You are OKe PM fix-a, the PM of job fix-a only (role pm-toy)", prompt)
+        self.assertIn("Your job's assignment is ", prompt)
         self.assertEqual(self.rec()["pane"], "w9:p1")
 
     def test_a_revived_pm_closes_its_dead_tab(self):
         self.set_rec(pane="w1:p3", terminal="term-3")
         self.scenario()
-        self.assertEqual(oke.pm_running("pm-toy"), "resumed")
+        self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
         self.assertIn(["pane", "close", "w1:p3"], self.calls())
         # herdr gave that pane id to another terminal (the user's, after a restart): left alone
         self.set_rec(pane="w1:p3", terminal="term-old")
         self.scenario()
-        oke.pm_running("pm-toy")
+        oke.job_pm_running("fix-a")
         self.assertNotIn(["pane", "close", "w1:p3"], self.calls())
         # an agent still runs there: left alone
-        self.set_rec(pane="w1:p3", terminal="term-3", agent="gone-pm")
+        self.set_rec(pane="w1:p3", terminal="term-3", session="s-gone")
         self.scenario(**{"agent list": [J({"agents": []}), J({"agents": []}),
                                         J({"agents": [AG("someone", pane="w1:p3", session="s-x")]})]})
-        oke.pm_running("pm-toy")
+        oke.job_pm_running("fix-a")
         self.assertNotIn(["pane", "close", "w1:p3"], self.calls())
 
     def test_a_pm_that_fails_to_start_leaves_no_tab(self):
         # seen live: each failed start left a tab with a stuck claude (four calcpm tabs)
         self.scenario(**{"agent start": [E("unexpected")]})
-        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
         self.assertIn(["pane", "close", "w9:p1"], self.calls())
 
     def test_a_failed_start_keeps_its_tab_when_it_may_hold_an_agent(self):
         # at a dialog: the user answers it there
         self.scenario(**{"agent start": [E("unexpected", "claude stopped at a dialog")]})
-        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
         self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
         # an agent runs in the new tab after all: the start only looked failed
         self.scenario(**{"agent start": [E("unexpected")],
                          # the 5th list is the one after the failed starts (resumed, then fresh)
                          "agent list": [J({"agents": []})] * 4 + [
                              J({"agents": [AG("someone", pane="w9:p1", session="s-y")]}), J({"agents": []})]})
-        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
         self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
         # herdr cannot list its agents: unknown, so the tab stays
         self.scenario(**{"agent start": [E("unexpected")],
                          "agent list": [J({"agents": []})] * 4 + [E("herdr_unavailable"), J({"agents": []})]})
-        self.assertRaises(oke.StateError, oke.pm_running, "pm-toy")
+        self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
         self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
 
     def test_a_live_pm_is_left_alone(self):
-        self.fake({"agent list": [J({"agents": [AG("pm-toy", pane="w1:p3", session="s-pm")]})]})
-        self.assertEqual(oke.pm_running("pm-toy"), "alive")
+        self.fake({"agent list": [J({"agents": [AG("fix-a", pane="w1:p3", session="s-pm")]})]})
+        self.assertEqual(oke.job_pm_running("fix-a"), "alive")
         self.assertEqual(started(self.calls()), [])

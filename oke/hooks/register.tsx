@@ -1,7 +1,8 @@
 // OKe mod: a thin shell around bin/oke.py. It ticks the watcher every 10 s
-// (orchestrator and PM only), tells the agent once its turn ended what the
-// sessions it watches cannot say themselves (the watch's nudges), and draws
-// the /oke:board pane. All decisions live in oke.py, where they are tested against a fake herdr.
+// (orchestrator and job PMs only), tells the orchestrator once its turn ended what the
+// PMs it watches cannot say themselves (the watch's nudges), keeps a job PM's worker and
+// reviewer subagents to their job, and draws the /oke:board pane. All decisions live in
+// oke.py, where they are tested against a fake herdr.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -9,7 +10,6 @@ import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
-const COMPACT_HOLD_MS = 120_000  // the longest a PM's boundary compaction holds its nudges
 const UNKNOWN_EVERY = 6 // ticks: a session that is not (yet) an OKe agent is checked every 60 s
 // a plain session opened the board: it looks every tick and asks for every PM's jobs
 let boardShown = false
@@ -49,9 +49,6 @@ let aliases: [string, string][] = []
 let theme: string | null = null  // config.json `theme`: the band's characters
 let statusOn = true  // config.json `statusline`: OKe's row on the status line
 let icons = 'emoji'  // config.json `icons`: emoji, nerd or plain
-// a worker's or reviewer's session (no role of its own): the job folder its launch named, where its task list goes
-let childFolder: string | null = null
-let child: { role: 'worker' | 'reviewer', job: string } | null = null  // childFolder's role and job, for the band
 // a PM's own memory.md and what it learned today (tick), for the status line
 let pmStats: { memory?: Memory | null, today?: number } | null = null
 let statusDrawn = false  // the status line carries OKe's row: the band leaves its own status line out
@@ -66,11 +63,138 @@ let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
 let inTurn: boolean | null = null
-// a PM's open jobs (tick): where each works and its phase
-export type JobInfo = { cwd: string | null, phase: string }
+// a job PM's one open job (tick): where it works, its phase, the review round `job review` last opened and the
+// reviewer's prompt it printed for that round
+export type JobInfo = { cwd: string | null, phase: string, review_round?: number | null, reviewer_prompt?: string | null }
 let jobInfo: Record<string, JobInfo> = {}
-// a PM's subagents by id: the job each works for (its prompt named it), whose usage.csv gets its turns
-const usageJobs = new Map<string, string>()
+// the role whose wiki a job PM's worker subagents get (the tick's `pm`, else the board row that holds its job)
+let wikiName: string | null = null
+
+/** A job PM's one job: the one key of its job_info; null for anyone else, or a PM whose job is closed. */
+export function pmJob(info: Record<string, JobInfo>): string | null {
+  const jobs = Object.keys(info ?? {})
+  return jobs.length === 1 ? jobs[0]! : null
+}
+
+const WORKER = 'oke:worker'
+const REVIEWER = 'oke:reviewer'
+
+/** The refusal for an Agent call starting `type` with `prompt`, else null. Only a job PM starts a worker or a
+ * reviewer, each for its own job; a reviewer only with the prompt `job review` printed for the job's current
+ * round, so the PM cannot steer what it checks (the reviewer's independence). */
+export function spawnDenied(who: string | null, info: Record<string, JobInfo>, type: string, prompt: string): string | null {
+  if (type !== WORKER && type !== REVIEWER) return null
+  if (who !== 'pm') return `OKe: only a job's PM starts ${type} subagents.`
+  const job = pmJob(info)
+  if (!job) return `OKe: ${type} works for your one open job, and OKe lists none open for you now.`
+  const text = String(prompt ?? '').replace(/^\s+/, '')
+  if (type === WORKER) {
+    return text.startsWith(`Job ${job}:`) ? null
+      : `OKe: an oke:worker's prompt starts with \`Job ${job}:\` (your job), then its task.`
+  }
+  // the very line `job review` printed for the job's current round (the tick's reviewer_prompt), nothing added
+  const want = info[job]?.reviewer_prompt
+  return typeof want === 'string' && want.trim() !== '' && String(prompt ?? '').trim() === want.trim() ? null
+    : `OKe: run \`job review ${job}\` and spawn oke:reviewer with exactly the reviewer_prompt it printed.`
+}
+
+// the oke commands only one kind of subagent runs: its own report, which OKe holds as what it said
+const OWN_REPORTS: Record<string, [string, string]> = {
+  verdict: [REVIEWER, 'only the round\'s oke:reviewer subagent runs `job verdict` (the reviewer gives its own verdict; the job PM never does). Spawn one with the reviewer_prompt `job review` printed.'],
+  worked: [WORKER, 'only an oke:worker subagent runs `job worked` (a worker writes its own report). Have a worker report its work.'],
+}
+// the shell tools whose `command` the report guards read
+const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor']
+// the Agent tool, and its older name: a spawn guard missed under either is no guard
+const AGENT_TOOLS = ['Agent', 'Task']
+
+/** `command` as the report guards read it: quotes, backslashes and carets gone (`"job" ver"dict"`, `job\ verdict`
+ * and cmd's `ver^dict` all read `job verdict`), brackets, commas and shell operators as blanks, blanks collapsed,
+ * lower case. A model that takes a shortcut writes the plain words; one that hides them meant to. */
+export function normCommand(command: string): string {
+  return String(command ?? '').replace(/['"`\\^]/g, '').replace(/[,;()[\]{}|&+<>=]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+/** Whether `command` runs the oke CLI: `oke.py`, the `$OKE` / `%OKE%` / `$env:OKE` variable, or the plugin's
+ * bin folder `bin`. Never the bare letters "oke", which "invoke", "token" and "broken" hold. */
+export function runsOke(command: string, bin?: string): boolean {
+  const c = fwd(String(command ?? '')).toLowerCase()
+  return /oke\.py\b/.test(c) || /\$\{?oke\b|%oke%|\$env:oke\b/.test(c) || (!!bin && c.includes(fwd(bin).toLowerCase()))
+}
+
+export type ReportGuard = { deny: string } | { command: string } | null
+
+/** What the mod does with a shell command `command` run by loop `id` (undefined: the session's own loop) of
+ * subagent type `caller` (null: the session's own loop, or a subagent OKe cannot tell): null when it gives no
+ * `job verdict` / `job worked`; else `{ deny }`, or for the one subagent type whose own report it is, `{ command }`
+ * with ` --by <id>` put after the words, which oke.py checks against the job PM's subagents.json. So a PM cannot
+ * give the verdict on its own job's change, nor write a worker's report, and a forgery would have to be meant. */
+export function reportGuard(command: string, caller: string | null, id: string | undefined, bin?: string): ReportGuard {
+  const text = String(command ?? '')
+  const said = [...new Set([...normCommand(text).matchAll(/\bjob (verdict|worked)\b/g)].map(m => m[1]!))]
+  if (!said.length) return null
+  for (const kind of said) {
+    const [type, why] = OWN_REPORTS[kind]!
+    if (caller !== type || !id) return { deny: `OKe: ${why}` }
+  }
+  const kind = said[0]!
+  if (/(^| )--by\b/.test(normCommand(text))) return { deny: 'OKe: no `--by` of your own: OKe adds who you are.' }
+  const m = new RegExp(`\\bjob\\s+${kind}\\b`).exec(text)
+  if (!m || !runsOke(text, bin)) {
+    return { deny: `OKe: run \`job ${kind}\` plainly, as your prompt's oke command: \`<oke> job ${kind} <job> ...\`.` }
+  }
+  const at = m.index + m[0].length
+  return { command: `${text.slice(0, at)} --by ${id}${text.slice(at)}` }
+}
+
+// a language's inline code (`python -c`, `node -e`, `pwsh -Command`): what it runs is in the command itself
+const INLINE_CODE = /\b(?:python[\d.]*|py|node|deno|perl|ruby|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\b[^|;&]*?\s-(?:c|e|command|encodedcommand)\b/i
+// a script file a command runs
+const SCRIPT_FILE = /(?:^|[\s'"=(&;|])((?:[A-Za-z]:)?[^\s'"&;|()<>]*\.(?:sh|ps1|py|bat|cmd))(?=$|[\s'"&;|)<>])/gi
+const REPORT_WORD = /\b(?:verdict|worked)\b/
+
+/** The refusal for a job PM's shell command that runs inline code mentioning a verdict or a work report (the
+ * words, after normCommand), else null: code that runs `job verdict` is no shortcut a model takes by mistake. */
+export function inlineDenied(command: string): string | null {
+  return INLINE_CODE.test(String(command ?? '')) && REPORT_WORD.test(normCommand(command))
+    ? 'OKe: inline code that mentions a verdict or a work report is refused to a job PM: `job verdict` is its reviewer\'s and `job worked` its workers\'.'
+    : null
+}
+
+/** The script files a shell command runs (`.sh`, `.ps1`, `.py`, `.bat`, `.cmd`), but OKe's own (under `bin`). */
+export function scriptPaths(command: string, bin?: string): string[] {
+  const own = bin ? fwd(bin).toLowerCase() : null
+  return [...String(command ?? '').matchAll(SCRIPT_FILE)].map(m => m[1]!)
+    .filter(p => !(own && fwd(p).toLowerCase().startsWith(own)))
+}
+
+/** Whether a script's text mentions a verdict or a work report (after normCommand). */
+export function scriptMentions(text: string): boolean {
+  return REPORT_WORD.test(normCommand(text))
+}
+
+/** The refusal for an Edit or Write of a review round's files (`jobs/<job>/<job>-rv/`, OKe's and the reviewer's)
+ * in a job PM's session, else null: what the reviewer reads is what `job review` wrote, unsteered. */
+export function reviewFilesDenied(tool: string, input: any, home: string | null): string | null {
+  if (!home || !['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) return null
+  const win = /^[a-z]:/i.test(home)
+  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
+  const file = norm(String(input?.file_path ?? input?.notebook_path ?? ''))
+  const jobs = norm(home).replace(/\/+$/, '') + '/jobs/'
+  if (!file.startsWith(jobs)) return null
+  const m = /^([^/]+)\/([^/]+)\//.exec(file.slice(jobs.length))
+  return m && m[2] === `${m[1]}-rv`
+    ? 'OKe: a review round\'s files are OKe\'s and its reviewer\'s: `job review` writes them, and the reviewer reads them as written.'
+    : null
+}
+
+/** The refusal for a job PM's SendMessage to `to`, whose subagent type is `type` (null: none OKe knows), else
+ * null. A reviewer is never continued: what the PM would tell it is steering, and a new round is a new reviewer. */
+export function sendDenied(to: string, type: string | null): string | null {
+  return type === REVIEWER
+    ? `OKe: a reviewer is never continued (${to} is an oke:reviewer): its verdict stands as given. For another review, run \`job review\` and spawn a new oke:reviewer with the reviewer_prompt it prints.`
+    : null
+}
 
 /** `text` with each real path of `aliases` written as the path OKe names it: a folder reached
  * through a symbolic link has two names, and the state-file guard compares OKe's. */
@@ -87,9 +211,9 @@ export function canonPaths(text: string, aliases: [string, string][]): string {
 }
 
 // a PM's subagents whose prompt gets the wikis' snapshot: they start with no context of the PM's
-// (a fork inherits it; the researcher and Explore need no memory)
-// a reviewer gets no wiki: it judges the change by what it reads, not by what anyone remembers
-const SNAPSHOT_TYPES = ['general-purpose']
+// (a fork inherits it; the researcher and Explore need no memory). A worker gets it as its session's
+// assignment did; a reviewer gets no wiki: it judges the change by what it reads, not by what anyone remembers
+const SNAPSHOT_TYPES = ['general-purpose', WORKER]
 const SNAPSHOT_HEAD = '## Memory snapshot'
 
 /** Whether a PM's Agent call `e` starts a subagent that gets the wikis' snapshot in its prompt. */
@@ -116,14 +240,6 @@ export function withSnapshot(prompt: string, text: string): string {
 /** The id of the subagent loop a tool call runs in, absent on the main loop. */
 function loopId(e: any): string | undefined {
   return e?.agentId ?? e?.agent_id ?? undefined
-}
-
-/** The job a PM's Agent call works for (`Job <job>: ...`) and the kind of subagent it starts (research,
- * explore), else null: its prompt does not name a job in a form OKe reads. */
-export function subagentJob(type: string, prompt: string): { job: string, kind: string } | null {
-  const named = /^\s*Job\s+([a-z0-9][a-z0-9-]*)\s*:/i.exec(prompt)
-  if (!named) return null
-  return { job: named[1]!.toLowerCase(), kind: type === 'oke:researcher' ? 'research' : 'explore' }
 }
 
 /** Did an AskUserQuestion call come back with the user's answers? */
@@ -192,6 +308,11 @@ function runInit(mine?: { stdin?: string }): any {
 /** The path of `oke.py`, with forward slashes. */
 function okeScript($: any): string {
   return fwd(`${$.plugin.root}/bin/oke.py`)
+}
+
+/** The plugin's bin folder, with forward slashes: a command naming it runs the oke CLI. */
+function okeBin($: any): string {
+  return fwd(`${$.plugin.root}/bin`)
 }
 
 /** A path with forward slashes. */
@@ -301,7 +422,7 @@ async function refreshLearnedOnce($: any): Promise<void> {
  * beside the prompt; null when nothing. Python runs only when learned.log grew past what the session has
  * seen (`sessions/<id>.seen`, which `oke hook prompt` keeps), so a prompt with no news costs one stat. */
 async function learnedNews($: any): Promise<string | null> {
-  if (role !== null || child || !sessionId) return null
+  if (role !== null || !sessionId) return null
   try {
     if (!(await sessionBound($))) return null
     const base = await okeBase($)
@@ -381,8 +502,14 @@ async function tick($: any, fresh = false) {
     // oke.py resolves some through their links (seen live: a PM refused its own job folder)
     if (folder) folder = canonPaths(folder, aliases)
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
+    // the role a job PM works for: its wiki is the one its workers get. The tick may name it (`pm`); else the
+    // board row (its role's) that holds its job
+    const mine = pmJob(jobInfo)
+    const row = Array.isArray(out.board) ? (out.board as BoardPm[]).find(r => r.jobs?.some(j => j.job === mine)) : null
+    wikiName = role !== 'pm' ? null : typeof out.pm === 'string' && out.pm ? out.pm : row?.name ?? wikiName
     eventsOffset = out.events_offset
-    if (role === 'pm' || role === 'orchestrator') noteNudges(Array.isArray(out.nudges) ? out.nudges : [])
+    // the watch tells the orchestrator only: a job PM's subagents are its own to watch
+    if (role === 'orchestrator') noteNudges(Array.isArray(out.nudges) ? out.nudges : [])
     if (role === 'orchestrator') {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
     }
@@ -418,8 +545,8 @@ async function tick($: any, fresh = false) {
   }
 }
 
-// OKe's watch, by time (oke.py child_nudges, quiet_nudges): the agents one level down that owe an answer and did
-// nothing for a while. A PM hears about its job's worker and reviewer, the orchestrator about its PMs. Each
+// OKe's watch, by time (oke.py quiet_nudges): the job PMs that owe an answer and did nothing for a while, told to
+// the orchestrator (a job PM's subagents are its own to watch). Each
 // nudge's key changes after 1, 2, 4, 8, ... quiet periods and with any activity: told once, and only while the
 // last tick still lists it. Why, and what to do, is the one told's (its skill).
 const NUDGES_KEPT = 200
@@ -457,8 +584,6 @@ function untold(): Nudge[] {
   return nudgesNow.filter(a => !nudgeTold.has(a.key))
 }
 
-/** This session did something: its heartbeat in its folder (a PM's, a worker's or a reviewer's), which OKe's
- * watch reads. Tool calls only: a session that fails on every request calls none. */
 /** After a hot reload: the role, folder and naming this session had (kept in `who`); false when none was kept.
  * A role oke recorded clears again when oke stops naming it. */
 async function restoreWho($: any): Promise<boolean> {
@@ -470,19 +595,31 @@ async function restoreWho($: any): Promise<boolean> {
   return true
 }
 
-/** The folder this session's own files go in (usage, cost): a PM's, a worker's or reviewer's, or the
- * orchestrator's home. */
+/** The folder this session's own files go in (usage, cost): a job PM's, or the orchestrator's home. */
 function ownDir(): string | null {
-  return folder ?? childFolder ?? (role === 'orchestrator' ? home : null)
+  return folder ?? (role === 'orchestrator' ? home : null)
 }
 
+/** Whether the folder `dir` is there: a job PM's folder moves to the archive with its job, and one closing a
+ * minute after that must not make jobs/<job>/pm again. */
+async function folderThere($: any, dir: string): Promise<boolean> {
+  try {
+    return !!(await $.fs.exists(fwd(dir)))
+  } catch {
+    return false
+  }
+}
+
+/** This job PM did something: its heartbeat in its folder, which OKe's watch reads. Its subagents' tool calls
+ * count too: they work for it. Tool calls only: a session that fails on every request calls none. */
 async function touchActive($: any) {
-  const dir = role === 'pm' ? folder : childFolder
+  const dir = role === 'pm' ? folder : null
   if (!dir) return
   const now = Date.now()
   if (now - activeAt < ACTIVE_EVERY_MS) return
   activeAt = now
   try {
+    if (!(await folderThere($, dir))) return
     await $.fs.write(fwd(`${dir}/active`), String(Math.floor(now / 1000)))
   } catch {
     activeAt = 0  // the next tool call tries again
@@ -490,25 +627,72 @@ async function touchActive($: any) {
 }
 const ACTIVE_EVERY_MS = 30_000
 
-/** The PM's nudges as one prompt once its turn ended (a message goes in beside what the person may be
- * typing: Claude Code keeps their draft). */
-async function flushChildren($: any) {
-  if (role !== 'pm' || inTurn !== false) return
-  const held = untold()
-  if (!held.length) return
-  inTurn = true
+/** One row of a job PM's subagents.json: a subagent it started, and when it ended (null while it runs). The
+ * board counts the running ones on the job's card. */
+export type SubagentRow = { id: string, type: string, started: number, ended: number | null }
+const SUBAGENTS_KEPT_S = 86_400  // an ended subagent stays a day: the file stays small
+
+/** subagents.json's rows after subagent `id` started (`type` given: a new row, or a resumed one running again) or
+ * ended (`type` undefined); rows that ended over a day before `now` (epoch seconds) dropped. */
+export function subagentRows(old: unknown, id: string, type: string | undefined, now: number): SubagentRow[] {
+  const rows = (Array.isArray(old) ? old : []).filter((r: any) => r && typeof r.id === 'string') as SubagentRow[]
+  const at = rows.findIndex(r => r.id === id)
+  let out = rows
+  if (type !== undefined) {
+    out = at < 0 ? [...rows, { id, type, started: now, ended: null }]
+      : rows.map((r, i) => (i === at ? { ...r, ended: null } : r))
+  } else if (at >= 0 && rows[at]!.ended == null) {
+    out = rows.map((r, i) => (i === at ? { ...r, ended: now } : r))
+  }
+  return out.filter(r => r.ended == null || now - r.ended < SUBAGENTS_KEPT_S)
+}
+
+let subagentsWrite: Promise<void> = Promise.resolve()
+// this session's subagents by id: the type each was spawned as (agent.spawn), for the guards on their own reports
+const subTypes = new Map<string, string>()
+
+/** The subagent type of this session's agent `id` (an id, or the name SendMessage addresses it by), else null:
+ * what its spawn said, else the engine's list, else the job PM's subagents.json (kept across a reload). */
+async function subagentType($: any, id: string): Promise<string | null> {
+  const known = subTypes.get(id)
+  if (known) return known
   try {
-    if ((await $.prompt.submit({ text: `${FROM_OKE} ▸ your workers and reviewers:\n`
-      + held.map(a => `- ${a.text}`).join('\n')
-      + '\nAct on each as the oke:pm skill says (Watching your workers); never ask the user about it.' }))?.drop
-      === undefined) {
-      newNudges(held, nudgeTold)
-      return
+    const list: any[] = (await $.agent.list()) ?? []
+    const found = list.find(a => a?.id === id || (a?.name && a.name === id))
+    if (found?.type) {
+      if (found.id === id) subTypes.set(id, String(found.type))
+      return String(found.type)
     }
   } catch {
-    // below
+    // no list here: the file below
   }
-  inTurn = false  // refused: not told, the next turn's end tries again
+  if (role !== 'pm' || !folder) return null
+  try {
+    const rows = JSON.parse(String(await $.fs.read(fwd(`${folder}/subagents.json`))))
+    const row = Array.isArray(rows) ? rows.find((r: any) => r?.id === id) : null
+    return row?.type ? String(row.type) : null
+  } catch {
+    return null
+  }
+}
+
+/** A job PM's subagent started (`type` given) or ended: written into its folder's subagents.json, one write at a
+ * time (a spawn and an end may come together). Never throws: a missed row only shows a wrong count a while. */
+function noteSubagent($: any, id: string, type?: string): Promise<void> {
+  const dir = role === 'pm' ? folder : null
+  if (!dir) return subagentsWrite
+  subagentsWrite = subagentsWrite.then(async () => {
+    if (!(await folderThere($, dir))) return
+    const path = fwd(`${dir}/subagents.json`)
+    let old: unknown = []
+    try {
+      old = JSON.parse(String(await $.fs.read(path)))
+    } catch {
+      old = []  // none yet
+    }
+    await $.fs.write(path, JSON.stringify(subagentRows(old, id, type, Math.floor(Date.now() / 1000))))
+  }).catch(() => {})
+  return subagentsWrite
 }
 
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
@@ -558,7 +742,8 @@ async function flushWaits($: any) {
   if (!promptDue() || inTurn !== false) return
   if (quietUntil && (await $.clock.now()) < quietUntil) return  // just after an Esc: the person may type
   // what the orchestrator would look up next: the queue, with each item's report
-  const queue = untold().length ? await oke($, ['pending', '--full']) : null
+  // with its place: only the orchestrator takes the lines an OKe update queued for it (`tells`)
+  const queue = untold().length ? await oke($, ['pending', '--full', ...here()]) : null
   if (inTurn !== false || !promptDue()) return
   const lines: string[] = []
   const parts: string[] = []
@@ -579,6 +764,12 @@ async function flushWaits($: any) {
       ? 'The queue now (what `$OKE pending --full` prints, in the order to handle it; no need to run it):\n'
         + JSON.stringify(items, null, 1)
       : 'The queue is empty: nothing waits for you or the user.')
+    // MIGRATION job-pms (delete once the user confirms the move at work): shown once, here or in `status`
+    const tells = ((queue.tells ?? []) as unknown[]).filter(t => typeof t === 'string')
+    if (tells.length) {
+      parts.push('Send each line once, as a `tell` of `job give` is sent (an OKe update moved these jobs to job PMs of their own):\n'
+        + tells.join('\n'))
+    }
   }
   if (!lines.length) return
   const text = lines.join('\n')
@@ -653,23 +844,12 @@ async function compactAtBoundary($: any): Promise<boolean> {
   } catch {
     return false
   }
-  // after this turn has settled, not inside its hook. No nudge goes in while it compacts, but not for good: seen live, a
-  // PM's compaction never came and never answered, and every nudge after it waited forever
-  inTurn = null
-  $.clock.after(COMPACT_HOLD_MS, async () => {
-    if (inTurn === null) {
-      inTurn = false
-      await flushChildren($)
-    }
-  })
+  // after this turn has settled, not inside its hook (a job PM gets no prompt of OKe's, so nothing waits for it)
   $.clock.after(0, async () => {
     try {
       await $.session.compact({ instructions: compactNote(done, out.next ?? '') })
-    } finally {
-      if (inTurn === null) {
-        inTurn = false
-        await flushChildren($)
-      }
+    } catch {
+      // not compacted: the next boundary tries again
     }
   })
   return true
@@ -678,13 +858,11 @@ async function compactAtBoundary($: any): Promise<boolean> {
 const USAGE_HEAD = 'time,model,input,output,cache_read,cache_write'
 
 /** One line per turn in the agent's usage.csv (the orchestrator's in the OKe home), which
- * `oke cost` adds up. A PM's subagent working for one of its open jobs writes its turns into that job's
- * folder instead (archived with it); the PM's own turns and its other subagents' stay in its folder. */
+ * `oke cost` adds up. Every subagent of a job PM (its workers, reviewers, research) works for its one job:
+ * its turns go into that job's folder (archived with it); the PM's own turns stay in its folder. */
 async function logUsage($: any, e: any) {
   const u = e.usage
-  const sub = e.agentId !== undefined ? String(e.agentId) : null
-  const forJob = sub ? usageJobs.get(sub) ?? null : null
-  // a worker's or reviewer's session: its folder in the job's (OKE_FOLDER), which the tick does not name
+  const forJob = e.agentId !== undefined && role === 'pm' ? pmJob(jobInfo) : null
   let dir = ownDir()
   // an open job only (tick): an archived job's folder is gone, and a write would make it again
   if (forJob && home && forJob in jobInfo) dir = `${home}/jobs/${forJob}`
@@ -775,9 +953,6 @@ export function todoLine(jobs: { pending: string | null, phase: string, handover
 }
 
 
-export const CHILD_IS_A_SESSION = 'OKe: a job\'s worker and reviewer are sessions of their own, never subagents: '
-  + 'start the worker with `$OKE job work <job>` (it starts its reviewer with `$OKE job review <job>`).'
-
 /** The refusal for an Edit or Write of OKe's state file (or its lock) in a team session, else null. */
 export function stateDenied(tool: string, input: any, dir: string | null): string | null {
   if (!dir || !['Edit', 'Write', 'NotebookEdit'].includes(tool)) return null
@@ -791,22 +966,13 @@ export function stateDenied(tool: string, input: any, dir: string | null): strin
 
 
 /** The role and folder an OKe first prompt names, else null: the mod knows
- * them from the first turn on, before `oke spawn` has recorded the agent. */
+ * them from the first turn on, before `oke spawn` has recorded the agent. A job PM's folder is its job's
+ * `jobs/<job>/pm`, where its assignment is. */
 export function promptRole(text: string): { role: string, folder: string } | null {
-  // a path may hold spaces (a user folder): it ends at assignment.md
-  const m = /oke:(pm) skill\b[\s\S]*?assignment file (?:is )?(\S.*?assignment\.md)/.exec(text)
+  // a path may hold spaces (a user folder): it starts as a path does and ends at assignment.md (a job PM's
+  // first prompt names its role's standing assignment first, with no path: "...standing assignment are in")
+  const m = /oke:(pm) skill\b[\s\S]*?assignment (?:file )?(?:is )?((?:[A-Za-z]:[\\/]|[\\/~])[^\n]*?assignment\.md)/.exec(text)
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
-}
-
-/** The worker or reviewer session whose job folder (OKE_FOLDER) is `dir` (`<home>/jobs/<job>/<job>-w`,
- * `<job>-rv`), else null. OKe records no role for them (they are no PM or orchestrator): the band
- * draws their character from this. */
-export function childOf(dir: string | null): { role: 'worker' | 'reviewer', job: string } | null {
-  const parts = String(dir ?? '').replace(/[\\/]+$/, '').split(/[\\/]/)
-  const [job, name] = [parts[parts.length - 2], parts[parts.length - 1]]
-  if (!job || !name?.startsWith(job)) return null
-  const rest = name.slice(job.length)
-  return rest === '-w' ? { role: 'worker', job } : /^-rv\d*$/.test(rest) ? { role: 'reviewer', job } : null
 }
 
 const STEPS = ['plan', 'work', 'review', 'done']
@@ -817,6 +983,24 @@ const PHASE_STEP: Record<string, number> = {
 /** The step a job is on. */
 function step(job: BoardJob): number {
   return PHASE_STEP[job.phase] ?? 0
+}
+
+/** A job's node as the board names it: its job PM (named after the job) is `PM`; another agent of the job
+ * goes by what its name adds to the job's (`calc-sub-w1`: `w1`). */
+export function nodeName(n: BoardNode, job: string): string {
+  if (n.agent === job) return 'PM'
+  return n.agent.startsWith(`${job}-`) ? n.agent.slice(job.length + 1) : n.agent
+}
+
+/** A job's own PM: its node named after the job (an older board: none). */
+export function jobPm(j: BoardJob): BoardNode | null {
+  return j.agents.find(n => n.agent === j.job) ?? j.agents.find(n => n.role === 'pm') ?? null
+}
+
+/** A job PM's running subagents, as the board counts them (`job.subagents`): `2 subagents`, or '' for none. */
+export function subagentsLine(j: BoardJob): string {
+  const k = Math.max(0, Math.floor(Number(j.subagents) || 0))
+  return k ? `${k} subagent${k === 1 ? '' : 's'}` : ''
 }
 
 function nodes(tree: BoardPm[]): BoardNode[] {
@@ -1000,15 +1184,15 @@ export function withOkeRow(theirs: string | null, row: string, maxRows: number):
   return [...rows.slice(0, maxRows - 1), `${rows[maxRows - 1]}${ROW_SEP}${row}`].join('\n')
 }
 
-/** A job someone works on now: its work or review subagent runs, or its PM runs while the job is in its
- * PM's hands (intake, planning). Not while it waits on the user. */
+/** A job someone works on now: its job PM runs, or a subagent of it does, or (an older board) its role's PM runs
+ * while the job is in its hands (intake, planning). Not while it waits on the user. */
 export function jobActive(j: BoardJob, pm: BoardNode | null): boolean {
   if (!isOpen(j) || (j.pending && QUESTIONS.includes(j.pending))) return false
-  if (j.subagent || j.agents.some(n => n.status === 'working')) return true
+  if (j.subagent || (j.subagents ?? 0) > 0 || j.agents.some(n => n.status === 'working')) return true
   return pm?.status === 'working' && ['intake', 'planning'].includes(j.phase)
 }
 
-/** A PM section that works now: the PM's session runs, or one of its jobs' subagents does. */
+/** A role's section that works now: one of its jobs' PMs or subagents does. */
 export function pmActive(r: BoardPm): boolean {
   return r.pm?.status === 'working' || r.jobs.some(j => jobActive(j, r.pm))
 }
@@ -1572,7 +1756,7 @@ function cells(pixels: string[], pal: Record<string, number>): string {
 }
 
 function frameCells(m: Mood, i: number): string {
-  const list = framesOf(theme, role ?? child?.role ?? null)[m]
+  const list = framesOf(theme, role)[m]
   return cells(list[Math.floor(i) % list.length] ?? [], paletteOf(theme))
 }
 
@@ -1596,9 +1780,6 @@ async function statusOf($: any): Promise<StatusBits | null> {
   const me = await selfUsage($)
   const ctx = me.percent
   const at = (n: number | undefined) => (typeof n === 'number' ? Math.round(n) : undefined)
-  // a job's worker or reviewer learns into its PM's wiki, but it is no plain session of that PM: the row says
-  // who it is (seen live: its row read `👤 shop`, and the band, which leaves its line to the row, never said it)
-  if (got && child) return { who: `${child.role} · ${child.job}`, ctx: at(ctx), cost: me.cost }
   if (got) return { who: got.pm, ctx: at(ctx), memory: got.memory ?? null, today: got.today, cost: got.cost }
   const tree = await read($, board)
   if (role === 'pm' && agentName) {
@@ -1626,21 +1807,10 @@ async function openBoard($: any) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    // herdr pane, else this Claude session (bg children)
+    // herdr pane, else this Claude session (a bg session)
     // the process env has no session id (seen live): ask the session itself
     sessionId = await $.session.id()
     pane = (await $.env.get('HERDR_PANE_ID')) || `session:${sessionId}`
-    childFolder = (await $.env.get('OKE_FOLDER')) || null
-    child = childOf(childFolder)
-    if (child) {
-      // its tick names no role, so no theme: config.json has it
-      try {
-        const t = JSON.parse(String(await $.fs.read(nativePath(`${await okeBase($)}/config.json`))))?.theme
-        if (typeof t === 'string') retint(theme = t)
-      } catch {
-        // no config: the default characters
-      }
-    }
     if (!pane) return r
     if (role === null) {
       // a hot reload cleared the module state: the guards hold again before the tick answers
@@ -1671,8 +1841,6 @@ export const register: Register = on => {
     })
     // a plain session's learned line: now, and after each turn (in turn.complete)
     await refreshLearned($)
-    // a PM's nudges on its own timer: a tick that fails or runs long does not hold them
-    $.clock.every(TICK_MS, () => flushChildren($))
     // The conductor moves while there is something to show; rest breathes at half speed.
     $.clock.every(400, () => {
       if (!bandId || mood === 'stop') return
@@ -1703,9 +1871,63 @@ export const register: Register = on => {
         await restoreWho($)
       }
       const sub = loopId(e)
-      if (role === 'pm' && e.tool === 'Agent' && ['oke:worker', 'oke:reviewer'].includes(String(e.subagent_type ?? ''))) {
-        logFeedback($, 'deny', `a PM tried to start ${e.subagent_type} as a subagent`, agentName ?? undefined)
-        return { deny: CHILD_IS_A_SESSION }
+      if (AGENT_TOOLS.includes(e.tool)) {
+        const type = String(e.subagent_type ?? '')
+        let denied = spawnDenied(role, jobInfo, type, String(e.prompt ?? ''))
+        // the PM may have run `job review` (a new round) or got its job a moment ago: what oke.py says now
+        if (denied && role === 'pm') {
+          await tick($, true)
+          denied = spawnDenied(role, jobInfo, type, String(e.prompt ?? ''))
+        }
+        if (denied) {
+          logFeedback($, 'deny', `${type} refused to ${role ?? 'a session'}: ${denied}`, agentName ?? undefined)
+          return { deny: denied }
+        }
+      }
+      if (role && SHELL_TOOLS.includes(e.tool) && typeof e.command === 'string') {
+        // a verdict is the round's reviewer's and a work report a worker's: who runs it is the loop's type, and
+        // oke.py checks the `--by` the mod adds against the job PM's subagents.json
+        const caller = sub ? await subagentType($, String(sub)) : null
+        const bin = okeBin($)
+        const guard = reportGuard(e.command, caller, sub ? String(sub) : undefined, bin)
+        let denied = guard && 'deny' in guard ? guard.deny : null
+        if (guard && 'command' in guard) {
+          if (role === 'pm') await noteSubagent($, String(sub), caller!)  // its row, for oke.py to find
+          e = { ...e, command: guard.command }
+        } else if (!denied && role === 'pm' && caller !== WORKER && caller !== REVIEWER) {
+          // a job PM (or a subagent of its own that is no worker or reviewer) running code that gives one
+          denied = inlineDenied(e.command)
+          for (const path of denied ? [] : scriptPaths(e.command, bin)) {
+            let text = ''
+            try {
+              text = String(await $.fs.read(fwd(path)))
+            } catch {
+              continue  // not a file it can read: oke.py's own check stands
+            }
+            if (scriptMentions(text)) {
+              denied = `OKe: ${path} mentions a verdict or a work report: a job PM runs no script that gives one (\`job verdict\` is its reviewer's, \`job worked\` its workers').`
+              break
+            }
+          }
+        }
+        if (denied) {
+          logFeedback($, 'deny', `${e.tool} refused to ${role}${sub ? ' subagent' : ''}: ${denied}`, agentName ?? undefined)
+          return { deny: denied }
+        }
+      }
+      if (role === 'pm' && e.tool === 'SendMessage' && typeof e.to === 'string' && e.to) {
+        const denied = sendDenied(e.to, await subagentType($, e.to))
+        if (denied) {
+          logFeedback($, 'deny', `SendMessage refused to ${role}: ${denied}`, agentName ?? undefined)
+          return { deny: denied }
+        }
+      }
+      if (role === 'pm') {
+        const denied = reviewFilesDenied(e.tool, e, home)
+        if (denied) {
+          logFeedback($, 'deny', `${e.tool} refused to ${role}: ${denied}`, agentName ?? undefined)
+          return { deny: denied }
+        }
       }
       if (role) {
         const denied = stateDenied(e.tool, e, home)
@@ -1714,10 +1936,11 @@ export const register: Register = on => {
           return { deny: denied }
         }
       }
-      if (role === 'pm' && e.tool === 'Agent' && !sub) {
+      if (role === 'pm' && AGENT_TOOLS.includes(e.tool) && !sub) {
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
-        if (agentName && wantsSnapshot(e)) {
-          const snap = await oke($, ['wiki', 'snapshot', '--wiki', agentName])
+        const wiki = wikiName ?? agentName
+        if (wiki && wantsSnapshot(e)) {
+          const snap = await oke($, ['wiki', 'snapshot', '--wiki', wiki])
           const py = await findPython($)
           const cmd = py ? `"${py}" "${okeScript($)}"` : ''
           if (typeof snap?.text === 'string') {
@@ -1727,6 +1950,16 @@ export const register: Register = on => {
         }
       }
       const ran: any = await next(e)
+      if (AGENT_TOOLS.includes(e.tool) && ran?.deny === undefined) {
+        // a spawn whose agent.spawn answered no id (a background start): its result names it, and the type the
+        // spawn was made as (kept by the call's id) goes with it, so its reviewer's verdict gets through
+        const aid = ran?.result?.agentId ? String(ran.result.agentId) : null
+        const type = subTypes.get(`tool:${e.tool_use_id}`)
+        if (aid && type && !subTypes.has(aid)) {
+          subTypes.set(aid, type)
+          if (role === 'pm') await noteSubagent($, aid, type)
+        }
+      }
       // a popup the user dismissed: it did ask, so the end of the turn nudges nothing it was about
       if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub) popupDismissed = !answered(ran)
       // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
@@ -1736,10 +1969,9 @@ export const register: Register = on => {
       // a subagent's tasks are its own: only the agent's main loop fills its board
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
       const list = await update($, todos, old => applyTask(old, tool, e, ran.result))
-      const keep = role === null && childFolder ? childFolder : folder
-      if (keep) {
+      if (folder) {
         try {
-          await $.fs.write(fwd(`${keep}/todos.json`), JSON.stringify(list))
+          if (await folderThere($, folder)) await $.fs.write(fwd(`${folder}/todos.json`), JSON.stringify(list))
         } catch {
           // the board just shows the older list
         }
@@ -1749,7 +1981,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    if (!role && !child) {
+    if (!role) {
       // a plain session bound to a PM: one line of what the PM learned today, opening to its last lines
       const got = await read($, learned)
       if (!got) return next(e)
@@ -1791,14 +2023,13 @@ export const register: Register = on => {
       conduct: ['♫ vibing', 'magenta'], rest: ['☾ chilling', 'cyan'], wave: ['✦ your turn!', 'yellow'], stop: ['✗ stuck', 'red'],
     }
     const width = e.props.bodyColumns - W - 1
-    const line = fit(statusParts(role ?? `${child!.role} · ${child!.job}`, tree, await selfUsage($)), width)
+    const line = fit(statusParts(role, tree, await selfUsage($)), width)
 
     const agentDots = (job: BoardJob) => job.agents.map(n => {
       const [mark, , color] = STATUS[n.status] ?? ['·', n.status, undefined]
-      const name = n.agent.startsWith(`${job.job}-`) ? n.agent.slice(job.job.length + 1) : n.agent
-      return <Text color={color} dimColor={n.status === 'idle'}>{` ${name}${mark}`}</Text>
+      return <Text color={color} dimColor={n.status === 'idle'}>{` ${nodeName(n, job.job)}${mark}`}</Text>
     })
-    const org = orgRows(role ?? child!.role, tree)
+    const org = orgRows(role, tree)
     const jobCount = org.filter(r => r.job).length
     const folded = jobCount > FOLD_AT && !unfolded
     // folded, the repos and their PMs stay: who is alive is still on screen
@@ -1823,11 +2054,13 @@ export const register: Register = on => {
           {job.pending === 'note' && job.note ? <Text dimColor>{` user note ${hhmm(job.note)}`}</Text> : ''}
           {cost ? <Text dimColor>{` ${usd(cost)}`}</Text> : ''}
           {agentDots(job)}
+          {job.subagents ? <Text color="cyan">{` +${job.subagents}`}</Text> : ''}
         </Text>
       )
     })
-    // a PM's background subagent works without a pane of its own
-    const working = org.filter(r => r.job && (r.job.subagent || r.job.agents.some(n => n.status === 'working'))).length
+    // a job PM's subagents work without a pane of their own
+    const working = org.filter(r => r.job && (r.job.subagent || (r.job.subagents ?? 0) > 0
+      || r.job.agents.some(n => n.status === 'working'))).length
     const toggle = jobCount > FOLD_AT
       ? [<Button key="jobs" plain onPress={() => void update($, bandOpen, v => !v)}>
           <Text dimColor>{`${unfolded ? '▾' : '▸'} ${jobCount} jobs · ${working} working`}</Text>
@@ -1877,15 +2110,25 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // a PM's research or explore subagent for one of its jobs (`Job <job>: ...`): its turns go into that job's usage
+  // a job PM's subagent (a worker, a reviewer, research): a row in its folder's subagents.json, which the board
+  // counts; a resumed one (a SendMessage follow-up) runs again
   on('agent.spawn', async ($, e: any, next) => {
     // a spawn of the mod's own may come with the Agent tool's field name
     const type = e.fork ? 'fork' : String(e.subagentType ?? e.subagent_type ?? '')
-    const named = role === 'pm' && !e.resume && !e.parentAgentId ? subagentJob(type, String(e.prompt ?? '')) : null
     const r: any = await next(e)
-    const id = r?.agentId ? String(r.agentId) : null
-    if (id && named) usageJobs.set(id, named.job)
+    const id = r?.agentId ? String(r.agentId) : e.resume?.agentId ? String(e.resume.agentId) : null
+    // a resume (a SendMessage follow-up) names no type: the one it was spawned as stays. Kept by the Agent
+    // call's id too: a start that answers no id here names it in the call's result (tool.call maps it)
+    if (r?.deny === undefined && !e.resume && e.tool_use_id) subTypes.set(`tool:${e.tool_use_id}`, type || 'general-purpose')
+    if (id && r?.deny === undefined && !e.resume) subTypes.set(id, type || 'general-purpose')
+    if (id && role === 'pm' && r?.deny === undefined) await noteSubagent($, id, type || 'general-purpose')
     return r
+  })
+
+  // a subagent's run ended (done, failed or stopped): its row says so
+  on('agent.report', async ($, e: any, next) => {
+    if (role === 'pm' && e.agentId) await noteSubagent($, String(e.agentId))
+    return next(e)
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -1919,6 +2162,7 @@ export const register: Register = on => {
     // a subagent's turn ends with its own turn.complete: compaction is the main loop's
     if (e.agentId !== undefined) {
       await logUsage($, e)  // subagents' turns too: they are part of the agent's cost
+      if (role === 'pm') await noteSubagent($, String(e.agentId))  // its last turn: it ended
       return next(e)
     }
     await logUsage($, e)
@@ -1933,7 +2177,7 @@ export const register: Register = on => {
       const self = await selfUsage($)
       if (self.cost !== undefined) {
         try {
-          await $.fs.write(fwd(`${costDir}/usage.json`), JSON.stringify({ usd: self.cost }))
+          if (await folderThere($, costDir)) await $.fs.write(fwd(`${costDir}/usage.json`), JSON.stringify({ usd: self.cost }))
         } catch {
           // the job's cost just lags
         }
@@ -1956,7 +2200,7 @@ export const register: Register = on => {
         inTurn = false
         // after this turn has settled
         $.clock.after(0, () => (role === 'orchestrator' ? void checkPending($).then(() => flushWaits($))
-          : role === 'pm' ? void tick($, true).then(() => flushChildren($)) : undefined))
+          : role === 'pm' ? void tick($, true) : undefined))
       }
     }
     return r
@@ -2090,8 +2334,8 @@ export const register: Register = on => {
       )
     }
 
-    // the org chart on top: the orchestrator, each PM, each PM's open jobs. A node goes to its pane; the
-    // pointer on any node of a PM lights that PM's whole branch (one hover scope per PM)
+    // the org chart on top: the orchestrator, each role, each role's open jobs. A job's node is its job PM and goes
+    // to it; the pointer on any node of a role lights that role's whole branch (one hover scope per role)
     const orgNode = (key: string, label: string, color: string, go: () => void, scope?: string) => (
       <Box key={`org-${key}`} hover={{ backgroundColor: INK_HOVER, ...(scope ? { scope } : {}) }}>
         <Button key={`goto-${key}`} plain onPress={go}><Text bold color={color}>{` ${label} `}</Text></Button>
@@ -2107,23 +2351,28 @@ export const register: Register = on => {
         {tree.map((repo, i) => {
           const scope = `oke-org-${repo.name}`
           const own = pmInk(tree, repo.name)
-          const [mark] = STATUS[repo.pm?.status ?? 'off'] ?? ['·']
-          const goPm = () => void (repo.pm ? focus(repo.pm.agent) : $.ui.status(`OKe: PM ${repo.name} has no session`))
+          // a role has no session of its own: its mark says whether any of its jobs works now
+          const [mark] = STATUS[repo.pm?.status ?? (pmActive(repo) ? 'working' : 'idle')] ?? ['·']
+          // a role's node folds or opens its section below (an older board's role PM: goes to it)
+          const goRole = () => void (repo.pm ? focus(repo.pm.agent)
+            : update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name])))
           // open jobs, and done ones still waiting for (or delivering) the user's handover choice
           const live = repo.jobs.filter(j => isOpen(j) || (!!j.handover && !j.archived))
           return (
             <Box flexDirection="row" flexWrap="wrap">
               <Text color={INK.dim}>{i === tree.length - 1 ? ' └' : ' ├'}</Text>
-              {orgNode(`pm-${repo.name}`, `${mark} ${repo.name}`, own, goPm, scope)}
+              {orgNode(`pm-${repo.name}`, `${mark} ${repo.name}`, own, goRole, scope)}
               {live.length ? <Text color={INK.dim}>─</Text> : ''}
-              {live.map(j => [
-                orgNode(`job-${j.job}`, `${j.handover === 'waiting' || j.handover === 'later' ? '⇢ ' : ''}${j.job}`,
-                  j.handover === 'waiting' ? INK.yellow : INK.white, goPm, scope),
-                // its worker and reviewer sessions: each goes to its tab (herdr) or says how to attach (bg)
-                ...(j.sessions ?? []).map(s => orgNode(`s-${s.agent}`, s.role === 'reviewer' ? 'rv' : 'w',
-                  s.alive ? (s.role === 'reviewer' ? INK.lavender : INK.green) : INK.dim,
-                  () => void focus(s.agent), scope)),
-              ])}
+              {live.map(j => {
+                // its job PM's status (dead: dimmed), and how many subagents it runs now
+                const jpm = jobPm(j)
+                const [jmark] = jpm ? STATUS[jpm.status] ?? ['·'] : ['']
+                const subs = j.subagents ? ` +${j.subagents}` : ''
+                const color = j.handover === 'waiting' ? INK.yellow : jpm?.status === 'dead' ? INK.dim : INK.white
+                return orgNode(`job-${j.job}`,
+                  `${j.handover === 'waiting' || j.handover === 'later' ? '⇢ ' : ''}${jmark ? `${jmark} ` : ''}${j.job}${subs}`,
+                  color, () => void focus(j.job), scope)
+              })}
             </Box>
           )
         })}
@@ -2154,7 +2403,6 @@ export const register: Register = on => {
         </Box>,
       )
     }
-    const short = (n: BoardNode, job: BoardJob) => (n.agent.startsWith(`${job.job}-`) ? n.agent.slice(job.job.length + 1) : n.agent)
     for (const repo of tree) {
       const running = repo.jobs.filter(isOpen)
       // what waits on the person first, then the rest; a done job keeps its card until the user clears it
@@ -2218,6 +2466,8 @@ export const register: Register = on => {
                   <Text> </Text>
                   <Text color={INK.ink} backgroundColor={chipColor} bold>{chip}</Text>
                   {job.since && !done ? <Text color={INK.dim}>{` ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
+                  {/* its job PM's subagents at work now (workers, a reviewer): they have no pane to show */}
+                  {subagentsLine(job) && !done ? <Text color={INK.cyan}>{` · ${subagentsLine(job)}`}</Text> : ''}
                   {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
                   <Text color={INK.dim}>{isOpenJob ? '  ▾' : '  ▸'}</Text>
                 </Button>
@@ -2227,8 +2477,8 @@ export const register: Register = on => {
                 {/* auto or not, and the switch: shown on every open job */}
                 {!done ? <Button key={`auto-${key}`} label={job.auto ? 'auto' : 'ask'}
                   onPress={() => void toggleAuto(job.job, !job.auto)} /> : ''}
-                {/* to the session that works the job: its PM's */}
-                {pm ? <Button key={`go-${key}`} label="go" onPress={() => void focus(pm.agent)} /> : ''}
+                {/* to the session that works the job: its job PM, named after it */}
+                {!job.archived ? <Button key={`go-${key}`} label="go" onPress={() => void focus(job.job)} /> : ''}
                 {/* the X of a finished job's card, on its top right */}
                 {done && job.archived ? <Button key={`clear-${key}`} label="✕" onPress={() => void dismiss(job.job)} /> : ''}
               </Box>
@@ -2267,7 +2517,7 @@ export const register: Register = on => {
                   </Text>,
                   job.path ? <Text color={INK.dim} wrap="wrap">{job.path}</Text> : '',
                   ...(pm && !done ? [agentBlock(pm, 'PM')] : []),
-                  ...job.agents.map(n => agentBlock(n, short(n, job))),
+                  ...job.agents.map(n => agentBlock(n, nodeName(n, job.job))),
                 ]
               : []}
           </Box>,

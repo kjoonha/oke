@@ -80,5 +80,5 @@ Claude Code 2.1.322 이상, Python 3.8 이상, git 이 필요하다.
 ## 더 보기
 
 - [작동 방식, 모든 설정, 오프라인 설치](docs/basic-mode.ko.md)
-- [Team mode (실험 기능)](docs/team-mode.md): 여러 PM 이 동시에 일한다
+- [Team mode (실험 기능)](docs/team-mode.md): 여러 job 이 동시에 진행된다. job 마다 자기 PM session 이 있고, worker 와 reviewer 는 그 PM 의 subagent 다
 - `/oke:automate`: 정해진 시간에 프롬프트 실행

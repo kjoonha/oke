@@ -4,7 +4,7 @@ import io
 import json
 import os
 
-from test_oke import put_pm, J, SpawnBase, help_ok  # noqa: F401
+from test_oke import put_pm, AG, J, SpawnBase, help_ok  # noqa: F401
 import team as oke
 import wiki
 
@@ -470,18 +470,16 @@ class TestWiki(SpawnBase):
         jobs = json.loads(self.out)["jobs"]
         self.assertTrue(jobs["calc"]["direct"])
 
-    def test_cancel_closes_the_job_and_says_what_to_tell_its_pm(self):
-        key = oke.repo_key(self.repo)
-        pm = self.pm
+    def test_cancel_closes_the_job_and_its_pm(self):
         state = oke.load_state()
-        put_pm(state, key, {"agent": pm, "pane": "w1:p9"})
+        state["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": "w1:p9", "runtime": "herdr"}
         oke.save_state(state)
-        self.fake({})
+        self.fake({"agent list": [J({"agents": [AG(name="fix-a", pane="w1:p9")]})], "pane close": [J({})]})
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         self.assertNotIn("fix-a", oke.load_state()["jobs"])  # closed and archived
-        # the orchestrator tells the PM itself
-        self.assertTrue(out["tell"].startswith("SendMessage %s: Job fix-a was cancelled" % pm), out)
+        self.assertNotIn("tell", out)  # its PM closes with it: nobody to tell
+        self.assertIn(["pane", "close", "w1:p9"], self.calls())
 
     def test_cancel_never_ends_a_done_job(self):
         self.fake({})

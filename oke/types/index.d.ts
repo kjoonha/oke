@@ -17,6 +17,7 @@ export type Todo = { id?: string; content: string; status: string }
 export type BoardJob = {
   job: string
   phase: string
+  /** Its job PM's node (named after the job); empty before the job PM starts. */
   agents: BoardNode[]
   /** The job size the PM chose: small, normal or large. */
   size?: string
@@ -45,8 +46,8 @@ export type BoardJob = {
   since?: number | null
   /** Its PM is blocked by an OKe rule (`rule:` in its report), not by a dialog. */
   oke_rule?: boolean
-  /** Its worker and reviewer sessions: a node each in the org chart, which goes to it. */
-  sessions?: { role: string; agent: string; runtime: string; alive: boolean }[]
+  /** How many subagents its job PM runs now (workers, a reviewer, research), from its subagents.json. */
+  subagents?: number
   /** A done job's handover: waiting (the user is asked), later (they decide later), or the choice in progress. */
   handover?: string | null
   /** The user said not to ask for this job (`job auto`). */
@@ -59,6 +60,7 @@ export type BoardJob = {
   note?: number
 }
 
+/** A role's line: its jobs. `pm` is null now that a role has no session of its own (a job PM per job). */
 export type BoardPm = { name: string; key: string; pm: BoardNode | null; jobs: BoardJob[] }
 
 /** When an agent's herdr status last changed, for the elapsed time shown beside it. */
@@ -79,8 +81,6 @@ declare module 'claude-code' {
       answered: Shaped<string[]>
       /** This agent's role and folder, kept across a hot reload so the guards hold before the first tick. */
       who: Shaped<{ role: string, folder: string | null, named: boolean } | null>
-      /** A PM's work and review subagents by id, kept across a hot reload. */
-      subagents: Shaped<Record<string, { job: string, type: string, target?: string | null, ended?: boolean }>>
       /** Done jobs whose sparks still fly on the board, by when they stop (epoch ms). */
       cheer: Shaped<Record<string, number>>
       /** What a plain session's PM learned (`oke learned --session <id> --json`); null: not bound. */

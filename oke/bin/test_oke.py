@@ -33,17 +33,16 @@ def rules(args, kind="allow"):
 
 
 def put_pm(s, key, record):
-    """In state `s`: make record's agent a PM with that record, and give it the jobs whose
-    git key is `key` (tests). A PM left with no job and no record goes."""
+    """In state `s`: make record's agent a PM role and give it the jobs whose git key is `key` (tests). A
+    role has no session of its own (each job has its PM session): the record's other fields are dropped. A
+    role left with no job goes."""
     name = record["agent"]
-    e = s["pms"].setdefault(name, {"pm": {}, "places": []})
-    e["pm"] = record
+    s["pms"].setdefault(name, {"places": []})
     for j in s["jobs"].values():
         if j.get("git_key") == key:
             j["pm"] = name
-    for n, other in list(s["pms"].items()):
-        if n != name and not (other.get("pm") or {}).get("agent") \
-                and not any(j.get("pm") == n for j in s["jobs"].values()):
+    for n in list(s["pms"]):
+        if n != name and not any(j.get("pm") == n for j in s["jobs"].values()):
             del s["pms"][n]
 
 
@@ -262,7 +261,8 @@ class TestState(Base):
     def test_first_run_creates_home_and_defaults(self):
         home = os.path.join(self.tmp, "nope")
         os.environ["OKE_HOME"] = home
-        self.assertEqual(oke.load_state(), {"orchestrator": {}, "pms": {}, "jobs": {}})
+        # a new home is in the layout of one PM session per job (MIGRATION job-pms: nothing to move)
+        self.assertEqual(oke.load_state(), {"orchestrator": {}, "pms": {}, "jobs": {}, "layout": 2})
         self.assertEqual(oke.load_config()["models"]["pm"], "opus")
         self.assertTrue(os.path.isdir(home))
 
@@ -357,7 +357,7 @@ class TestState(Base):
         self.assertEqual(json.loads(self.out)["jobs"]["fix-a"]["base"], branch)
         self.assertTrue(info["job_dir"].endswith("/jobs/fix-a"))
         self.assertTrue(info["pm_dir"].endswith("/pms/pm-r"))
-        self.assertEqual(info["pm_agent"], "pm-r")
+        self.assertEqual(info["pm_agent"], "fix-a")  # its PM session is named after the job
         self.assertTrue(info["wiki"].endswith("/wiki/pms/pm-r"))
         self.assertTrue(info["shared_wiki"].endswith("/wiki/shared"))
         self.assertEqual(self.cli("job", "new", "fix-a", "--repo", repo), 1)
@@ -592,20 +592,20 @@ class SpawnBase(Base):
         self.advance(name, phase)
 
     def assignment(self, agent, role, job=None, seq=1, cwd=None):
-        if role == "pm":  # a PM runs in its own folder and owns the test repository
-            st = oke.load_state()
-            if agent not in st["pms"]:
-                put_pm(st, oke.repo_key(self.repo), {"agent": agent})
-                st["pms"][agent]["pm"] = {}
-                oke.save_state(st)
-            cwd = cwd or oke.pm_dir(agent)
-        lines = ["agent: " + agent, "role: " + role, "cwd: " + (cwd or self.repo), "seq: %d" % seq]
-        if job:
-            lines.append("job: " + job)
-        return self.write("asg/%s.md" % agent, "\n".join(lines) + "\n---\n## Goal\n")
+        """A job named `agent` of the repository's PM role, ready for `spawn <agent>` (its PM session's name
+        is the job's), working in `cwd` (its PM folder when None). Returns the job's name."""
+        st = oke.load_state()
+        key = oke.repo_key(self.repo)
+        st["pms"].setdefault(key, {"places": []})
+        st["jobs"][agent] = {"pm": key, "phase": "intake", "phase_at": 1.0, "git_key": key}
+        if cwd:
+            st["jobs"][agent]["path"] = cwd
+        oke.save_state(st)
+        oke.write_pm_assignment(oke.load_state(), key)
+        return agent
 
     def pm_record(self):
-        return oke.load_state()["pms"][self.pm]["pm"]
+        return oke.load_state()["jobs"][self.pm]["session"]
 
     def argv_of(self, *prefix):
         return [c for c in self.calls() if c[:len(prefix)] == list(prefix)]
@@ -632,12 +632,12 @@ class TestSpawn(SpawnBase):
                          [["agent", "list"], ["agent", "start"], ["agent", "wait"], ["agent", "read"],
                           ["agent", "prompt"], ["agent", "get"], ["agent", "read"], ["pane", "get"]])
         rec = self.pm_record()
-        self.assertEqual((rec["session"], rec["pane"], rec["seq"], rec["role"]), ("s-1", "w1:p9", 4, "pm"))
+        self.assertEqual((rec["session"], rec["pane"], rec["agent"]), ("s-1", "w1:p9", "pm-toy"))
         self.assertEqual(json.loads(self.out), {"agent": "pm-toy", "pane": "w1:p9", "session": "s-1"})
         prompt = self.argv_of("agent", "prompt")[0]
         self.assertEqual(prompt[2], "pm-toy")
         self.assertIn("oke:pm", prompt[3])
-        self.assertIn(a.replace("\\", "/"), prompt[3])
+        self.assertIn(os.path.join(oke.pm_job_dir(a), "assignment.md").replace("\\", "/"), prompt[3])
         start = self.argv_of("agent", "start")[0]
         self.assertEqual(start[start.index("--kind") + 1], "claude")
 
@@ -650,7 +650,7 @@ class TestSpawn(SpawnBase):
         self.fake(spawn_ok())
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(self.argv_of("pane", "split"), [])
-        pm = oke.load_state()["pms"]["pm-toy"]["pm"]
+        pm = oke.load_state()["jobs"]["pm-toy"]["session"]
         self.assertEqual((pm["agent"], pm["pane"], pm["session"]), ("pm-toy", "w1:p9", "s-1"))
 
     def test_a_pm_removed_while_it_starts_has_its_pane_closed(self):
@@ -661,7 +661,7 @@ class TestSpawn(SpawnBase):
 
         def start(rt, *args, **kw):
             st = oke.load_state()
-            st["pms"].pop("pm-toy")  # `pm remove` meanwhile
+            st["jobs"].pop("pm-toy")  # archived meanwhile
             oke.save_state(st)
             return real(rt, *args, **kw)
         cls.start = start
@@ -669,7 +669,7 @@ class TestSpawn(SpawnBase):
             self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
         finally:
             cls.start = real
-        self.assertIn("was removed while it started: closed it", self.err)
+        self.assertIn("was removed while its PM started: closed it", self.err)
         self.assertEqual(self.argv_of("pane", "close"), [["pane", "close", "w1:p9"]])
 
     def test_spawn_name_in_use(self):
@@ -679,14 +679,11 @@ class TestSpawn(SpawnBase):
         self.assertIn("in use", self.err)
         self.assertEqual(self.argv_of("agent", "start"), [])
 
-    def test_spawn_starts_only_pms(self):
-        self.job("fix-a", "working")
-        for role in ("worker", "reviewer"):
-            a = self.assignment("fix-a-%s" % role[0], role, "fix-a")
-            self.fake(spawn_ok())
-            self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 1)
-            self.assertIn("OKe starts only PMs in panes", self.err)
-            self.assertEqual(self.calls(), [])
+    def test_spawn_starts_only_a_known_jobs_pm(self):
+        self.fake(spawn_ok())
+        self.assertEqual(self.cli("spawn", "no-such-job", "--pane", "w1:p9"), 1)
+        self.assertIn("unknown job no-such-job", self.err)
+        self.assertEqual(self.calls(), [])
 
     def test_spawn_rejects_bad_agent_name(self):
         a = self.assignment("Fix_A W1", "pm")
@@ -707,7 +704,7 @@ class TestSpawn(SpawnBase):
         s["agent read"] = [{"stdout": " ❯ No, exit\n   Yes, I trust this folder\n", "exit": 0}]
         s["agent send-keys"] = [J({"type": "ok"})]
         s["agent wait"] = [AGENT()]
-        s["pane get"] = [PANE(oke.pm_dir("pm-toy"))]
+        s["pane get"] = [PANE(oke.pm_dir(oke.repo_key(self.repo)))]  # a pathless job PM: its role's folder
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "pm-toy", "down", "enter"]])
@@ -721,7 +718,7 @@ class TestSpawn(SpawnBase):
         s["agent read"] = [trust, trust]
         s["agent send-keys"] = [J({"type": "ok"})]
         s["agent wait"] = [AGENT()]
-        s["pane get"] = [PANE(oke.pm_dir("pm-toy"))]
+        s["pane get"] = [PANE(oke.pm_dir(oke.repo_key(self.repo)))]  # a pathless job PM: its role's folder
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0, self.err)
         self.assertEqual(self.argv_of("agent", "send-keys"), [["agent", "send-keys", "pm-toy", "down", "enter"]])
@@ -744,7 +741,7 @@ class TestSpawn(SpawnBase):
                            {"stdout": "   Yes, I trust this folder\n", "exit": 0}]
         s["agent send-keys"] = [J({"type": "ok"})]
         s["agent wait"] = [AGENT()]
-        s["pane get"] = [PANE(oke.pm_dir("pm-toy"))]
+        s["pane get"] = [PANE(oke.pm_dir(oke.repo_key(self.repo)))]  # a pathless job PM: its role's folder
         self.fake(s)
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(len(self.argv_of("agent", "send-keys")), 1)
@@ -1063,8 +1060,12 @@ class TestStatus(SpawnBase):
         self.key = oke.repo_key(self.repo)
 
     def set_pm(self, agent="pm-toy", pane="w1:p3", session="s-pm"):
+        """Job fix-a (working) with its PM session recorded."""
+        if "fix-a" not in oke.load_state()["jobs"]:
+            self.job("fix-a", "working")
         s = oke.load_state()
-        put_pm(s, self.key, {"agent": agent, "pane": pane, "session": session, "seq": 1})
+        put_pm(s, self.key, {"agent": agent})
+        s["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": pane, "session": session, "runtime": "herdr"}
         oke.save_state(s)
 
     def status(self, agents=(), *flags):
@@ -1075,7 +1076,7 @@ class TestStatus(SpawnBase):
         return json.loads(self.out) if self.out.strip() else None
 
     def pm_record(self):
-        return oke.load_state()["pms"][self.pm]["pm"]
+        return oke.load_state()["jobs"]["fix-a"]["session"]
 
     def test_outside_herdr(self):
         os.environ.pop("HERDR_ENV", None)
@@ -1084,13 +1085,14 @@ class TestStatus(SpawnBase):
         self.assertEqual(self.cli("status"), 0)
         st = json.loads(self.out)
         self.assertEqual(st["herdr"], {"inside": False, "missing": []})
-        self.assertEqual(st["pms"][self.pm]["pm"], "unknown")
+        self.assertEqual(st["jobs"]["fix-a"]["class"], "unknown")
+        self.assertEqual(st["tells"], [])
 
     def test_outside_herdr_shows_state_and_never_claims(self):
         os.environ.pop("HERDR_ENV", None)
         self.set_pm()
-        st = self.status([AG(name="pm-toy", pane="w1:p3", session="s-pm", cwd=oke.pm_dir(self.pm))], "--claim")
-        self.assertEqual((st["herdr"]["inside"], st["pms"][self.pm]["pm"]), (False, "alive"))
+        st = self.status([AG(name="fix-a", pane="w1:p3", session="s-pm", cwd=self.repo)], "--claim")
+        self.assertEqual((st["herdr"]["inside"], st["jobs"]["fix-a"]["class"]), (False, "alive"))
         self.assertIsNone(oke.load_state()["orchestrator"].get("pane"))
 
     def test_missing_commands_reported(self):
@@ -1101,53 +1103,38 @@ class TestStatus(SpawnBase):
         self.cli("status")
         self.assertEqual(json.loads(self.out)["herdr"], {"inside": True, "missing": ["agent wait"]})
 
-    def test_pm_found_by_name_after_pane_move(self):
+    def test_a_job_pm_found_by_name_after_pane_move(self):
         self.set_pm()
-        st = self.status([AG(name="pm-toy", pane="w9:p1", session="other", cwd=oke.pm_dir(self.pm))])
-        repo = st["pms"][self.pm]
-        self.assertEqual((repo["pm"], repo["agent"], repo["pane"]), ("alive", "pm-toy", "w9:p1"))
+        st = self.status([AG(name="fix-a", pane="w9:p1", session="other", cwd=self.repo)])
+        job = st["jobs"]["fix-a"]
+        self.assertEqual((job["class"], job["pm_agent"], job["pm_pane"]), ("alive", "fix-a", "w9:p1"))
         self.assertEqual(self.pm_record()["pane"], "w9:p1")
 
     def test_status_fills_in_missing_session(self):
         self.set_pm(session=None)
-        self.status([AG(name="pm-toy", pane="w1:p3", session="s-late", cwd=oke.pm_dir(self.pm))])
+        self.status([AG(name="fix-a", pane="w1:p3", session="s-late", cwd=self.repo)])
         self.assertEqual(self.pm_record()["session"], "s-late")
 
-    def test_pm_found_by_pane_after_rename(self):
+    def test_a_job_pm_found_by_session(self):
         self.set_pm()
-        st = self.status([AG(name="renamed", pane="w1:p3", session="other", cwd=oke.pm_dir(self.pm))])
-        self.assertEqual(st["pms"][self.pm]["pm"], "alive")
-        self.assertEqual(self.pm_record()["agent"], "renamed")
+        st = self.status([AG(name="x", pane="w5:p5", session="s-pm", cwd=self.repo)])
+        self.assertEqual(st["jobs"]["fix-a"]["class"], "alive")
+        self.assertEqual(self.pm_record()["pane"], "w5:p5")
 
-    def test_pm_found_by_session(self):
+    def test_a_missing_job_pm_is_disconnected(self):
         self.set_pm()
-        st = self.status([AG(name="x", pane="w5:p5", session="s-pm", cwd=oke.pm_dir(self.pm))])
-        self.assertEqual(st["pms"][self.pm]["pm"], "alive")
-        self.assertEqual((self.pm_record()["agent"], self.pm_record()["pane"]), ("x", "w5:p5"))
-
-    def test_pm_in_other_repo_cwd_is_dead(self):
-        self.set_pm()
-        other = self.git_repo("other")
-        st = self.status([AG(name="pm-toy", pane="w1:p3", session="s-pm", cwd=other)])
-        self.assertEqual(st["pms"][self.pm]["pm"], "dead")
-        self.assertEqual(self.pm_record()["pane"], "w1:p3")
-
-    def test_pm_missing_is_dead(self):
-        self.set_pm()
-        self.assertEqual(self.status([])["pms"][self.pm]["pm"], "dead")
+        self.assertEqual(self.status([])["jobs"]["fix-a"]["class"], "disconnected")
 
     def test_job_classes(self):
         self.set_pm()
-        self.job("j-work", "working")
         self.job("j-plan", "planning")
-        alive = self.status([AG(name="pm-toy", pane="w1:p3", cwd=oke.pm_dir(self.pm))])
-        work = alive["jobs"]["j-work"]
+        alive = self.status([AG(name="fix-a", pane="w1:p3", cwd=self.repo)])
+        work = alive["jobs"]["fix-a"]
         self.assertEqual((work["phase"], work["class"]), ("working", "alive"))
         self.assertNotIn("agents", work)
-        self.assertEqual(alive["jobs"]["j-plan"]["class"], "alive")
+        self.assertEqual(alive["jobs"]["j-plan"]["class"], "not_started")  # its PM starts with `job give`
         dead = self.status([])
-        self.assertEqual(dead["jobs"]["j-work"]["class"], "disconnected")
-        self.assertEqual(dead["jobs"]["j-plan"]["class"], "disconnected")
+        self.assertEqual(dead["jobs"]["fix-a"]["class"], "disconnected")
 
     def test_orchestrator_conflict(self):
         s = oke.load_state()
@@ -1238,10 +1225,10 @@ class TestReviewFixes(SpawnBase):
         self.assertEqual(self.argv_of("agent", "send-keys"), [])
 
     def test_pm_trust_accepted_for_its_own_folder(self):
-        self.job("fix-a", "planning")
         a = self.assignment("pm-toy", "pm")
-        os.makedirs(oke.pm_dir("pm-toy"))
-        self.fake(trust_scenario(oke.pm_dir("pm-toy")))
+        home = oke.pm_dir(oke.repo_key(self.repo))  # a pathless job PM runs in its role's folder
+        os.makedirs(home, exist_ok=True)
+        self.fake(trust_scenario(home))
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(len(self.argv_of("agent", "send-keys")), 1)
 
@@ -1271,14 +1258,6 @@ class TestReviewFixes(SpawnBase):
     def test_non_ascii_repo_names_do_not_collide(self):
         k1, k2 = oke.repo_key(self.git_repo("한글")), oke.repo_key(self.git_repo("회사"))
         self.assertNotEqual(oke.pm_dir(k1), oke.pm_dir(k2))
-
-    # 5. stale report beside a new assignment
-    def test_spawn_removes_a_stale_report(self):
-        a = self.assignment("pm-toy", "pm")
-        stale = self.write("asg/report.md", "type: done\nseq: 1\n---\n")
-        self.fake(spawn_ok())
-        self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
-        self.assertFalse(os.path.exists(stale))
 
     # 6. stdout encoding
     def test_cli_prints_non_ascii_text_under_a_legacy_locale(self):
@@ -1322,7 +1301,7 @@ class TestReviewFixes(SpawnBase):
     def test_status_prints_pm_dir_and_session(self):
         key = oke.repo_key(self.repo)
         s = oke.load_state()
-        put_pm(s, key, {"agent": "pm-toy", "pane": "w1:p3", "session": "s-pm", "seq": 1})
+        put_pm(s, key, {"agent": "pm-toy"})
         oke.save_state(s)
         os.makedirs(oke.pm_dir(self.pm))
         with io.open(os.path.join(oke.pm_dir(self.pm), "assignment.md"), "w", encoding="utf-8") as f:
@@ -1333,7 +1312,7 @@ class TestReviewFixes(SpawnBase):
         self.fake(sc)
         self.assertEqual(self.cli("status"), 0)
         repo = json.loads(self.out)["pms"][self.pm]
-        self.assertEqual(repo["session"], "s-pm")  # seq is per job now: status.jobs[..].pm_seq
+        self.assertNotIn("session", repo)  # a role has no session: each job has its PM
         self.assertEqual(repo["pm_dir"], oke.pm_dir(self.pm).replace("\\", "/"))
         self.assertEqual(repo["places"], oke.load_state()["pms"][self.pm]["places"])
 

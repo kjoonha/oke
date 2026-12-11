@@ -1111,7 +1111,7 @@ class TestHooks(LearnBase):
         self.add_pm("backend", "the API")
         st = oke.load_state()
         st["orchestrator"]["session"] = "orch"
-        st["pms"]["backend"]["pm"] = {"agent": "backend", "session": "pmsess"}
+        st["jobs"]["fix-a"] = {"pm": "backend", "phase": "working", "session": {"agent": "fix-a", "session": "pmsess"}}
         oke.save_state(st)
 
     def test_a_team_pm_session_learns_into_its_pm(self):

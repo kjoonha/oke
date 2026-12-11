@@ -31,9 +31,9 @@ none
 class FewerTurnsBase(PmJobBase):
     def setUp(self):
         PmJobBase.setUp(self)
-        was = oke.pm_running
-        self.addCleanup(setattr, oke, "pm_running", was)
-        oke.pm_running = lambda pm: "alive"
+        was = oke.job_pm_running
+        self.addCleanup(setattr, oke, "job_pm_running", was)
+        oke.job_pm_running = lambda job, fresh=False: "alive"
         self.fake({})
 
     def plan(self, job, questions=u"none", path=None):
@@ -64,7 +64,7 @@ class TestGive(FewerTurnsBase):
         self.assertIn("kind: plan", text)
         self.assertIn("intake: ", text)
         self.assertIn("seq: 1", text)
-        self.assertTrue(any("Job fix-b: assignment updated (seq 1)" in t for t in self.texts("pm-toy")))
+        self.assertTrue(any("Job fix-b: assignment updated (seq 1)" in t for t in self.texts("fix-b")))
         # the next hand-off has the next seq
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", "use tabs"]), 0, self.err)
         self.assertIn("seq: 2", self.assignment_of("fix-b"))
@@ -96,7 +96,7 @@ class TestDesign(FewerTurnsBase):
         text = self.assignment_of("fix-b")
         self.assertIn("kind: design", text)
         self.assertIn("design: ", text)
-        self.assertTrue(any("Job fix-b: assignment updated (seq 1)" in t for t in self.texts("pm-toy")))
+        self.assertTrue(any("Job fix-b: assignment updated (seq 1)" in t for t in self.texts("fix-b")))
         self.assertEqual(oke.job_step("fix-b", info, {}), "design")
         # the PM's done report comes back as the design reply, never as a finished job
         self.put(os.path.join(oke.pm_job_dir("fix-b"), "report.md"),
@@ -201,7 +201,7 @@ class TestFinish(FewerTurnsBase):
         oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
         self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "commit"]), 0, self.err)
         self.assertEqual((given[0][0], given[0][1]), ("fix-a", "answer"))
-        self.assertIn("`[fix-a] handover: commit`", given[0][2])  # passed on as it is: the worker knows how
+        self.assertIn("`Job fix-a: handover: commit`", given[0][2])  # passed on as it is: the worker knows how
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
         self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
         self.assertNotIn("fix-a", oke.load_state()["jobs"])  # delivered: archived
@@ -454,12 +454,7 @@ class TestReviewer(FewerTurnsBase):
         self.git(self.repo, "commit", "-q", "-m", "a")
         import subprocess
         began = subprocess.check_output(["git", "-C", self.repo, "rev-parse", "HEAD"]).decode().strip()
-        was = oke.start_child
-        oke.start_child = lambda *a, **k: {"agent": "fix-a-w", "pane": None, "runtime": "bg"}
-        try:
-            self.assertEqual(self.cli("job", "work", "fix-a"), 0, self.err)  # the work begins: REVIEW.md pinned
-        finally:
-            oke.start_child = was
+        self.assertEqual(self.cli("job", "work", "fix-a"), 0, self.err)  # the work begins: REVIEW.md pinned
         self.put(os.path.join(self.repo, "a.txt"), u"b\n")
         self.git(self.repo, "commit", "-q", "-am", "work")
         text = self.review_text("--files", "a.txt")
@@ -553,7 +548,7 @@ class TestHandOffMessage(FewerTurnsBase):
         self.job("fix-b", "working")
         self.pm_job("fix-b", 1, REPORT("done", 1))
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", "Use tabs."]), 0, self.err)
-        mail = [t for t in self.texts("pm-toy") if "assignment updated" in t][-1]
+        mail = [t for t in self.texts("fix-b") if "assignment updated" in t][-1]
         self.assertIn("Re-read ", mail)
         self.assertIn("Its Instruction: kind: answer; Use tabs.", mail)
         self.assertTrue(mail.endswith("Use tabs."), mail)
@@ -563,7 +558,7 @@ class TestHandOffMessage(FewerTurnsBase):
         self.pm_job("fix-b", 1, REPORT("done", 1))
         long = u"use tabs " * 80
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "answer", "--text", long]), 0, self.err)
-        mail = [t for t in self.texts("pm-toy") if "assignment updated" in t][-1]
+        mail = [t for t in self.texts("fix-b") if "assignment updated" in t][-1]
         self.assertNotIn("Its Instruction", mail)
         self.assertTrue(mail.endswith("assignment.md."), mail)
 
@@ -581,22 +576,15 @@ class TestDoneCard(FewerTurnsBase):
 
 class TestJobNow(FewerTurnsBase):
     def test_an_open_job_shows_what_its_pm_does_now(self):
-        pm = {"todos": [{"content": "fix-a: write the tests", "status": "in_progress"},
-                        {"content": "plan fix-b", "status": "pending"}],
+        pm = {"todos": [{"content": "write the tests", "status": "in_progress"},
+                        {"content": "plan it", "status": "pending"}],
               "board": u"agent: pm\n---\n## Now\n- fix-b: waits on the user's answer\n## Done\nnone\n"}
-        self.assertEqual(oke.job_now("fix-a", pm, {}, False), "fix-a: write the tests")
-        # a task naming another job is not this one's; fix-ab is not fix-a
-        self.assertEqual(oke.job_now("fix-ab", pm, {}, False), "")
-        self.assertEqual(oke.job_now("fix-b", pm, {}, False), u"waits on the user's answer")
-        self.assertEqual(oke.job_now("fix-b", pm, {"type": "waiting", "on": "`work subagent`"}, False),
+        self.assertEqual(oke.job_now("fix-a", pm, {}), "write the tests")  # a job PM has one job: its own task
+        board = {"board": pm["board"]}
+        self.assertEqual(oke.job_now("fix-b", board, {}), u"waits on the user's answer")
+        self.assertEqual(oke.job_now("fix-b", board, {"type": "waiting", "on": "`work subagent`"}),
                          "waits on work subagent")
-        # #7: its PM works on another job first, and said so
-        self.assertEqual(oke.job_now("fix-b", None, {"type": "waiting", "on": "job fix-a"}, False),
-                         "queued (after fix-a)")
-        # its PM's only open job: a task naming no job is its own
-        self.assertEqual(oke.job_now("fix-c", {"todos": [{"content": "run the check", "status": "in_progress"}]},
-                                     {}, True), "run the check")
-        self.assertEqual(oke.job_now("fix-c", None, {}, True), "")
+        self.assertEqual(oke.job_now("fix-c", None, {}), "")
 
 
 class TestCost(FewerTurnsBase):

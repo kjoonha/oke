@@ -644,6 +644,50 @@ class HerdrRuntime(object):
         made = herdr("tab", "create", "--workspace", ws, "--cwd", folder, "--label", label, "--no-focus")
         return made["root_pane"]["pane_id"]
 
+    def place_for_job_pm(self, job, near=None):
+        """A place for a job's PM: a tab labelled with the job's name (`job`: {"name", "cwd", "folder", "git"}),
+        in folder `cwd`, the folder its job works in (team.pm_home). In git: a linked worktree (one OKe made for
+        the job, or one the user named), a tab in that worktree's own workspace, the child space under the
+        repository's, as the job's worker session had before; the main checkout, a tab in the repository's
+        workspace (repo_tab). A folder outside git: a tab in the workspace of a pane in that folder, else in the
+        orchestrator's (pane `near`). No folder yet: the orchestrator's workspace, as a PM of the job's role
+        took it before, its tab in the role's folder (`folder`): never the job's own, which `job archive` moves
+        (Windows refuses to move a folder a process runs in)."""
+        label, cwd = job["name"], job.get("cwd")
+        if not cwd or not os.path.isdir(cwd):
+            return self.place_for_pm(job["folder"], label, near)
+        if job.get("git"):
+            return self.repo_tab(cwd, label)
+        want = norm_path(cwd)
+        inside = [p for p in herdr("pane", "list").get("panes", [])
+                  if p.get("workspace_id") and path_inside(p.get("cwd"), want)]
+        if inside:
+            return reply_field(herdr("tab", "create", "--workspace", inside[0]["workspace_id"], "--cwd", cwd,
+                                     "--label", label, "--no-focus"), "root_pane", "pane_id")
+        return self.place_for_pm(cwd, label, near)
+
+    def repo_tab(self, cwd, label):
+        """A tab named `label` in folder `cwd` of a repository: a linked worktree's top folder gets a tab in that
+        worktree's own workspace (open_worktree); else a tab in the repository's own workspace (repo_space),
+        never a pane's workspace found by path (a worktree OKe made sits inside the checkout, and its workspace
+        closes with it). A workspace opened just now gives its shell, already in `cwd`."""
+        main = main_checkout(cwd) or cwd
+        top = toplevel(cwd)
+        if norm_path(main) != norm_path(top) and norm_path(top) == norm_path(cwd):
+            return self.open_worktree(main, top, label)["place"]
+        fresh = []
+        ws = self.repo_space(main, made=fresh)
+        if fresh and norm_path(cwd) == norm_path(main):
+            tab = herdr("pane", "get", fresh[0]).get("pane", {}).get("tab_id")
+            if tab:
+                try:
+                    herdr("tab", "rename", tab, label)
+                except HerdrError:
+                    pass  # only a name
+            return fresh[0]
+        return reply_field(herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label, "--no-focus"),
+                           "root_pane", "pane_id")
+
     def place_for_repo(self, repo, label):
         """A place for a new PM: next to a pane already in `repo`, else a new workspace."""
         want = os.path.normcase(os.path.abspath(repo))

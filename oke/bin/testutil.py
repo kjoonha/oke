@@ -193,11 +193,11 @@ def in_process_herdr(original, herdr_argv):
 
 
 def watch(oke, agent, polls=3, seen=None):
-    """What the orchestrator's queue run (`pending --full`) passes on for PM agent `agent`: the lines of the
-    final reports it never told, joined; None when there are none. `polls` and `seen`: unused (the old watch
-    counted ticks)."""
+    """What the orchestrator's queue run (`pending --full`) passes on for PM `agent` (a role, or a job whose PM
+    it is): the lines of the final reports it never told, joined; None when there are none. `polls` and
+    `seen`: unused (the old watch counted ticks)."""
     state = oke.load_state()
-    known = any((r.get("pm") or {}).get("agent") == agent for r in state["pms"].values())
+    known = agent in state["pms"] or agent in state["jobs"]
     lines = oke.pass_on_untold(state) if known else []
     return "\n".join(lines) if lines else None
 

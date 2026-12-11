@@ -80,5 +80,5 @@ Details: [bench/memory/RESULTS.md](bench/memory/RESULTS.md).
 ## More
 
 - [How it works, every setting, offline install](docs/basic-mode.md)
-- [Team mode (experimental)](docs/team-mode.md): several PMs working at once
+- [Team mode (experimental)](docs/team-mode.md): several jobs at once, each with a PM session of its own that runs its workers and reviewers as subagents
 - `/oke:automate`: run a prompt on a schedule

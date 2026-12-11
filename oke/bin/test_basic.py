@@ -204,7 +204,7 @@ class TestBasic(SpawnBase):
         self.two_pms()
         st = oke.load_state()
         st["orchestrator"]["session"] = "orch"
-        st["pms"]["backend"]["pm"] = {"agent": "backend", "session": "pmsess"}
+        st["jobs"]["fix-a"] = {"pm": "backend", "phase": "working", "session": {"agent": "fix-a", "session": "pmsess"}}
         oke.save_state(st)
         self.assertIsNone(self.hook("orch"))
         self.assertIsNone(self.hook("pmsess"))

@@ -6,7 +6,7 @@ import subprocess
 import unittest
 
 import team as oke
-from test_oke import AG, J, SpawnBase
+from test_oke import AG, E, J, SpawnBase
 
 
 class PmBase(SpawnBase):
@@ -48,7 +48,7 @@ class TestPmCommands(PmBase):
             self.assertEqual(self.pmc("add", bad)[0], 1, bad)
         code, out = self.pmc("add", "backend")
         self.assertEqual(code, 0, self.err)
-        self.assertEqual(oke.load_state()["pms"]["backend"], {"pm": {}, "places": []})
+        self.assertEqual(oke.load_state()["pms"]["backend"], {"places": []})  # no session: its jobs have PMs
         self.assertEqual(self.pmc("add", "backend")[0], 1)  # exists
         head = oke.read_header(os.path.join(oke.pm_dir("backend"), "assignment.md"))
         self.assertEqual((head["agent"], head["role"], head["cwd"]),
@@ -252,17 +252,14 @@ class TestPmCommands(PmBase):
         self.assertIn("a", oke.load_state()["pms"])
         self.assertEqual(self.pmc("remove", "a", "--cancel")[0], 0, self.err)  # asked again: both go
 
-    def test_remove_names_a_pm_session_it_could_not_close(self):
+    def test_remove_names_a_job_pm_session_it_could_not_close(self):
         self.pmc("add", "a")
+        self.assertEqual(self.new("fix-a", "a"), 0, self.err)
         st = oke.load_state()
-        st["pms"]["a"]["pm"] = {"agent": "a", "pane": "w1:p5"}
+        st["jobs"]["fix-a"].update(phase="done", session={"agent": "fix-a", "pane": "w1:p5", "runtime": "herdr"})
         oke.save_state(st)
-        real = oke.list_agents
-        oke.list_agents = lambda *a, **k: (_ for _ in ()).throw(oke.HerdrError("registry_locked", "busy"))
-        try:
-            code, out = self.pmc("remove", "a")
-        finally:
-            oke.list_agents = real
+        self.fake({"agent list": [E("registry_locked", "busy")]})
+        code, out = self.pmc("remove", "a")
         self.assertEqual(code, 0, self.err)
         self.assertEqual(out["not_closed"], ["w1:p5"])
 
@@ -328,7 +325,7 @@ class TestJobPath(PmBase):
         self.assertEqual(self.new("fix-a", "nope"), 1)
         self.assertEqual(self.new("fix-a", "a"), 0, self.err)
         out = json.loads(self.out)
-        self.assertEqual((out["pm_agent"], out["path"], out["direct"]), ("a", None, None))
+        self.assertEqual((out["pm"], out["pm_agent"], out["path"], out["direct"]), ("a", "fix-a", None, None))
         self.assertEqual(out["wiki"], oke.wiki_dir("a").replace("\\", "/"))
         self.assertEqual(self.places("a"), [])
         os.makedirs(os.path.join(self.repo, "src"))
@@ -526,7 +523,6 @@ class TestTickAreas(PmBase):
         self.assertEqual(self.new("notes", "docs", "--path", self.top), 0, self.err)
         self.assertEqual(self.new("code", "docs", "--path", self.repo), 0, self.err)
         st = oke.load_state()
-        st["pms"]["docs"]["pm"] = {"agent": "docs", "pane": "w1:p3", "session": "s-d"}
         for name in ("notes", "code"):  # the user approved both plans: their paths may change
             st["jobs"][name].update(phase="working", approved=True, worked=True)
         oke.save_state(st)
@@ -540,25 +536,6 @@ class TestTickAreas(PmBase):
             if os.name != "nt" or subprocess.call(["cmd", "/c", "mklink", "/J", link, target],
                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
                 self.skipTest("no symlinks here")
-
-class TestRealPaths(PmBase):
-    def test_home_and_pm_folders_compare_resolved(self):
-        target = self.folder("realhome")
-        link = self.path("linkhome")
-        try:
-            os.symlink(target, link, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            if os.name != "nt" or subprocess.call(["cmd", "/c", "mklink", "/J", link, target],
-                                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
-                self.skipTest("no symlinks here")
-        self.assertEqual(oke.real_dir(link), oke.real_dir(target))
-        self.pmc("add", "a")
-        found = oke.find_agent({"agent": "a"}, [{"name": "a", "cwd": oke.pm_dir("a")}], oke.pm_dir("a"))
-        self.assertTrue(found)
-        os.makedirs(os.path.join(target, "pmfolder"))
-        found = oke.find_agent({"agent": "a"}, [{"name": "a", "cwd": os.path.join(link, "pmfolder")}],
-                               os.path.join(target, "pmfolder"))
-        self.assertTrue(found)
 
 
 class TestBoardAndStatus(PmBase):
@@ -583,9 +560,6 @@ class TestPendingStart(PmBase):
     def setUp(self):
         PmBase.setUp(self)
         self.pmc("add", "a")
-        st = oke.load_state()
-        st["pms"]["a"]["pm"] = {"agent": "a"}
-        oke.save_state(st)
 
     def kinds(self):
         self.assertEqual(self.cli("pending"), 0, self.err)

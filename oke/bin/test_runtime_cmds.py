@@ -52,29 +52,37 @@ class TestRuntimeCommands(SpawnBase):
         self.assertEqual(self.cli("close", "w1:p9"), 1)
         self.assertIn("herdr error: pane_not_found", self.err)
 
-    def test_place_splits_next_to_a_pane_in_the_pm_folder(self):
+    def pathless_job(self):
+        """Job fix-a of PM pm-toy, with no path yet: its PM works in its role's folder (never the job's own,
+        which `job archive` moves)."""
         self.assertEqual(self.cli("pm", "add", "pm-toy", "--about", "the toy app"), 0, self.err)
+        self.assertEqual(self.cli("job", "new", "fix-a", "--pm", "pm-toy"), 0, self.err)
+        os.makedirs(oke.pm_job_dir("fix-a"))
+        return oke.pm_dir("pm-toy")
+
+    def test_place_splits_next_to_a_pane_in_the_roles_folder(self):
+        folder = self.pathless_job()
         self.fake({"pane list": [J({"panes": [{"pane_id": "w1:p1", "cwd": self.repo},
-                                              {"pane_id": "w2:p3", "cwd": oke.pm_dir("pm-toy")}]})],
+                                              {"pane_id": "w2:p3", "cwd": folder}]})],
                    "pane split": [J({"pane": {"pane_id": "w2:p4"}})]})
-        self.assertEqual(self.cli("place", "pm-toy"), 0, self.err)
+        self.assertEqual(self.cli("place", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"place": "w2:p4"})
         self.assertIn("--pane w2:p3", " ".join(self.argv()[-1]))
 
-    def test_place_opens_a_workspace_labelled_with_the_pm(self):
-        self.assertEqual(self.cli("pm", "add", "backend", "--about", "the toy app"), 0, self.err)
+    def test_place_opens_a_workspace_labelled_with_the_job(self):
+        folder = self.pathless_job()
         self.fake({"pane list": [J({"panes": []})],
                    "workspace create": [J({"root_pane": {"pane_id": "w5:p1"}})]})
-        self.assertEqual(self.cli("place", "backend"), 0, self.err)
+        self.assertEqual(self.cli("place", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"place": "w5:p1"})
         create = [a for a in self.argv() if a[:2] == ["workspace", "create"]][0]
-        self.assertEqual(create[create.index("--label") + 1], "backend")
-        self.assertEqual(oke.normalize_path(create[create.index("--cwd") + 1]), oke.normalize_path(oke.pm_dir("backend")))
+        self.assertEqual(create[create.index("--label") + 1], "fix-a")
+        self.assertEqual(oke.normalize_path(create[create.index("--cwd") + 1]), oke.normalize_path(folder))
 
-    def test_place_refuses_an_unknown_pm(self):
+    def test_place_refuses_an_unknown_job(self):
         self.fake({})
-        self.assertEqual(self.cli("place", self.repo), 1)
-        self.assertIn("pm add", self.err)
+        self.assertEqual(self.cli("place", "nope"), 1)
+        self.assertIn("unknown job nope", self.err)
         self.assertEqual(self.argv(), [])
 
     TAB = J({"type": "tab_created", "tab": {"tab_id": "w1:t4", "workspace_id": "w1"},
