@@ -2084,9 +2084,6 @@ def lose_subagents(job, before=None, folder=None):
         pass
 
 
-PY_CACHE = re.compile(r"(^|/)(__pycache__|\.pytest_cache)/|\.py[co]$")
-
-
 def job_diff_hash(info):
     """A fingerprint of the job's change as it is now (its diff and its new files), or None."""
     files = job_diff_files(info)
@@ -2127,9 +2124,7 @@ def job_diff_files(info):
     else:
         # in place: only the files the job named are its change (the user's own edits are not)
         files = set(info.get("review_files") or [])
-    # Python's own caches are never the job's work, git-ignored or not (seen in e2e: a test run after the review
-    # left new .pyc files, and deleting them was a change too: the job was refused twice)
-    files = sorted(f for f in files if f.strip() and not PY_CACHE.search(f))
+    files = sorted(f for f in files if f.strip())
     if not files:
         return None
     out = {}

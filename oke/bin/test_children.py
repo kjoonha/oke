@@ -193,22 +193,3 @@ class TestDiffAfterBaseMerge(ChildBase):
         before = oke.job_diff_files(info)
         g("merge", "-q", "--no-ff", "--no-edit", "oke/fix-a")  # the handover merge, in the main checkout
         self.assertEqual(oke.job_diff_files(info), before)
-
-    def test_python_caches_are_never_the_jobs_change(self):
-        # e2e: tests run after the review left .pyc files, and deleting them was a change too
-        g = lambda *a: self.git(self.repo, *a)
-        g("checkout", "-q", "-b", "dev")
-        start = oke.git_out(self.repo, "rev-parse", "HEAD")[1]
-        wt = self.path("wt-a")
-        g("worktree", "add", "-q", "-b", "oke/fix-a", wt, "dev")
-        with io.open(os.path.join(wt, "a.py"), "w", encoding="utf-8") as f:
-            f.write(u"a = 1\n")
-        info = {"path": self.repo, "base": "dev",
-                "worktree": {"path": wt, "start": start, "base_branch": "dev"}}
-        before = oke.job_diff_files(info)
-        for name in ("__pycache__/a.cpython-313.pyc", "tests/__pycache__/t.pyc", ".pytest_cache/v/x"):
-            os.makedirs(os.path.dirname(os.path.join(wt, name)), exist_ok=True)
-            with io.open(os.path.join(wt, name), "w", encoding="utf-8") as f:
-                f.write(u"cache")
-        self.assertEqual(oke.job_diff_files(info), before)
-        self.assertEqual(sorted(before), ["a.py"])
