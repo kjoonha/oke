@@ -1100,7 +1100,7 @@ def cancel_for_pm(name, jobs):
     return refused
 
 
-def rename_when_free(src, dst, seconds=12.0):
+def rename_when_free(src, dst, seconds=30.0):
     """os.rename `src` to `dst`, tried again while Windows says a process holds a file in it (seen live: a
     just-closed session's folder held for a few seconds, and `job finish` crashed). Never a copy and delete:
     one that fails halfway leaves the job in two places."""
