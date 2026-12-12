@@ -36,6 +36,12 @@ const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], {
 // a job PM's worker and reviewer subagents: each one's secret key, by subagent id. Its `--by` carries it and its
 // row in OKe (`job subagent`) only the key's sha256: the job PM holds no key
 const keys = atom({ plugin: 'oke', key: 'keys' } as const, {} as Record<string, string>, { shape: 'keys-1' })
+// this session's subagents by id: the type each was spawned as (agent.spawn), for the guards on their own reports and a
+// resume's key; kept across a reload, as `keys` (a resume names no type, and nothing else here knows it)
+const subtypes = atom({ plugin: 'oke', key: 'subtypes' } as const, {} as Record<string, string>, { shape: 'subtypes-1' })
+const SUBTYPES_KEPT = 200  // the newest ids kept: a session spawns a few a job
+// a job PM's subagents by id: settles once the subagent's row (and key's hash) is in OKe. Its own report waits on it
+const rowReady = new Map<string, Promise<void>>()
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
 
@@ -618,19 +624,16 @@ function myJob(): string | null {
   const m = /\/jobs\/([^/]+)\/pm\/?$/.exec(fwd(folder ?? ''))
   return m ? m[1]! : null
 }
-// this session's subagents by id: the type each was spawned as (agent.spawn), for the guards on their own reports
-const subTypes = new Map<string, string>()
-
 /** The subagent type of this session's agent `id` (an id, or the name SendMessage addresses it by), else null:
  * what its spawn said, else the engine's list, else its job's rows in OKe (kept across a reload). */
 async function subagentType($: any, id: string): Promise<string | null> {
-  const known = subTypes.get(id)
+  const known = (await read($, subtypes))[id]
   if (known) return known
   try {
     const list: any[] = (await $.agent.list()) ?? []
     const found = list.find(a => a?.id === id || (a?.name && a.name === id))
     if (found?.type) {
-      if (found.id === id) subTypes.set(id, String(found.type))
+      if (found.id === id) await keepType($, id, String(found.type))
       return String(found.type)
     }
   } catch {
@@ -641,8 +644,14 @@ async function subagentType($: any, id: string): Promise<string | null> {
   const out = await oke($, ['job', 'subagents', job])
   const row = Array.isArray(out?.subagents) ? out.subagents.find((r: any) => r?.id === id) : null
   if (!row?.type) return null
-  subTypes.set(id, String(row.type))
+  await keepType($, id, String(row.type))
   return String(row.type)
+}
+
+/** Keep `id`'s subagent type (the newest SUBTYPES_KEPT). */
+async function keepType($: any, id: string, type: string): Promise<void> {
+  await update($, subtypes, old => Object.fromEntries([...Object.entries(old).filter(([k]) => k !== id), [id, type]]
+    .slice(-SUBTYPES_KEPT)))
 }
 
 /** A job PM's subagent started (`type` given: new, or resumed) or ended: OKe keeps its row in the job (`job
@@ -1842,6 +1851,8 @@ export const register: Register = on => {
         const denied = guard && 'deny' in guard ? guard.deny : null
         if (guard && 'command' in guard) {
           e = { ...e, command: guard.command }
+          // its row (and key's hash) goes to OKe at its spawn: there before oke.py checks the `--by`
+          await rowReady.get(String(sub))
         }
         if (denied) {
           logFeedback($, 'deny', `${e.tool} refused to ${role}${sub ? ' subagent' : ''}: ${denied}`, agentName ?? undefined)
@@ -2032,21 +2043,29 @@ export const register: Register = on => {
     const r: any = await next(e)
     const id = r?.agentId ? String(r.agentId) : e.resume?.agentId ? String(e.resume.agentId) : null
     // a resume (a SendMessage follow-up) names no type: the one it was spawned as stays
-    if (id && r?.deny === undefined && !e.resume) subTypes.set(id, type || 'general-purpose')
-    if (id && role === 'pm' && r?.deny === undefined) {
-      // a worker or a reviewer gets its key; a resumed one keeps its own, or gets one when it has none here
-      let hash: string | undefined
-      const kind = e.resume ? await subagentType($, id) : type
-      if (kind === WORKER || kind === REVIEWER) {
-        let key = e.resume ? (await read($, keys))[id] : undefined
-        if (!key) {
-          const made = crypto.randomUUID()
-          await update($, keys, old => ({ ...old, [id]: made }))
-          key = made
+    // set before anything here awaits: the subagent may run a command at once
+    let rowIn = () => {}
+    if (id && role === 'pm' && r?.deny === undefined) rowReady.set(id, new Promise<void>(res => (rowIn = res)))
+    try {
+      if (id && r?.deny === undefined && !e.resume) await keepType($, id, type || 'general-purpose')
+      if (id && role === 'pm' && r?.deny === undefined) {
+        // a worker or a reviewer gets its key; a resumed one keeps its own, or gets one when it has none here
+        let hash: string | undefined
+        const kind = e.resume ? await subagentType($, id) : type
+        if (e.resume && kind) await keepType($, id, kind)  // its place among the newest kept
+        if (kind === WORKER || kind === REVIEWER) {
+          let key = e.resume ? (await read($, keys))[id] : undefined
+          if (!key) {
+            const made = crypto.randomUUID()
+            await update($, keys, old => ({ ...old, [id]: made }))
+            key = made
+          }
+          hash = await sha256(key)
         }
-        hash = await sha256(key)
+        await noteSubagent($, id, e.resume ? (kind ?? type) || 'general-purpose' : type || 'general-purpose', hash)
       }
-      await noteSubagent($, id, e.resume ? (kind ?? type) || 'general-purpose' : type || 'general-purpose', hash)
+    } finally {
+      rowIn()
     }
     return r
   })

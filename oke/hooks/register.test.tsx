@@ -46,6 +46,7 @@ let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py print
 let promptHookOut: any = {}  // oke hook prompt: what a plain session's PM learned elsewhere
 let subRows: Record<string, any[]> = {}  // oke job subagent: each job's rows, as OKe keeps them
 let backgroundCalls: any[] = []  // oke job background: what each call said (its stdin, or `none`)
+let subagentGate: Promise<void> | null = null  // while set, an oke job subagent hangs until it resolves
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -98,6 +99,10 @@ function engine(on: any, runs: Run[], prompts: string[]) {
       gateHit = true
       const stdout = gatedTick
       return tickGate.then(() => ({ value: { exitCode: 0, stdout, stderr: '' } }))
+    }
+    if (e.argv[2] === 'job' && e.argv[3] === 'subagent' && subagentGate) {
+      const gate = subagentGate
+      return gate.then(() => ({ value: { exitCode: 0, stdout: JSON.stringify(answer(e.argv.slice(2))), stderr: '' } }))
     }
     if (e.argv[2] === 'job' && e.argv[3] === 'background') {
       backgroundCalls.push(e.argv.includes('--none') ? 'none' : JSON.parse((e.init as any)?.stdin ?? 'null'))
@@ -1947,6 +1952,66 @@ test('after a reload a reviewer is known by its job\'s rows in OKe', async ($, o
   expect(((await $.tool.call({ tool: 'Bash', command: '$OKE job verdict calc-sub pass', agentId: 'old-r' } as any)) as any).deny).toBeUndefined()
   expect(((await $.tool.call({ tool: 'SendMessage', to: 'old-r', message: 'PM: x' } as any)) as any).deny).toMatch(/never continued/)
   tickFolder = '/oke/jobs/j/w1'
+})
+
+test('after a reload a resumed worker keeps its type: it gets a key, with OKe and the engine list silent', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  tickJobs = { 'calc-sub': { cwd: 'C:/r', phase: 'working', review_round: null } }
+  engine(on, [], [])
+  subRows = {}  // OKe knows no row of it (gone a day after it ended)
+  on('agent.spawn', () => ({ model: 'm', agentId: 'w-old' }))
+  // what the session stored before the reload, as its first read finds it (a write lands in the kit's own store)
+  let stored = true
+  on('state.get', (_: any, e: any, next: any) => {
+    if (e.key !== 'subtypes' || !stored) return next(e)
+    stored = false
+    return { value: { value: { shape: 'subtypes-1', value: { 'w-old': 'oke:worker' } }, version: 1 } }
+  })
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.agent.spawn({ prompt: 'also handle zero', resume: { agentId: 'w-old' } } as any)
+    const row = subRows['calc-sub']!.find(r => r.id === 'w-old')
+    expect([row.type, typeof row.key]).toEqual(['oke:worker', 'string'])
+  } finally {
+    tickJobs = {}
+  }
+})
+
+test('a signed report waits for its subagent\'s row to reach OKe', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  tickJobs = { 'calc-sub': { cwd: 'C:/r', phase: 'working', review_round: null } }
+  engine(on, [], [])
+  subRows = {}
+  on('agent.spawn', () => ({ model: 'm', agentId: 'w1' }))
+  const ran: any[] = []
+  on('tool.call', (_: any, e: any) => {
+    ran.push(e)
+    return { result: { stdout: '' } }
+  })
+  let open = () => {}
+  subagentGate = new Promise<void>(r => (open = r))
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    void $.agent.spawn({ prompt: 'Job calc-sub: add sub', subagentType: 'oke:worker' } as any)
+    // the worker's first command comes after its spawn returned (a model call later), its row still on the way
+    for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0))
+    const report = $.tool.call({ tool: 'Bash', command: '$OKE job worked calc-sub --text -', agentId: 'w1' } as any)
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    await new Promise(r => setTimeout(r, 0))
+    expect(ran.length).toBe(0)  // held while its row is on the way
+    open()
+    const got: any = await report
+    expect(got.deny).toBeUndefined()
+    expect(subRows['calc-sub']!.map(r => r.id)).toEqual(['w1'])
+    expect(ran.at(-1).command).toMatch(/^\$OKE job worked --by w1:/)
+  } finally {
+    subagentGate = null
+    tickJobs = {}
+  }
 })
 
 test('a reviewer the mod has no type for is known by the engine list', async ($, on) => {

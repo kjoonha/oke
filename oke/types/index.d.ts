@@ -86,6 +86,8 @@ declare module 'claude-code' {
       learnedOpen: Shaped<boolean>
       /** A job PM's worker and reviewer subagents' secret keys, by subagent id (their `--by`). */
       keys: Shaped<Record<string, string>>
+      /** This session's subagents' types, by subagent id (the newest 200), as agent.spawn gave them. */
+      subtypes: Shaped<Record<string, string>>
     }
   }
 }
