@@ -4,6 +4,7 @@ import io
 import hashlib
 import json
 import os
+import subprocess
 import time
 
 from test_pm_jobs import S3Base
@@ -688,6 +689,7 @@ class TestCleanAfterItsPm(JobPmBase):
         JobPmBase.setUp(self)
         wt = self.path("wt")
         os.makedirs(wt)
+        subprocess.run(["git", "init", "-q", wt], check=True)  # a worktree is a checkout git reads
         s = oke.load_state()
         s["jobs"]["fix-a"].update(phase="done", handover="later", worktree={"path": wt})
         oke.save_state(s)
@@ -714,6 +716,26 @@ class TestCleanAfterItsPm(JobPmBase):
         oke.clean_later()
         self.assertEqual(self.cleaned, [("fix-a", False)])
         self.assertNotIn("cleans", oke.load_state())
+
+    def test_a_clean_that_would_be_refused_is_refused_at_once(self):
+        # seen live: a queued clean was promised ("OKe removes it once the PM closes"), then refused over the
+        # test run's __pycache__/ in the worktree
+        wt = oke.load_state()["jobs"]["fix-a"]["worktree"]["path"]
+        self.put(os.path.join(wt, "__pycache__", "a.pyc"), "x")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-me"
+        try:
+            code = self.cli("job", "clean", "fix-a")
+        finally:
+            del os.environ["CLAUDE_CODE_SESSION_ID"]
+        self.assertEqual(code, 1)
+        self.assertIn("in no commit", self.err)
+        self.assertNotIn("cleans", oke.load_state())
+        # a queued clean says the same in what becomes of the worktree
+        s = oke.load_state()
+        s["cleans"] = [{"job": "fix-a", "force": False, "at": 1}]
+        self.assertIn("in no commit", oke.goes_with_pm("fix-a", s["jobs"]["fix-a"], s))
+        s["cleans"] = [{"job": "fix-a", "force": True, "at": 1}]
+        self.assertIsNone(oke.goes_with_pm("fix-a", s["jobs"]["fix-a"], s))
 
     def test_the_orchestrators_clean_closes_the_pm_first(self):
         code = self.as_orchestrator(["job", "clean", "fix-a", "--force"])

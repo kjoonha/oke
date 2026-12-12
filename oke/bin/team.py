@@ -3387,9 +3387,35 @@ def pm_holds_worktree(job, wait=False):
         return True
 
 
+def queued_clean_refusal(job, force):
+    """Why a `job clean` of job `job` queued now would not do it all once it runs (clean_job), or None: without
+    --force, git keeps a worktree holding files in no commit (or one git cannot read) and a branch not merged into
+    its base. Said at once, never promised and then refused later."""
+    if force:
+        return None
+    info = job_record(job)[0] or {}
+    wt = native_path((info.get("worktree") or {}).get("path") or "")
+    if wt and os.path.isdir(wt):
+        files = worktree_files(wt)
+        if files != []:
+            return kept_files_error(wt, files)
+    main = native_path(repo_dir(info.get("git_key") or "") or "") if info.get("git_key") else ""
+    branch = job_branch(job)
+    if main and os.path.isdir(main) and git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0:
+        base = job_base(info, main)
+        code, n = git_out(main, "rev-list", "--count", "%s..%s" % (base, branch))
+        if not (code == 0 and n.strip() == "0") and not squash_merged(main, base, branch):
+            return "branch %s is not merged into %s, so it stays (`--force` deletes it)" % (branch, base)
+    return None
+
+
 def defer_clean(job, force):
     """`job clean` while job `job`'s PM still runs in its worktree (its own command, or it is closing): the
-    orchestrator's next look removes it once the PM is gone (clean_later)."""
+    orchestrator's next look removes it once the PM is gone (clean_later). One that would be refused then is
+    refused now."""
+    refusal = queued_clean_refusal(job, force)
+    if refusal:
+        return fail("could not remove it: %s" % refusal)
     with locked():
         state = load_state()
         cleans = [c for c in state.get("cleans") or [] if isinstance(c, dict) and c.get("job") != job]
@@ -4988,8 +5014,11 @@ def goes_with_pm(job, info, state):
     """None when the worktree of finished job `job` goes once its job PM closes: a `job clean` waits for it
     (state["cleans"]), or its branch is merged into its base already (a handover merge), which queues that clean
     in `state` (the caller saves it): a merged branch is nothing for the user to merge. Else why it stays."""
-    if any(isinstance(c, dict) and c.get("job") == job for c in state.get("cleans") or []):
-        return None
+    queued = [c for c in state.get("cleans") or [] if isinstance(c, dict) and c.get("job") == job]
+    if queued:
+        # what the queued clean will do once it runs: a file it would refuse over keeps the worktree
+        refusal = queued_clean_refusal(job, queued[-1].get("force"))
+        return "a `job clean` waits, but %s" % refusal if refusal else None
     if info.get("phase") != "done":
         return "the cancelled job's work"
     if not (info.get("worked") or info.get("reviewed")):
