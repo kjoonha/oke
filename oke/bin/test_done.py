@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import team as oke
 import testutil
@@ -315,20 +316,27 @@ class TestClean(DoneBase):
         with io.open(os.path.join(self.wt, ".env"), "w") as f:
             f.write(u"TOKEN=x\n")  # `git worktree remove` would delete it
         state = oke.load_state()
-        self.assertFalse(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
+        self.assertIn(".env", oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))  # why it stays
         os.remove(os.path.join(self.wt, ".env"))
-        self.assertTrue(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
+        self.assertIsNone(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
         self.git(self.wt, "checkout", "-q", "--detach", "HEAD~1")  # the worktree holds another commit
-        self.assertFalse(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
+        self.assertIn("another commit", oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
 
     def test_a_removed_worktree_asks_the_main_checkout_for_a_remote(self):
         self.git(self.repo, "remote", "add", "origin", "https://example.com/x/nowhere.git")
         self.assertEqual(self.cli("job", "clean", "fix-a", "--force"), 0, self.err)
         self.assertFalse(os.path.isdir(self.wt))
         keys = lambda: [c["key"] for c in oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["choices"]]
-        self.assertIn("pr", keys())
-        self.git(self.repo, "remote", "remove", "origin")
-        self.assertNotIn("pr", keys())
+        asked = []
+
+        def gh(argv, cwd=None, **kw):  # gh knows the repository while it has its remote
+            asked.append(cwd)
+            return subprocess.CompletedProcess(argv, 0 if oke.git_out(cwd, "remote")[1].strip() else 1)
+        with mock.patch.object(oke.shutil, "which", return_value="gh"),                 mock.patch.object(oke.subprocess, "run", side_effect=gh):
+            self.assertIn("pr", keys())
+            self.assertEqual(os.path.normcase(asked[-1]), os.path.normcase(self.repo))  # the main checkout
+            self.git(self.repo, "remote", "remove", "origin")
+            self.assertNotIn("pr", keys())
 
     def test_an_unmerged_branch_stays_for_the_user_at_archive(self):
         st = oke.load_state()
@@ -338,24 +346,28 @@ class TestClean(DoneBase):
         self.assertIn("kept_worktree: ", self.out)
         self.assertNotIn("cleans", oke.load_state())
 
-    def test_a_pull_request_is_offered_only_with_a_remote(self):
-        # seen live: a pull request offered for a repository with no remote
+    def test_a_pull_request_is_offered_only_where_gh_can_open_one(self):
+        # seen live: a pull request offered for a repository with no remote, then for a local bare origin
         st = oke.load_state()
         st["jobs"]["fix-a"]["worked"] = True
         oke.save_state(st)
         keys = lambda: [c["key"] for c in oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["choices"]]
-        self.assertEqual(keys(), ["revise", "merge", "close", "later"])
-        self.git(self.repo, "remote", "add", "origin", self.path("nowhere.git"))
-        self.assertEqual(keys(), ["revise", "merge", "close", "later"])  # a folder holds no pull request
-        self.git(self.repo, "remote", "add", "up", "git@github.example.com:x/nowhere.git")
-        self.assertEqual(keys(), ["revise", "merge", "pr", "close", "later"])
+        asked = []
 
-    def test_hosted_urls(self):
-        for url in ("https://github.com/a/b.git", "ssh://git@host/a/b", "git@github.com:a/b.git", "host:a/b",
-                    "git@github.com:/a/b.git"):
-            self.assertTrue(oke.hosted_url(url), url)
-        for url in ("/srv/b.git", "../b.git", "file:///srv/b.git", r"C:\x\b.git", "C:/x/b.git", "b.git"):
-            self.assertFalse(oke.hosted_url(url), url)
+        def gh(argv, cwd=None, **kw):  # gh knows the repository when its remote is "up"
+            asked.append((argv[:3], cwd))
+            code = 0 if "up" in oke.git_out(cwd, "remote")[1].split() else 1
+            return subprocess.CompletedProcess(argv, code)
+        with mock.patch.object(oke.shutil, "which", return_value="gh"), \
+                mock.patch.object(oke.subprocess, "run", side_effect=gh):
+            self.assertEqual(keys(), ["revise", "merge", "close", "later"])
+            self.git(self.repo, "remote", "add", "origin", self.path("nowhere.git"))
+            self.assertEqual(keys(), ["revise", "merge", "close", "later"])
+            self.git(self.repo, "remote", "add", "up", "git@github.example.com:x/nowhere.git")
+            self.assertEqual(keys(), ["revise", "merge", "pr", "close", "later"])
+        self.assertEqual(asked[0][0], ["gh", "repo", "view"])
+        with mock.patch.object(oke.shutil, "which", return_value=None):  # no gh: no pull request
+            self.assertEqual(keys(), ["revise", "merge", "close", "later"])
 
     def test_a_merged_branch_goes_without_force(self):
         self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")

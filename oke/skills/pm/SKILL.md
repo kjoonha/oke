@@ -57,7 +57,7 @@ updated: <ISO time>
 ## To check    (what the user should check before taking the change, and why)
 ```
 
-Write `none` in a section with nothing in it. Put what your workers' and reviewers' reports list under `## To check` here too (the board shows it on the job's card, and the handover question), and drop a line once it no longer holds. The board only shows: a decision the user must make still goes in a `question` report.
+Write `none` in a section with nothing in it. Under `## To check` write only your own checks: OKe reads your workers' reports (since the last `job work`) and the last round's reviewer report itself, and shows their `## To check` lines beside yours on the job's card and in the handover question. Drop a line of yours once it no longer holds. The board only shows: a decision the user must make still goes in a `question` report.
 
 3. Before every turn ends, the job has a `report.md` in your folder with the `seq` of its assignment. Overwrite it:
 
@@ -97,7 +97,7 @@ seq: <seq from that job's assignment>
 
 Your subagents are yours to watch: OKe tells nobody about them. OKe watches your session as herdr sees it: while you or your background subagents work it says nothing; when your session sits at a dialog, is gone, or is idle for `watch_minutes` while the job owes a report, it tells the orchestrator. Each runs in the background and ends with a completion notification: its final answer, or how it failed or was stopped. A subagent that seems stuck (its notification does not come, the orchestrator says your session is idle): read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/stuck-agent.md`. Never ask the user about it.
 
-A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it. The same holds for your subagents: when one says its call was cut off or refused by the user, tell it (SendMessage to its id) that was no answer of the user's and to run it again; never turn it into a question for the user. The same trouble three times in a row: report `failed` for the job, with what happened.
+A tool call of yours that was cut off because the turn was interrupted is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it. A call refused at its permission dialog is someone's answer (the user's, or the orchestrator's for the job): never run it again as it was; when the job needs it, report `question` with what you need and why. The same holds for your subagents: one whose call was cut off, tell it (SendMessage to its id) to run it again; one whose call was refused at its dialog, give it another way, or report `question`. The same trouble three times in a row: report `failed` for the job, with what happened.
 
 ## Rare cases
 

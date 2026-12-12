@@ -400,8 +400,8 @@ class TestDeadPmGetsAFreshSession(AgentBase):
 
     def test_revive_fresh_stops_when_the_pm_will_not_close(self):
         self.scenario(**{"agent list": [J({"agents": [AG("fix-a", pane="w1:p3", session="s-pm")]})]})
-        oke.STOP_POLLS, old = 1, oke.STOP_POLLS
-        self.addCleanup(setattr, oke, "STOP_POLLS", old)
+        oke.PM_GONE_WAIT, old = 0, oke.PM_GONE_WAIT
+        self.addCleanup(setattr, oke, "PM_GONE_WAIT", old)
         self.assertEqual(self.cli("pm", "revive", self.pm, "--fresh"), 1)
         self.assertIn("still runs", json.loads(self.out)["failed"]["fix-a"])  # each job PM says its own
         self.assertFalse(started(self.calls()))

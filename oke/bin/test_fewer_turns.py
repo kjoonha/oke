@@ -225,13 +225,25 @@ class TestFinish(FewerTurnsBase):
     def test_a_refused_close_says_why_once(self):
         self.verified("fix-a")
         self.as_orchestrator(["job", "finish", "fix-a"])
-        was = oke.move_job
-        self.addCleanup(setattr, oke, "move_job", was)
-        oke.move_job = lambda args: oke.fail("the folder is in use")
+        was = oke.archive_job
+        self.addCleanup(setattr, oke, "archive_job", was)
+        oke.archive_job = lambda job: {"job": job, "error": "the folder is in use"}
         self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "close"]), 1)
         self.assertEqual(self.err.count("the folder is in use"), 1)
         self.assertEqual(self.err.count("not archived"), 1)
         self.assertIn("fix-a", oke.load_state()["jobs"])
+
+    def test_a_close_that_waits_for_its_pm_asks_nothing_again(self):
+        self.verified("fix-a")
+        self.as_orchestrator(["job", "finish", "fix-a"])
+        was = oke.archive_job
+        self.addCleanup(setattr, oke, "archive_job", was)
+        oke.archive_job = lambda job: {"job": job, "deferred": True}
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "close"]), 0, self.err)
+        self.assertTrue(json.loads(self.out.strip().splitlines()[-1])["archive_deferred"])
+        info = oke.load_state()["jobs"]["fix-a"]
+        self.assertEqual(info["handover"], "close")
+        self.assertFalse([i for i in oke.pending_items("fix-a", info) if i.get("kind") == "handover"])
 
     def test_close_after_later(self):
         self.verified("fix-a")
@@ -419,13 +431,18 @@ class TestReopen(FewerTurnsBase):
         self.assertEqual(oke.load_state()["jobs"]["fix-b"]["phase"], "done")
 
     def test_reopen_sends_a_done_job_back_to_intake_and_its_design_reaches_pending(self):
-        self.done("fix-b", handover="waiting", approved=True, seen="done:1", plan_waits=1.0)
+        # its last round's review too: the reopened work is reviewed again
+        self.done("fix-b", handover="waiting", approved=True, seen="done:1", plan_waits=1.0, review_round=2,
+                  reviewer_prompt="Job fix-b r2: ...", review_seal={"x": "1"}, reviewed={"round": 2, "verdict": "pass"},
+                  review_files=["a.py"])
         self.assertEqual(self.cli("job", "reopen", "fix-b"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         self.assertEqual((out["phase"], out["dropped_handover"]), ("intake", "waiting"))
         info = oke.load_state()["jobs"]["fix-b"]
         self.assertEqual(info["phase"], "intake")
-        for gone in ("handover", "approved", "plan_waits"):
+        self.assertEqual(info["reviewed"]["round"], 2)  # what a change after the reopen is held against
+        self.assertEqual(info["review_files"], ["a.py"])  # an in-place job's, too
+        for gone in ("handover", "approved", "plan_waits", "review_round", "reviewer_prompt", "review_seal"):
             self.assertNotIn(gone, info)
         self.put(os.path.join(self.home, "jobs", "fix-b", "design.md"), u"## What the user gets\nmore\n")
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "design", "--text", "Review it"]), 0, self.err)

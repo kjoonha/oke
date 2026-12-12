@@ -96,27 +96,16 @@ class TestPmState(WatchBase):
         self.nudges(NOW)
         self.assertEqual(self.keys(NOW + 11 * 60), ["idle"])
 
-    def test_an_idle_pm_whose_background_shell_runs_is_not_told(self):
+    def test_an_idle_pm_whose_background_work_runs_is_not_told(self):
+        # its mod writes what Claude Code listed at its turn's end: a shell, a subagent, a monitor still running
         self.pm_job("fix-a", 2)
         self.states["fix-a"] = "idle"
         self.nudges(NOW)
-        with mock.patch.object(oke, "shell_runs", return_value=True):
-            self.assertEqual(self.nudges(NOW + 11 * 60), [])  # the shell's end starts its next turn
+        path = os.path.join(oke.pm_job_dir("fix-a"), oke.BACKGROUND_FILE)
+        oke.write_json_atomic(path, {"at": NOW, "tasks": [{"type": "shell", "description": "pytest"}]})
+        self.assertEqual(self.nudges(NOW + 11 * 60), [])  # that work's end starts its next turn
+        oke.write_json_atomic(path, {"at": NOW, "tasks": []})  # its next turn ended with none
         self.assertEqual(self.keys(NOW + 12 * 60), ["idle"])
-        self.assertFalse(oke.SHELL_RUNS.search(u"a shellfish recipe"))
-
-    def test_only_the_footer_under_the_input_box_says_a_shell_runs(self):
-        # seen live: while `sleep` ran in the background the turn's last line and the footer said so
-        running = (u"● started\n\n✻ Cooked for 2s · done 8:04 PM · 1 shell still running\n\n"
-                   u"──────\n❯ \n──────\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n")
-        ended = u"● finished\n\n✻ Cooked for 2s · 1 shell still running\n──────\n❯ \n──────\n  ⏵⏵ bypass permissions on\n"
-        self.pm_job("fix-a", 2)
-        rt = mock.Mock()
-        with mock.patch.object(oke, "named_target", return_value=(rt, "fix-a")):
-            rt.screen.return_value = running
-            self.assertTrue(oke.shell_runs("fix-a"))
-            rt.screen.return_value = ended  # a line above the input box says nothing now
-            self.assertFalse(oke.shell_runs("fix-a"))
 
     def test_done_is_idle_and_work_in_between_starts_the_count_again(self):
         self.pm_job("fix-a", 2)
@@ -184,26 +173,6 @@ class TestPmStateReadsHerdr(WatchBase):
         s["jobs"]["fix-a"]["session"] = None
         oke.save_state(s)
         self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", []), "gone")
-
-    def test_a_bg_pm_idle_while_its_subagent_runs_is_working(self):
-        # the bg runtime shows a PM waiting on its background subagents idle (seen live); herdr shows it working,
-        # so there a stale row mutes nothing
-        self.pm_job("fix-a", 2)
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": "w1:p3"}
-        oke.save_state(s)
-        rows = os.path.join(oke.pm_job_dir("fix-a"), "subagents.json")
-        oke.write_json_atomic(rows, [{"id": "w1", "type": "oke:worker", "started": NOW, "ended": None}])
-        idle = [{"agent_status": "idle"}]
-        with mock.patch.object(oke, "live_agent", side_effect=lambda r, agents: agents[0] if agents else None):
-            with mock.patch.object(oke, "record_runtime", return_value="bg"),                     mock.patch.object(oke, "record_agents", return_value=idle):
-                self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", None), "working")
-                oke.write_json_atomic(rows, [{"id": "w1", "type": "oke:worker", "started": NOW, "ended": NOW}])
-                self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", None), "idle")
-                oke.write_json_atomic(rows, [{"id": "w1", "type": "oke:worker", "started": NOW, "ended": None}])
-            with mock.patch.object(oke, "record_runtime", return_value="herdr"),                     mock.patch.object(oke, "record_agents", return_value=idle):
-                self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", None), "idle")
-
 
 class TestToldReports(WatchBase):
     def test_a_report_told_while_the_orchestrator_had_no_name_waits_for_its_queue(self):

@@ -11,7 +11,7 @@ stuck). A job PM's name is its job's.
    `$OKE keys <job> enter`, anything else `$OKE keys <job> esc`. Never a second key for the same dialog.
 3. Its last turn shows `Interrupted` (someone pressed Esc) and its prompt waits empty: the turn was cut, not
    ended. SendMessage it `Job <job>: continue` once; that is all.
-4. Grey text after its `>` prompt is Claude Code's suggestion of a next message, not something typed: it was never
+4. Grey text in its input box is Claude Code's suggestion of a next message, not something typed: it was never
    sent and never needs Enter, Esc or clearing. Judge the screen as if it were not there.
 5. Still at work in one long command, or waiting on a subagent that runs (its screen shows it): leave it.
 6. Its last turn ended on an API error, its session is gone, or it did not answer by the next line about it: start

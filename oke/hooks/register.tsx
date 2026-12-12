@@ -33,6 +33,9 @@ const learnedOpen = atom({ plugin: 'oke', key: 'learnedOpen' } as const, false a
 const LEARNED_SHOWN = 5
 // the board's PM sections the user folded, by name
 const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], { shape: 'folded-1' })
+// a job PM's worker and reviewer subagents: each one's secret key, by subagent id. Its `--by` carries it and its
+// subagents.json row only the key's sha256 (a file the mod refuses the PM's edits of): the job PM holds no key
+const keys = atom({ plugin: 'oke', key: 'keys' } as const, {} as Record<string, string>, { shape: 'keys-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
 
@@ -114,6 +117,12 @@ export function normCommand(command: string): string {
   return String(command ?? '').replace(/['"`\\^]/g, '').replace(/[,;()[\]{}|&+<>=]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
+/** `text`'s sha256, in hex. */
+async function sha256(text: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))
+  return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
 /** Whether `command` runs the oke CLI: `oke.py`, the `$OKE` / `%OKE%` / `$env:OKE` variable, or the plugin's
  * bin folder `bin`. Never the bare letters "oke", which "invoke", "token" and "broken" hold. */
 export function runsOke(command: string, bin?: string): boolean {
@@ -126,9 +135,10 @@ export type ReportGuard = { deny: string } | { command: string } | null
 /** What the mod does with a shell command `command` run by loop `id` (undefined: the session's own loop) of
  * subagent type `caller` (null: the session's own loop, or a subagent OKe cannot tell): null when it gives no
  * `job verdict` / `job worked`; else `{ deny }`, or for the one subagent type whose own report it is, `{ command }`
- * with ` --by <id>` put after the words, which oke.py checks against the job PM's subagents.json. So a PM cannot
- * give the verdict on its own job's change, nor write a worker's report, and a forgery would have to be meant. */
-export function reportGuard(command: string, caller: string | null, id: string | undefined, bin?: string): ReportGuard {
+ * with ` --by <id>:<key>` put after the words (`key`: that subagent's secret), which oke.py checks against the
+ * key's hash in the job PM's subagents.json. So a PM gives no verdict on its own job's change, nor writes a
+ * worker's report, by any shortcut: it holds no key, and a forgery would have to be meant. */
+export function reportGuard(command: string, caller: string | null, id: string | undefined, bin?: string, key?: string): ReportGuard {
   const text = String(command ?? '')
   const said = [...new Set([...normCommand(text).matchAll(/\bjob (verdict|worked)\b/g)].map(m => m[1]!))]
   if (!said.length) return null
@@ -143,57 +153,7 @@ export function reportGuard(command: string, caller: string | null, id: string |
     return { deny: `OKe: run \`job ${kind}\` plainly, as your prompt's oke command: \`<oke> job ${kind} <job> ...\`.` }
   }
   const at = m.index + m[0].length
-  return { command: `${text.slice(0, at)} --by ${id}${text.slice(at)}` }
-}
-
-// a language's inline code (`python -c`, `node -e`, `pwsh -Command`): what it runs is in the command itself
-const INLINE_CODE = /\b(?:python[\d.]*|py|node|deno|perl|ruby|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\b[^|;&]*?\s-(?:c|e|command|encodedcommand)\b/i
-// a script file a command runs
-const SCRIPT_FILE = /(?:^|[\s'"=(&;|])((?:[A-Za-z]:)?[^\s'"&;|()<>]*\.(?:sh|ps1|py|bat|cmd))(?=$|[\s'"&;|)<>])/gi
-const REPORT_WORD = /\b(?:verdict|worked)\b/
-
-/** The code each inline-code flag in `command` runs: a quoted argument whole (it may span lines), else the rest
- * of its line. Only that: a report a PM writes with a heredoc in the same command, which says `verdict: pass`,
- * is no code (seen live: `cat > report.md <<EOF ... EOF` then `python3 -c 1` to find python, refused). */
-export function inlineCode(command: string): string[] {
-  const out: string[] = []
-  const re = new RegExp(INLINE_CODE.source, 'gi')
-  let m: RegExpExecArray | null
-  while ((m = re.exec(command))) {
-    const rest = command.slice(m.index + m[0].length).replace(/^[ \t]+/, '')
-    const q = rest[0]
-    if (q === '"' || q === "'") {
-      // a double-quoted argument may hold escaped quotes (`\"`, PowerShell's `` `" ``): skip them
-      let end = 1
-      while (end < rest.length && rest[end] !== q) end += q === '"' && (rest[end] === '\\' || rest[end] === '`') ? 2 : 1
-      const code = rest.slice(0, end + 1)
-      // code held in a variable (`"$C"`) is not in the command: read the whole command then
-      out.push(q === '"' && /\$/.test(code) ? command : code)
-    } else {
-      out.push(rest.split(/\r?\n/)[0]!)
-    }
-  }
-  return out
-}
-
-/** The refusal for a job PM's shell command that runs inline code mentioning a verdict or a work report (the
- * words, after normCommand), else null: code that runs `job verdict` is no shortcut a model takes by mistake. */
-export function inlineDenied(command: string): string | null {
-  return inlineCode(String(command ?? '')).some(code => REPORT_WORD.test(normCommand(code)))
-    ? 'OKe: inline code that mentions a verdict or a work report is refused to a job PM: `job verdict` is its reviewer\'s and `job worked` its workers\'.'
-    : null
-}
-
-/** The script files a shell command runs (`.sh`, `.ps1`, `.py`, `.bat`, `.cmd`), but OKe's own (under `bin`). */
-export function scriptPaths(command: string, bin?: string): string[] {
-  const own = bin ? fwd(bin).toLowerCase() : null
-  return [...String(command ?? '').matchAll(SCRIPT_FILE)].map(m => m[1]!)
-    .filter(p => !(own && fwd(p).toLowerCase().startsWith(own)))
-}
-
-/** Whether a script's text mentions a verdict or a work report (after normCommand). */
-export function scriptMentions(text: string): boolean {
-  return REPORT_WORD.test(normCommand(text))
+  return { command: `${text.slice(0, at)} --by ${id}${key ? `:${key}` : ''}${text.slice(at)}` }
 }
 
 /** The refusal for an Edit or Write of a review round's files (`jobs/<job>/<job>-rv/`, OKe's and the reviewer's)
@@ -206,8 +166,11 @@ export function reviewFilesDenied(tool: string, input: any, home: string | null)
   const jobs = norm(home).replace(/\/+$/, '') + '/jobs/'
   if (!file.startsWith(jobs)) return null
   const m = /^([^/]+)\/([^/]+)\//.exec(file.slice(jobs.length))
-  return m && m[2] === `${m[1]}-rv`
-    ? 'OKe: a review round\'s files are OKe\'s and its reviewer\'s: `job review` writes them, and the reviewer reads them as written.'
+  if (m && m[2] === `${m[1]}-rv`) {
+    return 'OKe: a review round\'s files are OKe\'s and its reviewer\'s: `job review` writes them, and the reviewer reads them as written.'
+  }
+  return /^[^/]+\/pm\/subagents\.json$/.test(file.slice(jobs.length))
+    ? 'OKe: subagents.json is the mod\'s record of your subagents (who may report what): never yours to write.'
     : null
 }
 
@@ -634,18 +597,18 @@ async function folderThere($: any, dir: string): Promise<boolean> {
 
 /** One row of a job PM's subagents.json: a subagent it started, and when it ended (null while it runs). The
  * board counts the running ones on the job's card. */
-export type SubagentRow = { id: string, type: string, started: number, ended: number | null }
+export type SubagentRow = { id: string, type: string, started: number, ended: number | null, key?: string }
 const SUBAGENTS_KEPT_S = 86_400  // an ended subagent stays a day: the file stays small
 
 /** subagents.json's rows after subagent `id` started (`type` given: a new row, or a resumed one running again) or
  * ended (`type` undefined); rows that ended over a day before `now` (epoch seconds) dropped. */
-export function subagentRows(old: unknown, id: string, type: string | undefined, now: number): SubagentRow[] {
+export function subagentRows(old: unknown, id: string, type: string | undefined, now: number, key?: string): SubagentRow[] {
   const rows = (Array.isArray(old) ? old : []).filter((r: any) => r && typeof r.id === 'string') as SubagentRow[]
   const at = rows.findIndex(r => r.id === id)
   let out = rows
   if (type !== undefined) {
-    out = at < 0 ? [...rows, { id, type, started: now, ended: null }]
-      : rows.map((r, i) => (i === at ? { ...r, ended: null } : r))
+    out = at < 0 ? [...rows, { id, type, started: now, ended: null, ...(key ? { key } : {}) }]
+      : rows.map((r, i) => (i === at ? { ...r, ended: null, ...(key ? { key } : {}) } : r))
   } else if (at >= 0 && rows[at]!.ended == null) {
     out = rows.map((r, i) => (i === at ? { ...r, ended: now } : r))
   }
@@ -683,7 +646,7 @@ async function subagentType($: any, id: string): Promise<string | null> {
 
 /** A job PM's subagent started (`type` given) or ended: written into its folder's subagents.json, one write at a
  * time (a spawn and an end may come together). Never throws: a missed row only shows a wrong count a while. */
-function noteSubagent($: any, id: string, type?: string): Promise<void> {
+function noteSubagent($: any, id: string, type?: string, key?: string): Promise<void> {
   const dir = role === 'pm' ? folder : null
   if (!dir) return subagentsWrite
   subagentsWrite = subagentsWrite.then(async () => {
@@ -695,7 +658,7 @@ function noteSubagent($: any, id: string, type?: string): Promise<void> {
     } catch {
       old = []  // none yet
     }
-    await $.fs.write(path, JSON.stringify(subagentRows(old, id, type, Math.floor(Date.now() / 1000))))
+    await $.fs.write(path, JSON.stringify(subagentRows(old, id, type, Math.floor(Date.now() / 1000), key)))
   }).catch(() => {})
   return subagentsWrite
 }
@@ -1784,6 +1747,24 @@ async function openBoard($: any) {
   return $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: INK.ink, columns: 44 })
 }
 
+/** Write a job PM's background.json: the background work its turn ended with (`e`: Stop's input), or none. */
+async function noteBackground($: any, e: any): Promise<void> {
+  const dir = role === 'pm' ? folder : null
+  if (dir) {
+    const tasks = (Array.isArray(e?.background_tasks) ? e.background_tasks : [])
+      .map((t: any) => ({ type: String(t?.type ?? ''), description: String(t?.description ?? '').slice(0, 200) }))
+    // a scheduled wake-up (ScheduleWakeup, /loop) starts its next turn as well
+    const crons = Array.isArray(e?.session_crons) ? e.session_crons.length : 0
+    try {
+      if (await folderThere($, dir)) {
+        await $.fs.write(fwd(`${dir}/background.json`), JSON.stringify({ at: Math.floor(Date.now() / 1000), tasks, crons }))
+      }
+    } catch {
+      // the watch may nudge it once more
+    }
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
@@ -1868,25 +1849,11 @@ export const register: Register = on => {
         // oke.py checks the `--by` the mod adds against the job PM's subagents.json
         const caller = sub ? await subagentType($, String(sub)) : null
         const bin = okeBin($)
-        const guard = reportGuard(e.command, caller, sub ? String(sub) : undefined, bin)
-        let denied = guard && 'deny' in guard ? guard.deny : null
+        const key = sub ? (await read($, keys))[String(sub)] : undefined
+        const guard = reportGuard(e.command, caller, sub ? String(sub) : undefined, bin, key)
+        const denied = guard && 'deny' in guard ? guard.deny : null
         if (guard && 'command' in guard) {
           e = { ...e, command: guard.command }
-        } else if (!denied && role === 'pm' && caller !== WORKER && caller !== REVIEWER) {
-          // a job PM (or a subagent of its own that is no worker or reviewer) running code that gives one
-          denied = inlineDenied(e.command)
-          for (const path of denied ? [] : scriptPaths(e.command, bin)) {
-            let text = ''
-            try {
-              text = String(await $.fs.read(fwd(path)))
-            } catch {
-              continue  // not a file it can read: oke.py's own check stands
-            }
-            if (scriptMentions(text)) {
-              denied = `OKe: ${path} mentions a verdict or a work report: a job PM runs no script that gives one (\`job verdict\` is its reviewer's, \`job worked\` its workers').`
-              break
-            }
-          }
         }
         if (denied) {
           logFeedback($, 'deny', `${e.tool} refused to ${role}${sub ? ' subagent' : ''}: ${denied}`, agentName ?? undefined)
@@ -2078,13 +2045,55 @@ export const register: Register = on => {
     const id = r?.agentId ? String(r.agentId) : e.resume?.agentId ? String(e.resume.agentId) : null
     // a resume (a SendMessage follow-up) names no type: the one it was spawned as stays
     if (id && r?.deny === undefined && !e.resume) subTypes.set(id, type || 'general-purpose')
-    if (id && role === 'pm' && r?.deny === undefined) await noteSubagent($, id, type || 'general-purpose')
+    if (id && role === 'pm' && r?.deny === undefined) {
+      // a worker or a reviewer gets its key; a resumed one keeps its own, or gets one when it has none here
+      let hash: string | undefined
+      const kind = e.resume ? await subagentType($, id) : type
+      if (kind === WORKER || kind === REVIEWER) {
+        let key = e.resume ? (await read($, keys))[id] : undefined
+        if (!key) {
+          const made = crypto.randomUUID()
+          await update($, keys, old => ({ ...old, [id]: made }))
+          key = made
+        }
+        hash = await sha256(key)
+      }
+      await noteSubagent($, id, e.resume ? (kind ?? type) || 'general-purpose' : type || 'general-purpose', hash)
+    }
     return r
+  })
+
+  // a job PM's turn ended: the background work it still has running (shells, subagents, monitors), as Claude Code
+  // lists it, goes in its folder's background.json. OKe's watch reads it: a PM idle while its own background work
+  // runs is waiting on purpose (that work's end starts its next turn), not stuck
+  on('classic.Stop' as any, async ($: any, e: any, next: any) => {
+    await noteBackground($, e)
+    return next(e)
+  })
+  // a turn that ended another way (an API error, an interrupt) leaves no list, nor does one that starts: an old
+  // one says nothing
+  on('classic.StopFailure' as any, async ($: any, e: any, next: any) => {
+    await noteBackground($, null)
+    return next(e)
+  })
+  on('classic.Interrupt' as any, async ($: any, e: any, next: any) => {
+    await noteBackground($, null)
+    return next(e)
+  })
+  on('classic.UserPromptSubmit' as any, async ($: any, e: any, next: any) => {
+    await noteBackground($, null)
+    return next(e)
   })
 
   // a subagent's run ended (done, failed or stopped): its row says so
   on('agent.report', async ($, e: any, next) => {
-    if (role === 'pm' && e.agentId) await noteSubagent($, String(e.agentId))
+    if (role === 'pm' && e.agentId) {
+      await noteSubagent($, String(e.agentId))
+      // its key goes with its run: a follow-up (SendMessage) gets a new one
+      if ((await read($, keys))[String(e.agentId)]) {
+        await update($, keys, old => Object.fromEntries(Object.entries(old).filter(([k]) => k !== String(e.agentId))))
+      }
+    }
     return next(e)
   })
 

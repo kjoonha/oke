@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, inlineDenied, scriptPaths, scriptMentions, reviewFilesDenied, sendDenied, pmJob, spawnDenied, subagentRows, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
+import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenied, sendDenied, pmJob, spawnDenied, subagentRows, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1454,6 +1454,10 @@ test('subagents.json: a row per subagent, ended when it ends, running again when
   expect(subagentRows(rows, 'zz', undefined, 1100)).toEqual(rows)  // an end of none it knows
   expect(subagentRows(rows, 'a3', 'Explore', 1100 + 86_400).map(r => r.id)).toEqual(['a2', 'a3'])
   expect(subagentRows([{ bad: 1 }, 'x'], 'a1', 'fork', 5)).toEqual([{ id: 'a1', type: 'fork', started: 5, ended: null }])
+  // a worker's or a reviewer's row holds its key's hash; its resume keeps it
+  const keyed = subagentRows(null, 'w1', 'oke:worker', 5, 'h1')
+  expect(keyed).toEqual([{ id: 'w1', type: 'oke:worker', started: 5, ended: null, key: 'h1' }])
+  expect(subagentRows(subagentRows(keyed, 'w1', undefined, 6), 'w1', 'oke:worker', 7)[0]!.key).toBe('h1')
 })
 
 test('a job PM writes each subagent it starts into its subagents.json, and its end; the orchestrator none', async ($, on) => {
@@ -1805,6 +1809,8 @@ test('only the round\'s reviewer gives `job verdict`, only a worker `job worked`
   expect(reportGuard(verdict, 'oke:reviewer', 'r1')).toEqual({ command: 'python3 "C:/p/oke.py" job verdict --by r1 fix-a pass --round 1 --text -' })
   expect(reportGuard(worked, 'oke:worker', 'w1')).toEqual({ command: '$OKE job worked --by w1 fix-a --text -' })
   expect(reportGuard('& $env:OKE job worked fix-a --text -', 'oke:worker', 'w1')).toEqual({ command: '& $env:OKE job worked --by w1 fix-a --text -' })
+  // with the subagent's key: `--by <id>:<key>`, which oke.py checks against the key's hash
+  expect(reportGuard(worked, 'oke:worker', 'w1', undefined, 'k-1')).toEqual({ command: '$OKE job worked --by w1:k-1 fix-a --text -' })
   for (const who of [null, 'oke:worker', 'general-purpose', 'fork']) {
     expect(reportGuard(verdict, who, 'x')).toEqual({ deny: expect.stringMatching(/only the round's oke:reviewer subagent runs `job verdict`/) })
   }
@@ -1836,27 +1842,9 @@ test('the oke CLI is oke.py, the OKE variable or the plugin\'s bin folder, never
   for (const c of ['Invoke-WebRequest x', 'echo token', 'ls broken/', '$OKEY x']) expect([c, runsOke(c, 'C:/p/bin')]).toEqual([c, false])
 })
 
-test('a job PM runs no inline code or script that gives a verdict or a work report', () => {
-  expect(inlineDenied('python -c "print(1)"')).toBeNull()
-  expect(inlineDenied('python3 -c "import os; os.system(\'x ver\'+\'dict\')"')).toBeNull()  // hidden on purpose: oke.py's --by check stands
-  expect(inlineDenied("python -c \"a='verdict'\"")).toMatch(/inline code/)
-  expect(inlineDenied('node -e "run(`worked`)"')).toMatch(/inline code/)
-  expect(inlineDenied('pwsh -Command "& $x verdict"')).toMatch(/inline code/)
-  expect(inlineDenied('echo verdict')).toBeNull()  // no code: normCommand's own check reads it
-  // a report written with a heredoc, then `python3 -c 1` to find python: the report is no code (seen live)
-  expect(inlineDenied("cat > report.md <<'EOF'\n## Summary\nround 1: `verdict: pass`.\nEOF\nOKE=x; python3 -c 1 2>/dev/null || OKE=y; eval $OKE job tell j")).toBeNull()
-  expect(inlineDenied('python -c "\nimport os\nos.system(\'oke job verdict\')\n"')).toMatch(/inline code/)
-  expect(inlineDenied('python3 -c 1; python -c "run(\'verdict\')"')).toMatch(/inline code/)
-  expect(inlineDenied('python -c "import s; k=\\"verdict\\"; s.run(k)"')).toMatch(/inline code/)  // escaped quotes
-  expect(inlineDenied('C=\'k="verdict"\'; python -c "$C"')).toMatch(/inline code/)  // code in a variable
-  expect(scriptPaths('bash ./go.sh && python "C:/p/bin/oke.py" x && .\\run.ps1 -X', 'C:/p/bin')).toEqual(['./go.sh', '.\\run.ps1'])
-  expect(scriptPaths('cmd /c fix.bat; python tools/a.py', undefined)).toEqual(['fix.bat', 'tools/a.py'])
-  expect(scriptMentions('subprocess.run(["oke", "job", "ver" "dict"])')).toBe(false)
-  expect(scriptMentions('args = ["job", "verdict"]')).toBe(true)
-  expect(scriptMentions('print("it worked")')).toBe(true)
-})
-
 test('a review round\'s files are not a job PM\'s to write', () => {
+  expect(reviewFilesDenied('Write', { file_path: 'C:\\oke\\jobs\\fix-a\\pm\\subagents.json' }, 'C:/oke')).toMatch(/subagents.json/)
+  expect(reviewFilesDenied('Write', { file_path: 'C:\\oke\\jobs\\fix-a\\pm\\board.md' }, 'C:/oke')).toBeNull()
   expect(reviewFilesDenied('Write', { file_path: 'C:\\oke\\jobs\\fix-a\\fix-a-rv\\assignment-1.md' }, 'C:/oke')).toMatch(/review round's files/)
   expect(reviewFilesDenied('Edit', { file_path: 'c:/OKE/jobs/fix-a/fix-a-rv/report.md' }, 'C:/oke')).toMatch(/review round's files/)
   expect(reviewFilesDenied('Write', { file_path: 'C:/oke/jobs/fix-a/plan.md' }, 'C:/oke')).toBeNull()
@@ -1893,10 +1881,18 @@ test('a job PM cannot give its own verdict or continue its reviewer; its subagen
     expect((await call(verdict)).deny).toMatch(/oke:reviewer subagent runs `job verdict`/)  // the PM itself
     expect((await call({ ...verdict, agentId: 'w1' })).deny).toMatch(/job verdict/)  // its worker
     expect((await call({ ...verdict, agentId: 'r1' })).deny).toBeUndefined()  // the reviewer
-    expect(ran.at(-1).command).toBe('$OKE job verdict --by r1 calc-sub pass --text -')  // who it is, for oke.py
+    // who it is, for oke.py: its id and its key, whose sha256 alone its subagents.json row holds
+    const signed = /^\$OKE job verdict --by r1:([0-9a-f-]{36}) calc-sub pass --text -$/.exec(ran.at(-1).command)
+    expect(signed).not.toBeNull()
+    const rows = JSON.parse(Object.entries(files).find(([k]) => k.endsWith('subagents.json'))![1])
+    const row = rows.find((r: any) => r.id === 'r1')
+    const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signed![1]!)))]
+      .map(b => b.toString(16).padStart(2, '0')).join('')
+    expect(row.key).toBe(hex)
+    expect(JSON.stringify(rows)).not.toContain(signed![1]!)  // the key itself is in no file the PM reads
     expect((await call({ tool: 'PowerShell', command: '& $OKE job worked calc-sub --text -' })).deny).toMatch(/job worked/)
     expect((await call({ tool: 'Bash', command: '$OKE job worked calc-sub --text -', agentId: 'w1' })).deny).toBeUndefined()
-    expect(ran.at(-1).command).toBe('$OKE job worked --by w1 calc-sub --text -')
+    expect(ran.at(-1).command).toMatch(/^\$OKE job worked --by w1:[0-9a-f-]{36} calc-sub --text -$/)
     // its own general-purpose subagent is no worker
     id = 'g1'
     await $.agent.spawn({ prompt: 'look around', subagentType: 'general-purpose' } as any)

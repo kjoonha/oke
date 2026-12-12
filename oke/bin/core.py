@@ -24,8 +24,9 @@ OLD_PHASES = {"awaiting_approval": "planning"}
 
 EMPTY_STATE = {"orchestrator": {}, "pms": {}, "jobs": {}}
 # more top-level keys state.json keeps when it has them:
-# "closing": job PMs that closed their own job, closed a minute later; "cleans": `job clean`s that wait for them
-KEPT_KEYS = ("closing", "cleans")
+# "closing": job PMs that closed their own job, closed once their turn ended; "cleans": `job clean`s and
+# "archives": `job archive`s, that wait for a job PM to be gone
+KEPT_KEYS = ("closing", "cleans", "archives")
 
 
 CURRENT_COMMAND = []  # the running command's first words, for the feedback log (set by main)

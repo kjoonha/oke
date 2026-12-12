@@ -128,22 +128,42 @@ class TestCancel(SpawnBase):
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")
         del os.environ["CLAUDE_CODE_SESSION_ID"]  # the user's own terminal
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
-        self.assertNotIn("fix-a", oke.load_state()["jobs"])  # closed and archived
+        self.assertTrue(oke.load_state()["jobs"]["fix-a"]["cancelled"])  # archived once its PM is gone
 
 
 class TestArchiveHeld(SpawnBase):
-    def test_a_job_folder_still_held_is_not_archived_and_says_to_try_again(self):
+    def test_a_job_folder_still_held_waits_for_the_next_look(self):
         # seen live: `job finish` crashed with a traceback while the job PM's turn still held its folder
         self.job("fix-a", "done")
         self.fake({})
+        real = os.rename
 
-        def held(src, dst, seconds=12.0):
+        def held(src, dst):
             raise PermissionError(5, "access denied")
-        with mock.patch.object(oke, "rename_when_free", held):
-            self.assertEqual(self.cli("job", "archive", "fix-a"), 1)
-        self.assertIn("still in use", self.err)
-        self.assertIn("fix-a", oke.load_state()["jobs"])  # not archived: the same command later does it
-        self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        with mock.patch.object(os, "rename", held):
+            self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        self.assertIn("archive_deferred: fix-a", self.out)
+        self.assertIn("fix-a", oke.load_state()["jobs"])  # not archived yet
+        self.assertEqual([a["job"] for a in oke.load_state()["archives"]], ["fix-a"])
+        self.assertIs(os.rename, real)
+        oke.archive_later()  # the orchestrator's next look: nothing holds it now
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
+        self.assertNotIn("archives", oke.load_state())
+
+    def test_a_job_pm_archiving_its_own_job_is_archived_once_it_is_gone(self):
+        # its own command: its session, still in its turn, may hold the folder: the folder moves after it
+        self.job("fix-a", "done")
+        self.fake({})
+        with mock.patch.object(oke, "own_pm_calls", return_value=True), \
+                mock.patch.object(oke, "close_job_pm", return_value=None):
+            self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        self.assertIn("archive_deferred", self.out)
+        self.assertIn("fix-a", oke.load_state()["jobs"])
+        with mock.patch.object(oke, "pm_liveness", return_value=True):
+            oke.archive_later()  # still running: it waits
+        self.assertIn("fix-a", oke.load_state()["jobs"])
+        with mock.patch.object(oke, "pm_liveness", return_value=False):
+            oke.archive_later()
         self.assertNotIn("fix-a", oke.load_state()["jobs"])
 
 
@@ -156,32 +176,3 @@ class TestInPlaceStaysInPlace(SpawnBase):
         self.assertIn("works in place", self.err)
 
 
-class TestRenameWhenFree(unittest.TestCase):
-    """Windows holds a just-closed session's folder for a few seconds: the archive move waits for it."""
-
-    def test_a_held_folder_is_tried_again_and_never_copied(self):
-        calls = []
-        real = os.rename
-
-        def held_twice(src, dst):
-            calls.append((src, dst))
-            if len(calls) < 3:
-                raise PermissionError(32, "used by another process")
-        os.rename = held_twice
-        try:
-            oke.rename_when_free("a", "b", seconds=5)
-        finally:
-            os.rename = real
-        self.assertEqual(len(calls), 3)
-
-    def test_it_gives_up_in_the_end(self):
-        real = os.rename
-
-        def held(src, dst):
-            raise PermissionError(32, "used by another process")
-        os.rename = held
-        try:
-            with self.assertRaises(PermissionError):
-                oke.rename_when_free("a", "b", seconds=0.6)
-        finally:
-            os.rename = real

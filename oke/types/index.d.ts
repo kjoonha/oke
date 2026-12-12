@@ -84,6 +84,8 @@ declare module 'claude-code' {
         lines: { text: string, forget: string, removed: boolean }[], memory?: { chars: number, cap: number } | null } | null>
       /** Whether the band's learned lines are open. */
       learnedOpen: Shaped<boolean>
+      /** A job PM's worker and reviewer subagents' secret keys, by subagent id (their `--by`). */
+      keys: Shaped<Record<string, string>>
     }
   }
 }

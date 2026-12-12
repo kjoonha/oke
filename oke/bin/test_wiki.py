@@ -477,9 +477,14 @@ class TestWiki(SpawnBase):
         self.fake({"agent list": [J({"agents": [AG(name="fix-a", pane="w1:p9")]})], "pane close": [J({})]})
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
-        self.assertNotIn("fix-a", oke.load_state()["jobs"])  # closed and archived
-        self.assertNotIn("tell", out)  # its PM closes with it: nobody to tell
         self.assertIn(["pane", "close", "w1:p9"], self.calls())
+        # herdr still lists it: its folder moves once it is gone, and it is told to stop meanwhile
+        self.assertTrue(out["deferred"])
+        self.assertIn("was cancelled by the user", out["tell"])
+        self.assertIn("fix-a", oke.load_state()["jobs"])
+        self.fake({"agent list": [J({"agents": []})]})
+        oke.archive_later()
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])  # closed and archived
 
     def test_cancel_never_ends_a_done_job(self):
         self.fake({})

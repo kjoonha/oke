@@ -1,6 +1,7 @@
 """One PM session per job: its placement, start and revival, `job give`, its close with the job, the review
 round's prompt, the tick and the watch of a job PM, the board's subagents and the learning's mapping."""
 import io
+import hashlib
 import json
 import os
 import time
@@ -93,12 +94,14 @@ class JobPmBase(S3Base):
         return code, (json.loads(self.out) if self.out.strip() else None)
 
     def subagent(self, type_, sid, ended=None, job="fix-a"):
-        """A row of the job PM's subagents.json, as its mod writes one on agent.spawn."""
+        """A row of the job PM's subagents.json, as its mod writes one on agent.spawn. Returns its `--by`."""
         path = os.path.join(oke.pm_job_dir(job), "subagents.json")
         rows = oke.read_json(path, []) if os.path.isfile(path) else []
-        rows = [r for r in rows if r.get("id") != sid] + [{"id": sid, "type": type_, "started": 1, "ended": ended}]
+        key = hashlib.sha256(("k-" + sid).encode("utf-8")).hexdigest()  # its key is "k-<id>"
+        rows = [r for r in rows if r.get("id") != sid] + [{"id": sid, "type": type_, "started": 1, "ended": ended,
+                                                            "key": key}]
         self.put(path, json.dumps(rows))
-        return sid
+        return "%s:k-%s" % (sid, sid)
 
     def by(self, args):
         """`args` of a `job verdict` or `job worked` as the subagent's mod sends them: `--by` its running row, a
@@ -233,7 +236,7 @@ class TestLifecycle(JobPmBase):
         rows = {r["id"]: r for r in oke.read_json(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"), [])}
         self.assertTrue(rows["w-1"]["lost"])
         self.assertIsNotNone(rows["w-1"]["ended"])
-        self.assertEqual(rows["rv-old"], {"id": "rv-old", "type": "oke:reviewer", "started": 1, "ended": 5})
+        self.assertEqual((rows["rv-old"]["ended"], rows["rv-old"].get("lost")), (5, None))
         self.assertIn("w-1 is no running oke:worker", oke.subagent_problem("fix-a", "w-1", "worked"))
         self.assertEqual(oke.running_subagents(oke.pm_job_dir("fix-a")), 0)
 
@@ -710,23 +713,27 @@ class TestOwnReports(JobPmBase):
         self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1"), 1)
         self.assertIn("only the round's oke:reviewer subagent", self.err)
         self.subagent("oke:worker", "w-1")
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "w-1"), 1)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "w-1:k-w-1"), 1)
         self.assertIn("w-1 is no running oke:reviewer", self.err)
         self.subagent("oke:reviewer", "rv-old", ended=5)
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-old"), 1)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-old:k-rv-old"), 1)
         self.subagent("oke:reviewer", "rv-1")
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "2", "--by", "rv-1"), 1)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "2", "--by", "rv-1:k-rv-1"), 1)
         self.assertIn("round 2 is not job fix-a's review round now (1)", self.err)
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--by", "rv-1"), 1)  # no round given
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1"), 0, self.err)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--by", "rv-1:k-rv-1"), 1)  # no round given
+        # its id without its key, or with another key: refused (the job PM reads subagents.json, never the key)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1"), 1)
+        self.assertIn("key does not match", self.err)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1:guess"), 1)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1:k-rv-1"), 0, self.err)
 
     def test_a_work_report_needs_a_running_worker(self):
         self.assertEqual(self.cli("job", "worked", "fix-a"), 1)
         self.assertIn("only an oke:worker subagent", self.err)
         self.subagent("oke:reviewer", "rv-1")
-        self.assertEqual(self.cli("job", "worked", "fix-a", "--by", "rv-1"), 1)
+        self.assertEqual(self.cli("job", "worked", "fix-a", "--by", "rv-1:k-rv-1"), 1)
         self.subagent("oke:worker", "w-1")
-        self.assertEqual(self.cli("job", "worked", "fix-a", "--by", "w-1"), 0, self.err)
+        self.assertEqual(self.cli("job", "worked", "fix-a", "--by", "w-1:k-w-1"), 0, self.err)
 
     def test_a_verdict_is_refused_when_what_the_round_reads_changed(self):
         self.subagent("oke:reviewer", "rv-1")
@@ -735,18 +742,18 @@ class TestOwnReports(JobPmBase):
         self.assertTrue(any(p.endswith("/plan.md") for p in seal))
         with io.open(round_file, "a", encoding="utf-8") as f:
             f.write(u"\nThe PM thinks this is fine.\n")
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1"), 1)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1:k-rv-1"), 1)
         self.assertIn("changed after `job review`", self.err)
         self.assertIn("assignment-1.md", self.err)
         # a new round seals what it reads again
         self.assertEqual(self.run_cli("job", "review", "fix-a", "--files", "a.py")[0], 0, self.err)
         self.subagent("oke:reviewer", "rv-2")
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-2"), 0, self.err)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-2:k-rv-2"), 0, self.err)
 
     def test_a_plan_written_after_the_review_breaks_the_seal(self):
         self.subagent("oke:reviewer", "rv-1")
         self.put(os.path.join(self.home, "jobs", "fix-a", "plan.md"), "## Approach\nsize: small\n")
-        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1"), 1)
+        self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1:k-rv-1"), 1)
         self.assertIn("plan.md", self.err)
 
 

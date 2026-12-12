@@ -45,5 +45,5 @@ type: done | question | failed
   - `pr`: commit, push the job's branch and open a pull request into `<base>` (`gh pr create`, its title and body from your report). An open one already: say so with its URL.
   - `commit` / `commit-push`: commit the job's files here (and push the current branch, plainly).
   - A repository with no git identity for the commit's author: report `question` asking the user for one.
-- A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When your PM tells you to go on, run that call again and go on; never report a question about it.
+- A tool call of yours that was cut off because the turn was interrupted is no decision of the user's: a turn can be cut off by anything. When your PM tells you to go on, run that call again and go on; never report a question about it. One refused at its permission dialog is someone's answer: never run it again as it was; do it another way, or report `question` with what you need and why.
 - OKe itself got in your way (a command that failed, a tool you needed and lacked)? Log it in one line with `<oke> feedback --from worker --job <job> "<what happened>"` and go on.
