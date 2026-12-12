@@ -1,6 +1,5 @@
-"""OKe's watch, by time: a job PM that owes its job an answer and did nothing for watch_minutes (nothing in its
-folder changed: its files, its mod's heartbeat, its subagents' list) is told about to the orchestrator, and so is
-an assignment its job PM never answered."""
+"""OKe's watch: a job PM that owes its job an answer and, as herdr sees it, sits at a dialog, is gone, or is idle
+for watch_minutes is told about to the orchestrator."""
 import io
 import json
 from unittest import mock
@@ -26,15 +25,6 @@ class WatchBase(PmJobBase):
         age(os.path.join(self.home, "jobs"), seconds)
         if os.path.isdir(oke.pm_dir("pm-toy")):
             age(oke.pm_dir("pm-toy"), seconds)
-
-    def beat(self, folder, seconds):
-        """An agent's heartbeat (its mod writes it on a tool call), `seconds` before NOW."""
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        path = os.path.join(folder, oke.ACTIVE_FILE)
-        with io.open(path, "w", encoding="utf-8") as f:
-            f.write(u"x")
-        age(path, seconds)
 
 
 class TestOwes(WatchBase):
@@ -63,154 +53,156 @@ class TestOwes(WatchBase):
         self.assertFalse(self.owes())
 
 
-class TestPmQuiet(WatchBase):
-    """Rule 1: the orchestrator hears of a job PM that owes its job and did nothing a while."""
+class TestPmState(WatchBase):
+    """Rule 1: the orchestrator hears of a job PM that owes its job and is not at work, as herdr sees it."""
+
+    def setUp(self):
+        WatchBase.setUp(self)
+        self.states = {}
+        live = mock.patch.object(oke, "pm_state", side_effect=lambda state, job, agents=None: self.states.get(job))
+        live.start()
+        self.addCleanup(live.stop)
 
     def nudges(self, now=NOW):
-        return oke.quiet_nudges(oke.load_state(), now)
+        return oke.watch_nudges(oke.load_state(), [], now)
 
-    def test_a_job_pm_quiet_a_period_is_named(self):
+    def keys(self, now=NOW):
+        return [n["key"].split(":")[0] for n in self.nudges(now)]
+
+    def test_a_working_pm_is_never_told_however_long(self):
         self.pm_job("fix-a", 2)
-        self.quiet_all(9 * 60)
-        self.assertEqual(self.nudges(), [])
-        self.quiet_all(11 * 60)
-        got = self.nudges()
-        self.assertEqual([(n["pm"], n["job"], n["text"]) for n in got],
-                         [("fix-a", "fix-a", "job fix-a: its PM did nothing for 11 min")])
-        later = self.nudges(NOW + 10 * 60)
-        self.assertNotEqual(later[0]["key"], got[0]["key"])  # the next period: told again
-        self.assertEqual(self.nudges()[0]["key"], got[0]["key"])  # the same period: the same key
+        self.states["fix-a"] = "working"  # also: waiting on its background subagents
+        self.assertEqual(self.nudges(NOW), [])
+        self.assertEqual(self.nudges(NOW + 24 * 3600), [])
 
-    def test_anything_new_in_its_folder_starts_the_count_again(self):
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.quiet_all(30 * 60)
-        self.beat(oke.pm_job_dir("fix-a"), 60)  # its mod's heartbeat, its subagents' too
-        self.assertEqual(self.nudges(), [])
-        self.quiet_all(30 * 60)
-        self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"), "[]")  # a worker subagent started
-        self.assertEqual(self.nudges(), [])
+    def test_an_idle_pm_is_told_after_a_period_and_again_after_2_4_8_periods(self):
+        self.pm_job("fix-a", 2)
+        self.states["fix-a"] = "idle"
+        self.assertEqual(self.nudges(NOW), [])  # its turn just ended
+        self.assertEqual(self.nudges(NOW + 9 * 60), [])
+        first = self.nudges(NOW + 11 * 60)
+        self.assertEqual([(n["pm"], n["job"]) for n in first], [("fix-a", "fix-a")])
+        self.assertIn("job fix-a: its PM is idle for 11 min and owes a report", first[0]["text"])
+        keys = [self.nudges(NOW + m * 60)[0]["key"] for m in (15, 21, 35, 41, 79, 81)]
+        # seen live: one nudge each period for a PM the orchestrator rightly left alone, 16 of them
+        self.assertEqual(len({first[0]["key"]} | set(keys)), 4)  # at 1, 2, 4 and 8 periods
+        self.assertEqual(keys[0], first[0]["key"])
+        self.assertEqual(keys[1], keys[2])
+        self.assertEqual(keys[3], keys[4])
 
-    def test_a_pm_whose_subagent_runs_is_named_only_after_a_long_quiet(self):
-        # seen live: told 3 times in 11 min while a worker subagent waited on an 11-minute test run
-        live = mock.patch.object(oke, "pm_liveness", lambda state, job: True)
-        live.start()
-        self.addCleanup(live.stop)
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"),
-                 json.dumps([{"id": "a1", "type": "oke:worker", "started": 1}]))
-        self.quiet_all(25 * 60)
-        self.assertEqual(self.nudges(), [])
-        self.quiet_all(31 * 60)
-        self.assertEqual([n["text"] for n in self.nudges()],
-                         ["job fix-a: its PM waits on 1 subagent; nothing changed for 31 min"])
-        keys = set(self.nudges(NOW + k * 10 * 60)[0]["key"] for k in range(9))  # 3 to 11 periods: told at 3 and 6
-        self.assertEqual(len(keys), 2)
-        self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"),
-                 json.dumps([{"id": "a1", "type": "oke:worker", "started": 1, "ended": 2}]))
-        self.quiet_all(11 * 60)
-        self.assertEqual([n["text"] for n in self.nudges()], ["job fix-a: its PM did nothing for 11 min"])
+    def test_an_unknown_state_counts_as_idle(self):
+        self.pm_job("fix-a", 2)
+        self.states["fix-a"] = "unknown"
+        self.nudges(NOW)
+        self.assertEqual(self.keys(NOW + 11 * 60), ["idle"])
 
-    def test_a_dead_pm_with_a_subagent_row_left_running_did_nothing(self):
-        # its session crashed: nothing ends the row, and a dead PM is no PM that waits
-        live = mock.patch.object(oke, "pm_liveness", lambda state, job: False)
-        live.start()
-        self.addCleanup(live.stop)
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"),
-                 json.dumps([{"id": "a1", "type": "oke:worker", "started": 1}]))
-        self.quiet_all(11 * 60)
-        self.assertEqual([n["text"] for n in self.nudges()], ["job fix-a: its PM did nothing for 11 min"])
+    def test_an_idle_pm_whose_background_shell_runs_is_not_told(self):
+        self.pm_job("fix-a", 2)
+        self.states["fix-a"] = "idle"
+        self.nudges(NOW)
+        with mock.patch.object(oke, "shell_runs", return_value=True):
+            self.assertEqual(self.nudges(NOW + 11 * 60), [])  # the shell's end starts its next turn
+        self.assertEqual(self.keys(NOW + 12 * 60), ["idle"])
+        self.assertFalse(oke.SHELL_RUNS.search(u"a shellfish recipe"))
 
-    def test_a_pm_that_owes_nothing_is_not_named(self):
+    def test_only_the_footer_under_the_input_box_says_a_shell_runs(self):
+        # seen live: while `sleep` ran in the background the turn's last line and the footer said so
+        running = (u"● started\n\n✻ Cooked for 2s · done 8:04 PM · 1 shell still running\n\n"
+                   u"──────\n❯ \n──────\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n")
+        ended = u"● finished\n\n✻ Cooked for 2s · 1 shell still running\n──────\n❯ \n──────\n  ⏵⏵ bypass permissions on\n"
+        self.pm_job("fix-a", 2)
+        rt = mock.Mock()
+        with mock.patch.object(oke, "named_target", return_value=(rt, "fix-a")):
+            rt.screen.return_value = running
+            self.assertTrue(oke.shell_runs("fix-a"))
+            rt.screen.return_value = ended  # a line above the input box says nothing now
+            self.assertFalse(oke.shell_runs("fix-a"))
+
+    def test_done_is_idle_and_work_in_between_starts_the_count_again(self):
+        self.pm_job("fix-a", 2)
+        self.states["fix-a"] = "done"
+        self.nudges(NOW)
+        self.states["fix-a"] = "working"
+        self.nudges(NOW + 8 * 60)
+        self.states["fix-a"] = "idle"
+        self.assertEqual(self.nudges(NOW + 12 * 60), [])  # idle seen from here on
+        self.assertEqual(self.nudges(NOW + 19 * 60), [])
+        self.assertEqual(self.keys(NOW + 23 * 60), ["idle"])
+
+    def test_a_pm_at_a_dialog_is_told_at_once(self):
+        self.pm_job("fix-a", 2)
+        self.states["fix-a"] = "blocked"
+        got = self.nudges(NOW)
+        self.assertEqual(got[0]["text"], "job fix-a: its PM waits at a dialog or a question")
+        self.assertEqual(self.nudges(NOW + 5 * 60)[0]["key"], got[0]["key"])  # one line a while
+        # still there: told again at 1, 2, 4... periods, so a fix that did not work is heard of
+        keys = {self.nudges(NOW + m * 60)[0]["key"] for m in (11, 19, 21, 39, 41)}
+        self.assertEqual(len(keys | {got[0]["key"]}), 4)
+
+    def test_a_gone_pm_is_told_after_a_short_grace(self):
+        self.pm_job("fix-a", 2)
+        self.states["fix-a"] = "gone"
+        self.assertEqual(self.nudges(NOW), [])  # a start, or a blip of the list
+        self.assertEqual([n["text"] for n in self.nudges(NOW + 40)], ["job fix-a: its PM's session is gone"])
+
+    def test_no_answer_from_the_runtime_keeps_what_was_seen(self):
+        self.pm_job("fix-a", 2)
+        self.states["fix-a"] = "idle"
+        self.nudges(NOW)
+        self.states["fix-a"] = None
+        self.assertEqual(self.nudges(NOW + 11 * 60), [])
+        self.states["fix-a"] = "idle"
+        self.assertEqual(self.keys(NOW + 12 * 60), ["idle"])  # still the idle that began at NOW
+
+    def test_a_pm_that_owes_nothing_is_not_told(self):
+        self.pm_job("fix-a", 2, sent=False)
+        self.states["fix-a"] = "blocked"
+        self.assertEqual(self.nudges(NOW + 3600), [])
         self.pm_job("fix-a", 2, REPORT("question", 2))
         s = oke.load_state()
-        s["jobs"]["fix-a"]["seen"] = "question:2"  # the user has it: the job waits on them
+        s["jobs"]["fix-a"]["seen"] = "question:2"  # it waits on the user
         oke.save_state(s)
-        self.quiet_all(60 * 60)
-        self.assertEqual(self.nudges(), [])
-
-    def test_a_quiet_pm_is_told_again_after_1_2_4_8_periods_not_every_one(self):
-        # issue #4: one finding fired 16 times on a PM mid-turn
-        self.pm_job("fix-a", 2)
-        self.quiet_all(11 * 60)
-        keys = [self.nudges(NOW + k * 10 * 60)[0]["key"] for k in range(16)]  # 1 to 16 periods quiet
-        self.assertEqual(len(set(keys)), 5)
-        self.assertEqual([oke.backed_off(n) for n in (1, 2, 3, 4, 7, 8, 15, 16)], [1, 2, 2, 4, 4, 8, 8, 16])
-
-    def test_a_pm_that_never_started_its_first_assignment_is_named(self):
-        # issue #4: a PM sat idle hours on a sent seq 1 in intake ("taking the request")
-        self.job("fix-b", "intake")
-        self.pm_job("fix-b", 1)
-        self.quiet_all(11 * 60)
-        self.assertIn("fix-b", self.nudges()[0]["text"])
-
-    def two_jobs_one_unanswered(self):
-        """fix-a answered (`waiting`), fix-b sent and answered nothing; all quiet 30 min, both job PMs at work
-        1 min ago."""
-        self.job("fix-b", "intake")
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.pm_job("fix-b", 1)
-        self.quiet_all(30 * 60)
-        self.beat(oke.pm_job_dir("fix-a"), 60)
-        self.beat(oke.pm_job_dir("fix-b"), 60)
-
-    def test_a_sent_assignment_with_no_answer_at_its_seq_is_named_however_busy_its_pm_is(self):
-        # #7: a PM at work never looked quiet while its assignment had no answer at all
-        self.two_jobs_one_unanswered()
-        got = self.nudges()
-        self.assertEqual([n["text"] for n in got],
-                         ["job fix-b: no answer to its assignment (seq 1) for 30 min: no `job ack`"])
-        self.assertEqual(self.nudges(NOW + 5 * 60)[0]["key"], got[0]["key"])  # 3 periods: the key of 2
-        self.assertNotEqual(self.nudges(NOW + 15 * 60)[0]["key"], got[0]["key"])  # 4: told again
-
-    def test_an_ack_or_a_waiting_at_the_seq_answers_it(self):
-        self.two_jobs_one_unanswered()
-        self.assertEqual(self.cli("job", "ack", "fix-b"), 0, self.err)
-        self.assertEqual(oke.pm_job_report("fix-b")[1].get("type"), "started")
-        self.assertEqual(self.nudges(), [])
-        self.pm_job("fix-b", 1, REPORT("waiting", 1))
-        self.assertEqual(self.nudges(), [])
-        self.pm_job("fix-b", 2)  # the next seq: answered nothing yet
-        self.pm_job("fix-b", 2, REPORT("waiting", 1))
-        age(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md"), 11 * 60)
-        self.assertEqual([n["text"].split(":")[0] for n in self.nudges()], ["job fix-b"])
-
-    def test_a_quiet_pm_gets_one_line_not_an_unanswered_one_too(self):
-        self.two_jobs_one_unanswered()
-        self.quiet_all(30 * 60)  # the job PMs too
-        self.assertEqual([n["text"] for n in self.nudges()], ["job fix-a: its PM did nothing for 30 min",
-                                                             "job fix-b: its PM did nothing for 30 min"])
-
-    def test_an_assignment_not_sent_yet_is_not_named(self):
-        self.job("fix-b", "intake")
-        self.pm_job("fix-a", 2, REPORT("waiting", 2))
-        self.pm_job("fix-b", 1, sent=False)
-        self.quiet_all(30 * 60)
-        self.beat(oke.pm_job_dir("fix-a"), 60)
-        self.assertEqual(self.nudges(), [])
-        self.assertEqual(self.cli("job", "ack", "fix-b"), 1)  # not sent: nothing to start
-
-    def test_ack_keeps_a_report_that_says_more_and_refuses_what_it_cannot_start(self):
-        self.pm_job("fix-a", 2, REPORT("done", 2))
-        self.assertEqual(self.cli("job", "ack", "fix-a"), 0, self.err)
-        self.assertEqual(oke.pm_job_report("fix-a")[1].get("type"), "done")
-        self.assertEqual(self.cli("job", "ack", "nope"), 1)
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["phase"] = "done"
-        oke.save_state(s)
-        self.assertEqual(self.cli("job", "ack", "fix-a"), 1)
-        self.assertIn("nothing to start", self.err)
-
-    def test_an_answer_not_yet_due_is_not_named(self):
-        self.two_jobs_one_unanswered()
-        age(os.path.join(oke.pm_job_dir("fix-b"), "assignment.md"), 5 * 60)
-        self.assertEqual(self.nudges(), [])
+        self.assertEqual(self.nudges(NOW + 3600), [])
 
     def test_the_minutes_come_from_config(self):
         self.put(os.path.join(self.home, "config.json"), '{"watch_minutes": 1}')
         self.pm_job("fix-a", 2)
-        self.quiet_all(70)
-        self.assertEqual(len(self.nudges()), 1)
+        self.states["fix-a"] = "idle"
+        self.nudges(NOW)
+        self.assertEqual(self.keys(NOW + 70), ["idle"])
+
+class TestPmStateReadsHerdr(WatchBase):
+    def test_pm_state_reads_herdr(self):
+        self.pm_job("fix-a", 2)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": "w1:p3"}
+        oke.save_state(s)
+        with mock.patch.object(oke, "record_runtime", return_value=None), \
+                mock.patch.object(oke, "live_agent", side_effect=lambda r, agents: agents[0] if agents else None):
+            self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", [{"agent_status": "blocked"}]), "blocked")
+            self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", []), "gone")
+        s["jobs"]["fix-a"]["session"] = None
+        oke.save_state(s)
+        self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", []), "gone")
+
+    def test_a_bg_pm_idle_while_its_subagent_runs_is_working(self):
+        # the bg runtime shows a PM waiting on its background subagents idle (seen live); herdr shows it working,
+        # so there a stale row mutes nothing
+        self.pm_job("fix-a", 2)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "pane": "w1:p3"}
+        oke.save_state(s)
+        rows = os.path.join(oke.pm_job_dir("fix-a"), "subagents.json")
+        oke.write_json_atomic(rows, [{"id": "w1", "type": "oke:worker", "started": NOW, "ended": None}])
+        idle = [{"agent_status": "idle"}]
+        with mock.patch.object(oke, "live_agent", side_effect=lambda r, agents: agents[0] if agents else None):
+            with mock.patch.object(oke, "record_runtime", return_value="bg"),                     mock.patch.object(oke, "record_agents", return_value=idle):
+                self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", None), "working")
+                oke.write_json_atomic(rows, [{"id": "w1", "type": "oke:worker", "started": NOW, "ended": NOW}])
+                self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", None), "idle")
+                oke.write_json_atomic(rows, [{"id": "w1", "type": "oke:worker", "started": NOW, "ended": None}])
+            with mock.patch.object(oke, "record_runtime", return_value="herdr"),                     mock.patch.object(oke, "record_agents", return_value=idle):
+                self.assertEqual(oke.pm_state(oke.load_state(), "fix-a", None), "idle")
 
 
 class TestToldReports(WatchBase):

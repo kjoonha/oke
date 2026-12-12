@@ -3,7 +3,6 @@ export type BoardNode = {
   role: string
   status: string
   pane: string | null
-  report: string | null
   board: string
   /** US dollars the agent's session has cost, from its usage.json; null before its first turn. */
   cost?: number | null
@@ -27,7 +26,7 @@ export type BoardJob = {
   step?: string
   /** The first line of its intake.md `## Desired result`. */
   summary?: string
-  /** What an open job does now, on one line: its PM's task in progress, what it waits on, or its `## Now` line. */
+  /** What an open job does now, on one line: its PM's task in progress, or its `## Now` line. */
   now?: string
   /** A done job's result: the `## Summary` of its PM's done report. */
   result?: string
@@ -39,7 +38,6 @@ export type BoardJob = {
   pending: string | null
   /** A done job OKe archived: its card stays until the user clears it (`oke job dismiss`). */
   archived?: boolean
-  subagent?: boolean  // the PM waits on a background subagent for it (no pane of its own)
   /** The folder name of the job's path, or `path?` while its PM has not set it. */
   path?: string
   /** When its current step began (epoch seconds): the board shows how long it runs. */
@@ -52,16 +50,14 @@ export type BoardJob = {
   handover?: string | null
   /** The user said not to ask for this job (`job auto`). */
   auto?: boolean
-  /** The task list its worker keeps (its reviewer's while it reviews): `at` when it last changed, epoch seconds. */
-  flow?: { by: string; tasks: Todo[]; at?: number | null } | null
   /** What its worker and reviewer noted in their board.md: [kind (decide, blocked, check), text, by]. */
   notes?: [string, string, string][]
   /** When the user last spoke to its PM or a subagent directly (`oke job note`), epoch seconds. */
   note?: number
 }
 
-/** A role's line: its jobs. `pm` is null now that a role has no session of its own (a job PM per job). */
-export type BoardPm = { name: string; key: string; pm: BoardNode | null; jobs: BoardJob[] }
+/** A role's line: its jobs (a role has no session of its own: each job has its job PM). */
+export type BoardPm = { name: string; key: string; jobs: BoardJob[] }
 
 /** When an agent's herdr status last changed, for the elapsed time shown beside it. */
 export type Since = { status: string; at: number }

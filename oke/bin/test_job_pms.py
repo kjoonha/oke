@@ -1,6 +1,5 @@
 """One PM session per job: its placement, start and revival, `job give`, its close with the job, the review
-round's prompt, the tick and the watch of a job PM, the board's subagents, the learning's mapping, and the move
-from the older layout (MIGRATION job-pms)."""
+round's prompt, the tick and the watch of a job PM, the board's subagents and the learning's mapping."""
 import io
 import json
 import os
@@ -20,12 +19,17 @@ class FakeRuntime(object):
     owns_orchestrator = False
     worktree_create = runtime_bg.BgRuntime.worktree_create  # a real git worktree, no tabs
 
+    def screen(self, name):
+        return self.screens.get(name, "")
+
     def __init__(self):
         self.live = []
+        self.status = {}  # herdr's agent_status by name (idle when not set)
         self.started = []
         self.closed = []
         self.placed = []
         self.refuse_resume = False
+        self.screens = {}  # what a session's pane shows, by name
 
     def inside(self):
         return True
@@ -37,8 +41,8 @@ class FakeRuntime(object):
         return []
 
     def agents(self):
-        return [{"name": n, "pane_id": n + "-id", "agent_status": "idle", "agent_session": {"value": s}}
-                for n, s in self.live]
+        return [{"name": n, "pane_id": n + "-id", "agent_status": self.status.get(n, "idle"),
+                 "agent_session": {"value": s}} for n, s in self.live]
 
     def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
         if self.refuse_resume and "--resume" in argv:
@@ -293,16 +297,18 @@ class TestLifecycle(JobPmBase):
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
         self.assertEqual(self.rt.closed, ["fix-a-id"])
 
-    def test_a_job_pm_that_closes_its_own_job_is_closed_a_minute_later(self):
+    def test_a_job_pm_that_closes_its_own_job_is_closed_once_its_turn_ended(self):
         self.record(session="s-me")
         self.rt.live = [("fix-a", "s-me")]
+        self.rt.status["fix-a"] = "working"
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s-me"
         self.assertIsNone(oke.close_job_pm("fix-a"))
         del os.environ["CLAUDE_CODE_SESSION_ID"]
         self.assertEqual(self.rt.closed, [])
         oke.close_later()
         self.assertEqual(self.rt.closed, [])  # it sends its last message first
-        oke.close_later(now=time.time() + oke.CLOSE_DELAY + 1)
+        self.rt.status["fix-a"] = "idle"
+        oke.close_later()
         self.assertEqual(self.rt.closed, ["fix-a-id"])
         self.assertNotIn("closing", oke.load_state())
 
@@ -348,13 +354,12 @@ class TestWorkAndReview(JobPmBase):
         self.advance("fix-a", "working")
 
     def test_job_work_starts_no_session_and_says_how_to_spawn_workers(self):
-        code, out = self.run_cli("job", "work", "fix-a", "--fresh")
+        code, out = self.run_cli("job", "work", "fix-a")
         self.assertEqual(code, 0, self.err)
         self.assertEqual(self.rt.started, [])
         self.assertIn("oke:worker", out["next"])
         self.assertIn("job worked fix-a --text -", out["next"])
         self.assertTrue(out["worker_prompt"].startswith("Job fix-a: "))
-        self.assertIn("--fresh no longer apply", out["note"])
 
     def test_job_review_prints_the_reviewers_prompt_and_records_the_round(self):
         self.put(os.path.join(self.repo, "a.py"), "x = 1\n")
@@ -396,21 +401,21 @@ class TestTickAndWatch(JobPmBase):
         self.assertEqual(out["nudges"], [])
         self.assertEqual([j["job"] for r in out["board"] for j in r["jobs"]], ["fix-a"])
 
-    def test_the_orchestrator_is_told_of_a_quiet_job_pm_per_job(self):
+    def test_the_orchestrator_is_told_of_an_idle_job_pm_per_job(self):
+        self.record(session="s-job")
+        self.rt.live = [("fix-a", "s-job")]
         folder = oke.pm_job_dir("fix-a")
         self.put(os.path.join(folder, "assignment.md"), "job: fix-a\nseq: 1\n---\n")
         s = oke.load_state()
         s["jobs"]["fix-a"]["sent_seq"] = 1
         oke.save_state(s)
-        old = time.time() - 3 * oke.watch_seconds()
-        for name in os.listdir(folder):
-            os.utime(os.path.join(folder, name), (old, old))
-        nudges = oke.quiet_nudges(oke.load_state())
+        now = time.time()
+        self.assertEqual(oke.watch_nudges(oke.load_state(), None, now), [])
+        nudges = oke.watch_nudges(oke.load_state(), None, now + oke.watch_seconds() + 1)
         self.assertEqual([(n["pm"], n["job"]) for n in nudges], [("fix-a", "fix-a")])
-        self.assertIn("its PM did nothing for", nudges[0]["text"])
-        self.put(os.path.join(folder, "active"), "")  # its subagent's tool call
-        nudges = oke.quiet_nudges(oke.load_state())
-        self.assertEqual([n["key"].split(":")[0] for n in nudges], ["unanswered"])  # no `job ack` yet
+        self.assertIn("its PM is idle for", nudges[0]["text"])
+        self.rt.status["fix-a"] = "working"  # it got the assignment: at work, however long
+        self.assertEqual(oke.watch_nudges(oke.load_state(), None, now + 9 * oke.watch_seconds()), [])
 
     def test_the_board_counts_the_running_subagents(self):
         self.record()
@@ -420,7 +425,7 @@ class TestTickAndWatch(JobPmBase):
             {"id": "a1", "type": "oke:worker", "started": 1}, {"id": "a2", "type": "oke:worker", "started": 2},
             {"id": "a3", "type": "oke:reviewer", "started": 3, "ended": 4}, "junk"])
         card = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]
-        self.assertEqual((card["subagents"], card["pm"]["agent"], card["pm"]["status"]), (2, "fix-a", "dead"))
+        self.assertEqual((card["subagents"], card["agents"][0]["agent"], card["agents"][0]["status"]), (2, "fix-a", "dead"))
         self.put(os.path.join(folder, "subagents.json"), "{broken")
         self.assertEqual(oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["subagents"], 0)
 
@@ -428,135 +433,6 @@ class TestTickAndWatch(JobPmBase):
         self.record(session="s-job")
         self.assertEqual(basic.team_pm(oke, "s-job"), self.role)
         self.assertIsNone(basic.team_pm(oke, "s-other"))
-
-
-class TestMigration(JobPmBase):
-    """MIGRATION job-pms (delete once the user confirms the move at work)."""
-
-    def setUp(self):
-        JobPmBase.setUp(self)
-        os.makedirs(oke.pm_job_dir("fix-a"))
-        self.put(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), "job: fix-a\nseq: 1\n---\n")
-        s = oke.load_state()
-        s.pop("layout", None)  # a home from before the move
-        s["pms"][self.role]["pm"] = {"agent": self.role, "pane": "w1:p3", "session": "s-pm"}
-        s["jobs"]["fix-a"].update(sent_seq=1, phase="working",
-                                  worker={"agent": "fix-a", "pane": "w1:p4", "runtime": "herdr"},
-                                  reviewer={"agent": "fix-a-rv", "pane": "w1:p5", "runtime": "herdr"})
-        oke.save_state(s)
-        self.closed, self.started = [], []
-        self.stuck = set()
-        self.alive = set()
-        for name, fn in (("close_record", lambda rec: self.closed.append(rec["agent"]) or (
-                             rec["pane"] if rec["agent"] in self.stuck else None)),
-                         ("job_pm_running", lambda job, fresh=False: self.started.append(job) or (
-                             "alive" if job in self.alive else "spawned"))):
-            self.addCleanup(setattr, oke, name, getattr(oke, name))
-            setattr(oke, name, fn)
-
-    def test_the_old_sessions_close_and_each_open_job_gets_its_pm_once(self):
-        self.assertTrue(oke.migrate_job_pms(force=True))
-        self.assertEqual(sorted(self.closed), sorted([self.role, "fix-a", "fix-a-rv"]))
-        self.assertEqual(self.started, ["fix-a"])
-        s = oke.load_state()
-        self.assertEqual(s["layout"], 2)
-        self.assertNotIn("pm", s["pms"][self.role])
-        self.assertFalse(any(k in s["jobs"]["fix-a"] for k in ("worker", "reviewer", "migrated")))
-        tells = ["SendMessage fix-a: Job fix-a: continue (moved to a job PM: read your assignment, report.md, plan.md "
-                 "and the worker's last report)"]
-        code, out = self.run_cli("pending", "--full")  # not the orchestrator: the tells stay for it
-        self.assertEqual(out["tells"], [])
-        self.assertEqual(self.as_orchestrator(["pending", "--full"]), 0, self.err)
-        self.assertEqual(json.loads(self.out)["tells"], tells)
-        self.assertEqual(oke.take_migrated_tells(), [])  # shown once
-        self.assertTrue(oke.migrate_job_pms(force=True))  # done: nothing again
-        self.assertEqual(self.started, ["fix-a"])
-
-    def test_a_runtime_that_does_not_answer_is_tried_again(self):
-        self.stuck.add("fix-a-rv")
-        self.assertFalse(oke.migrate_job_pms(force=True))
-        s = oke.load_state()
-        self.assertNotIn("layout", s)
-        self.assertIn("reviewer", s["jobs"]["fix-a"])
-        self.assertNotIn("worker", s["jobs"]["fix-a"])
-        self.assertFalse(oke.migrate_job_pms())  # a tick soon after waits
-        self.stuck.clear()
-        self.assertTrue(oke.migrate_job_pms(force=True))
-        self.assertEqual(self.started, ["fix-a"])  # started and told once
-        self.assertEqual(len(oke.take_migrated_tells()), 1)
-        self.assertNotIn("reviewer", oke.load_state()["jobs"]["fix-a"])
-
-    def test_status_shows_the_tells_once(self):
-        self.fake({})
-        self.assertEqual(self.as_orchestrator(["status"]), 0, self.err)
-        self.assertEqual(len(json.loads(self.out)["tells"]), 1)
-        self.assertEqual(self.as_orchestrator(["status"]), 0, self.err)
-        self.assertEqual(json.loads(self.out)["tells"], [])
-
-    def test_a_job_already_run_by_a_job_pm_gets_no_tell(self):
-        self.alive.add("fix-a")
-        self.assertTrue(oke.migrate_job_pms(force=True))
-        self.assertEqual(self.started, ["fix-a"])
-        self.assertEqual(oke.take_migrated_tells(), [])
-
-    def test_a_job_of_the_new_layout_is_left_alone(self):
-        self.assertEqual(self.cli("job", "new", "new-b", "--pm", self.role), 0, self.err)
-        s = oke.load_state()
-        s["jobs"]["new-b"].update(sent_seq=1, phase="planning", session={"agent": "new-b", "session": "s-b"})
-        oke.save_state(s)
-        self.assertTrue(oke.migrate_job_pms(force=True))
-        self.assertEqual(self.started, ["fix-a"])
-        self.assertEqual(oke.take_migrated_tells(), [
-            "SendMessage fix-a: " + oke.MOVED_TEXT % ("fix-a", "")])
-
-    def test_a_job_whose_role_is_gone_is_skipped_once(self):
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["pm"] = "gone-role"
-        oke.save_state(s)
-        self.assertTrue(oke.migrate_job_pms(force=True))  # no retry forever
-        self.assertEqual(self.started, [])
-        self.assertEqual(oke.load_state()["layout"], 2)
-        self.assertTrue(any("role gone-role is gone" in e.get("text", "") for e in oke.read_feedback()))
-
-    def test_status_of_a_job_pm_takes_no_tells(self):
-        self.assertTrue(oke.migrate_job_pms(force=True))
-        self.fake({})
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-job"  # the job PM's own session
-        s = oke.load_state()
-        s["jobs"]["fix-a"]["session"] = {"agent": "fix-a", "session": "s-job", "runtime": "bg"}
-        oke.save_state(s)
-        try:
-            self.assertEqual(self.cli("status"), 0, self.err)
-        finally:
-            del os.environ["CLAUDE_CODE_SESSION_ID"]
-        self.assertEqual(json.loads(self.out)["tells"], [])
-        self.assertEqual(len(oke.load_state()["migrated_tells"]), 1)  # still there for the orchestrator
-
-
-class TestFreshLayout(S3Base):
-    """MIGRATION job-pms: a home that never had the older layout gets no move's tells."""
-
-    def test_a_new_home_is_in_the_new_layout(self):
-        self.assertEqual(oke.load_state()["layout"], 2)
-        self.assertEqual(self.cli("job", "new", "fix-a", "--repo", self.repo), 0, self.err)
-        self.assertEqual(oke.load_state()["layout"], 2)
-
-    def test_an_empty_state_without_a_layout_is_marked_once_looked_at(self):
-        oke.save_state({"orchestrator": {}, "pms": {}, "jobs": {}})
-        self.assertNotIn("layout", oke.load_state())
-        self.assertTrue(oke.migrate_job_pms())
-        self.assertEqual(oke.load_state()["layout"], 2)
-
-    def test_a_role_or_job_made_with_no_older_record_marks_it(self):
-        oke.save_state({"orchestrator": {}, "pms": {}, "jobs": {}})
-        self.assertEqual(self.cli("pm", "add", "web", "--about", "the web app"), 0, self.err)
-        self.assertEqual(oke.load_state()["layout"], 2)
-        s = oke.load_state()
-        s.pop("layout")
-        s["pms"]["web"]["pm"] = {"agent": "web", "pane": "w1:p2"}  # a role PM session of before
-        oke.save_state(s)
-        self.assertEqual(self.cli("job", "new", "fix-z", "--pm", "web"), 0, self.err)
-        self.assertNotIn("layout", oke.load_state())  # the move is still to do
 
 
 class TestReviewIndependence(JobPmBase):
@@ -667,7 +543,7 @@ class TestParallelWorkers(JobPmBase):
         code, out = self.worked("type: done\n---\n## To check\n- the signup form\n")
         self.assertTrue(out["report"].endswith("/report-2.md"))
         self.assertIn("signup", io.open(os.path.join(folder, "report.md"), encoding="utf-8").read())  # the last
-        notes = [n[1] for n in oke.job_flow("fix-a", None)[1]]
+        notes = [n[1] for n in oke.job_notes("fix-a")]
         self.assertEqual(notes, ["the login form", "the signup form"])
         pointers = "\n".join(oke.review_pointers("fix-a", self.repo, None))
         self.assertIn("report-1.md", pointers)
@@ -804,10 +680,10 @@ class TestCleanAfterItsPm(JobPmBase):
             del os.environ["CLAUDE_CODE_SESSION_ID"]
         self.assertEqual((code, out["result"]), (0, "deferred"), self.err)
         self.assertEqual(self.cleaned, [])
-        self.assertEqual(oke.load_state()["closing"][0]["agent"], "fix-a")  # it closes a minute later
+        self.assertEqual(oke.load_state()["closing"][0]["agent"], "fix-a")  # it closes once its turn ended
         oke.clean_later()
         self.assertEqual(self.cleaned, [])  # it still runs there
-        oke.close_later(now=time.time() + oke.CLOSE_DELAY + 1)
+        oke.close_later()
         self.assertEqual(self.rt.closed, ["fix-a-id"])
         oke.clean_later()
         self.assertEqual(self.cleaned, [("fix-a", False)])

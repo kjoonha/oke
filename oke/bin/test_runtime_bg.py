@@ -209,16 +209,18 @@ class TestSpawnInBg(BgBase):
                                "session": {"agent": "fix-a", "pane": "a2", "session": "s-old", "runtime": "bg"}}
         oke.save_state(st)
         seen = []
-        was_spawn, was_alive = oke.cmd_spawn, oke.pm_alive
-        self.addCleanup(setattr, oke, "cmd_spawn", was_spawn)
+        was_spawn, was_alive = oke.spawn_pm, oke.pm_alive
+        self.addCleanup(setattr, oke, "spawn_pm", was_spawn)
         self.addCleanup(setattr, oke, "pm_alive", was_alive)
         codes = list(spawn_codes)
         oke.pm_alive = lambda state, name: False
 
-        def spawn(args):
-            seen.append(args.resume)
-            return codes.pop(0)
-        oke.cmd_spawn = spawn
+        def spawn(job, pane, resume=None):
+            seen.append(resume)
+            if codes.pop(0):
+                raise oke.SpawnError("failed", "spawn of %s failed" % job)
+            return {"agent": job, "pane": pane, "session": resume}
+        oke.spawn_pm = spawn
         return seen
 
     def record(self):

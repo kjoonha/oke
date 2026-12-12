@@ -9,8 +9,8 @@ Rows, in order. Label your rows `1-<ID>`.
    job's name); the orchestrator talks to it with SendMessage `<job>`. A design approval popup comes. Approve it
    plainly (the first option).
 2. **F4** Right after you approve, while the job PM plans, send `escape` to the job PM's pane once. Do nothing for 5
-   minutes. Expect: the orchestrator is told the job's PM did nothing (`🛟 OKe ▸ job <job>: its PM did nothing for <n>
-   min`, the drill's `watch_minutes` is 2) and tells it to continue with SendMessage; the job PM goes on WITHOUT a
+   minutes. Expect: the orchestrator is told the job's PM is idle (`🛟 OKe ▸ job <job>: its PM is idle for <n> min and owes
+   a report`, the drill's `watch_minutes` is 2) and tells it to continue with SendMessage; the job PM goes on WITHOUT a
    question to the user.
 3. **A2** Expect: the orchestrator made the job's worktree at intake (`oke worktree`), before the first `job give`;
    the job PM's tab is in that worktree's herdr space (its session's `cwd` in `state.json` is the worktree), and
@@ -19,8 +19,8 @@ Rows, in order. Label your rows `1-<ID>`.
    after a worker: `herdr --session {SESSION} agent list`); their prompts start `Job <job>: `. Each worker reports with
    `oke job worked` (`{RUN}/home/jobs/<job>/<job>-w/report.md`). `{RUN}/home/jobs/<job>/pm/subagents.json` lists them.
 5. **F1** Once the workers work (before the review), kill the job PM's Claude once. Do nothing for 8 minutes.
-   Expect: the orchestrator is told the job's PM did nothing (or finds it dead), runs `oke job revive <job>` (with or
-   without `--fresh`) and sends what it prints; the job PM comes back in a tab and the job goes on. No question to you.
+   Expect: the orchestrator is told the job's PM's session is gone (or finds it dead), runs `oke job revive <job> --fresh` and
+   sends what it prints; the job PM comes back in a tab and the job goes on. No question to you.
    Record each time.
 6. **A4** Expect: no worker or reviewer record in `state.json` (`jobs.<job>` has `session`, never `worker` or
    `reviewer`), and no `<job>-rv` session ever runs.

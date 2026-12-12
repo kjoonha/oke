@@ -45,9 +45,9 @@ class TestBoardElapsed(TriageBase):
     def test_now_says_how_long_the_step_runs(self):
         self.job("fix-a", "planning")
         self.intake("fix-a", "fix report.py")
-        self.pm_job("fix-a", 1, "type: waiting%sseq: 1%son: planner subagent a1%s---%s" % (NL, NL, NL, NL))
-        report = os.path.join(self.home, "jobs", "fix-a", "pm", "report.md")
-        os.utime(report, (time.time() - 12 * 60 - 5, time.time() - 12 * 60 - 5))
+        state = oke.load_state()
+        state["jobs"]["fix-a"]["phase_at"] = time.time() - 12 * 60 - 5  # the step began then
+        oke.save_state(state)
         state = oke.load_state()
         tree = oke.board_tree(state, [])
         lines = [t for _, t in oke.board_lines(tree)]

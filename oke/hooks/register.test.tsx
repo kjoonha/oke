@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, inlineDenied, scriptPaths, scriptMentions, reviewFilesDenied, sendDenied, nodeName, pmJob, spawnDenied, subagentRows, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
+import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, inlineDenied, scriptPaths, scriptMentions, reviewFilesDenied, sendDenied, pmJob, spawnDenied, subagentRows, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -30,7 +30,6 @@ let tickFolder = '/oke/jobs/j/w1'
 let failTick = false  // oke tick prints no JSON
 let tickNudges: any[] = []  // oke tick nudges: the PM's quiet jobs, or the orchestrator's quiet PMs
 let pendingItems: any[] = []  // oke pending
-let pendingTells: string[] = []  // oke pending --full: the lines an OKe update queued for the orchestrator
 let existing: string[] = []  // files fs.exists finds
 let folderGone = false  // the tick's folder is gone (its job archived)
 let tickJobs: Record<string, any> = {}  // oke tick job_info: a PM's open jobs
@@ -57,7 +56,7 @@ function answer(args: readonly string[]) {
   if (args[0] === 'hook' && args[1] === 'prompt') return promptHookOut
   // as oke.py prints them
   if (args[0] === 'wiki' && args[1] === 'snapshot' && snapshotOut) return snapshotOut
-  if (args[0] === 'pending') return { items: pendingItems, tells: pendingTells }
+  if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   return {}
 }
@@ -210,20 +209,16 @@ test('a job card says auto or ask, and its button switches it with `job auto`', 
 })
 
 test('a job or PM spins only while someone works on it now', () => {
-  const pm = { agent: 'pm-toy', role: 'pm', status: 'working' } as any
-  const idle = { ...pm, status: 'idle' }
-  const w = (status: string) => [{ agent: 'j-w1', role: 'worker', status }] as any
-  expect(jobActive({ job: 'j', phase: 'working', agents: w('working') } as any, idle)).toBe(true)
-  expect(jobActive({ job: 'j', phase: 'working', agents: [], subagent: true } as any, idle)).toBe(true)
-  expect(jobActive({ job: 'j', phase: 'working', agents: [], subagents: 1 } as any, null)).toBe(true)  // its worker subagent
-  expect(jobActive({ job: 'j', phase: 'working', agents: [], subagents: 0 } as any, null)).toBe(false)
-  expect(jobActive({ job: 'j', phase: 'planning', agents: [] } as any, pm)).toBe(true)
-  expect(jobActive({ job: 'j', phase: 'working', agents: w('idle') } as any, pm)).toBe(false)
-  expect(jobActive({ job: 'j', phase: 'working', pending: 'question', agents: w('working') } as any, pm)).toBe(false)
-  expect(jobActive({ job: 'j', phase: 'done', agents: w('working') } as any, pm)).toBe(false)
-  expect(pmActive({ name: 'toy', key: 'toy', pm, jobs: [] } as any)).toBe(true)
-  expect(pmActive({ name: 'toy', key: 'toy', pm: idle, jobs: [{ job: 'j', phase: 'working', agents: w('working') }] } as any)).toBe(true)
-  expect(pmActive({ name: 'toy', key: 'toy', pm: idle, jobs: [] } as any)).toBe(false)
+  const w = (status: string) => [{ agent: 'j', role: 'pm', status }] as any
+  expect(jobActive({ job: 'j', phase: 'working', agents: w('working') } as any)).toBe(true)
+  expect(jobActive({ job: 'j', phase: 'working', agents: [], subagents: 1 } as any)).toBe(true)  // its worker subagent
+  expect(jobActive({ job: 'j', phase: 'working', agents: [], subagents: 0 } as any)).toBe(false)
+  expect(jobActive({ job: 'j', phase: 'planning', agents: [] } as any)).toBe(false)
+  expect(jobActive({ job: 'j', phase: 'working', agents: w('idle') } as any)).toBe(false)
+  expect(jobActive({ job: 'j', phase: 'working', pending: 'question', agents: w('working') } as any)).toBe(false)
+  expect(jobActive({ job: 'j', phase: 'done', agents: w('working') } as any)).toBe(false)
+  expect(pmActive({ name: 'toy', key: 'toy', jobs: [{ job: 'j', phase: 'working', agents: w('working') }] } as any)).toBe(true)
+  expect(pmActive({ name: 'toy', key: 'toy', jobs: [] } as any)).toBe(false)
 })
 
 test('a PM section folds to one line, stays folded, and its spinners show while it works', async ($, on) => {
@@ -464,10 +459,10 @@ test('task tool calls are written to the agent folder', async ($, on) => {
 })
 
 test('the status line icons: emoji, Nerd Font glyphs or plain characters', () => {
-  const b = { who: 'OKe', orchestrator: true, ctx: 40, waits: 1, pms: [{ name: 'calc', on: true }], cost: 1.5 }
-  expect(statusBits(b, 'emoji').map(x => x.text)).toEqual(['🎼 OKe', '🙋 1', '💬 40%', 'calc🟢', '💲1.50'])
-  expect(statusBits(b, 'nerd').map(x => x.text)).toEqual(['\uf001 OKe', '\uf0f3 1', '\uf075 40%', 'calc \uf111', '\uf155 1.50'])
-  expect(statusBits(b, 'plain').map(x => x.text)).toEqual(['♪ OKe', '? 1', 'ctx 40%', 'calc ●', '$1.50'])
+  const b = { who: 'OKe', orchestrator: true, ctx: 40, waits: 1, cost: 1.5 }
+  expect(statusBits(b, 'emoji').map(x => x.text)).toEqual(['🎼 OKe', '🙋 1', '💬 40%', '💲1.50'])
+  expect(statusBits(b, 'nerd').map(x => x.text)).toEqual(['\uf001 OKe', '\uf0f3 1', '\uf075 40%', '\uf155 1.50'])
+  expect(statusBits(b, 'plain').map(x => x.text)).toEqual(['♪ OKe', '? 1', 'ctx 40%', '$1.50'])
 })
 
 test('task calls of a subagent stay off the agent board', async ($, on) => {
@@ -802,9 +797,9 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   const job = (name: string) => ({ job: name, phase: 'working', pending: null, agents: [{
     agent: name, role: 'pm', status: 'working', pane: null, report: null, board: '', todos: [] }] })
   // e: its PM's background subagent works on it, with no pane of its own; f: nobody works on it
-  const quiet = (name: string, subagent: boolean) => ({ ...job(name), agents: [], subagent })
-  tickBoard = [{ name: 'toy', key: 'toy', pm: null,
-    jobs: [...['a', 'b', 'c', 'd'].map(job), quiet('e', true), quiet('f', false)] }]
+  const quiet = (name: string, subagents: number) => ({ ...job(name), agents: [], subagents })
+  tickBoard = [{ name: 'toy', key: 'toy',
+    jobs: [...['a', 'b', 'c', 'd'].map(job), quiet('e', 1), quiet('f', 0)] }]
   engine(on, [], [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -997,26 +992,6 @@ test('the orchestrator never compacts by itself', async ($, on) => {
   tickRole = 'pm'
 })
 
-test('the board shows to decide, to check and blocked from board.md, not what is decided', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ name: 'toy', key: 'toy', jobs: [], pm: {
-    agent: 'pm-toy', role: 'pm', status: 'working', pane: null, report: null, todos: [],
-    board: 'agent: pm-toy\n---\n## Now\nplanning\n## Decisions        (decided, with why)\n- JWT over sessions: no shared store\n'
-      + '## Decision needed\nuser: keep the old endpoint?\n## To check\nnone\n## Blocked\nnone' } }]
-  engine(on, [], [])
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /JWT over sessions/ })).toBeFalsy()  // decided: only in the opened board.md
-  expect(await ui.find({ type: 'Text', text: /\? decide\s+user: keep the old endpoint\?$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /check|blocked/ })).toBeFalsy()  // none is empty
-  await ui.unmount()
-  tickBoard = BOARD
-  tickRole = 'pm'
-})
-
 test('the board reads a rule block plainly and counts what waits for the user', () => {
   expect(pendingWords({ pending: 'blocked', oke_rule: true })).toBe('blocked by an OKe rule')
 
@@ -1122,7 +1097,7 @@ test('each theme gives every role its own 12x8 character in every mood', () => {
   for (const theme of THEME_NAMES) {
     const pal = paletteOf(theme)
     const seen = new Set<string>()
-    for (const role of ['orchestrator', 'pm', 'worker', 'reviewer']) {
+    for (const role of ['orchestrator', 'pm']) {
       const moods = framesOf(theme, role)
       for (const frames of Object.values(moods)) {
         expect(frames.length > 0).toBe(true)
@@ -1136,7 +1111,7 @@ test('each theme gives every role its own 12x8 character in every mood', () => {
       }
       seen.add(moods.conduct[0]!.join('/'))
     }
-    expect(seen.size).toBe(4)
+    expect(seen.size).toBe(2)
   }
   expect(framesOf('nope', 'pm')).toBe(framesOf('disco', 'pm'))
   expect(framesOf('constructor', 'pm')).toBe(framesOf('disco', 'pm'))
@@ -1219,22 +1194,6 @@ test('nudges are told once each; a malformed one is skipped', () => {
   expect(newNudges([{ ...a, key: 'fix-a:1000:2' }, { key: 1 } as any], told).map(x => x.key)).toEqual(['fix-a:1000:2'])
   expect(nudgeLine({ pm: 'calc', key: 'k', text: 'did nothing' })).toBe('PM calc: did nothing')
   expect(nudgeLine({ key: 'k', text: 'job x' })).toBe('job x')
-})
-
-test('a job PM writes its heartbeat on a tool call, its subagents\' too, at most once in 30 s', async ($, on) => {
-  const writes: string[] = []
-  on('fs.write', (_: any, e: any) => {
-    writes.push(String(e.path).replace(/\\/g, '/').replace(/^[A-Za-z]:/, ''))  // C:/oke on Windows, /oke elsewhere
-    return { value: undefined }
-  })
-  on('tool.call', () => ({ result: {} }))
-  const s = await okeSession($, on, 'pm')
-  await s.clock.advance(10_000)  // its first tick names its folder
-  const beats = () => writes.filter(p => p.endsWith('/active'))
-  await $.tool.call({ tool: 'Read', file_path: 'C:/x.txt', agentId: 'w1' } as any)  // its worker subagent's call
-  expect(beats()).toEqual(['/oke/jobs/j/w1/active'])
-  await $.tool.call({ tool: 'Read', file_path: 'C:/y.txt' } as any)
-  expect(beats().length).toBe(1)
 })
 
 test('a job PM closing after its job was archived makes no job folder again', async ($, on) => {
@@ -1505,6 +1464,7 @@ test('a job PM writes each subagent it starts into its subagents.json, and its e
   engine(on, [], [])
   let id = 'k1'
   on('agent.spawn', () => ({ model: 'm', agentId: id }))
+  on('agent.report', (_: any, e: any) => ({ text: e.text }))
   const files: Record<string, string> = {}
   const key = (p: string) => String(p).replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
   on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
@@ -1520,7 +1480,9 @@ test('a job PM writes each subagent it starts into its subagents.json, and its e
     await $.agent.spawn({ prompt: 'Job calc-sub: add docs', subagentType: 'oke:worker' } as any)
     expect(rows().map((r: any) => [r.id, r.type, typeof r.started, r.ended])).toEqual([
       ['k1', 'oke:worker', 'number', null], ['k2', 'oke:worker', 'number', null]])
-    await $.turn.complete({ ...TURN, reason: 'answer', agentId: 'k1' } as any)
+    await $.turn.complete({ ...TURN, reason: 'answer', agentId: 'k1' } as any)  // a turn's end is not the run's
+    expect(rows().map((r: any) => [r.id, typeof r.ended])).toEqual([['k1', 'object'], ['k2', 'object']])
+    await ($ as any).agent.report({ agentId: 'k1', status: 'completed', text: 'done' })
     expect(rows().map((r: any) => [r.id, typeof r.ended])).toEqual([['k1', 'number'], ['k2', 'object']])
     // a follow-up (SendMessage) resumes it: running again
     id = 'k1'
@@ -1533,8 +1495,6 @@ test('a job PM writes each subagent it starts into its subagents.json, and its e
 
 test('the board names a job\'s PM and counts its subagents', () => {
   const pm = { agent: 'fix-a', role: 'pm', status: 'idle' } as any
-  expect(nodeName(pm, 'fix-a')).toBe('PM')
-  expect(nodeName({ agent: 'fix-a-w1' } as any, 'fix-a')).toBe('w1')
   expect(jobPm({ job: 'fix-a', agents: [pm] } as any)).toBe(pm)
   expect(jobPm({ job: 'fix-a', agents: [] } as any)).toBeNull()
   expect(subagentsLine({ subagents: 1 } as any)).toBe('1 subagent')
@@ -1547,7 +1507,6 @@ test('the orchestrator\'s prompt from a nudge carries the queue', async ($, on) 
     const s = await okeSession($, on, 'orchestrator')
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
     pendingItems = [{ job: 'add-mod', kind: 'question', key: 'k1' }]
-    pendingTells = ['SendMessage add-mod: Job add-mod: continue (moved to a job PM)']
     tickNudges = [QUIET]
     await s.clock.advance(20_000)  // the end check's nudge goes in first, then the watch's
     await $.turn.complete({ ...TURN, reason: 'answer' } as any)
@@ -1556,13 +1515,10 @@ test('the orchestrator\'s prompt from a nudge carries the queue', async ($, on) 
     const p = s.told()
     expect(p).toContain('PM calc: did nothing')
     expect(p).toContain('"job": "add-mod"')
-    // with its place: only the orchestrator takes the lines an OKe update queued (`tells`), shown here
     expect(s.runs.some(r => r.argv.slice(2).join(' ').startsWith('pending --full --pane '))).toBe(true)
-    expect(p).toContain('SendMessage add-mod: Job add-mod: continue')
   } finally {
     tickNudges = []
     pendingItems = []
-    pendingTells = []
     tickRole = 'pm'
   }
 })
@@ -1694,9 +1650,8 @@ test('the status line row: emoji and numbers, the least needed dropped first, un
   // an emoji takes two cells: 20 cells keep who and the context
   expect(plainText(statusRow(bits, 20))).toBe('👤 toy  💬 38%')
   expect(statusBits({ who: 'toy', today: 0 }).map(b => b.text)).toEqual(['👤 toy'])  // nothing learned: no ✨
-  const team = statusBits({ who: 'OKe', orchestrator: true, ctx: 90, waits: 1, working: 2,
-    pms: [{ name: 'oke', on: true }, { name: 'wren', on: false }] })
-  expect(team.map(b => b.text)).toEqual(['🎼 OKe', '🙋 1', '💬 90%', '🏃 2', 'oke🟢 wren⚪'])
+  const team = statusBits({ who: 'OKe', orchestrator: true, ctx: 90, waits: 1, working: 2 })
+  expect(team.map(b => b.text)).toEqual(['🎼 OKe', '🙋 1', '💬 90%', '🏃 2'])
   expect(team[2]!.color).not.toBe(statusBits({ who: 'x', ctx: 10 })[1]!.color)  // nearly full: another color
   expect(withOkeRow('orca', 'OKE', 3)).toBe('orca\nOKE')
   expect(withOkeRow('a\nb\nc\n', 'OKE', 3)).toBe('a\nb\nc  OKE')  // no row to spare: after the last
@@ -1968,7 +1923,7 @@ test('after a reload a reviewer is known by the job PM\'s subagents.json', async
   expect(((await $.tool.call({ tool: 'SendMessage', to: 'old-r', message: 'PM: x' } as any)) as any).deny).toMatch(/never continued/)
 })
 
-test('a reviewer whose spawn answered no id is known by the engine list, and its row is written for oke.py', async ($, on) => {
+test('a reviewer the mod has no type for is known by the engine list', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickRole = 'pm'
@@ -1989,6 +1944,4 @@ test('a reviewer whose spawn answered no id is known by the engine list, and its
   const r: any = await $.tool.call({ tool: 'Bash', command: '$OKE job verdict calc-sub pass --round 1', agentId: 'bg1' } as any)
   expect(r.deny).toBeUndefined()
   expect(ran.at(-1).command).toBe('$OKE job verdict --by bg1 calc-sub pass --round 1')
-  const rows = Object.entries(files).find(([k]) => k.endsWith('subagents.json'))
-  expect(JSON.parse(rows![1]).map((x: any) => [x.id, x.type, x.ended])).toEqual([['bg1', 'oke:reviewer', null]])
 })

@@ -58,7 +58,6 @@ let frame = 0
 let python: string | null = null
 let eventsOffset: number | null = null
 let ticking: Promise<void> | null = null  // the tick in flight
-let activeAt = 0  // when this session last wrote its heartbeat (touchActive)
 let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
@@ -569,10 +568,9 @@ async function tick($: any, fresh = false) {
   }
 }
 
-// OKe's watch, by time (oke.py quiet_nudges): the job PMs that owe an answer and did nothing for a while, told to
-// the orchestrator (a job PM's subagents are its own to watch). Each
-// nudge's key changes after 1, 2, 4, 8, ... quiet periods and with any activity: told once, and only while the
-// last tick still lists it. Why, and what to do, is the one told's (its skill).
+// OKe's watch (oke.py watch_nudges): the job PMs that owe an answer and are not at work, as herdr sees them (at
+// a dialog, gone, idle a while), told to the orchestrator. Each nudge's key is told once, and only while the last
+// tick still lists it. Why, and what to do, is the orchestrator's (its skill).
 const NUDGES_KEPT = 200
 const nudgeTold = new Set<string>()
 let nudgesNow: Nudge[] = []  // the last tick's list
@@ -633,23 +631,6 @@ async function folderThere($: any, dir: string): Promise<boolean> {
     return false
   }
 }
-
-/** This job PM did something: its heartbeat in its folder, which OKe's watch reads. Its subagents' tool calls
- * count too: they work for it. Tool calls only: a session that fails on every request calls none. */
-async function touchActive($: any) {
-  const dir = role === 'pm' ? folder : null
-  if (!dir) return
-  const now = Date.now()
-  if (now - activeAt < ACTIVE_EVERY_MS) return
-  activeAt = now
-  try {
-    if (!(await folderThere($, dir))) return
-    await $.fs.write(fwd(`${dir}/active`), String(Math.floor(now / 1000)))
-  } catch {
-    activeAt = 0  // the next tool call tries again
-  }
-}
-const ACTIVE_EVERY_MS = 30_000
 
 /** One row of a job PM's subagents.json: a subagent it started, and when it ended (null while it runs). The
  * board counts the running ones on the job's card. */
@@ -788,12 +769,6 @@ async function flushWaits($: any) {
       ? 'The queue now (what `$OKE pending --full` prints, in the order to handle it; no need to run it):\n'
         + JSON.stringify(items, null, 1)
       : 'The queue is empty: nothing waits for you or the user.')
-    // MIGRATION job-pms (delete once the user confirms the move at work): shown once, here or in `status`
-    const tells = ((queue.tells ?? []) as unknown[]).filter(t => typeof t === 'string')
-    if (tells.length) {
-      parts.push('Send each line once, as a `tell` of `job give` is sent (an OKe update moved these jobs to job PMs of their own):\n'
-        + tells.join('\n'))
-    }
   }
   if (!lines.length) return
   const text = lines.join('\n')
@@ -1009,16 +984,9 @@ function step(job: BoardJob): number {
   return PHASE_STEP[job.phase] ?? 0
 }
 
-/** A job's node as the board names it: its job PM (named after the job) is `PM`; another agent of the job
- * goes by what its name adds to the job's (`calc-sub-w1`: `w1`). */
-export function nodeName(n: BoardNode, job: string): string {
-  if (n.agent === job) return 'PM'
-  return n.agent.startsWith(`${job}-`) ? n.agent.slice(job.length + 1) : n.agent
-}
-
-/** A job's own PM: its node named after the job (an older board: none). */
+/** A job's own PM: its node, named after the job (none before it starts). */
 export function jobPm(j: BoardJob): BoardNode | null {
-  return j.agents.find(n => n.agent === j.job) ?? j.agents.find(n => n.role === 'pm') ?? null
+  return j.agents[0] ?? null
 }
 
 /** A job PM's running subagents, as the board counts them (`job.subagents`): `2 subagents`, or '' for none. */
@@ -1030,7 +998,6 @@ export function subagentsLine(j: BoardJob): string {
 function nodes(tree: BoardPm[]): BoardNode[] {
   const out: BoardNode[] = []
   for (const repo of tree) {
-    if (repo.pm) out.push(repo.pm)
     for (const job of repo.jobs) out.push(...job.agents)
   }
   return out
@@ -1151,19 +1118,19 @@ const isOpen = (j: BoardJob) => j.phase !== 'done' && j.phase !== 'failed'
  * facts learned today and, for the orchestrator, who waits on the person and what runs. */
 export type StatusBits = {
   who: string, orchestrator?: boolean, ctx?: number, memory?: Memory | null, today?: number, cost?: number,
-  waits?: number, working?: number, jobs?: number, pms?: { name: string, on: boolean }[],
+  waits?: number, working?: number, jobs?: number,
 }
 type Bit = Part & { color?: string }
 
 /** The status line's icons per config `icons`: emoji; nerd, a Nerd Font's Font Awesome glyphs (the same code points in
  * every Nerd Font version); plain, characters any font has. */
 export const ICONS: Record<string, Record<string, string>> = {
-  emoji: { oke: '🎼', who: '👤', waits: '🙋', ctx: '💬', mem: '🧠', today: '✨', working: '🏃', jobs: '📦', on: '🟢', off: '⚪', cost: '💲' },
+  emoji: { oke: '🎼', who: '👤', waits: '🙋', ctx: '💬', mem: '🧠', today: '✨', working: '🏃', jobs: '📦', cost: '💲' },
   nerd: {
     oke: '\uf001', who: '\uf007', waits: '\uf0f3', ctx: '\uf075', mem: '\uf1c0', today: '\uf005', working: '\uf013',
-    jobs: '\uf1b2', on: '\uf111', off: '\uf10c', cost: '\uf155',
+    jobs: '\uf1b2', cost: '\uf155',
   },
-  plain: { oke: '♪', who: '@', waits: '?', ctx: 'ctx', mem: 'mem', today: '+', working: '>', jobs: '#', on: '●', off: '○', cost: '$' },
+  plain: { oke: '♪', who: '@', waits: '?', ctx: 'ctx', mem: 'mem', today: '+', working: '>', jobs: '#', cost: '$' },
 }
 
 /** A percentage's color: green while there is room, yellow when it gets full, red near the top. */
@@ -1173,7 +1140,6 @@ const level = (p: number) => (p < 60 ? INK.green : p < 85 ? INK.yellow : INK.red
 export function statusBits(b: StatusBits, set: string = icons): Bit[] {
   const mem = b.memory ? Math.round(100 * b.memory.chars / b.memory.cap) : null
   const I = ICONS[set] ?? ICONS.emoji!
-  const pm = set === 'emoji' ? '' : ' '  // a glyph of one cell needs its space; an emoji has its own width
   const bits: (Bit | null)[] = [
     { text: b.orchestrator ? `${I.oke} OKe` : `${I.who} ${b.who}`, drop: 0, color: INK.lavender },
     b.waits ? { text: `${I.waits} ${b.waits}`, drop: 1, color: INK.yellow } : null,
@@ -1182,7 +1148,6 @@ export function statusBits(b: StatusBits, set: string = icons): Bit[] {
     b.today ? { text: `${I.today} ${b.today}`, drop: 4, color: INK.magenta } : null,
     b.working ? { text: `${I.working} ${b.working}`, drop: 5, color: INK.cyan } : null,
     b.jobs ? { text: `${I.jobs} ${b.jobs}`, drop: 5, color: INK.cyan } : null,
-    b.pms?.length ? { text: b.pms.map(p => `${p.name}${pm}${p.on ? I.on : I.off}`).join(' '), drop: 6, color: INK.white } : null,
     b.cost ? { text: `${I.cost}${set === 'nerd' ? ' ' : ''}${b.cost.toFixed(2)}`, drop: 7, color: INK.dim } : null,
   ]
   return bits.filter((p): p is Bit => p !== null)
@@ -1208,17 +1173,15 @@ export function withOkeRow(theirs: string | null, row: string, maxRows: number):
   return [...rows.slice(0, maxRows - 1), `${rows[maxRows - 1]}${ROW_SEP}${row}`].join('\n')
 }
 
-/** A job someone works on now: its job PM runs, or a subagent of it does, or (an older board) its role's PM runs
- * while the job is in its hands (intake, planning). Not while it waits on the user. */
-export function jobActive(j: BoardJob, pm: BoardNode | null): boolean {
+/** A job someone works on now: its job PM runs, or a subagent of it does. Not while it waits on the user. */
+export function jobActive(j: BoardJob): boolean {
   if (!isOpen(j) || (j.pending && QUESTIONS.includes(j.pending))) return false
-  if (j.subagent || (j.subagents ?? 0) > 0 || j.agents.some(n => n.status === 'working')) return true
-  return pm?.status === 'working' && ['intake', 'planning'].includes(j.phase)
+  return (j.subagents ?? 0) > 0 || j.agents.some(n => n.status === 'working')
 }
 
 /** A role's section that works now: one of its jobs' PMs or subagents does. */
 export function pmActive(r: BoardPm): boolean {
-  return r.pm?.status === 'working' || r.jobs.some(j => jobActive(j, r.pm))
+  return r.jobs.some(j => jobActive(j))
 }
 
 // the board's spinners: one-cell Rasters the clock repaints, so the board itself is not drawn again
@@ -1290,7 +1253,7 @@ function orgRows(role: string, tree: BoardPm[]): { repo?: BoardPm; job?: BoardJo
   const rows: { repo?: BoardPm; job?: BoardJob; last: boolean }[] = []
   for (const repo of tree) {
     const jobs = repo.jobs.filter(isOpen)
-    if (role === 'orchestrator' && (repo.pm || jobs.length)) rows.push({ repo, last: false })
+    if (role === 'orchestrator' && jobs.length) rows.push({ repo, last: false })
     jobs.forEach((job, i) => rows.push({ job, last: i === jobs.length - 1 }))
   }
   return rows
@@ -1466,7 +1429,7 @@ type Sprite = {
   lid?: string           // the color around the eyes; default c
   wave?: string[][]      // wave's frames; default: a and b
 }
-const ROLES = ['orchestrator', 'pm', 'worker', 'reviewer']
+const ROLES = ['orchestrator', 'pm']  // the sessions that draw a band (workers and reviewers are subagents)
 const COATS = [0xb9a6ff, 0x6aa0ff, 0x7ee8a6, 0xffa24d] // the disco role colors
 const SHOUT: [number, number, string][] = [[0, 10, 'n'], [1, 10, 'n'], [2, 10, 'n'], [4, 10, 'n']]
 /** `frame` with effect pixels set only where it is empty. */
@@ -1503,18 +1466,14 @@ function cast(name: string, s: Sprite, coats = COATS, extra: Record<string, numb
   PAL[name] = pal
 }
 const THEMES: Record<string, Record<string, Record<Mood, string[][]>>> = {
-  disco: { orchestrator: disco('c'), pm: disco('e'), worker: disco('g'), reviewer: disco('O') },
+  disco: { orchestrator: disco('c'), pm: disco('e') },
   slime: {
     orchestrator: hopper(SLIME, { s: 's', l: 'l' }, 's'),
     pm: hopper(SLIME, { s: 'b', l: 'B' }, 'b'),
-    worker: hopper(SLIME, { s: 'a', l: 'A' }, 'a'),
-    reviewer: hopper(SLIME, { s: 'i', l: 'I' }, 'i'),
   },
   mushroom: {
     orchestrator: hopper(SHROOM, { o: 'P' }, 't'),
     pm: hopper(SHROOM, { o: 'b' }, 't'),
-    worker: hopper(SHROOM, { o: 'o' }, 't'),
-    reviewer: hopper(SHROOM, { o: 'G' }, 't'),
   },
 }
 
@@ -1790,9 +1749,7 @@ function moodOf(tree: BoardPm[], working: boolean): Mood {
   if (jobs.some(j => j.pending)) return 'wave'
   const all = nodes(tree)
   const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed')
-  if (open.some(j => j.agents.some(n => n.status === 'dead')) || tree.some(r => r.pm?.status === 'dead' && r.jobs.some(j => open.includes(j)))) {
-    return 'stop'
-  }
+  if (open.some(j => j.agents.some(n => n.status === 'dead'))) return 'stop'
   return working || all.some(n => n.status === 'working') ? 'conduct' : 'rest'
 }
 
@@ -1811,13 +1768,12 @@ async function statusOf($: any): Promise<StatusBits | null> {
     return { who: agentName, ctx: at(ctx), memory: pmStats?.memory ?? null, today: pmStats?.today, jobs }
   }
   if (role !== 'orchestrator') return null
-  const open = tree.flatMap(r => r.jobs.filter(isOpen).map(j => ({ j, pm: r.pm })))
+  const open = tree.flatMap(r => r.jobs.filter(isOpen))
   const handovers = tree.flatMap(r => r.jobs).filter(j => j.handover === 'waiting').length
   return {
     who: 'OKe', orchestrator: true, ctx: at(ctx),
-    waits: open.filter(({ j }) => j.pending && QUESTIONS.includes(j.pending)).length + handovers,
-    working: open.filter(({ j, pm }) => jobActive(j, pm)).length,
-    pms: tree.filter(r => r.pm).map(r => ({ name: r.name, on: pmActive(r) })),
+    waits: open.filter(j => j.pending && QUESTIONS.includes(j.pending)).length + handovers,
+    working: open.filter(j => jobActive(j)).length,
     cost: me.cost,
   }
 }
@@ -1877,7 +1833,6 @@ export const register: Register = on => {
 
   // Each agent's own task list goes to its folder, where the board reads it.
   on('tool.call', async ($, e: any, next) => {
-      void touchActive($)  // a subagent's call too: the agent is at work
       if (aliases.length) {
         const fix: Record<string, string> = {}
         for (const k of ['file_path', 'notebook_path', 'path', 'command']) {
@@ -1916,7 +1871,6 @@ export const register: Register = on => {
         const guard = reportGuard(e.command, caller, sub ? String(sub) : undefined, bin)
         let denied = guard && 'deny' in guard ? guard.deny : null
         if (guard && 'command' in guard) {
-          if (role === 'pm') await noteSubagent($, String(sub), caller!)  // its row, for oke.py to find
           e = { ...e, command: guard.command }
         } else if (!denied && role === 'pm' && caller !== WORKER && caller !== REVIEWER) {
           // a job PM (or a subagent of its own that is no worker or reviewer) running code that gives one
@@ -1974,16 +1928,6 @@ export const register: Register = on => {
         }
       }
       const ran: any = await next(e)
-      if (AGENT_TOOLS.includes(e.tool) && ran?.deny === undefined) {
-        // a spawn whose agent.spawn answered no id (a background start): its result names it, and the type the
-        // spawn was made as (kept by the call's id) goes with it, so its reviewer's verdict gets through
-        const aid = ran?.result?.agentId ? String(ran.result.agentId) : null
-        const type = subTypes.get(`tool:${e.tool_use_id}`)
-        if (aid && type && !subTypes.has(aid)) {
-          subTypes.set(aid, type)
-          if (role === 'pm') await noteSubagent($, aid, type)
-        }
-      }
       // a popup the user dismissed: it did ask, so the end of the turn nudges nothing it was about
       if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub) popupDismissed = !answered(ran)
       // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
@@ -2051,23 +1995,14 @@ export const register: Register = on => {
 
     const agentDots = (job: BoardJob) => job.agents.map(n => {
       const [mark, , color] = STATUS[n.status] ?? ['·', n.status, undefined]
-      return <Text color={color} dimColor={n.status === 'idle'}>{` ${nodeName(n, job.job)}${mark}`}</Text>
+      return <Text color={color} dimColor={n.status === 'idle'}>{` PM${mark}`}</Text>
     })
     const org = orgRows(role, tree)
     const jobCount = org.filter(r => r.job).length
     const folded = jobCount > FOLD_AT && !unfolded
-    // folded, the repos and their PMs stay: who is alive is still on screen
+    // folded, the roles stay
     const chart = org.filter(r => !folded || r.repo).map(r => {
-      if (r.repo) {
-        const pm = r.repo.pm
-        const [mark, , color] = pm ? STATUS[pm.status] ?? ['·', pm.status, undefined] : ['', '', undefined]
-        return (
-          <Text wrap="truncate-end">
-            <Text bold color={pmInk(tree, r.repo.name)}>{r.repo.name}</Text>
-            {pm ? <Text color={color} dimColor={pm.status === 'idle'}>{` PM${mark}`}</Text> : ''}
-          </Text>
-        )
-      }
+      if (r.repo) return <Text wrap="truncate-end" bold color={pmInk(tree, r.repo.name)}>{r.repo.name}</Text>
       const job = r.job as BoardJob
       const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
       return (
@@ -2083,7 +2018,7 @@ export const register: Register = on => {
       )
     })
     // a job PM's subagents work without a pane of their own
-    const working = org.filter(r => r.job && (r.job.subagent || (r.job.subagents ?? 0) > 0
+    const working = org.filter(r => r.job && ((r.job.subagents ?? 0) > 0
       || r.job.agents.some(n => n.status === 'working'))).length
     const toggle = jobCount > FOLD_AT
       ? [<Button key="jobs" plain onPress={() => void update($, bandOpen, v => !v)}>
@@ -2141,9 +2076,7 @@ export const register: Register = on => {
     const type = e.fork ? 'fork' : String(e.subagentType ?? e.subagent_type ?? '')
     const r: any = await next(e)
     const id = r?.agentId ? String(r.agentId) : e.resume?.agentId ? String(e.resume.agentId) : null
-    // a resume (a SendMessage follow-up) names no type: the one it was spawned as stays. Kept by the Agent
-    // call's id too: a start that answers no id here names it in the call's result (tool.call maps it)
-    if (r?.deny === undefined && !e.resume && e.tool_use_id) subTypes.set(`tool:${e.tool_use_id}`, type || 'general-purpose')
+    // a resume (a SendMessage follow-up) names no type: the one it was spawned as stays
     if (id && r?.deny === undefined && !e.resume) subTypes.set(id, type || 'general-purpose')
     if (id && role === 'pm' && r?.deny === undefined) await noteSubagent($, id, type || 'general-purpose')
     return r
@@ -2186,7 +2119,6 @@ export const register: Register = on => {
     // a subagent's turn ends with its own turn.complete: compaction is the main loop's
     if (e.agentId !== undefined) {
       await logUsage($, e)  // subagents' turns too: they are part of the agent's cost
-      if (role === 'pm') await noteSubagent($, String(e.agentId))  // its last turn: it ended
       return next(e)
     }
     await logUsage($, e)
@@ -2285,11 +2217,6 @@ export const register: Register = on => {
     const namesJob = (line: string) => onBoard.some(j =>
       new RegExp(`(^|[^\\w-])${j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(line))
     const noteChip = chip
-    // a worker's steps in their order: done, the one in progress, the ones to come
-    const flowRows = (list: Todo[]) => list.map(t => {
-      const [tm, tc] = TODO[TODO[t.status] ? t.status : 'pending']!
-      return <Text color={tc} dimColor={t.status === 'completed'} bold={t.status === 'in_progress'}>{`${tm} ${t.content}`}</Text>
-    })
     const noteRows = (notes: [string, string, string][], wrap: 'wrap' | 'truncate-end', max: number) => notes.slice(0, max).map(([kind, text]) => {
       const [, mark, label, noteColor] = NOTES.find(n => n[2] === kind)
         ?? (kind === 'decided' ? ['', '✓', 'decided', INK.cyan] : ['', '!', kind, INK.magenta])
@@ -2321,7 +2248,6 @@ export const register: Register = on => {
     const agentBlock = (n: BoardNode, name: string) => {
       const t = times[n.agent]
       const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, INK.dim]
-      const extra = n.report ? [`report ${n.report}`] : []
       const isOpen = open.includes(n.agent)
       const notes = NOTES.flatMap(([title, mark, label, noteColor]) =>
         section(n.board, title, 100).filter(line => n.role !== 'pm' || label === 'decide' || namesJob(line)).slice(0, 5).map(line => (
@@ -2333,7 +2259,7 @@ export const register: Register = on => {
             <Text color={color}>{`${mark} `}</Text>
             <Text bold color={INK.white}>{name}</Text>
             <Text color={color}>{` ${word}`}</Text>
-            <Text color={INK.dim}>{`${t ? ` ${elapsed(now - t.at)}` : ''}${extra.length ? ` · ${extra.join(', ')}` : ''}`}</Text>
+            <Text color={INK.dim}>{t ? ` ${elapsed(now - t.at)}` : ''}</Text>
             <Text color={INK.dim}>{isOpen ? '  ▾' : '  ▸'}</Text>
           </Button>
           <Box flexDirection="column" paddingLeft={2}>
@@ -2376,10 +2302,9 @@ export const register: Register = on => {
           const scope = `oke-org-${repo.name}`
           const own = pmInk(tree, repo.name)
           // a role has no session of its own: its mark says whether any of its jobs works now
-          const [mark] = STATUS[repo.pm?.status ?? (pmActive(repo) ? 'working' : 'idle')] ?? ['·']
-          // a role's node folds or opens its section below (an older board's role PM: goes to it)
-          const goRole = () => void (repo.pm ? focus(repo.pm.agent)
-            : update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name])))
+          const [mark] = STATUS[pmActive(repo) ? 'working' : 'idle'] ?? ['·']
+          // a role's node folds or opens its section below
+          const goRole = () => void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))
           // open jobs, and done ones still waiting for (or delivering) the user's handover choice
           const live = repo.jobs.filter(j => isOpen(j) || (!!j.handover && !j.archived))
           return (
@@ -2431,12 +2356,10 @@ export const register: Register = on => {
       const running = repo.jobs.filter(isOpen)
       // what waits on the person first, then the rest; a done job keeps its card until the user clears it
       const jobs = [...running.filter(asks), ...running.filter(j => !asks(j)), ...repo.jobs.filter(j => j.phase === 'done')]
-      const pm = repo.pm
       const own = pmInk(tree, repo.name)
       const isShut = shut.includes(repo.name)
-      const busy = running.filter(j => jobActive(j, pm)).length
+      const busy = running.filter(j => jobActive(j)).length
       const waits = running.filter(asks).length + repo.jobs.filter(j => j.handover === 'waiting').length
-      const pmDown = pm && ['dead', 'blocked'].includes(pm.status) ? STATUS[pm.status] : null
       cards.push(
         <Box flexDirection="column" marginTop={1}>
           <Box flexDirection="row">
@@ -2444,7 +2367,6 @@ export const register: Register = on => {
               void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))}>
               <Text color={INK.dim}>{isShut ? '▸ ' : '▾ '}</Text>
               <Text bold color={own}>{`▍${repo.name}`}</Text>
-              {pmDown ? <Text color={pmDown[2]}>{` PM${pmDown[0]}`}</Text> : ''}
             </Button>
             <Text wrap="truncate-end">
               <Text color={INK.dim}>{`  ${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${busy} working`}</Text>
@@ -2452,7 +2374,6 @@ export const register: Register = on => {
             </Text>
             {pmActive(repo) ? [<Text> </Text>, spinner(`spin-pm-${repo.name}`)] : []}
           </Box>
-          {pm && !running.length && !isShut ? <Box flexDirection="column" paddingLeft={1}>{agentBlock(pm, 'PM')}</Box> : []}
         </Box>,
       )
       if (isShut) continue
@@ -2484,7 +2405,7 @@ export const register: Register = on => {
           <Box flexDirection="column" borderStyle="round" borderColor={asks(job) ? INK.yellow : hurt ? INK.red : done ? INK.green : own} paddingX={1} marginTop={1}>
             <Box flexDirection="row" justifyContent="space-between">
               <Box flexDirection="row" flexShrink={1}>
-                {jobActive(job, pm) ? [spinner(`spin-job-${job.job}`), <Text> </Text>] : []}
+                {jobActive(job) ? [spinner(`spin-job-${job.job}`), <Text> </Text>] : []}
                 <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
                   <Text bold color={own}>{job.job}</Text>
                   <Text> </Text>
@@ -2508,17 +2429,9 @@ export const register: Register = on => {
               </Box>
             </Box>
             {focusLine}
-            {job.flow?.tasks?.length && !done
-              ? <Text wrap="truncate-end">
-                  <Text color={INK.dim}>{job.flow.by === 'reviewer' ? 'rv' : 'w'}</Text>
-                  {progress(job.flow.tasks)}
-                  {job.flow.at ? <Text color={INK.dim}>{` · ${elapsed(Date.now() - job.flow.at * 1000)} ago`}</Text> : ''}
-                </Text>
-              : ''}
             {noteRows(job.notes ?? [], wrap, isOpenJob ? 20 : 3)}
             {isOpenJob
               ? [
-                  ...(job.flow?.tasks?.length ? [<Box flexDirection="column" paddingLeft={1}>{flowRows(job.flow.tasks)}</Box>] : []),
                   job.summary ? <Text color={INK.white} wrap="wrap">{job.summary}</Text> : '',
                   job.words
                     ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>
@@ -2540,8 +2453,7 @@ export const register: Register = on => {
                     {cost ? <Text color={INK.dim}>{`  ${usd(cost)}`}</Text> : ''}
                   </Text>,
                   job.path ? <Text color={INK.dim} wrap="wrap">{job.path}</Text> : '',
-                  ...(pm && !done ? [agentBlock(pm, 'PM')] : []),
-                  ...job.agents.map(n => agentBlock(n, nodeName(n, job.job))),
+                  ...job.agents.map(n => agentBlock(n, 'PM')),
                 ]
               : []}
           </Box>,

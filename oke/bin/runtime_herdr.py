@@ -4,7 +4,6 @@ The domain (oke.py) reaches herdr through HerdrRuntime's methods; the plain func
 below are the plumbing they share. Agent records keep herdr's shape: name, pane_id,
 agent_status, agent_session, terminal_id.
 """
-import glob
 import json
 import hashlib
 import io
@@ -110,9 +109,6 @@ PROMPT_TRIES = 3  # looks for the first prompt on screen, typing it again after 
 PROMPT_POLL = 3.0  # seconds claude gets to finish starting before the next look
 START_TIMEOUT_MS = 90000
 READY_TIMEOUT_MS = 60000  # how long a started claude may stay busy before its first prompt is typed anyway
-FIRST_TURN_WAIT = 60.0  # seconds a new session gets to record its first prompt: under the 120 s a shell call has
-FIRST_TURN_POLL = 1.0
-FIRST_TURN_ENTER = 10.0  # seconds between Enters for a typed prompt that is not taken (its Enter lost: seen live)
 
 
 def session_of(agent):
@@ -197,64 +193,6 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
                 raise
         info = herdr("agent", "get", agent).get("agent", {})
     return info
-
-
-def transcript_of(session):
-    """The transcript file of Claude session `session` (any project folder), or None."""
-    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-    found = glob.glob(os.path.join(base, "projects", "*", "%s.jsonl" % session))
-    return found[0] if found else None
-
-
-def first_turn_taken(session, start):
-    """Whether session `session`'s transcript holds a user message that starts with `start`: the prompt is
-    taken, no longer only typed. On screen a prompt typed while claude still starts reads the same, queued
-    (seen live), and a message sent meanwhile went before it."""
-    path = transcript_of(session)
-    if not path:
-        return False
-    try:
-        with io.open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if '"user"' not in line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if rec.get("type") != "user":
-                    continue
-                content = (rec.get("message") or {}).get("content")
-                texts = [content] if isinstance(content, str) else [
-                    c.get("text") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
-                if any(isinstance(t, str) and t.lstrip().startswith(start) for t in texts):
-                    return True
-    except (IOError, OSError):
-        return False
-    return False
-
-
-def wait_first_turn(session, start, wait=None, agent=None):
-    """Wait until session `session` took its first prompt (first_turn_taken), at most FIRST_TURN_WAIT
-    seconds. Every FIRST_TURN_ENTER seconds that `agent` sits idle meanwhile, press Enter: seen live, the typed
-    prompt stayed in the input with its Enter lost (Enter on an empty input does nothing). Returns whether it
-    took it."""
-    now = time.time()
-    deadline = now + (FIRST_TURN_WAIT if wait is None else wait)
-    enter_at = now + FIRST_TURN_ENTER
-    while True:
-        if first_turn_taken(session, start):
-            return True
-        if time.time() >= deadline:
-            return False
-        if agent and time.time() >= enter_at:
-            enter_at = time.time() + FIRST_TURN_ENTER
-            try:
-                if herdr("agent", "get", agent).get("agent", {}).get("agent_status") in ("idle", "done"):
-                    herdr("agent", "send-keys", agent, "enter")
-            except HerdrError:
-                pass  # the session runs: only its first turn is late
-        time.sleep(FIRST_TURN_POLL)
 
 
 def prompt_count(agent, prompt):
@@ -595,9 +533,6 @@ class HerdrRuntime(object):
     def agent(self, name):
         return herdr("agent", "get", name).get("agent", {})
 
-    def wait_first_turn(self, session, start, agent=None):
-        return wait_first_turn(session, start, agent=agent)
-
     def screen(self, name):
         return herdr_text("agent", "read", name, "--source", "visible", "--lines", "40")
 
@@ -810,45 +745,6 @@ class HerdrRuntime(object):
         out = self.open_worktree(main_checkout(top) or top, path, label)
         out["path"] = path
         return out
-
-    def new_tab(self, cwd, label, near=None):
-        """A new tab named `label` in folder `cwd`: in the workspace of pane `near`, else of a pane in the
-        same checkout; else, in git, the checkout's place under its repository's workspace (open_worktree
-        for a linked worktree's top folder, the main checkout's workspace otherwise); else a new workspace.
-        Returns its first pane."""
-        ws = None
-        if near:
-            try:
-                ws = herdr("pane", "get", near).get("pane", {}).get("workspace_id")
-            except HerdrError as e:
-                if e.code == "herdr_unavailable":
-                    raise
-        top = toplevel(cwd)
-        if not ws:
-            want = norm_path(top)
-            inside = [p for p in herdr("pane", "list").get("panes", [])
-                      if p.get("workspace_id") and path_inside(p.get("cwd"), want)]
-            ws = inside[0]["workspace_id"] if inside else None
-        main = None if ws else main_checkout(top)
-        if main and norm_path(main) != norm_path(top) and norm_path(top) == norm_path(cwd):
-            return self.open_worktree(main, top, label)["place"]  # a linked worktree: its own workspace
-        if main:  # the main checkout, or a subfolder of a linked worktree: a tab in the repository's
-            fresh = []
-            ws = self.repo_space(main, made=fresh)
-            if fresh and norm_path(cwd) == norm_path(main):
-                # a workspace opened just now, its shell in this very folder: that shell is the place (a
-                # second tab would leave the shell behind, empty, once the job ended)
-                tab = herdr("pane", "get", fresh[0]).get("pane", {}).get("tab_id")
-                if tab:
-                    try:
-                        herdr("tab", "rename", tab, label)
-                    except HerdrError:
-                        pass  # only a name
-                return fresh[0]
-        if ws:
-            return reply_field(herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label,
-                                     "--no-focus"), "root_pane", "pane_id")
-        return self.first_tab(herdr("workspace", "create", "--cwd", cwd, "--label", label, "--no-focus"), label)
 
     def tab_ids(self):
         """The ids of the tabs and workspaces open now (those with a pane)."""

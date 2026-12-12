@@ -169,15 +169,15 @@ class TestBoardWords(S3Base):
     def test_job_step_names_where_a_job_is_and_its_steps(self):
         self.job("fix-a", "planning")
         info = oke.load_state()["jobs"]["fix-a"]
-        self.assertEqual(oke.job_step("fix-a", info, {}), "planning")
+        self.assertEqual(oke.job_step("fix-a", info), "planning")
         self.assertEqual(oke.job_steps("planning"), (["plan", "work", "review", "done"], 0))
         self.assertEqual(oke.job_steps("done"), (["plan", "work", "review", "done"], 3))
         self.assertEqual(oke.job_steps("done", answer=True), (["plan", "answer", "done"], 2))
         info = dict(info, phase="working")
-        self.assertEqual(oke.job_step("fix-a", info, {}), "working")
-        self.assertEqual(oke.job_step("fix-a", dict(info, phase="reviewing"), {}), "reviewing")  # `job review` sets it
+        self.assertEqual(oke.job_step("fix-a", info), "working")
+        self.assertEqual(oke.job_step("fix-a", dict(info, phase="reviewing")), "reviewing")  # `job review` sets it
         self.assertEqual(oke.job_steps("reviewing")[1], 2)
-        self.assertEqual(oke.job_step("fix-a", dict(info, answer=True), {}), "answering")
+        self.assertEqual(oke.job_step("fix-a", dict(info, answer=True)), "answering")
         self.assertEqual(oke.job_steps("answering"), (["plan", "answer", "done"], 1))
         self.intake("fix-a", "x y")
         self.assertEqual(oke.job_summary(os.path.join(self.home, "jobs", "fix-a")), "x")

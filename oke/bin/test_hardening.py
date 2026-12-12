@@ -4,6 +4,7 @@ reviewer verdict and permissions, orchestrator conflict)."""
 import json
 import os
 import unittest
+from unittest import mock
 
 import team as oke
 import runtime_herdr
@@ -128,6 +129,22 @@ class TestCancel(SpawnBase):
         del os.environ["CLAUDE_CODE_SESSION_ID"]  # the user's own terminal
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
         self.assertNotIn("fix-a", oke.load_state()["jobs"])  # closed and archived
+
+
+class TestArchiveHeld(SpawnBase):
+    def test_a_job_folder_still_held_is_not_archived_and_says_to_try_again(self):
+        # seen live: `job finish` crashed with a traceback while the job PM's turn still held its folder
+        self.job("fix-a", "done")
+        self.fake({})
+
+        def held(src, dst, seconds=12.0):
+            raise PermissionError(5, "access denied")
+        with mock.patch.object(oke, "rename_when_free", held):
+            self.assertEqual(self.cli("job", "archive", "fix-a"), 1)
+        self.assertIn("still in use", self.err)
+        self.assertIn("fix-a", oke.load_state()["jobs"])  # not archived: the same command later does it
+        self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
 
 
 class TestInPlaceStaysInPlace(SpawnBase):

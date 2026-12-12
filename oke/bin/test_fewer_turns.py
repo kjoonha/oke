@@ -97,7 +97,7 @@ class TestDesign(FewerTurnsBase):
         self.assertIn("kind: design", text)
         self.assertIn("design: ", text)
         self.assertTrue(any("Job fix-b: assignment updated (seq 1)" in t for t in self.texts("fix-b")))
-        self.assertEqual(oke.job_step("fix-b", info, {}), "design")
+        self.assertEqual(oke.job_step("fix-b", info), "design")
         # the PM's done report comes back as the design reply, never as a finished job
         self.put(os.path.join(oke.pm_job_dir("fix-b"), "report.md"),
                  "agent: pm-toy\nrole: pm\njob: fix-b\nseq: 1\ntype: done\n---\n## Summary\nfine\nsize: small\n")
@@ -359,7 +359,7 @@ class TestPlanned(FewerTurnsBase):
 
     def test_what_the_orchestrator_chose_on_auto_shows_with_the_jobs_notes(self):
         self.assertEqual(self.cli("job", "decided", "fix-b", "--text", "tabs or spaces? → spaces"), 0, self.err)
-        self.assertEqual(oke.job_flow("fix-b", "working")[1], [["decided", u"tabs or spaces? → spaces", "orchestrator"]])
+        self.assertEqual(oke.job_notes("fix-b"), [["decided", u"tabs or spaces? → spaces", "orchestrator"]])
 
     def test_open_questions_are_reported_by_the_pm(self):
         self.plan("fix-b", questions=u"- tabs or spaces?")
@@ -471,24 +471,21 @@ class TestReviewer(FewerTurnsBase):
         """`job review`'s first half: the round's review assignment (cmd_reviewer)."""
         ap = argparse.ArgumentParser()
         ap.add_argument("--files", nargs="+")
-        ap.add_argument("--earlier")
         ns = ap.parse_args(list(argv))
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = oke.cmd_reviewer(argparse.Namespace(slug=slug, files=ns.files, earlier=ns.earlier))
+            code = oke.cmd_reviewer(argparse.Namespace(slug=slug, files=ns.files))
         self.out, self.err = out.getvalue(), err.getvalue()
         return code
 
-    def test_the_review_assignment_has_the_round_the_diff_and_the_earlier_findings(self):
-        self.assertEqual(self.reviewer("fix-a", "--files", "a.txt", "--earlier", "- 1: a.txt:2 says helo"), 0, self.err)
+    def test_the_review_assignment_has_the_round_and_the_diff(self):
+        self.assertEqual(self.reviewer("fix-a", "--files", "a.txt"), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         self.assertEqual(out["seq"], 1)
-        self.assertTrue(out["prompt"].startswith("Review: "))
         with io.open(oke.native_path(out["assignment"]), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("role: reviewer", text)
         self.assertIn("diff", text)
-        self.assertIn("says helo", text)
         self.assertEqual(oke.read_header(oke.native_path(out["assignment"]))["seq"], 1)
 
     def new_files_of(self, *files):
@@ -525,7 +522,7 @@ class TestReviewer(FewerTurnsBase):
         self.assertIn(u"Never read the checkout's own REVIEW.md", text)
         self.assertNotIn(u"Review rules", u"\n".join(oke.review_pointers("fix-a", self.repo, None, "abc123")))
 
-    def test_review_md_is_read_where_the_work_began_and_round_one_stays(self):
+    def test_review_md_is_read_where_the_work_began(self):
         self.put(os.path.join(self.repo, "REVIEW.md"), u"## rules\nOWNER-RULE\n")
         self.put(os.path.join(self.repo, "a.txt"), u"a\n")
         self.git(self.repo, "add", "a.txt", "REVIEW.md")
@@ -541,7 +538,6 @@ class TestReviewer(FewerTurnsBase):
         self.put(os.path.join(rv, "report.md"), u"type: done\nseq: 1\n---\nverdict: pass\n")
         self.review_text("--files", "a.txt")
         self.assertEqual(oke.read_header(os.path.join(rv, "assignment.md"))["seq"], 2)
-        self.assertEqual(oke.read_header(os.path.join(rv, "assignment-1.md"))["seq"], 1)
 
     def test_a_new_dotfile_in_place_is_listed(self):
         os.makedirs(os.path.join(self.repo, ".github"))
@@ -657,12 +653,10 @@ class TestJobNow(FewerTurnsBase):
         pm = {"todos": [{"content": "write the tests", "status": "in_progress"},
                         {"content": "plan it", "status": "pending"}],
               "board": u"agent: pm\n---\n## Now\n- fix-b: waits on the user's answer\n## Done\nnone\n"}
-        self.assertEqual(oke.job_now("fix-a", pm, {}), "write the tests")  # a job PM has one job: its own task
+        self.assertEqual(oke.job_now("fix-a", pm), "write the tests")  # a job PM has one job: its own task
         board = {"board": pm["board"]}
-        self.assertEqual(oke.job_now("fix-b", board, {}), u"waits on the user's answer")
-        self.assertEqual(oke.job_now("fix-b", board, {"type": "waiting", "on": "`work subagent`"}),
-                         "waits on work subagent")
-        self.assertEqual(oke.job_now("fix-c", None, {}), "")
+        self.assertEqual(oke.job_now("fix-b", board), u"waits on the user's answer")
+        self.assertEqual(oke.job_now("fix-c", None), "")
 
 
 class TestCost(FewerTurnsBase):

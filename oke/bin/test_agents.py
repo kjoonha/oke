@@ -124,12 +124,6 @@ class TestTick(AgentBase):
         with io.open(oke.state_path(), encoding="utf-8") as f:
             self.assertEqual(f.read(), before)
 
-    def test_records_a_pm_session_that_spawn_could_not_see(self):
-        self.set_rec(session=None)
-        self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"),
-                            AG("fix-a", pane="w1:p3", session="s-new")])
-        self.assertEqual(self.rec()["session"], "s-new")
-
     def test_new_events_from_offset(self):
         oke.log_event("started fix-a pane w1:p3")
         # no offset yet: a mod that just started does not replay old events
@@ -146,18 +140,14 @@ class TestTick(AgentBase):
         out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"),
                                   AG("fix-a", pane="w1:p3", status="working")], "--board")
         repo = out["board"][0]
-        self.assertIsNone(repo["pm"])  # a role has no session: each job has its PM
+        self.assertNotIn("pm", repo)  # a role has no session: each job has its PM
         job = repo["jobs"][0]
         self.assertEqual((job["job"], job["phase"]), ("fix-a", "working"))
         self.assertEqual([(a["agent"], a["role"], a["status"]) for a in job["agents"]], [("fix-a", "pm", "working")])
-        self.assertEqual(job["pm"]["agent"], "fix-a")
-        self.assertIn("planning", job["pm"]["board"])
+        self.assertEqual(job["agents"][0]["agent"], "fix-a")
+        self.assertIn("planning", job["agents"][0]["board"])
         self.assertEqual(job["subagents"], 0)
         self.assertIn("pending", job)
-        self.assertFalse(job["subagent"])
-        self.job_report("type: waiting\nseq: 2\non: work subagent a7\n---\n")
-        out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o")], "--board")
-        self.assertTrue(out["board"][0]["jobs"][0]["subagent"])  # it works without a pane
 
     def test_a_plain_sessions_board_is_every_pms_jobs(self):
         # basic mode: no role, the board only when the mod asks for it
@@ -166,7 +156,7 @@ class TestTick(AgentBase):
         out = self.tick("w9:p9", [AG("fix-a", pane="w1:p3", status="working")], "--board")
         self.assertIsNone(out["role"])
         job = out["board"][0]["jobs"][0]
-        self.assertEqual((job["job"], job["pm"]["agent"], job["pm"]["status"]), ("fix-a", "fix-a", "working"))
+        self.assertEqual((job["job"], job["agents"][0]["agent"], job["agents"][0]["status"]), ("fix-a", "fix-a", "working"))
 
     def test_board_shows_the_job_pms_todos_and_cost_and_tick_names_its_folder(self):
         todos = [{"content": "write test", "status": "completed"}, {"content": "fix", "status": "in_progress"},
@@ -174,7 +164,7 @@ class TestTick(AgentBase):
         self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "todos.json"), json.dumps(todos))
         self.write_file(os.path.join(oke.pm_job_dir("fix-a"), "usage.json"), json.dumps({"usd": 0.42}))
         out = self.tick("w7:p1", [AG(None, pane="w7:p1", session="s-o"), AG("fix-a", pane="w1:p3")], "--board")
-        pm = out["board"][0]["jobs"][0]["pm"]
+        pm = out["board"][0]["jobs"][0]["agents"][0]
         self.assertEqual(pm["todos"], [{"content": "write test", "status": "completed"},
                                        {"content": "fix", "status": "in_progress"},
                                        {"content": "docs", "status": "pending"}])
@@ -454,8 +444,14 @@ class TestDeadPmGetsAFreshSession(AgentBase):
 
     def test_a_failed_start_keeps_its_tab_when_it_may_hold_an_agent(self):
         # at a dialog: the user answers it there
-        self.scenario(**{"agent start": [E("unexpected", "claude stopped at a dialog")]})
-        self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
+        self.scenario()
+        was = oke.spawn_pm
+        oke.spawn_pm = lambda job, pane, resume=None: (_ for _ in ()).throw(
+            oke.SpawnError("dialog", "agent %s is stopped at a dialog in pane %s" % (job, pane)))
+        try:
+            self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
+        finally:
+            oke.spawn_pm = was
         self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
         # an agent runs in the new tab after all: the start only looked failed
         self.scenario(**{"agent start": [E("unexpected")],

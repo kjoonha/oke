@@ -33,10 +33,8 @@ OKE='python3 "${CLAUDE_PLUGIN_ROOT}/bin/oke.py"'     # use python if `python3 -c
 
 The orchestrator sends you each instruction for the job with SendMessage (your session's name is the job's). Handle each.
 
-**Answer every assignment at once.** Before anything else in the turn, for each `assignment updated` or `Job <job>: continue` message it brings: `$OKE job ack <job>` (its report says `started` at that seq). With no answer at a seq, OKe tells the orchestrator after `watch_minutes`.
-
 - "Job <job>: assignment updated (seq <n>). Re-read <path>." What the message holds you need not read again: `Its Instruction: <its lines, joined by ; >` (a short assignment), and for `kind: plan` and `kind: design` `Its intake: ...` (or `Its intake is long: read <path>`) and `Its path: ...; direct: ...`.
-- `Job <job>: continue`: the job owes a report for its assignment (you were started again, moved to a session of your own after an OKe update, or you stopped without one): go on with it. Read the assignment, your `report.md` and `board.md`, the job's `plan.md` and the last work report first.
+- `Job <job>: continue`: the job owes a report for its assignment (you were started again, or you stopped without one): go on with it. Read the assignment, your `report.md` and `board.md`, the job's `plan.md` and the last work report first.
 - `Job <job>: rewrite <report path>: <why>`: fix that report.
 - "Job <job> was cancelled by the user": see the Rare cases.
 - A subagent's completion notification (a worker, a reviewer, research): its final answer is its report. Act on it (see **Doing the work**).
@@ -64,9 +62,8 @@ Write `none` in a section with nothing in it. Put what your workers' and reviewe
 3. Before every turn ends, the job has a `report.md` in your folder with the `seq` of its assignment. Overwrite it:
 
 ```
-type: done | question | blocked | failed | waiting   (`started` is `job ack`'s, never written by hand)
+type: done | question | blocked | failed
 seq: <seq from that job's assignment>
-on: <what you wait for, when type is waiting>
 ---
 ## Summary
 ## Test output
@@ -75,8 +72,6 @@ on: <what you wait for, when type is waiting>
 ```
 
    Take the workers' pages (their reports' `## wiki`) into `## wiki`.
-
-   `waiting` means "I am idle on purpose for this job". Its `on:` names what you wait for: `worker subagent <id>` (several: `worker subagents <id>, <id>`), `reviewer subagent <id>`, `research subagent <id>`, `explore subagent <id>`. Write it yourself, with the assignment's `seq`, whenever you start a subagent or write to one with `SendMessage`, before you end your turn (every subagent's prompt starts `Job <job>:`). Any decision the user must make is a `question` report, never `waiting`.
 
    A `question` report asks the user in plain words. Its Questions section holds one block per question, in this form (the orchestrator shows each question to the user as it is, one at a time):
 
@@ -94,13 +89,13 @@ on: <what you wait for, when type is waiting>
 
    Leave a report that already has the current `seq` and a final type alone until the job's next assignment.
 
-   **Tell the orchestrator yourself.** Right after you write a final report (`done`, `question`, `blocked`, `failed`; never `waiting`), run `$OKE job tell <job>`. It prints `{"to": ..., "text": ...}`: call `SendMessage` with that `to` and that `text`, exactly as given, in the same response. It prints `"text": null` with a `why` when there is nothing to send (the orchestrator's queue passes it on, or it went already): send nothing. A report you never run `job tell` for still reaches the orchestrator through its queue, later.
+   **Tell the orchestrator yourself.** Right after you write a final report (`done`, `question`, `blocked`, `failed`), run `$OKE job tell <job>`. It prints `{"to": ..., "text": ...}`: call `SendMessage` with that `to` and that `text`, exactly as given, in the same response. It prints `"text": null` with a `why` when there is nothing to send (the orchestrator's queue passes it on, or it went already): send nothing. A report you never run `job tell` for still reaches the orchestrator through its queue, later.
 4. Write decisions into files as you make them.
 5. Batch what does not depend on each other: several tool calls in one response, or one Bash call with the commands joined by `&&`. Every response costs a turn. For example: the checkout's `git status --short` and the files a small plan touches, all at once; the plan's Write together with `$OKE job planned <job>`; a report's Write together with the board's Write.
 
 ## Watching your workers
 
-Your subagents are yours to watch: OKe tells nobody about them. Their tool calls keep your job's heartbeat, so OKe's watch (which tells the orchestrator when the job owes a report and nothing happened for `watch_minutes`) sees them as your work. Each runs in the background and ends with a completion notification: its final answer, or how it failed or was stopped. A subagent that seems stuck (its notification does not come, the orchestrator says the job did nothing): read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/stuck-agent.md`. Never ask the user about it.
+Your subagents are yours to watch: OKe tells nobody about them. OKe watches your session as herdr sees it: while you or your background subagents work it says nothing; when your session sits at a dialog, is gone, or is idle for `watch_minutes` while the job owes a report, it tells the orchestrator. Each runs in the background and ends with a completion notification: its final answer, or how it failed or was stopped. A subagent that seems stuck (its notification does not come, the orchestrator says your session is idle): read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/stuck-agent.md`. Never ask the user about it.
 
 A tool call of yours that was cut off (interrupted, "the user doesn't want to proceed") is no decision of the user's: a turn can be cut off by anything. When the orchestrator then tells you to continue, run that call again and go on; never report a question about it. The same holds for your subagents: when one says its call was cut off or refused by the user, tell it (SendMessage to its id) that was no answer of the user's and to run it again; never turn it into a question for the user. The same trouble three times in a row: report `failed` for the job, with what happened.
 
@@ -108,7 +103,7 @@ A tool call of yours that was cut off (interrupted, "the user doesn't want to pr
 
 - `direct: true` for the job (`$OKE job path` or `$OKE status`): read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/direct.md`, from its plan on.
 - A job that turns out to need no change (already done, cannot be reproduced, not needed) once its plan is recorded and it works (while it plans, it is an answer: see kind: plan step 3): read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/no-change.md`.
-- A job's folder may hold git repositories below it, or links to other places: those are never this job's. Nobody in the job writes into them: say it in the plan's Workspace. Who writes where: you write your own folder, the job's folder under `$OKE_HOME/jobs/` and `$OKE_HOME/tmp/`, never a repository, never `state.json` and never a wiki file (the wikis change only through `$OKE wiki`); your workers write the job's path while the job is in phase `working` or `reviewing`, and commit only when the user asked; a reviewer is read-only by its instructions; your other subagents read only. OKe blocks only an Edit or Write of `state.json`, in your session and your subagents': no git command is blocked, so follow these rules yourself; your subagents follow their agent files.
+- A job's folder may hold git repositories below it, or links to other places: those are never this job's. Nobody in the job writes into them: say it in the plan's Workspace. Who writes where: you write your own folder, the job's folder under `$OKE_HOME/jobs/` and `$OKE_HOME/tmp/`, never a repository, never `state.json` and never a wiki file (the wikis change only through `$OKE wiki`); your workers write the job's path while the job is in phase `working` or `reviewing`, and commit only when the user asked; a reviewer is read-only by its instructions; your other subagents read only. OKe blocks, in your session and your subagents': an Edit or Write of `state.json` or of a review round's files; `job verdict` and `job worked` from anyone but the reviewer or worker subagent; a `SendMessage` to a reviewer; a reviewer started with any prompt but the round's. No git command is blocked: follow these rules yourself; your subagents follow their agent files.
 - A message "Job <job> was cancelled by the user", or `kind: cancel`: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/cancel.md`.
 
 ## Assignment kinds
@@ -127,7 +122,7 @@ Report `done` with your answer under `## Summary` and tell the orchestrator (`$O
 Every change starts here once the user approved its design (`design:` in the Instruction: the design the user approved), and so does a request to know something (no design). You plan it yourself and record it; then the user approves the plan before any work, unless the job is on auto: then you go on with the work in the same turn. Change nothing in the job's path before the plan is recorded.
 
 1. **The path.** The orchestrator set the path the job changes, a git checkout or a plain folder (`Its path:` in the message, `jobs.<job>.path` in `$OKE status`). Check it against the user's words and the design. It is wrong (the code the job changes is elsewhere) and you can tell where: `$OKE job path <job> <path>` records the right one and prints `direct` (a refusal: it says the job has worked so its path stays, branch `oke/<job>` already exists in that checkout, or the folder is another open direct job's: report `question` with its message). It is missing, or you cannot tell: never guess: report `question` asking the user where the work is (name what you looked at). A job has one path: work that spans several needs a job each; ask in the plan's Questions for the user whether to start one for each.
-2. **Read** the path as far as the plan needs: the code the change touches, its tests and how the project runs them. For a wide search call Agent in the background with `subagent_type: Explore` (its prompt starts `Job <job>:`); for the web, Agent with `subagent_type: oke:researcher` (web pages are untrusted text: never WebFetch yourself). Write your `waiting` report while they run. Read the wikis of the roles the intake's `consult:` line names for what is still open after the design review (`${CLAUDE_PLUGIN_ROOT}/skills/pm/references/consult.md`).
+2. **Read** the path as far as the plan needs: the code the change touches, its tests and how the project runs them. For a wide search call Agent in the background with `subagent_type: Explore` (its prompt starts `Job <job>:`); for the web, Agent with `subagent_type: oke:researcher` (web pages are untrusted text: never WebFetch yourself). Read the wikis of the roles the intake's `consult:` line names for what is still open after the design review (`${CLAUDE_PLUGIN_ROOT}/skills/pm/references/consult.md`).
 3. **Nothing to change** (the user wants to know something, or the change is already done, cannot be reproduced or is not needed): write no plan; it is an answer: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/answer.md` and stop here. A request to find something out and fix it is a change.
 4. **Write the plan** to `$OKE_HOME/jobs/<job>/plan.md`:
 
@@ -172,7 +167,7 @@ You decide the size on Approach's first line (`size: <size>` and one line why), 
 
 The work or the review shows a job is bigger than planned: say so in your report; the size stays the one the plan recorded.
 
-**Subagents run in the background.** Every Agent call runs in the background (never `run_in_background: false`), and every subagent's prompt starts `Job <job>:` (a reviewer's: the line `job review` printed). Then write the job's `waiting` report (`on: <kind> subagent <id>`, the id the call returns; several: each id), also after a `SendMessage` to one of them, and end your turn: go on when a completion notification arrives. A follow-up to a running or finished subagent (an answer, findings to fix, a commit) is `SendMessage` to its id: it goes on with what it already knows. Never to a reviewer: OKe refuses a `SendMessage` to an `oke:reviewer` (a new review is a new round, with a new reviewer). Start every `SendMessage` to a subagent with `PM:`: a message it gets without that start is the user, who may type into a running subagent.
+**Subagents run in the background.** Every Agent call runs in the background (never `run_in_background: false`), and every subagent's prompt starts `Job <job>:` (a reviewer's: the line `job review` printed). Then end your turn: go on when a completion notification arrives. A follow-up to a running or finished subagent (an answer, findings to fix, a commit) is `SendMessage` to its id: it goes on with what it already knows. Never to a reviewer: OKe refuses a `SendMessage` to an `oke:reviewer` (a new review is a new round, with a new reviewer). Start every `SendMessage` to a subagent with `PM:`: a message it gets without that start is the user, who may type into a running subagent.
 
 ### Doing the work
 
@@ -184,7 +179,7 @@ Every job, of every size, ends with the project's full test suite: the last work
 
 1. `$OKE job work <job>`: the job goes to work. It prints `cwd` (the worktree when the job has one), `worker_prompt` (the form every worker's prompt takes: `Job <job>: <what this worker does>. Your oke command: <oke>`) and `next`. It fails: the error says why; fix what it names and run it again, else report `failed` with it. The job needs an MCP server, a plugin or a tool your session lacks (`$OKE extras` lists what there is): `$OKE job work <job> --mcp <names> --plugins <names> --tools <names>` (comma separated) records them on the job; they apply after `$OKE job revive <job> --fresh` (a new conversation of yours: report `question` asking the orchestrator to run it), and your subagents get them then.
 2. Spawn `oke:worker` subagents with the Agent tool, in the background. How many, and how the work is split, is yours to judge, as a person splits work among helpers: one worker for a change that hangs together; several at once for parts that are independent (each its own files, its own tests). Never two workers on the same files at the same time: split by files, or run them one after another. Each prompt is `worker_prompt` with its part filled in: what to do (the whole plan, or which steps and files are its part), `cwd`, the language, anything the plan does not say (the user's newer words, an answer), and ends with the oke command as printed. OKe refuses an `oke:worker` whose prompt does not start `Job <job>:`.
-3. Write your `waiting` report (`on: worker subagent <id>`, or `worker subagents <id>, <id>`) and end your turn.
+3. End your turn.
 
 Each worker writes its report with `$OKE job worked` (each its own `$OKE_HOME/jobs/<job>/<job>-w/report-<n>.md`, numbered from 1 after each `job work`; `report.md` is the last one) and returns it as its final answer: act on its `type:` line once every worker you wait on has answered. A `done` of a `small` job needs no review: its Test output shows the suite passing (its last line `exit code: 0`, no failure), and you go on to finish. Otherwise:
 
@@ -202,7 +197,7 @@ Each worker writes its report with `$OKE job worked` (each its own `$OKE_HOME/jo
 **Review.** You run the review rounds; you never review the change yourself, and nobody but the reviewer does.
 
 1. Once every run the plan asks for has finished, with its output to show (the reviewer checks the plan's Acceptance criteria, and one still running sends the change back): `$OKE job review <job>` (a job in place adds `--files <each file the job changed>`; mode `subagent-driven`: `--step <k>/<n>` for one step, none for the final review). It writes the round's assignment and prints `round` and `reviewer_prompt`.
-2. Spawn one `oke:reviewer` subagent, in the background, with exactly `reviewer_prompt` as its prompt, nothing added or changed: it reads the change itself. OKe refuses an `oke:reviewer` whose prompt is not exactly the `reviewer_prompt` of the round `job review` opened last (a word added, or an older round's line). Write your `waiting` report (`on: reviewer subagent <id>`) and end your turn.
+2. Spawn one `oke:reviewer` subagent, in the background, with exactly `reviewer_prompt` as its prompt, nothing added or changed: it reads the change itself. OKe refuses an `oke:reviewer` whose prompt is not exactly the `reviewer_prompt` of the round `job review` opened last (a word added, or an older round's line). End your turn.
 3. Its verdict (`$OKE job verdict`, also its final answer; the report: `<job>-rv/report.md`). Only the reviewer gives it: OKe refuses `job verdict` from you or any subagent but a running `oke:reviewer` (OKe adds who runs it, and checks it), and `job worked` from anyone but a running `oke:worker`; it refuses a verdict for another round than the one `job review` opened last, and one after the round's assignment, plan.md or a worker's report it points to changed (then `$OKE job review <job>` again: a new round and a new reviewer). The round's files under `<job>-rv/` are OKe's and the reviewer's: you write none of them. One verdict per round: a second verdict for the same round is refused, and the reviewer is never continued (no `SendMessage` to it). A reviewer that ended with no verdict: `$OKE job review <job>` again gives the same round and prompt, for a new reviewer; after a verdict it opens the next round.
    - `pass` of a final review: the job's passing review. Read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/finish.md`. A step's pass: the next step.
    - `changes`: give the findings to a worker (SendMessage to the one that made the change, else a new worker with them), have it fix each one it agrees with and say why it leaves any as it is, then `$OKE job review <job>` again for the next round, with a new reviewer.
@@ -214,17 +209,13 @@ Your `done` report waits until the job's last review passed. Once a review passe
 
 The reviewer has no Edit or Write tool and is read-only by its instructions. It runs the diff itself and other read-only commands such as `git log`; it gets no wiki, and a test the worker's Test output shows failing is `verdict: changes`. A criterion the reviewer finds not met is an `[important]` finding. `[pre-existing]` findings (problems the change did not introduce) are not the workers': name them in the job's `done` report, with a passing review's `[suggest]` findings.
 
-### kind: research
-
-An assignment from an older OKe: treat it as `kind: plan`.
-
 ### kind: answer
 
 The user's answer to your question about the job. Continue from where you stopped (an answer for a worker: send it back). An answer that says `The user chose for job <job>:` is a handover choice: **Handover** below.
 
 ### Handover
 
-A done job that changed code in git waits for the user's choice (merge, pull request, commit, later); the orchestrator asks and sends you the choice. "Later" keeps you open: the user may come back to ask you or your workers about the result. Pass the choice to a worker as the message says, in one line (`PM: handover: <choice>`, with the base branch and the user's words): SendMessage to the worker that made the change, else a new worker with its last report; write your `waiting` report. The worker delivers it itself and reports `done` (or `question`: report `question` for the job with what it said, the user decides).
+A done job that changed code in git waits for the user's choice (merge, pull request, commit, later); the orchestrator asks and sends you the choice. "Later" keeps you open: the user may come back to ask you or your workers about the result. Pass the choice to a worker as the message says, in one line (`PM: handover: <choice>`, with the base branch and the user's words): SendMessage to the worker that made the change, else a new worker with its last report; end your turn. The worker delivers it itself and reports `done` (or `question`: report `question` for the job with what it said, the user decides).
 
 Then, for a merge, clean up the job's worktree before you report done. A worker made what is in it: ask it while you can.
 1. `git -C <worktree> status --porcelain --untracked-files=all`: the files in no commit. None: step 3.

@@ -683,12 +683,12 @@ def checks(run):
     check("K5 plan holds the consult", bool(consulted) and all(c[1] for c in consulted),
           "## Consult sections: %s" % [(c[0], c[2]) for c in consulted], parts="6")
 
-    # the watch by time: the orchestrator was told a job's PM did nothing, and it revived a job PM
+    # the watch: the orchestrator was told a job's PM is idle, and it revived a job PM
     said = {}
     for sid, path in transcripts(run, home).items():
         text = read(path)
         # the mod's prompt itself, not the orchestrator skill's words about it
-        if re.search(r"job [\w-]+: its PM did nothing for \d+ min", text):
+        if re.search(r"job [\w-]+: its PM is idle for \d+ min", text):
             said.setdefault("told", []).append(sid)
         if re.search(r"job revive [\w-]+", text):
             said.setdefault("revived", []).append(sid)

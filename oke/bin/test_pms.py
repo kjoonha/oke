@@ -555,7 +555,7 @@ class TestBoardAndStatus(PmBase):
         self.assertEqual(self.new("fix-a", "a", "--path", self.repo), 0, self.err)
         self.assertEqual(self.new("fix-b", "a"), 0, self.err)
         tree = oke.board_tree(oke.load_state(), [])
-        self.assertEqual([(t["name"], sorted(t)) for t in tree], [("a", ["jobs", "key", "name", "pm"])])
+        self.assertEqual([(t["name"], sorted(t)) for t in tree], [("a", ["jobs", "key", "name"])])
         self.assertEqual([j["path"] for j in tree[0]["jobs"]], [oke.native_path(oke.load_state()["jobs"]["fix-a"]["path"]), "path?"])
         st = oke.load_state()
         st["jobs"]["fix-a"]["worktree"] = {"id": "w", "path": "/c/wt/fix-a"}

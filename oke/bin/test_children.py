@@ -110,7 +110,7 @@ class TestWorked(ChildBase):
         oke.save_state(s)
         job = [j for repo in oke.board_tree(oke.load_state(), self.rt.agents()) for j in repo["jobs"]
                if j["job"] == "fix-a"][0]
-        self.assertIsNone(job["flow"])  # the job PM's own list is its node's
+        self.assertNotIn("flow", job)
         self.assertEqual(job["notes"], [["check", "run it on the real simulator: the test is a mock", "worker"],
                                         ["check", "the timeout on a slow disk", "reviewer"]])
         s = oke.load_state()
@@ -131,7 +131,7 @@ class TestWorked(ChildBase):
         with io.open(board, "w", encoding="utf-8") as f:
             f.write(u"## To check\n- Run it on the real  simulator: the test is a mock.\n- the timeout on a slow\n"
                     u"- .\n")
-        notes = oke.job_flow("fix-a", "done")[1]
+        notes = oke.job_notes("fix-a")
         self.assertEqual(notes, [["check", "Run it on the real  simulator: the test is a mock.", "pm"],
                                  ["check", "the timeout on a slow disk", "reviewer"]])  # the longer one stays
 
@@ -149,7 +149,7 @@ class TestWorked(ChildBase):
             f.write(u"seq: 2\n---\n")
         later = os.path.getmtime(path) + 5
         os.utime(path, (later, later))  # the next round's assignment
-        self.assertEqual([n[2] for n in oke.job_flow("fix-a", "working")[1]], ["worker"])
+        self.assertEqual([n[2] for n in oke.job_notes("fix-a")], ["worker"])
 
 
 class TestDiffAfterBaseMerge(ChildBase):

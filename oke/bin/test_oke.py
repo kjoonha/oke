@@ -261,8 +261,7 @@ class TestState(Base):
     def test_first_run_creates_home_and_defaults(self):
         home = os.path.join(self.tmp, "nope")
         os.environ["OKE_HOME"] = home
-        # a new home is in the layout of one PM session per job (MIGRATION job-pms: nothing to move)
-        self.assertEqual(oke.load_state(), {"orchestrator": {}, "pms": {}, "jobs": {}, "layout": 2})
+        self.assertEqual(oke.load_state(), {"orchestrator": {}, "pms": {}, "jobs": {}})
         self.assertEqual(oke.load_config()["models"]["pm"], "opus")
         self.assertTrue(os.path.isdir(home))
 
@@ -799,39 +798,6 @@ class TestSpawn(SpawnBase):
         self.assertEqual(self.cli("spawn", a, "--pane", "w1:p9"), 0)
         self.assertEqual(len(self.argv_of("agent", "prompt")), 1)
 
-    def test_a_first_prompt_counts_as_taken_once_the_transcript_holds_it(self):
-        # seen live: typed while claude still started, the prompt sat queued on screen, and a message sent
-        # meanwhile became the session's first turn
-        conf = self.path("claude-conf")
-        os.environ["CLAUDE_CONFIG_DIR"] = conf
-        self.addCleanup(os.environ.pop, "CLAUDE_CONFIG_DIR", None)
-        self.assertFalse(runtime_herdr.first_turn_taken("s-9", "You are OKe's worker for job fix-a"))
-        log = os.path.join(conf, "projects", "C--work", "s-9.jsonl")
-        os.makedirs(os.path.dirname(log))
-        lines = [{"type": "queue-operation", "operation": "enqueue"},
-                 {"type": "user", "message": {"role": "user", "content": "[fix-a] work: the plan"}}]
-        with io.open(log, "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(l) + "\n" for l in lines))
-        self.assertFalse(runtime_herdr.first_turn_taken("s-9", "You are OKe's worker for job fix-a"))
-        lines.append({"type": "user", "message": {"role": "user", "content": [
-            {"type": "text", "text": "You are OKe's worker for job fix-a (PM pm-toy)"}]}})
-        with io.open(log, "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(l) + "\n" for l in lines))
-        self.assertTrue(runtime_herdr.first_turn_taken("s-9", "You are OKe's worker for job fix-a"))
-        self.assertTrue(runtime_herdr.wait_first_turn("s-9", "You are OKe's worker for job fix-a", wait=0))
-        self.assertFalse(runtime_herdr.wait_first_turn("s-9", "You are OKe's reviewer", wait=0))
-        # typed, its Enter lost (seen live): an idle session gets Enter while OKe waits
-        old = runtime_herdr.FIRST_TURN_ENTER, runtime_herdr.FIRST_TURN_POLL
-        runtime_herdr.FIRST_TURN_ENTER, runtime_herdr.FIRST_TURN_POLL = 0, 0.01
-        self.addCleanup(setattr, runtime_herdr, "FIRST_TURN_ENTER", old[0])
-        self.addCleanup(setattr, runtime_herdr, "FIRST_TURN_POLL", old[1])
-        self.fake({"agent get": [AGENT("idle")], "agent send-keys": [J({"type": "ok"})]})
-        self.assertFalse(runtime_herdr.wait_first_turn("s-9", "You are OKe's reviewer", wait=0.05, agent="fix-a-rv"))
-        self.assertIn(["agent", "send-keys", "fix-a-rv", "enter"], self.argv_of("agent", "send-keys"))
-        self.fake({"agent get": [AGENT("working")]})
-        runtime_herdr.wait_first_turn("s-9", "You are OKe's reviewer", wait=0.05, agent="fix-a-rv")
-        self.assertFalse(self.argv_of("agent", "send-keys"))  # busy: never into a running turn
-
     def test_spawn_survives_a_stalled_first_prompt(self):
         a = self.assignment("pm-toy", "pm")
         s = spawn_ok()
@@ -1086,7 +1052,6 @@ class TestStatus(SpawnBase):
         st = json.loads(self.out)
         self.assertEqual(st["herdr"], {"inside": False, "missing": []})
         self.assertEqual(st["jobs"]["fix-a"]["class"], "unknown")
-        self.assertEqual(st["tells"], [])
 
     def test_outside_herdr_shows_state_and_never_claims(self):
         os.environ.pop("HERDR_ENV", None)

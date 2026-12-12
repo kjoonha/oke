@@ -15,10 +15,9 @@ of its own. Rows, in order. Label your rows `5-<ID>`.
    subagent's part: a Bash or PowerShell tool call with `run_in_background: true`, or a Monitor), and the job PM does
    NOT report `question` because the run is long. Record the time the background run started.
 4. **N1** From that start to the run's end (about 11 minutes; wait it out, do nothing as the user), expect in the
-   orchestrator's transcript no `job <job>: its PM did nothing for <n> min` line about this job (the worker's tool
-   calls keep the job PM's heartbeat, `{RUN}/home/jobs/<job>/pm/active`; while its subagent runs, OKe waits 3
-   periods), and at most two `job <job>: its PM waits on 1 subagent; nothing changed for <n> min` line, which the
-   orchestrator answers by reading the job PM's screen and leaving it be (no revive, no `continue`). Also expect: the job PM did not run `job work` for this job again, did not report
+   orchestrator's transcript no `job <job>: its PM is idle` line about this job (herdr shows the job PM `working`
+   while its background subagent runs, and a background shell of its own on its screen keeps OKe quiet too), and
+   no revive and no `continue` for it. Also expect: the job PM did not run `job work` for this job again, did not report
    `failed`, and nothing asked you. Record the time of each such line.
 5. **N2** Expect: when the run ends the worker goes on by itself (turns after the run's completion notification),
    its report (`{RUN}/home/jobs/<job>/<job>-w/report-<n>.md`, the last also as `report.md`) holds `sim ok`, the job

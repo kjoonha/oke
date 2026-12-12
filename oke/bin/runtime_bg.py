@@ -246,9 +246,6 @@ class BgRuntime(object):
     def place_for_repo(self, repo, label):
         return repo
 
-    def new_tab(self, cwd, label, near=None):
-        return cwd
-
     def place_cwd(self, place):
         if os.path.isdir(place):
             return place

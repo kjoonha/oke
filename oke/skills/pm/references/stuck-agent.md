@@ -1,6 +1,6 @@
-# An agent that did nothing
+# An agent that is stuck
 
-For the orchestrator (a job PM OKe's watch says did nothing) and for a job PM (a subagent of its own that seems
+For the orchestrator (a job PM OKe's watch says is idle, at a dialog, or gone) and for a job PM (a subagent of its own that seems
 stuck). A job PM's name is its job's.
 
 ## A job PM (the orchestrator)
@@ -22,7 +22,7 @@ stuck). A job PM's name is its job's.
 
 A subagent runs in the background of your own session and ends with a completion notification.
 
-1. No notification yet and the job did nothing for a while: the subagent may be in one long command. The
+1. No notification yet for a while: the subagent may be in one long command. The
    Agent tool's task list (or its output file, when the call gave one) shows whether it still works: leave it then.
 2. It is stuck (it repeats a failing call, waits on something that will not come) or it ended with no report:
    stop it (`TaskStop` with its id; an error that it already ended is fine) and spawn a new one of the same type
