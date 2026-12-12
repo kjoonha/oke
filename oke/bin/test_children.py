@@ -157,7 +157,7 @@ class TestDiffAfterBaseMerge(ChildBase):
         # e2e: job B merged into dev first; job A then merged dev in, and B's README counted as A's change
         g = lambda *a: self.git(self.repo, *a)
         g("checkout", "-q", "-b", "dev")
-        start = g("rev-parse", "HEAD")
+        start = oke.git_out(self.repo, "rev-parse", "HEAD")[1]
         wt = self.path("wt-a")
         g("worktree", "add", "-q", "-b", "oke/fix-a", wt, "dev")
         with io.open(os.path.join(wt, "a.py"), "w", encoding="utf-8") as f:
@@ -174,3 +174,41 @@ class TestDiffAfterBaseMerge(ChildBase):
         g("commit", "-q", "-m", "b")
         self.git(wt, "merge", "-q", "--no-edit", "dev")
         self.assertEqual(oke.job_diff_files(info), before)  # README came from dev: not this job's
+        g("merge", "-q", "--ff-only", "oke/fix-a")  # then dev takes the job as it is
+        self.assertEqual(oke.job_diff_files(info), before)
+
+    def test_a_job_merged_into_its_base_branch_still_counts_its_own_files(self):
+        # e2e: after the handover merged the job into dev, its reviewed files looked gone ("changed after review")
+        g = lambda *a: self.git(self.repo, *a)
+        g("checkout", "-q", "-b", "dev")
+        start = oke.git_out(self.repo, "rev-parse", "HEAD")[1]
+        wt = self.path("wt-a")
+        g("worktree", "add", "-q", "-b", "oke/fix-a", wt, "dev")
+        with io.open(os.path.join(wt, "a.py"), "w", encoding="utf-8") as f:
+            f.write(u"a = 1\n")
+        self.git(wt, "add", "-A")
+        self.git(wt, "commit", "-q", "-m", "a")
+        info = {"path": self.repo, "base": "dev",
+                "worktree": {"path": wt, "start": start, "base_branch": "dev"}}
+        before = oke.job_diff_files(info)
+        g("merge", "-q", "--no-ff", "--no-edit", "oke/fix-a")  # the handover merge, in the main checkout
+        self.assertEqual(oke.job_diff_files(info), before)
+
+    def test_python_caches_are_never_the_jobs_change(self):
+        # e2e: tests run after the review left .pyc files, and deleting them was a change too
+        g = lambda *a: self.git(self.repo, *a)
+        g("checkout", "-q", "-b", "dev")
+        start = oke.git_out(self.repo, "rev-parse", "HEAD")[1]
+        wt = self.path("wt-a")
+        g("worktree", "add", "-q", "-b", "oke/fix-a", wt, "dev")
+        with io.open(os.path.join(wt, "a.py"), "w", encoding="utf-8") as f:
+            f.write(u"a = 1\n")
+        info = {"path": self.repo, "base": "dev",
+                "worktree": {"path": wt, "start": start, "base_branch": "dev"}}
+        before = oke.job_diff_files(info)
+        for name in ("__pycache__/a.cpython-313.pyc", "tests/__pycache__/t.pyc", ".pytest_cache/v/x"):
+            os.makedirs(os.path.dirname(os.path.join(wt, name)), exist_ok=True)
+            with io.open(os.path.join(wt, name), "w", encoding="utf-8") as f:
+                f.write(u"cache")
+        self.assertEqual(oke.job_diff_files(info), before)
+        self.assertEqual(sorted(before), ["a.py"])

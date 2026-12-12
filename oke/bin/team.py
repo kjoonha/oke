@@ -2084,6 +2084,9 @@ def lose_subagents(job, before=None, folder=None):
         pass
 
 
+PY_CACHE = re.compile(r"(^|/)(__pycache__|\.pytest_cache)/|\.py[co]$")
+
+
 def job_diff_hash(info):
     """A fingerprint of the job's change as it is now (its diff and its new files), or None."""
     files = job_diff_files(info)
@@ -2106,15 +2109,16 @@ def job_diff_files(info):
         # its own worktree: every file changed since its start, tracked or new (a commit changes none of them)
         base = (info.get("worktree") or {}).get("start") or info.get("base") or "HEAD"
         # once its base branch is merged in (a handover merge, after another job reached that branch first),
-        # the other job's files are not this job's change: count from where the two meet (seen in e2e: a README
-        # another job merged into dev held a job back as "changed after its review")
-        branch = (info.get("worktree") or {}).get("base_branch") or info.get("base")
-        if branch:
-            code, met = git_out(cwd, "merge-base", "HEAD", branch)
-            if code == 0 and met:
-                code, is_old = git_out(cwd, "merge-base", "--is-ancestor", base, met)
-                if code == 0:
-                    base = met  # the start is behind where they meet: the base branch moved on and came in
+        # the other job's files are not this job's change: count from the newest base commit merged in, the
+        # second parent of a merge on the job's own line (seen in e2e: a README another job merged into dev held
+        # a job back as "changed after its review"). Not where the branches meet now: once the job is in its
+        # base branch itself, that is its own tip, and its reviewed files looked gone (seen in e2e too)
+        code, merges = git_out(cwd, "rev-list", "--first-parent", "--merges", "%s..HEAD" % base)
+        for m in (merges.splitlines() if code == 0 else []):  # newest first
+            code, merged_in = git_out(cwd, "rev-parse", "%s^2" % m)
+            if code == 0 and merged_in and git_out(cwd, "merge-base", "--is-ancestor", base, merged_in)[0] == 0:
+                base = merged_in
+                break
         code, names = git_names(cwd, "diff", "--name-only", base)
         if code != 0:
             return None
@@ -2123,7 +2127,9 @@ def job_diff_files(info):
     else:
         # in place: only the files the job named are its change (the user's own edits are not)
         files = set(info.get("review_files") or [])
-    files = sorted(f for f in files if f.strip())
+    # Python's own caches are never the job's work, git-ignored or not (seen in e2e: a test run after the review
+    # left new .pyc files, and deleting them was a change too: the job was refused twice)
+    files = sorted(f for f in files if f.strip() and not PY_CACHE.search(f))
     if not files:
         return None
     out = {}
