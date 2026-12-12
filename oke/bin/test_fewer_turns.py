@@ -440,9 +440,8 @@ class TestReopen(FewerTurnsBase):
         self.assertEqual((out["phase"], out["dropped_handover"]), ("intake", "waiting"))
         info = oke.load_state()["jobs"]["fix-b"]
         self.assertEqual(info["phase"], "intake")
-        self.assertEqual(info["reviewed"]["round"], 2)  # what a change after the reopen is held against
         self.assertEqual(info["review_files"], ["a.py"])  # an in-place job's, too
-        for gone in ("handover", "approved", "plan_waits", "review_round", "reviewer_prompt", "review_seal"):
+        for gone in ("handover", "approved", "plan_waits", "review_round", "reviewer_prompt", "review_seal", "reviewed"):
             self.assertNotIn(gone, info)
         self.put(os.path.join(self.home, "jobs", "fix-b", "design.md"), u"## What the user gets\nmore\n")
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "design", "--text", "Review it"]), 0, self.err)

@@ -2116,161 +2116,6 @@ def lose_subagents(job, before=None, folder=None):
         pass
 
 
-def job_diff_hash(info):
-    """A fingerprint of the job's change as it is now (its diff and its new files), or None."""
-    files = job_diff_files(info)
-    if not files:
-        return None
-    h = hashlib.sha1()
-    for name in sorted(files):
-        h.update(b"\n--file--\n" + name.encode("utf-8", "replace") + b"\n" + files[name].encode("ascii"))
-    return h.hexdigest()
-
-
-def job_diff_files(info):
-    """{file: its content's fingerprint} of the job's change as it is now (its diff and its new files), or
-    None."""
-    cwd = native_path(job_cwd(info) or "")
-    if not cwd or info.get("direct") or not os.path.isdir(cwd):
-        return None
-    wt = (info.get("worktree") or {}).get("path")
-    if wt:
-        # its own worktree: every file changed since its start, tracked or new (a commit changes none of them)
-        base = (info.get("worktree") or {}).get("start") or info.get("base") or "HEAD"
-        code, names = git_names(cwd, "diff", "--name-only", base)
-        if code != 0:
-            return None
-        code2, new = git_names(cwd, "ls-files", "--others", "--exclude-standard")
-        files = set(names) | set(new if code2 == 0 else [])
-    else:
-        # in place: only the files the job named are its change (the user's own edits are not)
-        files = set(info.get("review_files") or [])
-    files = sorted(f for f in files if f.strip())
-    if not files:
-        return None
-    return {name: file_print(cwd, name) for name in files}
-
-
-def content_print(data):
-    """A file content's fingerprint (`data` None: no such file)."""
-    return hashlib.sha1(b"(missing)" if data is None else data[:8 * 1024 * 1024]).hexdigest()
-
-
-def file_print(cwd, name):
-    """The fingerprint of file `name` in the folder `cwd` as it is now."""
-    try:
-        with open(os.path.join(cwd, native_path(name)), "rb") as f:
-            return content_print(f.read(8 * 1024 * 1024))
-    except (IOError, OSError):
-        return content_print(None)
-
-
-def tree_blobs(cwd, rev):
-    """{path: blob id} of commit `rev`, or None when git cannot list it."""
-    p = run_timed(["git", "-c", "core.quotepath=off", "-C", cwd, "ls-tree", "-r", "-z", rev],
-                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if p.returncode != 0:
-        return None
-    out = {}
-    for entry in p.stdout.decode("utf-8", "replace").split("\0"):
-        meta, _, path = entry.partition("\t")
-        if path and len(meta.split()) == 3:
-            out[path] = meta.split()[2]
-    return out
-
-
-def blobs_now(cwd, names):
-    """{path: git's blob id of the file as it is now, through the repository's own filters (line endings)} for
-    each of `names` that is a file; None when git cannot say."""
-    there = [n for n in names if os.path.isfile(os.path.join(cwd, native_path(n)))]
-    if not there:
-        return {}
-    p = run_timed(["git", "-C", cwd, "hash-object", "--stdin-paths"], input="\n".join(there).encode("utf-8"),
-                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    ids = p.stdout.decode("ascii", "replace").split()
-    return dict(zip(there, ids)) if p.returncode == 0 and len(ids) == len(there) else None
-
-
-def review_stamp(info):
-    """What a passing review of job `info` is held against (changed_after_review): its files' fingerprints, and
-    for a worktree job its HEAD and the files' blob ids, or None and {} when git cannot say."""
-    stamp_files = job_diff_files(info)
-    wt_cwd = native_path(job_cwd(info) or "") if (info.get("worktree") or {}).get("path") else ""
-    code, head = git_out(wt_cwd, "rev-parse", "HEAD") if wt_cwd and os.path.isdir(wt_cwd) else (1, "")
-    head = head.strip() if code == 0 else None
-    found = blobs_now(wt_cwd, sorted(stamp_files or {})) if head else None
-    base = job_base(info, native_path(repo_dir(info["git_key"]) or "") if info.get("git_key") else wt_cwd) \
-        if head else None
-    at_base = (tree_blobs(wt_cwd, base) if base else {}) if found is not None else None
-    if head and (found is None or at_base is None):
-        head = None  # git could not say: the fingerprints alone stand
-    if head and stamp_files:
-        # another job's file merged in from the base branch is not this job's change: changed_after_review
-        # holds it to the base branch, wherever that goes, not to its content at the review
-        stamp_files = {n: p for n, p in stamp_files.items() if found.get(n) is None or found.get(n) != at_base.get(n)}
-    blobs = {n: found.get(n) for n in stamp_files or {}} if head else {}
-    return stamp_files, head, blobs
-
-
-def changed_after_review(info, reviewed, job):
-    """The files of worktree job `job` that differ from what its passing review saw (`reviewed`: its head commit,
-    and its files' fingerprints and blob ids), or None when that cannot be told. A file the review saw counts as
-    reviewed only while it holds what the review saw (deleting it, or giving it the base branch's content back,
-    is a change). Any other file counts as the job's change unless it holds what the reviewed commit or the job's
-    base branch holds: a commit of what was reviewed, a merge into the base branch, and another job's files merged
-    in from it change nothing (seen in e2e: another job's README merged in from dev counted as changed); a merge
-    that changes a reviewed file is reviewed again. Its worktree gone (removed after its merge): what its branch,
-    else its base branch, holds in the main checkout."""
-    head = reviewed.get("head")
-    if not head:
-        return None
-    seen, seen_blobs = reviewed.get("files") or {}, reviewed.get("blobs") or {}
-    cwd = native_path(job_cwd(info) or "")
-    main = native_path(repo_dir(info["git_key"]) or "") if info.get("git_key") else ""
-    base = job_base(info, main or cwd)
-    if cwd and os.path.isdir(cwd):
-        where = cwd
-        code, names = git_names(cwd, "diff", "--name-only", head)
-        code2, new = git_names(cwd, "ls-files", "--others", "--exclude-standard")
-        if code != 0 or code2 != 0:
-            return None
-        differ = [n for n in seen if file_print(cwd, n) != seen[n]]
-        filtered = blobs_now(cwd, differ) if seen_blobs else {}
-        if filtered is None:
-            return None
-        changed = [n for n in differ if n not in filtered or filtered[n] != seen_blobs.get(n)]
-        others = sorted((set(names) | set(new)) - set(seen))
-        now = blobs_now(cwd, others)
-    elif main and os.path.isdir(main):
-        where = main
-        branch = job_branch(job)
-        rev = branch if git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0 else base
-        if not rev or any(n not in seen_blobs for n in seen):
-            return None  # no branch nor base to read, or a review recorded before OKe kept blob ids
-        code, names = git_names(main, "diff", "--name-only", head, rev)
-        tree = tree_blobs(main, rev)
-        if code != 0 or tree is None:
-            return None
-        changed = [n for n in seen if tree.get(n) != seen_blobs[n]]
-        others = sorted(set(names) - set(seen))
-        now = {n: tree.get(n) for n in others}
-    else:
-        return None
-    if now is None:
-        return None
-    at_head, at_base = tree_blobs(where, head), (tree_blobs(where, base) if base else {})
-    if at_head is None:
-        return None
-    at_base = at_base or {}  # a base branch deleted or renamed since: it holds nothing
-    return sorted(changed + [n for n in others if now.get(n) != at_head.get(n) and now.get(n) != at_base.get(n)])
-
-
-def files_changed_since(seen, now):
-    """The files of a change that differ between two `job_diff_files` results: changed, new or gone."""
-    seen, now = seen or {}, now or {}
-    return sorted(n for n in set(seen) | set(now) if seen.get(n) != now.get(n))
-
-
 def cmd_job_verdict(args):
     """`job verdict <job> pass|changes` (the reviewer): the round's review report, and the change's
     fingerprint: a pass holds only while the change stays as it was reviewed."""
@@ -2302,16 +2147,12 @@ def cmd_job_verdict(args):
         args.slug, round_, args.verdict, text)
     path = os.path.join(folder, "report.md")
     write_text_atomic(path, report)
-    stamp = job_diff_hash(info)
-    stamp_files, head, blobs = review_stamp(info)
     failed = 0
     with locked():
         state = load_state()
         j = state["jobs"].get(args.slug)
         if j is not None:
-            j["reviewed"] = {"round": round_, "verdict": args.verdict, "hash": stamp, "files": stamp_files}
-            if head:  # what changed_after_review compares against
-                j["reviewed"].update(head=head, blobs=blobs)
+            j["reviewed"] = {"round": round_, "verdict": args.verdict}
             if j.get("review_step"):
                 j["reviewed"]["step"] = j["review_step"]  # one step's pass is not the job's
             if args.verdict == "changes":
@@ -4546,10 +4387,9 @@ def cmd_reviewer(args):
 
 
 # `seen` stays: the old final report was passed on, and must not be again (nor owed: no nudges for it). Every
-# key a step writes into its job goes with a reopen: the step runs again (STEP_KEYS). `reviewed` and an in-place
-# job's `review_files` stay: the last passing review is what a change made after the reopen is held against, so
-# that change is reviewed again
-REOPEN_DROPS = ("handover", "approved", "answer") + tuple(k for k in STEP_KEYS if k not in ("reviewed", "review_files"))
+# key a step writes into its job goes with a reopen: the step runs again (STEP_KEYS), its review too. An in-place
+# job's `review_files` stay: they name its files for the handover
+REOPEN_DROPS = ("handover", "approved", "answer") + tuple(k for k in STEP_KEYS if k != "review_files")
 
 
 def cmd_job_reopen(args):
@@ -4675,25 +4515,6 @@ def review_block(job):
     if reviewed.get("step") and str(reviewed.get("round")) == newest:
         return ("the last review of job %s covered step %s only: the job PM runs `job review %s` (no --step) for "
                 "the whole change" % (job, reviewed["step"], job))
-    passed = reviewed.get("verdict") == "pass" and str(reviewed.get("round")) == newest
-    # a worktree job: against the commit its review saw; else (in place, or a review recorded before OKe kept
-    # its commit) the fingerprint of the job's files
-    changed = changed_after_review(info, reviewed, job) if passed and reviewed.get("head") else None
-    if changed is None and passed and reviewed.get("head"):
-        return ("job %s: git could not compare its worktree with the commit its review saw (%s): run this again; "
-                "a worktree that is gone: the job PM runs `job review %s` again" % (job, reviewed["head"][:12], job))
-    if changed is None and passed and reviewed.get("hash") and job_diff_hash(info) not in (None, reviewed["hash"]):
-        changed = files_changed_since(reviewed.get("files"), job_diff_files(info)) if reviewed.get("files") else []
-        changed = changed or [""]  # changed, and nothing to name it by
-    changed = changed or []
-    if changed:
-        # name the files (seen live: with no names the PM and the orchestrator went round a second review that
-        # passed and was refused again, as the tests the PM ran had left new cache files)
-        changed = [c for c in changed if c]
-        shown = ", ".join(changed[:8]) + (" and %d more" % (len(changed) - 8) if len(changed) > 8 else "")
-        return ("job %s changed after its review passed%s. Files a run made that are no work (caches, logs, "
-                "output): delete them and try again; anything else: the job PM runs `job review %s` again"
-                % (job, ": " + shown if shown else "", job))
     if info.get("note_at") and review[0] < info["note_at"] - FS_CLOCK_SLACK:
         return ("the user added words to job %s after its last review passed: the PM must have it reviewed "
                 "again" % job)

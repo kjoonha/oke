@@ -33,7 +33,7 @@ class TestReview(ChildBase):
         with io.open(os.path.join(self.repo, "README.md"), "a", encoding="utf-8") as f:
             f.write(text)
 
-    def test_a_pass_holds_only_for_the_change_it_saw(self):
+    def test_a_pass_lets_the_job_finish(self):
         self.change(u"one more line\n")
         code, out = self.run_cli("job", "review", "fix-a", "--files", "README.md")
         self.assertEqual(code, 0, self.err)
@@ -45,8 +45,6 @@ class TestReview(ChildBase):
         code, out = self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"no findings")
         self.assertEqual(code, 0, self.err)
         self.assertIsNone(oke.review_block("fix-a"))
-        self.change(u"a change after the pass\n")
-        self.assertIn("changed after its review passed", oke.review_block("fix-a"))
 
     def test_rounds_of_changes_end_with_the_pm(self):
         self.change(u"x\n")
@@ -73,13 +71,6 @@ class TestReview(ChildBase):
         self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
         self.assertIsNone(oke.review_block("fix-a"))
 
-    def test_the_users_own_edit_keeps_an_in_place_pass(self):
-        self.change(u"x\n")
-        self.run_cli("job", "review", "fix-a", "--files", "README.md")
-        self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
-        with io.open(os.path.join(self.repo, "notes.txt"), "w", encoding="utf-8") as f:
-            f.write(u"the user's own file")
-        self.assertIsNone(oke.review_block("fix-a"))
 
 
 class TestWorked(ChildBase):
@@ -153,100 +144,3 @@ class TestWorked(ChildBase):
         later = os.path.getmtime(path) + 5
         os.utime(path, (later, later))  # the next round's assignment
         self.assertEqual([n[2] for n in oke.job_notes("fix-a")], ["worker"])
-
-
-class TestDiffAfterBaseMerge(ChildBase):
-    """What the review saw, against the commit it saw: a merge, of or into the base branch, or a rebase onto it,
-    changes nothing it saw; an edit does."""
-
-    def reviewed_job(self):
-        g = lambda *a: self.git(self.repo, *a)
-        g("checkout", "-q", "-b", "dev")
-        start = oke.git_out(self.repo, "rev-parse", "HEAD")[1].strip()
-        wt = self.path("wt-a")
-        g("worktree", "add", "-q", "-b", "oke/fix-a", wt, "dev")
-        with io.open(os.path.join(wt, "a.py"), "w", encoding="utf-8") as f:
-            f.write(u"a = 1\n")
-        self.git(wt, "add", "-A")
-        self.git(wt, "commit", "-q", "-m", "a")
-        info = {"path": self.repo, "base": "dev", "git_key": os.path.join(self.repo, ".git"),
-                "worktree": {"path": wt, "start": start, "base_branch": "dev"}}
-        files = oke.job_diff_files(info)
-        reviewed = {"head": oke.git_out(wt, "rev-parse", "HEAD")[1].strip(), "files": files,
-                    "blobs": oke.blobs_now(wt, sorted(files))}
-        self.assertEqual(sorted(reviewed["files"]), ["a.py"])
-        return g, wt, info, reviewed
-
-    def another_jobs_readme(self, g):
-        with io.open(os.path.join(self.repo, "README.md"), "a", encoding="utf-8") as f:
-            f.write(u"another job's line\n")
-        g("add", "-A")
-        g("commit", "-q", "-m", "b")
-
-    def test_the_base_branchs_files_merged_in_are_not_the_jobs_change(self):
-        # e2e: job B merged into dev first; job A then merged dev in, and B's README counted as A's change
-        g, wt, info, reviewed = self.reviewed_job()
-        self.another_jobs_readme(g)
-        self.git(wt, "merge", "-q", "--no-edit", "dev")
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), [])
-        g("merge", "-q", "--ff-only", "oke/fix-a")  # then dev takes the job as it is
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), [])
-
-    def test_a_job_merged_into_its_base_branch_is_as_reviewed(self):
-        # e2e: after the handover merged the job into dev, its reviewed files looked gone ("changed after review")
-        g, wt, info, reviewed = self.reviewed_job()
-        g("merge", "-q", "--no-ff", "--no-edit", "oke/fix-a")  # the handover merge, in the main checkout
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), [])
-
-    def test_a_rebase_onto_the_base_branch_is_as_reviewed(self):
-        g, wt, info, reviewed = self.reviewed_job()
-        self.another_jobs_readme(g)
-        self.git(wt, "rebase", "-q", "dev")
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), [])
-
-    def test_an_edit_after_the_review_is_named(self):
-        g, wt, info, reviewed = self.reviewed_job()
-        self.another_jobs_readme(g)
-        self.git(wt, "merge", "-q", "--no-edit", "dev")
-        with io.open(os.path.join(wt, "a.py"), "w", encoding="utf-8") as f:
-            f.write(u"a = 2\n")
-        with io.open(os.path.join(wt, "new.py"), "w", encoding="utf-8") as f:
-            f.write(u"b = 1\n")
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), ["a.py", "new.py"])
-
-    def test_a_review_of_no_change_stamps_without_a_crash(self):
-        g, wt, info, reviewed = self.reviewed_job()
-        info["worktree"]["start"] = oke.git_out(wt, "rev-parse", "HEAD")[1].strip()  # nothing since its start
-        files, head, blobs = oke.review_stamp(info)
-        self.assertFalse(files)
-        self.assertEqual(blobs, {})
-
-    def test_a_base_file_merged_in_before_the_review_follows_the_base_branch(self):
-        # the worker merged dev (another job's README) in before the review; dev's README moves on after it
-        g, wt, info, reviewed = self.reviewed_job()
-        self.another_jobs_readme(g)
-        self.git(wt, "merge", "-q", "--no-edit", "dev")
-        files, head, blobs = oke.review_stamp(info)
-        self.assertEqual(sorted(files), ["a.py"])
-        reviewed = {"head": head, "files": files, "blobs": blobs}
-        self.another_jobs_readme(g)
-        self.git(wt, "merge", "-q", "--no-edit", "dev")
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), [])
-
-    def test_a_reviewed_file_deleted_after_the_review_is_a_change(self):
-        g, wt, info, reviewed = self.reviewed_job()
-        os.remove(os.path.join(wt, "a.py"))
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), ["a.py"])
-
-    def test_a_worktree_removed_after_its_merge_is_read_in_the_main_checkout(self):
-        # the handover merged it into dev, then `job clean` removed the worktree and the merged branch
-        g, wt, info, reviewed = self.reviewed_job()
-        g("merge", "-q", "--no-ff", "--no-edit", "oke/fix-a")
-        g("worktree", "remove", wt)
-        g("branch", "-q", "-d", "oke/fix-a")
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), [])
-        # a commit on the base branch after the review that changes the reviewed file: a change
-        with io.open(os.path.join(self.repo, "a.py"), "w", encoding="utf-8") as f:
-            f.write(u"a = 3\n")
-        g("commit", "-q", "-am", "edit after review")
-        self.assertEqual(oke.changed_after_review(info, reviewed, "fix-a"), ["a.py"])
