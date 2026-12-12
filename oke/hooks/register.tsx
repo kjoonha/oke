@@ -153,10 +153,34 @@ const INLINE_CODE = /\b(?:python[\d.]*|py|node|deno|perl|ruby|bash|sh|zsh|pwsh|p
 const SCRIPT_FILE = /(?:^|[\s'"=(&;|])((?:[A-Za-z]:)?[^\s'"&;|()<>]*\.(?:sh|ps1|py|bat|cmd))(?=$|[\s'"&;|)<>])/gi
 const REPORT_WORD = /\b(?:verdict|worked)\b/
 
+/** The code each inline-code flag in `command` runs: a quoted argument whole (it may span lines), else the rest
+ * of its line. Only that: a report a PM writes with a heredoc in the same command, which says `verdict: pass`,
+ * is no code (seen live: `cat > report.md <<EOF ... EOF` then `python3 -c 1` to find python, refused). */
+export function inlineCode(command: string): string[] {
+  const out: string[] = []
+  const re = new RegExp(INLINE_CODE.source, 'gi')
+  let m: RegExpExecArray | null
+  while ((m = re.exec(command))) {
+    const rest = command.slice(m.index + m[0].length).replace(/^[ \t]+/, '')
+    const q = rest[0]
+    if (q === '"' || q === "'") {
+      // a double-quoted argument may hold escaped quotes (`\"`, PowerShell's `` `" ``): skip them
+      let end = 1
+      while (end < rest.length && rest[end] !== q) end += q === '"' && (rest[end] === '\\' || rest[end] === '`') ? 2 : 1
+      const code = rest.slice(0, end + 1)
+      // code held in a variable (`"$C"`) is not in the command: read the whole command then
+      out.push(q === '"' && /\$/.test(code) ? command : code)
+    } else {
+      out.push(rest.split(/\r?\n/)[0]!)
+    }
+  }
+  return out
+}
+
 /** The refusal for a job PM's shell command that runs inline code mentioning a verdict or a work report (the
  * words, after normCommand), else null: code that runs `job verdict` is no shortcut a model takes by mistake. */
 export function inlineDenied(command: string): string | null {
-  return INLINE_CODE.test(String(command ?? '')) && REPORT_WORD.test(normCommand(command))
+  return inlineCode(String(command ?? '')).some(code => REPORT_WORD.test(normCommand(code)))
     ? 'OKe: inline code that mentions a verdict or a work report is refused to a job PM: `job verdict` is its reviewer\'s and `job worked` its workers\'.'
     : null
 }

@@ -322,7 +322,7 @@ class TestClean(DoneBase):
         self.assertFalse(oke.goes_with_pm("fix-a", state["jobs"]["fix-a"], dict(state)))
 
     def test_a_removed_worktree_asks_the_main_checkout_for_a_remote(self):
-        self.git(self.repo, "remote", "add", "origin", self.path("nowhere.git"))
+        self.git(self.repo, "remote", "add", "origin", "https://example.com/x/nowhere.git")
         self.assertEqual(self.cli("job", "clean", "fix-a", "--force"), 0, self.err)
         self.assertFalse(os.path.isdir(self.wt))
         keys = lambda: [c["key"] for c in oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["choices"]]
@@ -346,7 +346,16 @@ class TestClean(DoneBase):
         keys = lambda: [c["key"] for c in oke.handover_choices("fix-a", oke.load_state()["jobs"]["fix-a"])["choices"]]
         self.assertEqual(keys(), ["revise", "merge", "close", "later"])
         self.git(self.repo, "remote", "add", "origin", self.path("nowhere.git"))
+        self.assertEqual(keys(), ["revise", "merge", "close", "later"])  # a folder holds no pull request
+        self.git(self.repo, "remote", "add", "up", "git@github.example.com:x/nowhere.git")
         self.assertEqual(keys(), ["revise", "merge", "pr", "close", "later"])
+
+    def test_hosted_urls(self):
+        for url in ("https://github.com/a/b.git", "ssh://git@host/a/b", "git@github.com:a/b.git", "host:a/b",
+                    "git@github.com:/a/b.git"):
+            self.assertTrue(oke.hosted_url(url), url)
+        for url in ("/srv/b.git", "../b.git", "file:///srv/b.git", r"C:\x\b.git", "C:/x/b.git", "b.git"):
+            self.assertFalse(oke.hosted_url(url), url)
 
     def test_a_merged_branch_goes_without_force(self):
         self.git(self.repo, "merge", "-q", "--ff-only", "oke/fix-a")

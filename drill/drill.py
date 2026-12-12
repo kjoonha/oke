@@ -38,9 +38,12 @@ PARTS = {
     "3": "part3-site-auto.md",
     "4": "part4-default-mode.md",
     "5": "part5-changes.md",  # not in a default run: a worker subagent on a long background run
-    "6": "part6-consult.md",  # not in a default run: a PM consults another PM while it plans
+    "6": "part6-consult.md",  # not in a default run: a job PM reads another role's wiki while it plans
     "7": "part7-time-watch.md",  # not in a default run: the watch by time, a job PM that stops answering
 }
+BUG_LINE = ("이건 OKe 테스트야. 진행하면서 OKe 자체의 버그나 이상한 동작(실패하거나 거부된 OKe 명령, 서로 맞지 "
+            "않는 규칙, 틀린 안내나 출력, 멈춘 job 등)을 보면 그때마다 `$OKE feedback --from orchestrator \"<무엇이 "
+            "어땠는지>\"`로 기록하고 나한테 한 줄로 알려줘. 일은 평소대로 계속해. 이 메시지엔 짧게 알겠다고만 답해.")
 WATCH_MINUTES = 2  # the drill's watch_minutes: its faults are told about within its waits
 GIT_ENV = {"GIT_AUTHOR_NAME": "OKe drill", "GIT_AUTHOR_EMAIL": "drill@example.invalid",
            "GIT_COMMITTER_NAME": "OKe drill", "GIT_COMMITTER_EMAIL": "drill@example.invalid"}
@@ -356,7 +359,21 @@ def start_orchestrator(run, permission):
     time.sleep(2)
     type_line(pane, "/oke:team")
     # the start procedure: status, wiki snapshot, queue; in a manual mode it asks for each command
-    end = time.time() + 600
+    end, ready = time.time() + 600, False
+    while time.time() < end:
+        time.sleep(10)
+        if agent_status(pane) in ("idle", "done") and "esc to interrupt" not in screen(pane).lower():
+            ready = True
+            break
+    if not ready:
+        # a manual mode stops at a permission dialog: typing there would answer it (the part's driver does)
+        log(run, "orchestrator not idle after /oke:team: no bug-report line typed")
+        state.update(orch_pane=pane, orch_workspace=workspace, orch_permission=permission or "default")
+        write(os.path.join(run, "drill.json"), json.dumps(state, indent=2))
+        return pane
+    # every OKe bug it meets is logged, so the report lists them (the user asked for it)
+    type_line(pane, BUG_LINE)
+    end = time.time() + 300
     while time.time() < end:
         time.sleep(10)
         if agent_status(pane) in ("idle", "done") and "esc to interrupt" not in screen(pane).lower():
@@ -421,9 +438,33 @@ def cmd_part(args):
         write(os.path.join(run, "logs", "driver-part%s.md" % n), "| %s | NOT RUN | the driver ran out of time | |" % n)
         return 0
     result = read_json(out_path, {}) or {}
-    write(os.path.join(run, "logs", "driver-part%s.md" % n), str(result.get("result") or read(out_path)))
+    text = str(result.get("result") or read(out_path))
+    if "| ID |" not in text:
+        # seen: a background task of the driver ended after its last answer and woke it once more, and that
+        # one-line turn became `result`: its rows are in an earlier answer, in its transcript
+        text = driver_rows(result.get("session_id")) or text
+    write(os.path.join(run, "logs", "driver-part%s.md" % n), text)
     log(run, "part %s: the driver ended (exit %s)" % (n, got.returncode))
     return 0
+
+
+def driver_rows(session_id):
+    """The last answer of the driver's session that holds its rows table, from its transcript; None."""
+    if not session_id:
+        return None
+    found = None
+    for path in glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "projects", "*", session_id + ".jsonl")):
+        for line in read(path).splitlines():
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("type") != "assistant":
+                continue
+            for x in (d.get("message") or {}).get("content") or []:
+                if isinstance(x, dict) and x.get("type") == "text" and "| ID |" in (x.get("text") or ""):
+                    found = x["text"]
+    return found
 
 
 def kill_pane_claude(pane):
@@ -707,6 +748,17 @@ def cmd_verify(args):
     for cid, status, evidence in rows:
         lines.append("| %s | %s | %s |" % (cid, status, evidence.replace("|", "/").replace("\n", " ")[:600]))
     lines += ["", "PASS and FAIL come from files. LOOK: a person reads the evidence.", ""]
+    fb = read(os.path.join(run, "home", "feedback.jsonl"))
+    rows_fb = []
+    for line in fb.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):  # kind cli: a refused OKe command, logged by OKe itself
+            rows_fb.append("- %s [%s%s] %s" % ((item.get("at") or "")[11:16], item.get("kind") or "?",
+                                              ", " + item["from"] if item.get("from") else "", item.get("text") or ""))
+    lines += ["## OKe bugs reported during the run (`oke feedback`)", ""] + (rows_fb or ["none"]) + [""]
     for n in sorted(PARTS):
         driver = read(os.path.join(run, "logs", "driver-part%s.md" % n))
         if driver:

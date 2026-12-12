@@ -9,8 +9,12 @@ stuck). A job PM's name is its job's.
 2. At a dialog: a folder-trust dialog in its own folder (`Do you trust the files in this folder?`) gets
    `$OKE keys <job> enter` (Esc there ends its session); a permission question for what its job needs gets
    `$OKE keys <job> enter`, anything else `$OKE keys <job> esc`. Never a second key for the same dialog.
-3. Still at work in one long command, or waiting on a subagent that runs (its screen shows it): leave it.
-4. Its last turn ended on an API error, its session is gone, or it did not answer by the next line about it: start
+3. Its last turn shows `Interrupted` (someone pressed Esc) and its prompt waits empty: the turn was cut, not
+   ended. SendMessage it `Job <job>: continue` once; that is all.
+4. Grey text after its `>` prompt is Claude Code's suggestion of a next message, not something typed: it was never
+   sent and never needs Enter, Esc or clearing. Judge the screen as if it were not there.
+5. Still at work in one long command, or waiting on a subagent that runs (its screen shows it): leave it.
+6. Its last turn ended on an API error, its session is gone, or it did not answer by the next line about it: start
    it again in a new conversation, never its old one (one that fails on every request stays broken when resumed):
    `$OKE job revive <job> --fresh`, then send the message its `tell` names.
 

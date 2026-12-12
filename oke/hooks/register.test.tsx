@@ -1888,6 +1888,12 @@ test('a job PM runs no inline code or script that gives a verdict or a work repo
   expect(inlineDenied('node -e "run(`worked`)"')).toMatch(/inline code/)
   expect(inlineDenied('pwsh -Command "& $x verdict"')).toMatch(/inline code/)
   expect(inlineDenied('echo verdict')).toBeNull()  // no code: normCommand's own check reads it
+  // a report written with a heredoc, then `python3 -c 1` to find python: the report is no code (seen live)
+  expect(inlineDenied("cat > report.md <<'EOF'\n## Summary\nround 1: `verdict: pass`.\nEOF\nOKE=x; python3 -c 1 2>/dev/null || OKE=y; eval $OKE job tell j")).toBeNull()
+  expect(inlineDenied('python -c "\nimport os\nos.system(\'oke job verdict\')\n"')).toMatch(/inline code/)
+  expect(inlineDenied('python3 -c 1; python -c "run(\'verdict\')"')).toMatch(/inline code/)
+  expect(inlineDenied('python -c "import s; k=\\"verdict\\"; s.run(k)"')).toMatch(/inline code/)  // escaped quotes
+  expect(inlineDenied('C=\'k="verdict"\'; python -c "$C"')).toMatch(/inline code/)  // code in a variable
   expect(scriptPaths('bash ./go.sh && python "C:/p/bin/oke.py" x && .\\run.ps1 -X', 'C:/p/bin')).toEqual(['./go.sh', '.\\run.ps1'])
   expect(scriptPaths('cmd /c fix.bat; python tools/a.py', undefined)).toEqual(['fix.bat', 'tools/a.py'])
   expect(scriptMentions('subprocess.run(["oke", "job", "ver" "dict"])')).toBe(false)

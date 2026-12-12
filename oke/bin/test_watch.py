@@ -3,6 +3,7 @@ folder changed: its files, its mod's heartbeat, its subagents' list) is told abo
 an assignment its job PM never answered."""
 import io
 import json
+from unittest import mock
 import os
 import time
 
@@ -88,6 +89,37 @@ class TestPmQuiet(WatchBase):
         self.quiet_all(30 * 60)
         self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"), "[]")  # a worker subagent started
         self.assertEqual(self.nudges(), [])
+
+    def test_a_pm_whose_subagent_runs_is_named_only_after_a_long_quiet(self):
+        # seen live: told 3 times in 11 min while a worker subagent waited on an 11-minute test run
+        live = mock.patch.object(oke, "pm_liveness", lambda state, job: True)
+        live.start()
+        self.addCleanup(live.stop)
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"),
+                 json.dumps([{"id": "a1", "type": "oke:worker", "started": 1}]))
+        self.quiet_all(25 * 60)
+        self.assertEqual(self.nudges(), [])
+        self.quiet_all(31 * 60)
+        self.assertEqual([n["text"] for n in self.nudges()],
+                         ["job fix-a: its PM waits on 1 subagent; nothing changed for 31 min"])
+        keys = set(self.nudges(NOW + k * 10 * 60)[0]["key"] for k in range(9))  # 3 to 11 periods: told at 3 and 6
+        self.assertEqual(len(keys), 2)
+        self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"),
+                 json.dumps([{"id": "a1", "type": "oke:worker", "started": 1, "ended": 2}]))
+        self.quiet_all(11 * 60)
+        self.assertEqual([n["text"] for n in self.nudges()], ["job fix-a: its PM did nothing for 11 min"])
+
+    def test_a_dead_pm_with_a_subagent_row_left_running_did_nothing(self):
+        # its session crashed: nothing ends the row, and a dead PM is no PM that waits
+        live = mock.patch.object(oke, "pm_liveness", lambda state, job: False)
+        live.start()
+        self.addCleanup(live.stop)
+        self.pm_job("fix-a", 2, REPORT("waiting", 2))
+        self.put(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"),
+                 json.dumps([{"id": "a1", "type": "oke:worker", "started": 1}]))
+        self.quiet_all(11 * 60)
+        self.assertEqual([n["text"] for n in self.nudges()], ["job fix-a: its PM did nothing for 11 min"])
 
     def test_a_pm_that_owes_nothing_is_not_named(self):
         self.pm_job("fix-a", 2, REPORT("question", 2))

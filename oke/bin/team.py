@@ -1625,6 +1625,9 @@ def quiet(last, now):
     return int((now - last) // 60), int((now - last) // watch_seconds())
 
 
+SUBAGENT_PERIODS = 3  # watch periods a job PM whose subagents run may be quiet before the orchestrator hears
+
+
 def backed_off(periods):
     """The period a nudge's key names: the last power of two up to `periods`, so a session that stays quiet
     is told after 1, 2, 4, 8, ... periods, not every one (seen live: 16 nudges for one PM mid-turn)."""
@@ -1656,7 +1659,18 @@ def quiet_nudges(state, now=None):
             continue
         last = folder_active(pm_job_dir(name))
         minutes, periods = quiet(last, now)
-        if periods >= 1:
+        waits = running_subagents(pm_job_dir(name))
+        if waits and periods >= 1 and pm_liveness(state, name) is False:
+            waits = 0  # its session is gone (crashed, killed): no subagent of it runs, whatever the rows say
+        if waits and periods >= SUBAGENT_PERIODS:
+            # a subagent that waits on a long run (a slow test suite) makes no tool call: quiet is no sign of a
+            # stuck job until it lasts (seen live: told 3 times in 11 min while a worker waited on its tests)
+            out.append({"pm": name, "job": name,
+                        "key": "%s:%d:w%d" % (name, int(last), backed_off(periods // SUBAGENT_PERIODS)),
+                        "text": "job %s: its PM waits on %d subagent%s; nothing changed for %d min"
+                                % (name, waits, "" if waits == 1 else "s", minutes)})
+            continue
+        if periods >= 1 and not waits:
             out.append({"pm": name, "job": name, "key": "%s:%d:%d" % (name, int(last), backed_off(periods)),
                         "text": "job %s: its PM did nothing for %d min" % (name, minutes)})
             continue  # that line says it all: no unanswered line besides it
@@ -4026,14 +4040,24 @@ def handover_line(st):
     return "branch %s: %s" % (st["branch"], ", ".join(bits))
 
 
+def hosted_url(url):
+    r"""Is a remote's URL on a host (`https://...`, `ssh://...`, `git@host:path`), where a pull request can be
+    opened? A local path, `file://` or a Windows drive (`C:\...`) is not."""
+    url = url.strip()
+    if re.match(r"^[a-z][a-z0-9+.-]*://", url, re.I):
+        return not url.lower().startswith("file://")
+    return bool(re.match(r"^(?:[^@/\\\s]+@)?[^/\\\s:]+:", url)) and not re.match(r"^[a-z]:", url, re.I)
+
+
 def has_remote(cwd, main=None):
-    """Does the repository at `cwd` have a remote (`git remote` names one)? `cwd` gone (a removed worktree):
-    its main checkout `main` says. A folder git cannot read counts as yes."""
+    """Does the repository at `cwd` have a remote on a host (`git remote -v`; see hosted_url)? A remote that is a
+    folder holds no pull requests (seen live: `pr` offered for a local bare origin, `gh pr create` failed).
+    `cwd` gone (a removed worktree): its main checkout `main` says. A folder git cannot read counts as yes."""
     for folder in (cwd, main):
         if folder and os.path.isdir(folder):
-            code, names = git_out(folder, "remote")
+            code, lines = git_out(folder, "remote", "-v")
             if code == 0:
-                return bool(names.strip())
+                return any(len(l.split()) >= 2 and hosted_url(l.split()[1]) for l in lines.splitlines())
     return True
 
 
