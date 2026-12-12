@@ -44,7 +44,7 @@ export type BoardJob = {
   since?: number | null
   /** Its PM is blocked by an OKe rule (`rule:` in its report), not by a dialog. */
   oke_rule?: boolean
-  /** How many subagents its job PM runs now (workers, a reviewer, research), from its subagents.json. */
+  /** How many subagents its job PM runs now (workers, a reviewer, research), from its job's rows in OKe (`job subagent`). */
   subagents?: number
   /** A done job's handover: waiting (the user is asked), later (they decide later), or the choice in progress. */
   handover?: string | null

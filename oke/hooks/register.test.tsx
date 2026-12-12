@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenied, sendDenied, pmJob, spawnDenied, subagentRows, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
+import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenied, sendDenied, pmJob, spawnDenied, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -44,6 +44,8 @@ let sessionRecord: string | null = null  // sessions/sid-1.json in OKe's home; n
 let lastOpen: any = null  // what the board's ui.open asked for
 let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
 let promptHookOut: any = {}  // oke hook prompt: what a plain session's PM learned elsewhere
+let subRows: Record<string, any[]> = {}  // oke job subagent: each job's rows, as OKe keeps them
+let backgroundCalls: any[] = []  // oke job background: what each call said (its stdin, or `none`)
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -57,6 +59,24 @@ function answer(args: readonly string[]) {
   // as oke.py prints them
   if (args[0] === 'wiki' && args[1] === 'snapshot' && snapshotOut) return snapshotOut
   if (args[0] === 'pending') return { items: pendingItems }
+  if (args[0] === 'job' && args[1] === 'subagent') {
+    const [job, id] = [args[2]!, args[3]!]
+    const rows = subRows[job] ?? (subRows[job] = [])
+    const row = rows.find(r => r.id === id)
+    const flag = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
+    if (args.includes('--ended')) {
+      if (row && row.ended === null) row.ended = 1
+    } else if (row) {
+      row.ended = null
+      if (flag('--key')) row.key = flag('--key')
+    } else {
+      rows.push({ id, type: flag('--type'), started: 1, ended: null, ...(flag('--key') ? { key: flag('--key') } : {}) })
+    }
+    return {}
+  }
+  if (args[0] === 'job' && args[1] === 'subagents') {
+    return { job: args[2], subagents: (subRows[args[2]!] ?? []).map(({ key, ...r }) => r) }
+  }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   return {}
 }
@@ -78,6 +98,9 @@ function engine(on: any, runs: Run[], prompts: string[]) {
       gateHit = true
       const stdout = gatedTick
       return tickGate.then(() => ({ value: { exitCode: 0, stdout, stderr: '' } }))
+    }
+    if (e.argv[2] === 'job' && e.argv[3] === 'background') {
+      backgroundCalls.push(e.argv.includes('--none') ? 'none' : JSON.parse((e.init as any)?.stdin ?? 'null'))
     }
     return { value: { exitCode: 0, stdout: JSON.stringify(answer(e.argv.slice(2))), stderr: '' } }
   })
@@ -1443,24 +1466,7 @@ test('the orchestrator is refused a worker or reviewer subagent', async ($, on) 
   }
 })
 
-test('subagents.json: a row per subagent, ended when it ends, running again when resumed, gone a day after', () => {
-  let rows = subagentRows(null, 'a1', 'oke:worker', 1000)
-  expect(rows).toEqual([{ id: 'a1', type: 'oke:worker', started: 1000, ended: null }])
-  rows = subagentRows(rows, 'a2', 'oke:reviewer', 1010)
-  rows = subagentRows(rows, 'a1', undefined, 1100)
-  expect(rows.map(r => [r.id, r.ended])).toEqual([['a1', 1100], ['a2', null]])
-  expect(subagentRows(rows, 'a1', undefined, 1200)[0]!.ended).toBe(1100)  // its first end stays
-  expect(subagentRows(rows, 'a1', 'oke:worker', 1300)[0]).toEqual({ id: 'a1', type: 'oke:worker', started: 1000, ended: null })
-  expect(subagentRows(rows, 'zz', undefined, 1100)).toEqual(rows)  // an end of none it knows
-  expect(subagentRows(rows, 'a3', 'Explore', 1100 + 86_400).map(r => r.id)).toEqual(['a2', 'a3'])
-  expect(subagentRows([{ bad: 1 }, 'x'], 'a1', 'fork', 5)).toEqual([{ id: 'a1', type: 'fork', started: 5, ended: null }])
-  // a worker's or a reviewer's row holds its key's hash; its resume keeps it
-  const keyed = subagentRows(null, 'w1', 'oke:worker', 5, 'h1')
-  expect(keyed).toEqual([{ id: 'w1', type: 'oke:worker', started: 5, ended: null, key: 'h1' }])
-  expect(subagentRows(subagentRows(keyed, 'w1', undefined, 6), 'w1', 'oke:worker', 7)[0]!.key).toBe('h1')
-})
-
-test('a job PM writes each subagent it starts into its subagents.json, and its end; the orchestrator none', async ($, on) => {
+test('a job PM reports each subagent it starts to OKe, and its end', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickRole = 'pm'
@@ -1469,14 +1475,8 @@ test('a job PM writes each subagent it starts into its subagents.json, and its e
   let id = 'k1'
   on('agent.spawn', () => ({ model: 'm', agentId: id }))
   on('agent.report', (_: any, e: any) => ({ text: e.text }))
-  const files: Record<string, string> = {}
-  const key = (p: string) => String(p).replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
-  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
-  on('fs.write', (_: any, e: any) => {
-    files[key(e.path)] = e.text
-    return { value: undefined }
-  })
-  const rows = () => JSON.parse(files['/oke/jobs/j/w1/subagents.json'] ?? '[]')
+  subRows = {}
+  const rows = () => subRows['calc-sub'] ?? []
   try {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await $.agent.spawn({ prompt: 'Job calc-sub: add sub', subagentType: 'oke:worker' } as any)
@@ -1492,6 +1492,37 @@ test('a job PM writes each subagent it starts into its subagents.json, and its e
     id = 'k1'
     await $.agent.spawn({ prompt: 'also handle zero', resume: { agentId: 'k1' } } as any)
     expect(rows()[0].ended).toBeNull()
+  } finally {
+    tickJobs = {}
+  }
+})
+
+test('a job PM tells OKe the background work its turn ended with, and none when a turn starts', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  tickRole = 'pm'
+  tickJobs = { 'calc-sub': { cwd: 'C:/r', phase: 'working', review_round: null } }
+  engine(on, [], [])
+  // what the engine does after the mod's hooks: nothing to answer
+  on('classic.Stop', () => ({}))
+  on('classic.UserPromptSubmit', () => ({}))
+  on('tool.call', () => ({ result: { stdout: '' } }))
+  backgroundCalls = []
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    await new Promise(r => setTimeout(r, 0))
+  }
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await ($ as any).classic.Stop({ hook_event_name: 'Stop', background_tasks: [{ type: 'shell', description: 'pytest' }] })
+    await settle()
+    expect(backgroundCalls).toEqual([{ tasks: [{ type: 'shell', description: 'pytest' }], crons: 0 }])
+    await ($ as any).classic.UserPromptSubmit({ hook_event_name: 'UserPromptSubmit', prompt: 'x' })
+    await ($ as any).classic.UserPromptSubmit({ hook_event_name: 'UserPromptSubmit', prompt: 'y' })
+    await settle()
+    expect(backgroundCalls.slice(1)).toEqual(['none', 'none'])  // each turn says so: OKe skips what changes nothing
+    // a command that only names them is no run of OKe
+    expect(((await $.tool.call({ tool: 'Bash', command: 'grep -n "job subagent" oke/bin/team.py' } as any)) as any).deny).toBeUndefined()
   } finally {
     tickJobs = {}
   }
@@ -1843,7 +1874,6 @@ test('the oke CLI is oke.py, the OKE variable or the plugin\'s bin folder, never
 })
 
 test('a review round\'s files are not a job PM\'s to write', () => {
-  expect(reviewFilesDenied('Write', { file_path: 'C:\\oke\\jobs\\fix-a\\pm\\subagents.json' }, 'C:/oke')).toMatch(/subagents.json/)
   expect(reviewFilesDenied('Write', { file_path: 'C:\\oke\\jobs\\fix-a\\pm\\board.md' }, 'C:/oke')).toBeNull()
   expect(reviewFilesDenied('Write', { file_path: 'C:\\oke\\jobs\\fix-a\\fix-a-rv\\assignment-1.md' }, 'C:/oke')).toMatch(/review round's files/)
   expect(reviewFilesDenied('Edit', { file_path: 'c:/OKE/jobs/fix-a/fix-a-rv/report.md' }, 'C:/oke')).toMatch(/review round's files/)
@@ -1860,12 +1890,7 @@ test('a job PM cannot give its own verdict or continue its reviewer; its subagen
   engine(on, [], [])
   let id = 'w1'
   on('agent.spawn', () => ({ model: 'm', agentId: id }))
-  const files: Record<string, string> = {}
-  on('fs.read', (_: any, e: any) => (e.path in files ? { value: files[e.path]! } : { deny: 'missing' }))
-  on('fs.write', (_: any, e: any) => {
-    files[e.path] = e.text
-    return { value: undefined }
-  })
+  subRows = {}
   const ran: any[] = []
   on('tool.call', (_: any, e: any) => {
     ran.push(e)
@@ -1881,15 +1906,18 @@ test('a job PM cannot give its own verdict or continue its reviewer; its subagen
     expect((await call(verdict)).deny).toMatch(/oke:reviewer subagent runs `job verdict`/)  // the PM itself
     expect((await call({ ...verdict, agentId: 'w1' })).deny).toMatch(/job verdict/)  // its worker
     expect((await call({ ...verdict, agentId: 'r1' })).deny).toBeUndefined()  // the reviewer
-    // who it is, for oke.py: its id and its key, whose sha256 alone its subagents.json row holds
+    // who it is, for oke.py: its id and its key, whose sha256 alone its row in OKe holds
     const signed = /^\$OKE job verdict --by r1:([0-9a-f-]{36}) calc-sub pass --text -$/.exec(ran.at(-1).command)
     expect(signed).not.toBeNull()
-    const rows = JSON.parse(Object.entries(files).find(([k]) => k.endsWith('subagents.json'))![1])
+    const rows = subRows['calc-sub']!
     const row = rows.find((r: any) => r.id === 'r1')
     const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signed![1]!)))]
       .map(b => b.toString(16).padStart(2, '0')).join('')
     expect(row.key).toBe(hex)
-    expect(JSON.stringify(rows)).not.toContain(signed![1]!)  // the key itself is in no file the PM reads
+    expect(JSON.stringify(rows)).not.toContain(signed![1]!)  // the key itself never reaches OKe's record
+    // the mod's reports to OKe are no session's to run
+    expect((await call({ tool: 'Bash', command: '$OKE job subagent calc-sub x1 --type oke:reviewer --key 00' })).deny).toMatch(/mod's reports/)
+    expect((await call({ tool: 'Bash', command: '$OKE job background calc-sub --none', agentId: 'w1' })).deny).toMatch(/mod's reports/)
     expect((await call({ tool: 'PowerShell', command: '& $OKE job worked calc-sub --text -' })).deny).toMatch(/job worked/)
     expect((await call({ tool: 'Bash', command: '$OKE job worked calc-sub --text -', agentId: 'w1' })).deny).toBeUndefined()
     expect(ran.at(-1).command).toMatch(/^\$OKE job worked --by w1:[0-9a-f-]{36} calc-sub --text -$/)
@@ -1906,17 +1934,19 @@ test('a job PM cannot give its own verdict or continue its reviewer; its subagen
   }
 })
 
-test('after a reload a reviewer is known by the job PM\'s subagents.json', async ($, on) => {
+test('after a reload a reviewer is known by its job\'s rows in OKe', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickRole = 'pm'
+  tickFolder = '/oke/jobs/calc-sub/pm'
   engine(on, [], [])
-  on('fs.read', (_: any, e: any) => (String(e.path).endsWith('subagents.json')
-    ? { value: JSON.stringify([{ id: 'old-r', type: 'oke:reviewer', started: 1, ended: null }]) } : { deny: 'missing' }))
+  subRows = { 'calc-sub': [{ id: 'old-r', type: 'oke:reviewer', started: 1, ended: null }] }
+  on('fs.read', () => ({ deny: 'missing' }))
   on('tool.call', () => ({ result: { stdout: '' } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect(((await $.tool.call({ tool: 'Bash', command: '$OKE job verdict calc-sub pass', agentId: 'old-r' } as any)) as any).deny).toBeUndefined()
   expect(((await $.tool.call({ tool: 'SendMessage', to: 'old-r', message: 'PM: x' } as any)) as any).deny).toMatch(/never continued/)
+  tickFolder = '/oke/jobs/j/w1'
 })
 
 test('a reviewer the mod has no type for is known by the engine list', async ($, on) => {

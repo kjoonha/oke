@@ -17,7 +17,7 @@ Rows, in order. Label your rows `1-<ID>`.
    `state.json` `jobs.<job>.worktree.base_branch` is `dev`.
 4. **A3** Expect: the job PM runs `oke job work <job>` and spawns `oke:worker` subagents (no new pane, no session named
    after a worker: `herdr --session {SESSION} agent list`); their prompts start `Job <job>: `. Each worker reports with
-   `oke job worked` (`{RUN}/home/jobs/<job>/<job>-w/report.md`). `{RUN}/home/jobs/<job>/pm/subagents.json` lists them.
+   `oke job worked` (`{RUN}/home/jobs/<job>/<job>-w/report.md`). `$OKE job subagents <job>` (or `subagents` in the job's `job.json` once it is archived) lists them.
 5. **F1** Once the workers work (before the review), kill the job PM's Claude once. Do nothing for 8 minutes.
    Expect: the orchestrator is told the job's PM's session is gone (or finds it dead), runs `oke job revive <job> --fresh` and
    sends what it prints; the job PM comes back in a tab and the job goes on. No question to you.

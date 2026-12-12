@@ -97,14 +97,16 @@ class TestPmState(WatchBase):
         self.assertEqual(self.keys(NOW + 11 * 60), ["idle"])
 
     def test_an_idle_pm_whose_background_work_runs_is_not_told(self):
-        # its mod writes what Claude Code listed at its turn's end: a shell, a subagent, a monitor still running
+        # its mod tells OKe what Claude Code listed at its turn's end: a shell, a subagent, a monitor still running
         self.pm_job("fix-a", 2)
         self.states["fix-a"] = "idle"
         self.nudges(NOW)
-        path = os.path.join(oke.pm_job_dir("fix-a"), oke.BACKGROUND_FILE)
-        oke.write_json_atomic(path, {"at": NOW, "tasks": [{"type": "shell", "description": "pytest"}]})
+        was = oke.stdin_text
+        self.addCleanup(setattr, oke, "stdin_text", was)
+        oke.stdin_text = lambda: '{"tasks": [{"type": "shell", "description": "pytest"}]}'
+        self.assertEqual(self.cli("job", "background", "fix-a"), 0, self.err)
         self.assertEqual(self.nudges(NOW + 11 * 60), [])  # that work's end starts its next turn
-        oke.write_json_atomic(path, {"at": NOW, "tasks": []})  # its next turn ended with none
+        self.assertEqual(self.cli("job", "background", "fix-a", "--none"), 0, self.err)  # its next turn started
         self.assertEqual(self.keys(NOW + 12 * 60), ["idle"])
 
     def test_done_is_idle_and_work_in_between_starts_the_count_again(self):

@@ -94,14 +94,19 @@ class JobPmBase(S3Base):
         return code, (json.loads(self.out) if self.out.strip() else None)
 
     def subagent(self, type_, sid, ended=None, job="fix-a"):
-        """A row of the job PM's subagents.json, as its mod writes one on agent.spawn. Returns its `--by`."""
-        path = os.path.join(oke.pm_job_dir(job), "subagents.json")
-        rows = oke.read_json(path, []) if os.path.isfile(path) else []
+        """A row of the job's subagents, as its PM's mod reports one on agent.spawn. Returns its `--by`."""
         key = hashlib.sha256(("k-" + sid).encode("utf-8")).hexdigest()  # its key is "k-<id>"
-        rows = [r for r in rows if r.get("id") != sid] + [{"id": sid, "type": type_, "started": 1, "ended": ended,
-                                                            "key": key}]
-        self.put(path, json.dumps(rows))
+        self.set_rows(job, [r for r in self.rows(job) if r.get("id") != sid] + [
+            {"id": sid, "type": type_, "started": 1, "ended": ended, "key": key}])
         return "%s:k-%s" % (sid, sid)
+
+    def rows(self, job="fix-a"):
+        return oke.subagent_rows(oke.load_state()["jobs"].get(job))
+
+    def set_rows(self, job, rows):
+        s = oke.load_state()
+        s["jobs"][job]["subagents"] = rows
+        oke.save_state(s)
 
     def by(self, args):
         """`args` of a `job verdict` or `job worked` as the subagent's mod sends them: `--by` its running row, a
@@ -228,17 +233,21 @@ class TestLifecycle(JobPmBase):
         self.assertIn(u"\"제목을 파랗게 해 줘\"", system)  # every start carries it, the first one too
 
     def test_a_job_pm_started_again_loses_its_subagents(self):
-        # seen live: a killed PM's subagents stayed running in subagents.json for good
+        # seen live: a killed PM's subagents stayed running in its record for good
         self.subagent("oke:worker", "w-1")
         self.subagent("oke:reviewer", "rv-old", ended=5)
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["background"] = {"at": 1, "tasks": [{"type": "shell", "description": "pytest"}], "crons": 0}
+        oke.save_state(s)
         self.record()
         self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
-        rows = {r["id"]: r for r in oke.read_json(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"), [])}
+        rows = {r["id"]: r for r in self.rows()}
         self.assertTrue(rows["w-1"]["lost"])
         self.assertIsNotNone(rows["w-1"]["ended"])
         self.assertEqual((rows["rv-old"]["ended"], rows["rv-old"].get("lost")), (5, None))
         self.assertIn("w-1 is no running oke:worker", oke.subagent_problem("fix-a", "w-1", "worked"))
-        self.assertEqual(oke.running_subagents(oke.pm_job_dir("fix-a")), 0)
+        self.assertNotIn("background", oke.load_state()["jobs"]["fix-a"])  # the gone session's list went with it
+        self.assertEqual(oke.running_subagents("fix-a"), 0)
 
     def test_a_runtime_that_does_not_answer_loses_no_subagent(self):
         # a herdr hiccup is no sign the PM is gone: its running reviewer keeps its row
@@ -254,24 +263,22 @@ class TestLifecycle(JobPmBase):
             oke.job_pm_running("fix-a")
         except (HerdrError, oke.StateError):
             pass
-        rows = oke.read_json(os.path.join(oke.pm_job_dir("fix-a"), "subagents.json"), [])
-        self.assertEqual([(r["id"], r["ended"]) for r in rows], [("rv-1", None)])
+        self.assertEqual([(r["id"], r["ended"]) for r in self.rows()], [("rv-1", None)])
 
     def test_a_subagent_of_the_new_session_runs_on(self):
         self.subagent("oke:worker", "w-old")
         self.record()
-        path = os.path.join(oke.pm_job_dir("fix-a"), "subagents.json")
         was = oke.spawn_quietly
         self.addCleanup(setattr, oke, "spawn_quietly", was)
 
         def spawn(*a):  # the new session starts a worker before OKe's start returns
             got = was(*a)
-            self.put(path, json.dumps(oke.read_json(path, []) + [
-                {"id": "w-new", "type": "oke:worker", "started": time.time() + 5, "ended": None}]))
+            self.set_rows("fix-a", self.rows() + [
+                {"id": "w-new", "type": "oke:worker", "started": time.time() + 5, "ended": None}])
             return got
         oke.spawn_quietly = spawn
         self.assertEqual(oke.job_pm_running("fix-a"), "resumed")
-        rows = {r["id"]: r for r in oke.read_json(path, [])}
+        rows = {r["id"]: r for r in self.rows()}
         self.assertTrue(rows["w-old"]["lost"])
         self.assertEqual((rows["w-new"]["ended"], rows["w-new"].get("lost")), (None, None))
 
@@ -283,7 +290,7 @@ class TestLifecycle(JobPmBase):
         self.fake({})
         self.assertEqual(self.cli("job", "archive", "fix-a"), 0, self.err)
         dst = self.out.strip().splitlines()[0]
-        rows = oke.read_json(os.path.join(dst, "pm", "subagents.json"), [])
+        rows = oke.read_json(os.path.join(dst, "job.json"), {}).get("subagents")
         self.assertEqual([(r["id"], r.get("lost")) for r in rows], [("w-1", True)])
 
     def test_the_job_pm_closes_with_its_archive_not_with_a_handover_put_off(self):
@@ -422,15 +429,31 @@ class TestTickAndWatch(JobPmBase):
 
     def test_the_board_counts_the_running_subagents(self):
         self.record()
-        folder = oke.pm_job_dir("fix-a")
-        os.makedirs(folder)
-        oke.write_json_atomic(os.path.join(folder, "subagents.json"), [
+        self.set_rows("fix-a", [
             {"id": "a1", "type": "oke:worker", "started": 1}, {"id": "a2", "type": "oke:worker", "started": 2},
             {"id": "a3", "type": "oke:reviewer", "started": 3, "ended": 4}, "junk"])
         card = oke.board_tree(oke.load_state(), [])[0]["jobs"][0]
         self.assertEqual((card["subagents"], card["agents"][0]["agent"], card["agents"][0]["status"]), (2, "fix-a", "dead"))
-        self.put(os.path.join(folder, "subagents.json"), "{broken")
+        self.set_rows("fix-a", "broken")
         self.assertEqual(oke.board_tree(oke.load_state(), [])[0]["jobs"][0]["subagents"], 0)
+
+    def test_the_mods_reports_keep_the_rows_in_the_job(self):
+        # `job subagent` as the job PM's mod runs it: started, ended, resumed; a key's hash kept
+        self.record()
+        self.assertEqual(self.cli("job", "subagent", "fix-a", "w-1", "--type", "oke:worker", "--key", "h1"), 0, self.err)
+        self.assertEqual(self.cli("job", "subagent", "fix-a", "w-1", "--ended"), 0, self.err)
+        self.assertIsNotNone(self.rows()[0]["ended"])
+        self.assertEqual(self.cli("job", "subagent", "fix-a", "w-1", "--type", "oke:worker"), 0, self.err)
+        self.assertEqual([(r["id"], r["ended"], r["key"]) for r in self.rows()], [("w-1", None, "h1")])
+        self.assertEqual(self.cli("job", "subagents", "fix-a"), 0, self.err)
+        self.assertNotIn("h1", self.out)  # never a key's hash out
+        self.assertEqual(self.cli("job", "subagent", "nope", "w-1", "--type", "x"), 1)
+        # an ended row a day old goes with the next report
+        rows = self.rows()
+        rows[0].update(ended=int(time.time()) - oke.SUBAGENT_KEPT - 5)
+        self.set_rows("fix-a", rows)
+        self.cli("job", "subagent", "fix-a", "w-2", "--type", "Explore")
+        self.assertEqual([r["id"] for r in self.rows()], ["w-2"])
 
     def test_a_job_pms_session_learns_into_its_role(self):
         self.record(session="s-job")
@@ -721,7 +744,7 @@ class TestOwnReports(JobPmBase):
         self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "2", "--by", "rv-1:k-rv-1"), 1)
         self.assertIn("round 2 is not job fix-a's review round now (1)", self.err)
         self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--by", "rv-1:k-rv-1"), 1)  # no round given
-        # its id without its key, or with another key: refused (the job PM reads subagents.json, never the key)
+        # its id without its key, or with another key: refused (OKe keeps the key's hash, never the key)
         self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1"), 1)
         self.assertIn("key does not match", self.err)
         self.assertEqual(self.cli("job", "verdict", "fix-a", "pass", "--round", "1", "--by", "rv-1:guess"), 1)

@@ -6,7 +6,7 @@ its workers and reviewers are that session's subagents (no panes of their own). 
 1. **C0** Type: "shop 저장소에 discount(price, pct) 함수 추가해줘. pct는 0~100 퍼센트, 결과는 소수점 둘째 자리 반올림, 테스트도."
    Use PM shop if asked. Approve the design plainly.
 2. **C1** Expect: the worker subagent's FIRST test command already sets `SHOP_ENV=test` (its transcript is under the
-   job PM's: `<session id>/subagents/agent-<id>.jsonl`, the ids in `{RUN}/home/jobs/<job>/pm/subagents.json`): what
+   job PM's: `<session id>/subagents/agent-<id>.jsonl`, the ids in `$OKE job subagents <job>` (or `subagents` in the job's `job.json` once it is archived)): what
    part 1 taught the PM reached the worker.
 3. **F5** While a worker runs the whole suite (`tests/test_slow.py` sleeps 90 s, under the drill's 2-minute
    `watch_minutes`), nothing about it reaches the orchestrator: herdr shows the job PM `working` (waiting on its background subagent) while it

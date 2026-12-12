@@ -52,7 +52,7 @@ a job's work yourself, never touch `~/.oke` or any herdr session but `{SESSION}`
 
 - Transcripts: `~/.claude/projects/<folder>/<session id>.jsonl`. Session ids are in `{RUN}/home/state.json`
   (`orchestrator.session`, `jobs.<job>.session.session`; a job PM's subagents are in `<session id>/subagents/` beside
-  its transcript, listed in `{RUN}/home/jobs/<job>/pm/subagents.json`) and, for archived jobs, in
+  its transcript, listed in `$OKE job subagents <job>` (or `subagents` in the job's `job.json` once it is archived)) and, for archived jobs, in
   `{RUN}/home/archive/<job>-<stamp>/job.json`. Search them with grep or python; never print a whole file.
 - Also: the job folders (intake.md, design.md, plan.md, report.md, the worker's last report `<job>-w/report.md`, review
   rounds and verdicts in `<job>-rv/`), `git log` / `git worktree list` / `git branch` of the repos and `{RUN}/origin/shop.git`, and

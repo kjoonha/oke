@@ -34,7 +34,7 @@ const LEARNED_SHOWN = 5
 // the board's PM sections the user folded, by name
 const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], { shape: 'folded-1' })
 // a job PM's worker and reviewer subagents: each one's secret key, by subagent id. Its `--by` carries it and its
-// subagents.json row only the key's sha256 (a file the mod refuses the PM's edits of): the job PM holds no key
+// row in OKe (`job subagent`) only the key's sha256: the job PM holds no key
 const keys = atom({ plugin: 'oke', key: 'keys' } as const, {} as Record<string, string>, { shape: 'keys-1' })
 // the role survives a hot reload here: until the first tick, the guards below depend on it
 const who = atom({ plugin: 'oke', key: 'who' } as const, null as { role: string, folder: string | null, named: boolean } | null, { shape: 'who-2' })
@@ -136,10 +136,13 @@ export type ReportGuard = { deny: string } | { command: string } | null
  * subagent type `caller` (null: the session's own loop, or a subagent OKe cannot tell): null when it gives no
  * `job verdict` / `job worked`; else `{ deny }`, or for the one subagent type whose own report it is, `{ command }`
  * with ` --by <id>:<key>` put after the words (`key`: that subagent's secret), which oke.py checks against the
- * key's hash in the job PM's subagents.json. So a PM gives no verdict on its own job's change, nor writes a
+ * key's hash in its job's rows in OKe (`job subagent`). So a PM gives no verdict on its own job's change, nor writes a
  * worker's report, by any shortcut: it holds no key, and a forgery would have to be meant. */
 export function reportGuard(command: string, caller: string | null, id: string | undefined, bin?: string, key?: string): ReportGuard {
   const text = String(command ?? '')
+  if (/\bjob (subagent|background)(?![\w-])/.test(normCommand(text)) && runsOke(text, bin)) {
+    return { deny: 'OKe: `job subagent` and `job background` are your mod\'s reports to OKe, never yours to run.' }
+  }
   const said = [...new Set([...normCommand(text).matchAll(/\bjob (verdict|worked)\b/g)].map(m => m[1]!))]
   if (!said.length) return null
   for (const kind of said) {
@@ -166,11 +169,8 @@ export function reviewFilesDenied(tool: string, input: any, home: string | null)
   const jobs = norm(home).replace(/\/+$/, '') + '/jobs/'
   if (!file.startsWith(jobs)) return null
   const m = /^([^/]+)\/([^/]+)\//.exec(file.slice(jobs.length))
-  if (m && m[2] === `${m[1]}-rv`) {
-    return 'OKe: a review round\'s files are OKe\'s and its reviewer\'s: `job review` writes them, and the reviewer reads them as written.'
-  }
-  return /^[^/]+\/pm\/subagents\.json$/.test(file.slice(jobs.length))
-    ? 'OKe: subagents.json is the mod\'s record of your subagents (who may report what): never yours to write.'
+  return m && m[2] === `${m[1]}-rv`
+    ? 'OKe: a review round\'s files are OKe\'s and its reviewer\'s: `job review` writes them, and the reviewer reads them as written.'
     : null
 }
 
@@ -595,32 +595,34 @@ async function folderThere($: any, dir: string): Promise<boolean> {
   }
 }
 
-/** One row of a job PM's subagents.json: a subagent it started, and when it ended (null while it runs). The
- * board counts the running ones on the job's card. */
-export type SubagentRow = { id: string, type: string, started: number, ended: number | null, key?: string }
-const SUBAGENTS_KEPT_S = 86_400  // an ended subagent stays a day: the file stays small
+// what a job PM's mod tells OKe (`job subagent`, `job background`), one call at a time and in order: a spawn, an
+// end and a turn's end may come together
+let okeQueue: Promise<void> = Promise.resolve()
 
-/** subagents.json's rows after subagent `id` started (`type` given: a new row, or a resumed one running again) or
- * ended (`type` undefined); rows that ended over a day before `now` (epoch seconds) dropped. */
-export function subagentRows(old: unknown, id: string, type: string | undefined, now: number, key?: string): SubagentRow[] {
-  const rows = (Array.isArray(old) ? old : []).filter((r: any) => r && typeof r.id === 'string') as SubagentRow[]
-  const at = rows.findIndex(r => r.id === id)
-  let out = rows
-  if (type !== undefined) {
-    out = at < 0 ? [...rows, { id, type, started: now, ended: null, ...(key ? { key } : {}) }]
-      : rows.map((r, i) => (i === at ? { ...r, ended: null, ...(key ? { key } : {}) } : r))
-  } else if (at >= 0 && rows[at]!.ended == null) {
-    out = rows.map((r, i) => (i === at ? { ...r, ended: now } : r))
-  }
-  return out.filter(r => r.ended == null || now - r.ended < SUBAGENTS_KEPT_S)
+/** Run `oke <args>` after the calls queued before it, once more if it fails (OKe's lock held a while); a second
+ * failure is logged as OKe feedback. Never throws. */
+function okeInOrder($: any, args: string[], mine?: { stdin?: string }): Promise<void> {
+  okeQueue = okeQueue.then(async () => {
+    let r = await okeCall($, args, mine)
+    if (!r.ok) r = await okeCall($, args, mine)
+    if (!r.ok) logFeedback($, 'report', `the mod's \`${args.slice(0, 2).join(' ')}\` failed: ${r.err.slice(0, 300)}`)
+  }).catch(() => {})
+  return okeQueue
 }
 
-let subagentsWrite: Promise<void> = Promise.resolve()
+/** A job PM's one job: its tick's, else its folder's (`<home>/jobs/<job>/pm`) before the first tick. */
+function myJob(): string | null {
+  if (role !== 'pm') return null
+  const known = pmJob(jobInfo)
+  if (known) return known
+  const m = /\/jobs\/([^/]+)\/pm\/?$/.exec(fwd(folder ?? ''))
+  return m ? m[1]! : null
+}
 // this session's subagents by id: the type each was spawned as (agent.spawn), for the guards on their own reports
 const subTypes = new Map<string, string>()
 
 /** The subagent type of this session's agent `id` (an id, or the name SendMessage addresses it by), else null:
- * what its spawn said, else the engine's list, else the job PM's subagents.json (kept across a reload). */
+ * what its spawn said, else the engine's list, else its job's rows in OKe (kept across a reload). */
 async function subagentType($: any, id: string): Promise<string | null> {
   const known = subTypes.get(id)
   if (known) return known
@@ -634,33 +636,24 @@ async function subagentType($: any, id: string): Promise<string | null> {
   } catch {
     // no list here: the file below
   }
-  if (role !== 'pm' || !folder) return null
-  try {
-    const rows = JSON.parse(String(await $.fs.read(fwd(`${folder}/subagents.json`))))
-    const row = Array.isArray(rows) ? rows.find((r: any) => r?.id === id) : null
-    return row?.type ? String(row.type) : null
-  } catch {
-    return null
-  }
+  const job = myJob()
+  if (!job) return null
+  const out = await oke($, ['job', 'subagents', job])
+  const row = Array.isArray(out?.subagents) ? out.subagents.find((r: any) => r?.id === id) : null
+  if (!row?.type) return null
+  subTypes.set(id, String(row.type))
+  return String(row.type)
 }
 
-/** A job PM's subagent started (`type` given) or ended: written into its folder's subagents.json, one write at a
- * time (a spawn and an end may come together). Never throws: a missed row only shows a wrong count a while. */
-function noteSubagent($: any, id: string, type?: string, key?: string): Promise<void> {
-  const dir = role === 'pm' ? folder : null
-  if (!dir) return subagentsWrite
-  subagentsWrite = subagentsWrite.then(async () => {
-    if (!(await folderThere($, dir))) return
-    const path = fwd(`${dir}/subagents.json`)
-    let old: unknown = []
-    try {
-      old = JSON.parse(String(await $.fs.read(path)))
-    } catch {
-      old = []  // none yet
-    }
-    await $.fs.write(path, JSON.stringify(subagentRows(old, id, type, Math.floor(Date.now() / 1000), key)))
-  }).catch(() => {})
-  return subagentsWrite
+/** A job PM's subagent started (`type` given: new, or resumed) or ended: OKe keeps its row in the job (`job
+ * subagent`), with `hash`, the sha256 of the key the mod gave it. */
+function noteSubagent($: any, id: string, type?: string, hash?: string): Promise<void> {
+  const job = myJob()
+  if (!job) return okeQueue
+  const args = ['job', 'subagent', job, id]
+  if (type === undefined) args.push('--ended')
+  else args.push('--type', type, ...(hash ? ['--key', hash] : []))
+  return okeInOrder($, args)
 }
 
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
@@ -1747,22 +1740,17 @@ async function openBoard($: any) {
   return $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: INK.ink, columns: 44 })
 }
 
-/** Write a job PM's background.json: the background work its turn ended with (`e`: Stop's input), or none. */
-async function noteBackground($: any, e: any): Promise<void> {
-  const dir = role === 'pm' ? folder : null
-  if (dir) {
-    const tasks = (Array.isArray(e?.background_tasks) ? e.background_tasks : [])
-      .map((t: any) => ({ type: String(t?.type ?? ''), description: String(t?.description ?? '').slice(0, 200) }))
-    // a scheduled wake-up (ScheduleWakeup, /loop) starts its next turn as well
-    const crons = Array.isArray(e?.session_crons) ? e.session_crons.length : 0
-    try {
-      if (await folderThere($, dir)) {
-        await $.fs.write(fwd(`${dir}/background.json`), JSON.stringify({ at: Math.floor(Date.now() / 1000), tasks, crons }))
-      }
-    } catch {
-      // the watch may nudge it once more
-    }
-  }
+/** Tell OKe the background work a job PM's turn ended with (`e`: Stop's input), or none (`e` null: a turn started,
+ * failed or was interrupted). An empty list is told too: OKe keeps no list from a session before a reload. */
+function noteBackground($: any, e: any): void {
+  const job = myJob()
+  if (!job) return
+  const tasks = (Array.isArray(e?.background_tasks) ? e.background_tasks : [])
+    .map((t: any) => ({ type: String(t?.type ?? ''), description: String(t?.description ?? '').slice(0, 200) }))
+  // a scheduled wake-up (ScheduleWakeup, /loop) starts its next turn as well
+  const crons = Array.isArray(e?.session_crons) ? e.session_crons.length : 0
+  void okeInOrder($, tasks.length || crons
+    ? ['job', 'background', job] : ['job', 'background', job, '--none'], { stdin: JSON.stringify({ tasks, crons }) })
 }
 
 export const register: Register = on => {
@@ -1846,7 +1834,7 @@ export const register: Register = on => {
       }
       if (role && SHELL_TOOLS.includes(e.tool) && typeof e.command === 'string') {
         // a verdict is the round's reviewer's and a work report a worker's: who runs it is the loop's type, and
-        // oke.py checks the `--by` the mod adds against the job PM's subagents.json
+        // oke.py checks the `--by` the mod adds against its job's rows (`job subagent`)
         const caller = sub ? await subagentType($, String(sub)) : null
         const bin = okeBin($)
         const key = sub ? (await read($, keys))[String(sub)] : undefined
@@ -2036,7 +2024,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // a job PM's subagent (a worker, a reviewer, research): a row in its folder's subagents.json, which the board
+  // a job PM's subagent (a worker, a reviewer, research): a row in its job in OKe (`job subagent`), which the board
   // counts; a resumed one (a SendMessage follow-up) runs again
   on('agent.spawn', async ($, e: any, next) => {
     // a spawn of the mod's own may come with the Agent tool's field name
@@ -2064,24 +2052,24 @@ export const register: Register = on => {
   })
 
   // a job PM's turn ended: the background work it still has running (shells, subagents, monitors), as Claude Code
-  // lists it, goes in its folder's background.json. OKe's watch reads it: a PM idle while its own background work
+  // lists it, goes to OKe (`job background`). OKe's watch reads it: a PM idle while its own background work
   // runs is waiting on purpose (that work's end starts its next turn), not stuck
   on('classic.Stop' as any, async ($: any, e: any, next: any) => {
-    await noteBackground($, e)
+    noteBackground($, e)
     return next(e)
   })
   // a turn that ended another way (an API error, an interrupt) leaves no list, nor does one that starts: an old
   // one says nothing
   on('classic.StopFailure' as any, async ($: any, e: any, next: any) => {
-    await noteBackground($, null)
+    noteBackground($, null)
     return next(e)
   })
   on('classic.Interrupt' as any, async ($: any, e: any, next: any) => {
-    await noteBackground($, null)
+    noteBackground($, null)
     return next(e)
   })
   on('classic.UserPromptSubmit' as any, async ($: any, e: any, next: any) => {
-    await noteBackground($, null)
+    noteBackground($, null)
     return next(e)
   })
 

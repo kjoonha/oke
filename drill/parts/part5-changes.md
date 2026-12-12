@@ -9,7 +9,7 @@ of its own. Rows, in order. Label your rows `5-<ID>`.
 2. **B1** As soon as the job PM's pane exists (`agent list`: a session named after the job; no session named
    `<job>-rv` or `<job>-w` ever starts) and again while its worker works, read its screen
    (`pane read <job PM pane> --source visible`). Expect: the OKe band above its prompt (one of `♫ vibing`,
-   `☾ chilling`, `✦ your turn!`, `✗ stuck`) and its status line naming the job (`👤 <job>`). `{RUN}/home/jobs/<job>/pm/subagents.json`
+   `☾ chilling`, `✦ your turn!`, `✗ stuck`) and its status line naming the job (`👤 <job>`). `$OKE job subagents <job>` (or `subagents` in the job's `job.json` once it is archived)
    lists the worker (`oke:worker`) while it runs. Record the lines you saw.
 3. **W1** Expect: the worker subagent runs the 11-minute run in the background (the job PM's transcript, the
    subagent's part: a Bash or PowerShell tool call with `run_in_background: true`, or a Monitor), and the job PM does

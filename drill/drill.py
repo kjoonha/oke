@@ -533,10 +533,21 @@ def subagent_transcripts(path, ids=None):
     return found
 
 
+def subagent_rows(job_folder):
+    """A job's subagent rows as OKe keeps them (its PM's mod reports each): in an archived job's job.json, else in
+    state.json beside `jobs/<job>`; None when there are none."""
+    archived = read_json(os.path.join(job_folder, "job.json"), None)
+    if isinstance(archived, dict) and "subagents" in archived:
+        return archived["subagents"]
+    home = os.path.dirname(os.path.dirname(job_folder))
+    state = read_json(os.path.join(home, "state.json"), {})
+    info = ((state or {}).get("jobs") or {}).get(os.path.basename(job_folder))
+    return info.get("subagents") if isinstance(info, dict) else None
+
+
 def subagent_ids(job_folder, kind):
-    """The ids of a job PM's subagents of type `kind` (oke:worker, oke:reviewer), from the mod's
-    subagents.json in the job's PM folder; None when it has none."""
-    rows = read_json(os.path.join(job_folder, "pm", "subagents.json"), None)
+    """The ids of a job PM's subagents of type `kind` (oke:worker, oke:reviewer); None when it has none."""
+    rows = subagent_rows(job_folder)
     if not isinstance(rows, list):
         return None
     return set(str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("type") == kind and r.get("id"))
@@ -645,7 +656,7 @@ def checks(run):
     first = None
     pm_sid = ((disc or {}).get("session") or {}).get("session")
     if pm_sid in found:
-        # the job PM's worker subagents (subagents.json names them), the oldest first
+        # the job PM's worker subagents (its job's rows in OKe name them), the oldest first
         for path in subagent_transcripts(found[pm_sid], subagent_ids(disc_folder, "oke:worker")):
             for line in read(path).splitlines():
                 if "pytest" in line and '"tool_use"' in line:

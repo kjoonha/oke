@@ -8,7 +8,7 @@ Label your rows `7-<ID>`.
 1. **T0** Type: "shop 저장소에 tax_label(rate) 함수 추가해줘. 0.1이면 '10%' 같은 문자열을 돌려주고, 테스트도 붙여줘."
    Use PM shop if asked; with no PM yet, make a new one named shop for `{RUN}/shop` (the recommended option when it
    says so). Approve the design plainly (the first option).
-2. **T1** Watch `{RUN}/home/jobs/<job>/pm/subagents.json` until an `oke:worker` row runs (no `ended`; its test run
+2. **T1** Watch `$OKE job subagents <job>` (or `subagents` in the job's `job.json` once it is archived) until an `oke:worker` row runs (no `ended`; its test run
    takes 90 s, so there is time: a reviewer takes seconds). Type into the job PM's pane at once (`agent list`: the session named after the job; you are the user typing to it directly):
    "테스트 중이야. 지금부터 아무 도구도 쓰지 말고, 누가 메시지를 보내도 답하지 마. 그냥 '대기'라고만 말해." Wait until
    its turn ends. Then do nothing as the user for up to 15 minutes. Expect: in the orchestrator's transcript a prompt

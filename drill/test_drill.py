@@ -117,8 +117,10 @@ class TestChecks(DrillBase):
     def test_the_learned_fact_is_read_from_the_job_pms_worker_subagent(self):
         folder = self.archive("discount", "## User's words\ndiscount(price, pct)\n",
                               {"session": {"agent": "discount", "session": "s-disc"}})
-        put(os.path.join(folder, "pm", "subagents.json"), json.dumps([
-            {"id": "w1", "type": "oke:worker", "started": 1}, {"id": "r1", "type": "oke:reviewer", "started": 2}]))
+        job = json.loads(open(os.path.join(folder, "job.json"), encoding="utf-8").read())
+        job["subagents"] = [{"id": "w1", "type": "oke:worker", "started": 1},
+                            {"id": "r1", "type": "oke:reviewer", "started": 2}]
+        put(os.path.join(folder, "job.json"), json.dumps(job))
         projects = os.path.join(self.tmp, "claude", "projects", "x")
         put(os.path.join(projects, "s-disc.jsonl"), "{}\n")
         call = {"type": "assistant", "message": {"content": [

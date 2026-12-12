@@ -1561,7 +1561,6 @@ def cmd_spawn(args):
 FINAL_TYPES = ("done", "question", "blocked", "failed")
 WATCH_FILE = "watch.json"  # in OKe's home: each watched job PM's state and since when: {job: [state, epoch]}
 GONE_GRACE = 30  # seconds a job PM may be missing from its runtime's list before it counts as gone (a start, a blip)
-BACKGROUND_FILE = "background.json"  # in a job PM's folder: its background work at its last turn's end (the mod's)
 
 
 def watch_seconds():
@@ -1617,12 +1616,12 @@ def pm_state(state, job, agents=None):
     return a.get("agent_status") or "unknown"
 
 
-def background_runs(job):
+def background_runs(job, state=None):
     """Did job `job`'s PM end its last turn with background work of its own still running (a shell, a subagent, a
-    monitor, a scheduled wake-up), as Claude Code listed it to its mod (background.json)? Then it waits on purpose:
-    that work's end starts its next turn. The mod clears the list when a turn starts and when one ends another way
-    (an API error, an interrupt), so a list there is the last turn's."""
-    data = read_json(os.path.join(pm_job_dir(job), BACKGROUND_FILE), None)
+    monitor, a scheduled wake-up), as Claude Code listed it to its mod (`job background`, kept in the job)? Then it
+    waits on purpose: that work's end starts its next turn. The mod clears the list when a turn starts and when one
+    ends another way (an API error, an interrupt), so a list there is the last turn's."""
+    data = ((state or load_state())["jobs"].get(job) or {}).get("background")
     return isinstance(data, dict) and bool(data.get("tasks") or data.get("crons"))
 
 
@@ -1662,7 +1661,7 @@ def watch_nudges(state, agents=None, now=None):
             line = ("blocked:%s:%d:%d" % (name, int(at), periods), "job %s: its PM waits at a dialog or a question" % name)
         elif st == "gone" and now - at >= GONE_GRACE:
             line = ("gone:%s:%d:%d" % (name, int(at), periods), "job %s: its PM's session is gone" % name)
-        elif st == "idle" and periods and not background_runs(name):
+        elif st == "idle" and periods and not background_runs(name, state):
             line = ("idle:%s:%d:%d" % (name, int(at), periods),
                     "job %s: its PM is idle for %d min and owes a report" % (name, int((now - at) // 60)))
         if line:
@@ -2074,13 +2073,87 @@ def seal_broken(seal):
     return sorted(p for p, h in (seal or {}).items() if file_sha256(p) != h)
 
 
-SUBAGENTS_FILE = "subagents.json"  # in a job's PM folder: the mod's rows of its subagents ({id, type, ended})
+SUBAGENT_KEPT = 86400  # seconds an ended subagent's row stays in its job: the record stays small
+
+
+def subagent_rows(info):
+    """Job `info`'s PM's subagents as its mod reported them (`job subagent`): [{id, type, started, ended, key?}]."""
+    rows = (info or {}).get("subagents")
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)] if isinstance(rows, list) else []
+
+
+def cmd_job_subagent(args):
+    """`job subagent <job> <id> --type T [--key H]` (started, or resumed) or `--ended`: the job PM's mod reports
+    its subagent, and OKe keeps the row in the job. `key`: the sha256 of the secret the mod gave it (subagent_problem).
+    Rows that ended over a day ago go."""
+    now = int(time.time())
+    with locked():
+        state = load_state()
+        info = state["jobs"].get(args.slug)
+        if info is None:
+            return fail("unknown job %s" % args.slug)
+        rows = subagent_rows(info)
+        at = next((i for i, r in enumerate(rows) if r["id"] == args.id), None)
+        if args.ended:
+            if at is not None and rows[at].get("ended") is None:
+                rows[at] = dict(rows[at], ended=now)
+        elif args.type:
+            row = {"ended": None}
+            if args.key:
+                row["key"] = args.key
+            rows = rows + [dict(row, id=args.id, type=args.type, started=now)] if at is None else \
+                [dict(r, **row) if i == at else r for i, r in enumerate(rows)]
+        else:
+            return fail("give --type (started) or --ended")
+        info["subagents"] = [r for r in rows if r.get("ended") is None or now - r["ended"] < SUBAGENT_KEPT]
+        save_state(state)
+    return 0
+
+
+def cmd_job_subagents(args):
+    """`job subagents <job>`: its PM's subagents (id, type, started, ended), never their keys."""
+    info = load_state()["jobs"].get(args.slug)
+    if info is None:
+        return fail("unknown job %s" % args.slug)
+    print(json.dumps({"job": args.slug, "subagents": [{k: v for k, v in r.items() if k != "key"}
+                                                      for r in subagent_rows(info)]}))
+    return 0
+
+
+def cmd_job_background(args):
+    """`job background <job>` with {"tasks": [...], "crons": N} on stdin, or `--none`: the background work the job
+    PM's last turn ended with (its mod's; background_runs)."""
+    data = {}
+    if not args.none:
+        try:
+            data = json.loads(stdin_text() or "{}")
+        except ValueError:
+            return fail("job background reads {\"tasks\": [...], \"crons\": N} on stdin")
+    tasks = [{"type": str(t.get("type", ""))[:40], "description": str(t.get("description", ""))[:200]}
+             for t in (data.get("tasks") or []) if isinstance(t, dict)] if isinstance(data, dict) else []
+    try:
+        crons = int(data.get("crons") or 0) if isinstance(data, dict) else 0
+    except (TypeError, ValueError):
+        crons = 0
+    if not (tasks or crons) and "background" not in (load_state()["jobs"].get(args.slug) or {}):
+        return 0  # nothing to clear: neither the lock nor a write (every turn of a job PM tells it)
+    with locked():
+        state = load_state()
+        info = state["jobs"].get(args.slug)
+        if info is None:
+            return fail("unknown job %s" % args.slug)
+        if tasks or crons:
+            info["background"] = {"at": int(time.time()), "tasks": tasks, "crons": crons}
+        elif info.pop("background", None) is None:
+            return 0  # nothing to clear: no write
+        save_state(state)
+    return 0
 
 
 def subagent_problem(job, by, kind):
     """Why `--by <id>:<key>` may not run `job <kind>` (verdict: an oke:reviewer's, worked: an oke:worker's) for
     job `job`, else None: `id` names a subagent of the job's PM that runs now (its `ended` null), of that type, and
-    `key` is its secret: its row in subagents.json holds the key's sha256. The job PM's mod makes the key when it
+    `key` is its secret: its row (the mod's `job subagent`) holds the key's sha256. The job PM's mod makes the key when it
     spawns the subagent and adds `--by` to that subagent's own commands only, so a verdict or a work report comes
     from one alone: the job PM, and any code it runs, never holds the key."""
     want = "oke:reviewer" if kind == "verdict" else "oke:worker"
@@ -2089,8 +2162,7 @@ def subagent_problem(job, by, kind):
     if not by:
         return "only %s runs `job %s` (its mod adds who it is)" % (who, kind)
     sid, _, key = by.partition(":")
-    rows = read_json(os.path.join(pm_job_dir(job), SUBAGENTS_FILE), [])
-    row = next((r for r in rows if isinstance(r, dict) and r.get("id") == sid), None) if isinstance(rows, list) else None
+    row = next((r for r in subagent_rows(load_state()["jobs"].get(job)) if r["id"] == sid), None)
     if row is None or row.get("type") != want or row.get("ended") is not None:
         return "%s is no running %s of job %s's PM: only %s runs `job %s`" % (sid, want, job, who, kind)
     if not key or not row.get("key") or hashlib.sha256(key.encode("utf-8")).hexdigest() != row["key"]:
@@ -2098,22 +2170,36 @@ def subagent_problem(job, by, kind):
     return None
 
 
-def lose_subagents(job, before=None, folder=None):
-    """Job `job`'s PM session is gone (closed, killed, or started again): its subagents died with it. Their rows
-    still running in subagents.json end now (`lost`), so the board counts none and `--by` takes none of them;
-    seen live: rows of a killed PM's subagents stayed running for good. `before`: only rows started before then
-    (a new session's own subagents run on). `folder`: its PM folder, when not where an open job's is."""
-    path = os.path.join(folder or pm_job_dir(job), SUBAGENTS_FILE)
-    rows = read_json(path, None)
-    lost = (lambda r: isinstance(r, dict) and r.get("ended") is None and (
+def lost_rows(rows, before=None, now=None):
+    """`rows` with each still running (started before `before`, if given) ended now as `lost`."""
+    now = int(now or time.time())
+    lost = (lambda r: r.get("ended") is None and (
         before is None or not isinstance(r.get("started"), (int, float)) or r["started"] < before))
-    if not isinstance(rows, list) or not any(lost(r) for r in rows):
-        return
-    now = int(time.time())
-    try:
-        write_json_atomic(path, [dict(r, ended=now, lost=True) if lost(r) else r for r in rows])
-    except (IOError, OSError):
-        pass
+    return [dict(r, ended=now, lost=True) if lost(r) else r for r in rows]
+
+
+def lose_subagents(job, before=None):
+    """Job `job`'s PM session is gone (closed, killed, or started again): its subagents and background work died
+    with it. Their rows still running end now (`lost`), so the board counts none and `--by` takes none of them; seen
+    live: rows of a killed PM's subagents stayed running for good. Its background list goes too, or the watch would
+    take the new session for one waiting on it. `before`: only what was there before then (a new session's own runs
+    on)."""
+    with locked():
+        state = load_state()
+        info = state["jobs"].get(job)
+        if info is None:
+            return
+        rows = subagent_rows(info)
+        new = lost_rows(rows, before)
+        changed = new != rows
+        if changed:
+            info["subagents"] = new
+        bg = info.get("background")
+        if bg is not None and (before is None or not isinstance(bg, dict) or (bg.get("at") or 0) < before):
+            info.pop("background")
+            changed = True
+        if changed:
+            save_state(state)
 
 
 def cmd_job_verdict(args):
@@ -2477,9 +2563,9 @@ def job_step(job, info):
     return step
 
 
-def board_node(job, record, agents):
+def board_node(job, record, agents, state=None):
     """Job `job`'s PM on the board: its status in the runtime (`agents`: that runtime's list; None: not
-    listed), its board.md, task list and cost from its folder, and its running subagents (subagents.json).
+    listed), its board.md, task list and cost from its folder, and its running subagents (its job's rows).
     """
     folder = pm_job_dir(job)
     a = live_agent(record, agents or []) if record.get("agent") else None
@@ -2497,17 +2583,15 @@ def board_node(job, record, agents):
     status = (a.get("agent_status") if a else "dead") if record.get("agent") else "never"
     return {"agent": job, "role": "pm", "status": status,
             "pane": (a or {}).get("pane_id") or record.get("pane"),
-            "board": board, "subagents": running_subagents(folder),
+            "board": board, "subagents": running_subagents(job, state),
             "cost": cost if isinstance(cost, (int, float)) else None,
             "todos": [{"content": str(t.get("content", "")), "status": str(t.get("status", "pending"))}
                       for t in todos]}
 
 
-def running_subagents(folder):
-    """How many of a job PM's subagents run now: the entries of its subagents.json (the mod's list:
-    [{"id", "type", "started", "ended"}]) with no `ended`. 0 when there is none or it cannot be read."""
-    rows = read_json(os.path.join(folder, "subagents.json"), [])
-    return len([r for r in rows if isinstance(r, dict) and not r.get("ended")]) if isinstance(rows, list) else 0
+def running_subagents(job, state=None):
+    """How many of job `job`'s PM's subagents run now: its rows (`job subagent`) with no `ended`."""
+    return len([r for r in subagent_rows((state or load_state())["jobs"].get(job)) if not r.get("ended")])
 
 
 def board_tree(state, agents, only_key=None, only_job=None):
@@ -2539,7 +2623,7 @@ def board_tree(state, agents, only_key=None, only_job=None):
                 continue
             info = state["jobs"][job]
             record = job_pm_record(state, job)
-            node = board_node(job, record, listed(record) if record.get("agent") else None)
+            node = board_node(job, record, listed(record) if record.get("agent") else None, state)
             if node["status"] in ("dead", "never") and info.get("phase") in DONE_PHASES:
                 node["status"] = "off"  # its job is done: nothing for it to do, not stuck
             waiting = (pending_items(job, info) or [None])[0]
@@ -3077,9 +3161,10 @@ def cmd_job(args):
         return cmd_job_tell(args)
     if args.action == "handover":
         return cmd_job_handover(args)
-    if args.action in ("work", "review", "verdict", "worked"):
+    if args.action in ("work", "review", "verdict", "worked", "subagent", "subagents", "background"):
         return {"work": cmd_job_work, "review": cmd_job_review, "verdict": cmd_job_verdict,
-                "worked": cmd_job_worked}[args.action](args)
+                "worked": cmd_job_worked, "subagent": cmd_job_subagent, "subagents": cmd_job_subagents,
+                "background": cmd_job_background}[args.action](args)
     if args.action == "dismiss":  # the user's click on the board's X
         return dismiss_job(args.slug)
     if args.action == "new" and getattr(args, "intake", None):
@@ -3448,7 +3533,7 @@ def job_pm_running(job, fresh=False):
         return "alive"
     # a resumed session gets its conversation back, never its subagents: the rows of the old session's go once
     # this one runs (gone), and only when the runtime said the old one was gone (a herdr hiccup is no answer)
-    t0 = time.time()
+    t0 = int(time.time())  # as a row's `started` and a list's `at`: whole seconds
     gone = (lambda how: (lose_subagents(job, before=t0) if live is False else None) or how)
     old = job_pm_record(state, job)
     old_pane, old_terminal = old.get("pane"), old.get("terminal")
@@ -4967,7 +5052,7 @@ def archive_locked(state, job):
         except PermissionError:
             return {"job": job, "held": True}  # Windows: a process holds a file in it
         # its job PM closed with the archive: its subagents with it
-        lose_subagents(job, folder=os.path.join(dst, "pm"))
+        state["jobs"][job]["subagents"] = lost_rows(subagent_rows(state["jobs"][job]))
         if key in state["pms"]:  # a removed PM has no wiki to count in: none is made again for it
             try:
                 record_wiki_use(dst, key)
@@ -5622,6 +5707,16 @@ def build_parser():
     jv.add_argument("--text", default="-", help="the findings (`-`: stdin)")
     jv.add_argument("--round", help="the round your prompt names (`Job <job> r<N>: ...`)")
     jv.add_argument("--by", help=argparse.SUPPRESS)  # the reviewer subagent's id: its mod adds it
+    jsa = job_sub.add_parser("subagent", help=argparse.SUPPRESS)  # the job PM's mod: a subagent started or ended
+    jsa.add_argument("slug")
+    jsa.add_argument("id")
+    jsa.add_argument("--type")
+    jsa.add_argument("--key")
+    jsa.add_argument("--ended", action="store_true")
+    job_sub.add_parser("subagents", help="a job PM's subagents (id, type, started, ended)").add_argument("slug")
+    jbg = job_sub.add_parser("background", help=argparse.SUPPRESS)  # the job PM's mod: its turn's background work
+    jbg.add_argument("slug")
+    jbg.add_argument("--none", action="store_true")
     jwd = job_sub.add_parser("worked", help="the worker: its report, on stdin")
     jwd.add_argument("slug")
     jwd.add_argument("--text", default="-", help="the report (`-`: stdin)")
