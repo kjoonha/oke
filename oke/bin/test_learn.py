@@ -2122,6 +2122,9 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(self.cli("learn", "migrate", "--undo"), 0, self.err)
         self.assertIn("Never push", self.memory("backend"))
         self.assertFalse(os.path.exists(os.path.join(folder, "rules.md")))
+        learn.migrate_quietly()  # a session start after the undo: the user's choice stands
+        self.assertIn("Never push", self.memory("backend"))
+        self.assertFalse(os.path.exists(os.path.join(folder, "rules.md")))
 
     def test_a_pm_seeded_from_git_reads_commit_messages_and_no_user_facts(self):
         import testutil

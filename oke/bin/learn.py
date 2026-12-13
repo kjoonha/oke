@@ -3,6 +3,7 @@ is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki
 import calendar
 import datetime
 import difflib
+import glob
 import io
 import json
 import os
@@ -1246,15 +1247,21 @@ def undo_migration(force=False):
                 files.write_text_atomic(dst, core.wiki.read_text(src))
             elif f == "rules.md" and os.path.exists(dst):
                 os.remove(dst)
+        core.wiki.log(m["folder"], "migrate --undo", "memory.md, rules.md and .meta.json put back from " + keep)
         done.append(name)
     os.rename(migration_path(), migration_path() + ".undone-" + time.strftime("%Y%m%dT%H%M%S"))
     return done
 
 
+def migration_undone():
+    """Whether the user undid the migration: a hook never runs it again then (`oke learn migrate` still does)."""
+    return bool(glob.glob(glob.escape(migration_path()) + ".undone-*"))
+
+
 def migrate_quietly(state=None):
     """The migration at a hook (`state`: the one it read): under the curator's lock, never in its way, never
-    failing the hook."""
-    if os.path.exists(migration_path()) or not core.try_lock("learn-apply"):
+    failing the hook, and never again once the user undid it."""
+    if os.path.exists(migration_path()) or migration_undone() or not core.try_lock("learn-apply"):
         return
     try:
         migrate_rules(state=state)
