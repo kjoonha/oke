@@ -126,7 +126,10 @@ async function sha256(text: string): Promise<string> {
  * variable, or the plugin's bin folder `bin`. Never the bare letters "oke", which "invoke", "token" and "broken" hold. */
 export function runsOke(command: string, bin?: string): boolean {
   const c = fwd(String(command ?? '')).toLowerCase()
-  return /oke\.py\b|\/bin\/oke(?![\w.-])/.test(c) || /\$\{?oke\b|%oke%|\$env:oke\b/.test(c) || (!!bin && c.includes(fwd(bin).toLowerCase()))
+  return /oke\.py\b|\/bin\/oke(?![\w.-])/.test(c) || /\$\{?oke\b|%oke%|\$env:oke\b/.test(c)
+    // the launcher by its bare name: `cd "$CLAUDE_PLUGIN_ROOT/bin" && sh oke ...`, `./oke ...`, on PATH
+    || /(^|[\s;&|("'])(\.\/)?oke["']?\s+[a-z]/.test(c)
+    || (!!bin && c.includes(fwd(bin).toLowerCase()))
 }
 
 export type ReportGuard = { deny: string } | { command: string } | null

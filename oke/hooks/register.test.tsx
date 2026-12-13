@@ -1926,8 +1926,16 @@ test('only the round\'s reviewer gives `job verdict`, only a worker `job worked`
 })
 
 test('the oke CLI is oke.py, the launcher, the OKE variable or the plugin\'s bin folder, never the letters "oke"', () => {
-  for (const c of ['sh "C:/q/bin/oke" job verdict a pass', 'sh /q/bin/oke status']) expect([c, runsOke(c)]).toEqual([c, true])
-  for (const c of ['sh /q/bin/okey x', 'cat /q/bin/oke-notes.txt']) expect([c, runsOke(c)]).toEqual([c, false])
+  for (const c of ['sh "C:/q/bin/oke" job verdict a pass', 'sh /q/bin/oke status',
+    'cd "$CLAUDE_PLUGIN_ROOT/bin" && sh oke job subagent a b', './oke job worked a', 'oke status', 'sh "oke" job x']) {
+    expect([c, runsOke(c)]).toEqual([c, true])
+  }
+  for (const c of ['sh /q/bin/okey x', 'cat /q/bin/oke-notes.txt', 'cat oke.txt', 'ls oke/', 'git log -- oke']) {
+    expect([c, runsOke(c)]).toEqual([c, false])
+  }
+  // the launcher by its bare name forges no subagent row either
+  expect(reportGuard('cd "$CLAUDE_PLUGIN_ROOT/bin" && sh oke job subagent calc-sub w1 --type oke:worker', null, undefined))
+    .toEqual({ deny: expect.stringMatching(/never yours to run/) })
   for (const c of ['python "C:/p/bin/oke.py" status', '$OKE status', '${OKE} status', '& $env:OKE status', '%OKE% status',
     '"C:\\p\\bin\\other" x']) {
     expect([c, runsOke(c, 'C:/p/bin')]).toEqual([c, true])
