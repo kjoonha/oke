@@ -665,15 +665,14 @@ class TestCurator(LearnBase):
     def test_a_hung_extraction_says_what_it_printed(self):
         # seen live: only "claude -p took more than 300 s", with nothing to find the cause by
         import subprocess
-        hung = subprocess.CompletedProcess([], oke.TIMED_OUT, b"\n(OKe stopped it after 300 s)",
-                                           b"Waiting for login...\n")
+        hung = subprocess.CompletedProcess([], oke.TIMED_OUT, b"", b"Waiting for login...\n")
         with mock.patch.object(oke, "run_timed", return_value=hung):
             with self.assertRaises(RuntimeError) as got:
                 learn.run_model(oke, "hi")
         self.assertIn("took more than 300 s", str(got.exception))
         self.assertIn("model sonnet", str(got.exception))
         self.assertIn("it printed: Waiting for login...", str(got.exception))
-        silent = subprocess.CompletedProcess([], oke.TIMED_OUT, b"\n(OKe stopped it after 300 s)", b"")
+        silent = subprocess.CompletedProcess([], oke.TIMED_OUT, b"", b"")
         with mock.patch.object(oke, "run_timed", return_value=silent):
             with self.assertRaises(RuntimeError) as got:
                 learn.run_model(oke, "hi")

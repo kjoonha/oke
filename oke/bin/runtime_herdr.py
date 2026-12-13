@@ -13,6 +13,7 @@ import stat
 import subprocess
 import time
 
+from core import GIT_TIMEOUT, TIMED_OUT, run_timed
 from files import replace_file, write_private, write_text_atomic  # noqa: F401 (callers import them from here too)
 
 REQUIRED_COMMANDS = ("agent start", "agent prompt", "agent wait", "agent read",
@@ -40,23 +41,27 @@ def run_herdr(args):
     """Return (exit code, stdout, stderr). Raises HerdrError when herdr cannot run
     or hangs: a hung herdr must not freeze a wait or hold a lock forever."""
     try:
-        p = subprocess.Popen(herdr_argv() + list(args), stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = run_timed(herdr_argv() + list(args), HERDR_TIMEOUT, stdin=subprocess.DEVNULL,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except (OSError, ValueError) as e:
         raise HerdrError("herdr_unavailable", str(e))
-    try:
-        out, err = p.communicate(timeout=HERDR_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        try:
-            p.communicate(timeout=5)  # a child that inherited the pipes may keep them open
-        except subprocess.TimeoutExpired:
-            pass
+    if p.returncode == TIMED_OUT:
         raise HerdrError("herdr_unavailable", "herdr %s did not answer in %d s"
                          % (" ".join(args[:2]), HERDR_TIMEOUT))
-    return (p.returncode,
-            out.decode("utf-8", "replace").replace("\r\n", "\n"),
-            err.decode("utf-8", "replace").replace("\r\n", "\n"))
+    return p.returncode, text_of(p.stdout), text_of(p.stderr)
+
+
+def text_of(data):
+    """A child's output as text, with Unix line ends."""
+    return data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def git(*args, **kw):
+    """(exit code, stdout, stderr) of `git <args>`, stopped after GIT_TIMEOUT: a git that hangs (a
+    credential prompt, a lock) must not freeze OKe. TIMED_OUT when it was stopped."""
+    p = run_timed(["git"] + list(args), kw.pop("timeout", GIT_TIMEOUT), stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    return p.returncode, text_of(p.stdout), text_of(p.stderr)
 
 
 def parse_json(text):
@@ -344,39 +349,43 @@ def mark_group(group, repo):
             f.write(norm_path(repo) + u"\n")
 
 
+def worktree_list(repo):
+    """[(path, branch or None)] of every worktree git lists for `repo`, the main checkout first;
+    [] when git cannot tell."""
+    code, out, _ = git("-C", repo, "worktree", "list", "--porcelain")
+    if code != 0:
+        return []
+    found = []
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            found.append([line[len("worktree "):], None])
+        elif line.startswith("branch refs/heads/") and found:
+            found[-1][1] = line[len("branch refs/heads/"):]
+    return [tuple(f) for f in found]
+
+
 def registered(repo, path):
     """Whether git lists `path` as a worktree of `repo`."""
     if not repo:
         return False
-    p = subprocess.Popen(["git", "-C", repo, "worktree", "list", "--porcelain"],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    out = p.communicate()[0].decode("utf-8", "replace")
     want = norm_path(path)
-    return any(norm_path(line[len("worktree "):]) == want
-               for line in out.splitlines() if line.startswith("worktree "))
+    return any(norm_path(p) == want for p, _ in worktree_list(repo))
 
 
 def checkout_of(repo, branch):
     """The folder of a linked worktree of `repo` that has `branch` checked out (wherever it
     is: an older OKe made them elsewhere), or None. The main checkout never counts."""
-    p = subprocess.Popen(["git", "-C", repo, "worktree", "list", "--porcelain"],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    out = p.communicate()[0].decode("utf-8", "replace")
-    here, first = None, True
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            here, first = line[len("worktree "):], here is None
-        elif line == "branch refs/heads/" + branch and not first and os.path.isdir(here):
-            return os.path.normpath(here)
+    for path, on in worktree_list(repo)[1:]:
+        if on == branch and os.path.isdir(path):
+            return os.path.normpath(path)
     return None
 
 
 def toplevel(path):
     """The top folder of the git checkout `path` is in (a job's path may be a subfolder)."""
-    p = subprocess.Popen(["git", "-C", path, "rev-parse", "--show-toplevel"],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    out = p.communicate()[0].decode("utf-8", "replace").strip()
-    return os.path.normpath(out) if p.returncode == 0 and out else path
+    code, out, _ = git("-C", path, "rev-parse", "--show-toplevel")
+    out = out.strip()
+    return os.path.normpath(out) if code == 0 and out else path
 
 
 def has_worktrees():
@@ -398,15 +407,21 @@ def reply_field(reply, *keys):
 def main_checkout(path):
     """The top folder of the main checkout of the repository `path` is in (also for a linked
     worktree), or None outside git or for a bare repository."""
-    p = subprocess.Popen(["git", "-C", path, "rev-parse", "--git-common-dir"],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    out = p.communicate()[0].decode("utf-8", "replace").strip()
-    if p.returncode != 0 or not out:
+    code, out, _ = git("-C", path, "rev-parse", "--git-common-dir")
+    out = out.strip()
+    if code != 0 or not out:
         return None
     common = os.path.normpath(os.path.join(path, out))
     if os.path.basename(common).lower() != ".git":
         return None
     return os.path.dirname(common)
+
+
+def forget_worktree(repo, path):
+    """Drop git's record of the worktree at `path` once its folder is gone: that one only. Never
+    `git worktree prune`, which would also forget the user's worktrees on a drive not mounted now."""
+    if repo and not os.path.isdir(path):
+        git("-C", repo, "worktree", "remove", path)  # a missing folder: git drops just its record
 
 
 def git_worktree_add(repo, path, branch, start=None):
@@ -415,21 +430,34 @@ def git_worktree_add(repo, path, branch, start=None):
     if os.path.exists(path) and (not os.path.isdir(path) or os.listdir(path)):
         raise HerdrError("worktree_failed", "folder %s is already there and is not the worktree of %s: "
                          "move it away first" % (path, branch))
-    exists = subprocess.call(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
-    # a folder deleted by hand stays in git's list and blocks the add
-    subprocess.call(["git", "-C", repo, "worktree", "prune"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    args = ["git", "-C", repo, "worktree", "add"] + (
-        [path, branch] if exists else ["-b", branch, path] + ([start] if start else []))
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    err = p.communicate()[1]
-    if p.returncode != 0:
+    exists = git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)[0] == 0
+    # a worktree folder deleted by hand stays in git's list and blocks the add: at this path, or on this branch
+    want = norm_path(path)
+    for there, on in worktree_list(repo)[1:]:
+        if (on == branch or norm_path(there) == want) and not os.path.isdir(there):
+            forget_worktree(repo, there)
+    code, _, err = git(*(["-C", repo, "worktree", "add"] + (
+        [path, branch] if exists else ["-b", branch, path] + ([start] if start else []))))
+    if code != 0:
         if not exists:  # git may have made the branch before the checkout failed
-            subprocess.call(["git", "-C", repo, "worktree", "prune"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.call(["git", "-C", repo, "branch", "-q", "-D", branch],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        raise HerdrError("worktree_failed", err.decode("utf-8", "replace").strip())
+            forget_worktree(repo, path)
+            git("-C", repo, "branch", "-q", "-D", branch)
+        raise HerdrError("worktree_failed", err.strip())
+
+
+def git_worktree_remove(path, main=None, force=False):
+    """Remove the git worktree at `path`; its branch stays (as herdr does). `main`: the main
+    checkout, when known. A folder already gone has only git's record of it dropped."""
+    if main is None:
+        main = main_checkout(path)
+    if not os.path.isdir(path):
+        forget_worktree(main, path)
+        return
+    # Run from the main checkout: on Windows git cannot delete the folder it runs in.
+    # Without --force, git refuses a worktree with changes, like herdr does.
+    code, _, err = git(*(["-C", main, "worktree", "remove"] + (["--force"] if force else []) + [path]))
+    if code != 0:
+        raise HerdrError("worktree_failed", err.strip())
 
 
 def wait_closed(wid):
@@ -472,17 +500,22 @@ def remove_checkout(path, repo, force):
     """`git worktree remove` of `path`, again for a while when Windows still locks the folder.
     git deletes the checkout's files and its own record of it even when some file stays
     locked; from then on git knows no worktree there ("is not a working tree"), and what is
-    left is deleted directly, until it is gone or the tries run out."""
-    import runtime_bg  # it imports this module
+    left is deleted directly, until it is gone or the tries run out. An empty folder (what an
+    earlier removal left while Windows held it) is only taken away."""
     was_registered = registered(repo, path)
     by_hand = False
     for attempt in range(REMOVE_TRIES):
         if attempt:
             time.sleep(REMOVE_POLL)
         if not os.path.isdir(path):
-            if repo:
-                runtime_bg.git_worktree_remove(path, repo, force=force)  # prunes git's list
+            forget_worktree(repo, path)
             return
+        if not os.listdir(path):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+            continue
         if not os.path.exists(os.path.join(path, ".git")):
             if not (attempt or force or was_registered):
                 # not git's leftover from a try here: files nobody said to throw away
@@ -490,7 +523,7 @@ def remove_checkout(path, repo, force):
             by_hand = True  # git started and left the rest; it would not touch it again
         if not by_hand:
             try:
-                runtime_bg.git_worktree_remove(path, repo, force=force)
+                git_worktree_remove(path, repo, force=force)
                 return
             except HerdrError as e:
                 text = e.message.lower()
@@ -502,9 +535,7 @@ def remove_checkout(path, repo, force):
         if not ours_to_delete(path, repo, was_registered):
             raise HerdrError("worktree_failed", "%s is no worktree OKe made: not deleted" % path)
         shutil.rmtree(path, onerror=writable_again)
-        if repo:
-            subprocess.call(["git", "-C", repo, "worktree", "prune"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        forget_worktree(repo, path)
         if not os.path.isdir(path):
             return
     raise HerdrError("worktree_failed", "could not delete %s: a file in it is still in use" % path)
@@ -515,7 +546,6 @@ class HerdrRuntime(object):
     herdr pane id. Errors are HerdrError with herdr's own codes."""
 
     name = "herdr"
-    owns_orchestrator = True  # a PM's tick records the orchestrator's session when herdr knows it
 
     def inside(self):
         return os.environ.get("HERDR_ENV") == "1"
@@ -777,16 +807,13 @@ class HerdrRuntime(object):
                 found.append(tid)
         return found
 
-    def worktree_remove(self, wid=None, force=False, path=None, repo=None):
-        """Close tab or workspace `wid` (a tab id has ":t"; one already gone counts as
-        closed), then remove the checkout at `path` (its branch stays). Pass only an id that
-        worktree_places found: herdr closes any id it is given."""
-        if wid:
-            try:
-                herdr("tab" if ":t" in wid else "workspace", "close", wid)
-                wait_closed(wid)
-            except HerdrError as e:
-                if e.code not in ("tab_not_found", "workspace_not_found"):
-                    raise
-        if path and (os.path.isdir(path) or repo):
-            remove_checkout(path, repo, force)
+    def worktree_close(self, wid):
+        """Close tab or workspace `wid` (a tab id has ":t"; one already gone counts as closed).
+        Pass only an id that worktree_places found: herdr closes any id it is given. The folder
+        stays (remove_checkout removes it)."""
+        try:
+            herdr("tab" if ":t" in wid else "workspace", "close", wid)
+            wait_closed(wid)
+        except HerdrError as e:
+            if e.code not in ("tab_not_found", "workspace_not_found"):
+                raise

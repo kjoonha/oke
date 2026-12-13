@@ -20,6 +20,7 @@ import sys
 import time
 
 import runtime_bg
+from core import TIMED_OUT, run_timed
 from runtime_herdr import HerdrError, write_private
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
@@ -129,18 +130,15 @@ def schtasks_args(s):
 def run_cmd(argv, stdin=None):
     """(exit code, stdout, stderr) of one scheduler command; replaced in tests."""
     try:
-        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = run_timed(argv, SCHEDULER_TIMEOUT, input=(stdin or "").encode("utf-8"),
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
         raise AutomateError("%s: %s" % (argv[0], e))
-    try:
-        out, err = p.communicate((stdin or "").encode("utf-8"), timeout=SCHEDULER_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.communicate()
+    if p.returncode == TIMED_OUT:
         raise AutomateError("%s did not answer in %d s" % (argv[0], SCHEDULER_TIMEOUT))
     enc = locale.getpreferredencoding(False) if windows() else "utf-8"  # schtasks speaks the code page
     dec = lambda b: b.decode(enc, "replace").replace("\r\n", "\n")
-    return p.returncode, dec(out), dec(err)
+    return p.returncode, dec(p.stdout), dec(p.stderr)
 
 
 def crontab_lines():

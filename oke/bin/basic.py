@@ -136,8 +136,8 @@ def file_before_switch(oke, session, rec):
             held = oke.try_lock(name)
         if held:
             learn.extract_locked(oke, session)
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001 - the rebind goes on; the failure is kept as feedback
+        oke.log_crash("extraction before a PM switch", e)
     finally:
         if held:
             oke.unlock("learn-" + session)
@@ -413,8 +413,8 @@ def cmd_hook(oke, args):
         if text:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                                      "additionalContext": text}}, ensure_ascii=False))
-    except Exception:  # a hook runs in every session; it must never break one
-        pass
+    except Exception as e:  # noqa: BLE001 - a hook runs in every session; it must never break one
+        oke.log_crash("oke hook %s" % args.event, e)
     return 0
 
 

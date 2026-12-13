@@ -14,7 +14,8 @@ import shutil
 import subprocess
 import time
 
-from runtime_herdr import HerdrError, git_worktree_add, write_private
+from core import TIMED_OUT, run_timed
+from runtime_herdr import HerdrError, git, git_worktree_add, text_of, write_private
 
 # terminal escapes in `claude logs`: CSI, OSC (ended by BEL or ST), and two-byte ones
 ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")
@@ -85,19 +86,14 @@ def child_env():
 
 def run_claude(args, cwd=None):
     try:
-        p = subprocess.Popen(claude_argv() + list(args), stdin=subprocess.DEVNULL, cwd=cwd,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env())
+        p = run_timed(claude_argv() + list(args), CLAUDE_TIMEOUT, stdin=subprocess.DEVNULL, cwd=cwd,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env())
     except (OSError, ValueError) as e:
         raise HerdrError("herdr_unavailable", "claude: %s" % e)
-    try:
-        out, err = p.communicate(timeout=CLAUDE_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.communicate()
+    if p.returncode == TIMED_OUT:
         raise HerdrError("herdr_unavailable", "claude %s did not answer in %d s"
                          % (" ".join(args[:1]), CLAUDE_TIMEOUT))
-    out = out.decode("utf-8", "replace").replace("\r\n", "\n")
-    err = err.decode("utf-8", "replace").replace("\r\n", "\n")
+    out, err = text_of(p.stdout), text_of(p.stderr)
     if p.returncode != 0:
         line = (err.strip() or out.strip() or "exit %d" % p.returncode).splitlines()[0]
         raise HerdrError("claude_failed", line)
@@ -169,7 +165,6 @@ def with_bg_settings(argv, folder):
 
 class BgRuntime(object):
     name = "bg"
-    owns_orchestrator = False  # the orchestrator is the user's own session: a PM's tick does not record it
 
     def inside(self):
         return True  # any terminal or host where claude runs
@@ -288,8 +283,10 @@ class BgRuntime(object):
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
         git_worktree_add(repo, path, branch, start)  # one way to make a job's worktree, herdr's too
         # main's `git status` must not list the worktree: it is not the user's change
-        exclude = subprocess.check_output(["git", "-C", repo, "rev-parse", "--git-path", "info/exclude"])
-        exclude = os.path.join(repo, exclude.decode("utf-8").strip())
+        code, exclude, err = git("-C", repo, "rev-parse", "--git-path", "info/exclude")
+        if code != 0:
+            raise HerdrError("worktree_failed", err.strip())
+        exclude = os.path.join(repo, exclude.strip())
         line = "/.claude/worktrees/"
         try:
             with io.open(exclude, encoding="utf-8") as f:
@@ -309,22 +306,5 @@ class BgRuntime(object):
     def worktree_places(self, repo, path, own=()):
         return []  # no tabs or workspaces: the folder is all there is
 
-    def worktree_remove(self, wid=None, force=False, path=None, repo=None):
-        """The worktree's id is its path: there is nothing to close."""
-        git_worktree_remove(path or wid, repo, force=force)
-
-
-def git_worktree_remove(wid, main=None, force=False):
-    """Remove the git worktree at path `wid`; its branch stays (as herdr does). `main`: the
-    main checkout, when known; a folder already gone is then pruned from git's list."""
-    if main is None:
-        common = subprocess.check_output(["git", "-C", wid, "rev-parse", "--git-common-dir"])
-        main = os.path.dirname(os.path.join(wid, common.decode("utf-8").strip()))  # may be relative to wid
-    # Run from the main checkout: on Windows git cannot delete the folder it runs in.
-    # Without --force, git refuses a worktree with changes, like herdr does.
-    argv = (["worktree", "remove"] + (["--force"] if force else []) + [wid]) if os.path.isdir(wid) \
-        else ["worktree", "prune"]
-    p = subprocess.Popen(["git", "-C", main] + argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    out, err = p.communicate()
-    if p.returncode != 0:
-        raise HerdrError("worktree_failed", err.decode("utf-8", "replace").strip())
+    def worktree_close(self, wid):
+        """Never asked: worktree_places finds nothing to close."""

@@ -15,7 +15,6 @@ import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import time
@@ -26,7 +25,7 @@ from core import (  # noqa: F401 (shared with basic mode; tests and team code us
     normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,
-    feedback_path, log_feedback, pm_wiki_path, wiki_dir, shared_wiki, pm_dir,
+    feedback_path, log_feedback, log_crash, pm_wiki_path, wiki_dir, shared_wiki, pm_dir,
     about_problem, pm_name_problem, under, real_dir, long_path, memory_snapshot,
     write_pm_assignment, all_keys, records, stdin_text, run_timed, call_timed,
     kill_tree,
@@ -109,16 +108,13 @@ def repo_key(path):
     A folder outside git gets `<folder>/.git`, where `git init` would put it: a direct job."""
     cwd = native_path(path)
     try:
-        p = subprocess.Popen(["git", "rev-parse", "--git-common-dir"], cwd=cwd,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
-            out, err = p.communicate(timeout=GIT_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.communicate()
-            raise ValueError("git did not answer about %s" % path)
+        p = run_timed(["git", "rev-parse", "--git-common-dir"], cwd=cwd,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except (OSError, ValueError):
         raise ValueError("not a folder: %s" % path)  # git missing, or no such folder
+    out, err = p.stdout, p.stderr
+    if p.returncode == TIMED_OUT:
+        raise ValueError("git did not answer about %s" % path)
     if p.returncode != 0:
         if not os.path.isdir(cwd):
             raise ValueError("not a folder: %s" % path)
@@ -1222,9 +1218,10 @@ def cmd_pm(args):
         want = real_dir(args.path) if args.path else None  # resolved, as places are
         out, best = [], (0, None)
         try:
-            import learn  # imports basic: not at the top
+            import learn  # only some commands need it: not loaded at the top
             learned = learn.newest_learned(sys.modules[__name__], 3)
-        except Exception:  # the list shows without it
+        except Exception as e:  # noqa: BLE001 - the list shows without it
+            log_crash("pm list's learned lines", e)
             learned = {}
         for name in sorted(state["pms"]):
             places = state["pms"][name].get("places") or []
@@ -1249,7 +1246,7 @@ def cmd_pm(args):
         print(json.dumps(out, ensure_ascii=False))
         return 0
     if args.action in ("export", "import"):
-        import learn  # imports basic: not at the top
+        import learn  # only some commands need it: not loaded at the top
         return (learn.cmd_export if args.action == "export" else learn.cmd_import)(sys.modules[__name__], args)
     with locked():
         state = load_state()
@@ -1326,11 +1323,8 @@ def cmd_pm(args):
             save_state(state)
             # sessions bound to it follow, and so do its learned.log lines
             basic.rebind_sessions(sys.modules[__name__], args.name, args.new)
-            try:
-                import learn  # imports basic: not at the top
-                learn.rename_pm_in_log(sys.modules[__name__], args.name, args.new)
-            except Exception:
-                pass
+            import learn  # only some commands need it: not loaded at the top
+            log_renamed = learn.rename_pm_in_log(sys.modules[__name__], args.name, args.new)
             done = board_done()  # its finished cards carry over too
             if any(e.get("pm") == args.name for e in done.values()):
                 for e in done.values():
@@ -1342,6 +1336,9 @@ def cmd_pm(args):
                 wiki.rename_soul(new_wiki, args.new)  # its heading names the PM
             except (IOError, OSError) as e:
                 out["soul_not_renamed"] = "soul.md still names %s in its heading: %s" % (args.name, e)
+            if not log_renamed:
+                out["learned_not_renamed"] = ("learned.log still names %s (the curator held it, or it could not "
+                                              "be written): its past lines show under the old name" % args.name)
             write_pm_assignment(state, args.new)
             print(json.dumps(out, ensure_ascii=False))
             return 0
@@ -1828,8 +1825,8 @@ def session_row(sid):
     """Claude Code session `sid`'s row in `claude agents` (every session on this machine), or None: not
     listed, or the list could not be read."""
     try:
-        rows = runtime_bg.BgRuntime().rows()
-    except Exception:  # noqa: BLE001 - unknown: as if not listed
+        rows = runtime_named("bg").rows()
+    except (HerdrError, ValueError):  # claude did not answer, is missing or printed no JSON: as if not listed
         return None
     for row in rows:
         if isinstance(row, dict) and row.get("sessionId") == sid:
@@ -2806,9 +2803,10 @@ def cmd_board(args):
     """The board for hosts that cannot draw the mod's pane (SDK hosts)."""
     state = load_state()
     try:
-        import learn  # imports basic: not at the top
+        import learn  # only some commands need it: not loaded at the top
         learned = learn.newest_learned(sys.modules[__name__], 3)
-    except Exception:  # the board shows without it
+    except Exception as e:  # noqa: BLE001 - the board shows without it
+        log_crash("the board's learned lines", e)
         learned = {}
     lines = board_lines(board_tree(state, list_agents()), full=args.full, learned=learned)
     dim = sys.stdout.isatty()  # the hint is dim on a terminal, plain when a program reads it
@@ -2854,10 +2852,11 @@ def cmd_tick(args):
             if name not in state["jobs"]:
                 out["job_info"] = {}  # closing after its archive (closing_records): no job is open for it
             try:  # the status line's memory and learned-today of its role; the tick goes on without them
-                import learn  # imports basic: not at the top
+                import learn  # only some commands need it: not loaded at the top
                 out["self"] = {"memory": learn.memory_use(sys.modules[__name__], key),
                                "today": learn.learned_today(sys.modules[__name__], key)}
-            except Exception:
+            except Exception as e:  # noqa: BLE001
+                log_crash("the status line's memory", e)
                 out["self"] = None
             out["nudges"] = []  # a stuck subagent is the job PM's own to see
         if role == "orchestrator":
@@ -3383,10 +3382,7 @@ def pm_holds_worktree(job, wait=False):
         return False
     if wait:
         return not gone_within(lambda: record_liveness(rec))
-    try:
-        return bool(live_agent(rec, record_agents(rec)))
-    except (HerdrError, StateError):
-        return True
+    return record_liveness(rec) is not False
 
 
 def queued_clean_refusal(job, force):
@@ -4754,84 +4750,6 @@ def plan_section(job, name):
     return m.group(1).strip() if m else ""
 
 
-def is_link(path):
-    """A symbolic link, or on Windows a junction: never followed when OKe removes a folder."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400)
-
-
-def drop_link(path):
-    """Remove a link itself, never what it points to."""
-    try:
-        os.rmdir(path)  # a junction or a folder link on Windows: rmdir removes only the link
-    except OSError:
-        os.unlink(path)
-
-
-def safe_rmtree(top):
-    """shutil.rmtree that never goes through a link or junction: a link inside is removed as a link."""
-    if is_link(top):
-        try:
-            drop_link(top)
-        except OSError:
-            pass
-        return
-    if not os.path.isdir(top):
-        return
-    for name in os.listdir(top):
-        path = os.path.join(top, name)
-        try:
-            if is_link(path):
-                drop_link(path)
-            elif os.path.isdir(path):
-                safe_rmtree(path)
-            else:
-                try:
-                    os.remove(path)
-                except OSError:
-                    os.chmod(path, 0o666)  # git's objects are read-only on Windows
-                    os.remove(path)
-        except OSError:
-            pass
-    try:
-        os.rmdir(top)
-    except OSError:
-        pass
-
-
-def worktree_admins(repo):
-    """git's record folders of a repository's linked worktrees (<common dir>/worktrees/*)."""
-    code, common = git_out(repo, "rev-parse", "--git-common-dir")
-    if code != 0:
-        return []
-    common = native_path(common)
-    if not os.path.isabs(common):
-        common = os.path.join(repo, common)
-    return glob.glob(os.path.join(common, "worktrees", "*"))
-
-
-def forget_worktree(where, admins):
-    """Remove git's record of the worktree at `where` once its folder is gone: only that one (never
-    `git worktree prune`, which would forget the user's other worktrees on a drive not mounted now)."""
-    if os.path.isdir(where):
-        return
-    mine = normalize_path(os.path.join(where, ".git"))
-    for admin in admins:
-        admin = native_path(admin)
-        if os.path.basename(os.path.dirname(os.path.normpath(admin))) != "worktrees":
-            continue
-        try:
-            with io.open(os.path.join(admin, "gitdir"), encoding="utf-8") as f:
-                back = f.read().strip()
-        except (IOError, OSError):
-            continue
-        if normalize_path(native_path(back)) == mine:
-            safe_rmtree(admin)
-
-
 def no_change_plan(path):
     """True when plan.md at `path` changes nothing: a `change: none` line, a Changes or Steps section
     that says none, or "answer only". Such a plan is an answer (`job answer`), not a plan."""
@@ -4929,7 +4847,7 @@ def close_worktree_places(rt, main, wt, own=(), spare=None):
     workspace OKe opened for it, while it is still an empty shell in `main`. The folder stays."""
     closed = rt.worktree_places(main, wt, own)
     for wid in closed:
-        rt.worktree_remove(wid)
+        rt.worktree_close(wid)
     if spare and hasattr(rt, "close_spare"):
         rt.close_spare(spare, main)
     return closed
@@ -4971,13 +4889,11 @@ def remove_kept_worktree(job, kept, force, branch_force=False):
     if wt and os.path.isdir(wt) and not os.listdir(wt):
         # an empty folder an earlier removal left (git deleted the checkout, Windows kept the folder a while
         # longer, seen live): nothing in it to keep, only the folder to take away
-        for attempt in range(runtime_herdr.REMOVE_TRIES):
-            try:
-                os.rmdir(wt)
-                break
-            except OSError:
-                time.sleep(runtime_herdr.REMOVE_POLL)
-    if wt and os.path.isdir(wt):
+        try:
+            runtime_herdr.remove_checkout(wt, main, force)
+        except HerdrError as e:
+            error = e.message
+    if wt and os.path.isdir(wt) and os.listdir(wt):
         # a worktree with files in no commit stays, with its tabs, and the error names those files for
         # the user to decide on. What is no work (a cache) belongs in the repository's .gitignore
         if force or not worktree_changed(wt):
@@ -4999,7 +4915,7 @@ def remove_kept_worktree(job, kept, force, branch_force=False):
         else:
             error = kept_files_error(wt, worktree_files(wt))
     if wt:
-        forget_worktree(wt, worktree_admins(main))
+        runtime_herdr.forget_worktree(main, wt)
     if wt and os.path.isdir(wt):
         return False, None, error
     err = run_timed(["git", "-C", main, "branch", "-D" if force or branch_force else "-d", branch],
@@ -5038,7 +4954,7 @@ def clean_job(job, force=False):
     refusal = ""
     if not has_dir and not has_branch:
         if wt:
-            forget_worktree(native_path(wt), worktree_admins(main))
+            runtime_herdr.forget_worktree(main, native_path(wt))
         out["result"] = "already clean"
     else:
         # git decides: it refuses a changed worktree and an unmerged branch unless --force
@@ -5309,7 +5225,6 @@ def clean_wikis(names, now=None):
 
 
 CLEANUP_STAMP = ".cleanup"  # in wiki_path, else in OKe's home: when OKe last cleaned every wiki
-_cleaned = [None]  # this process's last cleanup, when no stamp could be written
 
 
 def _stamp(path, now):
@@ -5323,11 +5238,12 @@ def _stamp(path, now):
 def daily_wiki_cleanup(now=None):
     """Clean every wiki at most once a day (the orchestrator's tick runs it). A cleanup that
     fails never fails the tick: it goes to the events log and is tried again the next day. When the
-    wiki folder takes no stamp, OKe's home keeps it, so a failure is logged once a day, not each tick."""
+    wiki folder takes no stamp, OKe's home keeps it, so a failure is logged once a day, not each tick.
+    (When OKe's home takes none either, state.json cannot be written there and OKe is down anyway.)"""
     now = time.time() if now is None else now
     try:
         stamps = [os.path.join(load_config()["wiki_path"], CLEANUP_STAMP), os.path.join(oke_home(), CLEANUP_STAMP)]
-        last = [_cleaned[0] or 0]
+        last = [0]
         for stamp in stamps:
             try:
                 last.append(os.path.getmtime(stamp))
@@ -5343,11 +5259,7 @@ def daily_wiki_cleanup(now=None):
                     _stamp(stamps[0], now)
                 except (IOError, OSError) as e:
                     log_event("wiki_cleanup_failed: no stamp in the wiki folder: %s" % e)
-                    try:
-                        _stamp(stamps[1], now)
-                    except (IOError, OSError):
-                        _cleaned[0] = now
-                        raise
+                    _stamp(stamps[1], now)
         return out
     except Exception as e:  # noqa: BLE001 -- the tick goes on
         try:

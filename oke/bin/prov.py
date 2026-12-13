@@ -50,7 +50,7 @@ def _eligible(rel, line):
 def lines_of(rel, text):
     """{key: text} of the lines of a file that get a record, in order."""
     out = {}
-    for l in (text or "").lstrip(u"﻿").splitlines():
+    for l in (text or "").splitlines():
         if _eligible(rel, l):
             out.setdefault(key(rel, l), norm(l)[:MAX_TEXT])
     return out

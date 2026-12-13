@@ -363,7 +363,7 @@ def run_model(oke, prompt, session=None):
     if p.returncode == oke.TIMED_OUT:
         # an extraction takes seconds (measured: 2 to 6): one that hangs this long waits on something else,
         # so say what it printed before it was stopped (seen live: only "took more than 300 s", no cause)
-        said = first_line(p.stderr.decode("utf-8", "replace")) or first_line(p.stdout.decode("utf-8", "replace").replace("(OKe stopped it after %d s)" % TIMEOUT, ""))
+        said = first_line(p.stderr.decode("utf-8", "replace")) or first_line(p.stdout.decode("utf-8", "replace"))
         raise RuntimeError("claude -p took more than %d s (model %s, prompt %d KB)%s"
                            % (TIMEOUT, cfg["model"], len(prompt.encode("utf-8")) // 1024,
                               ": it printed: %s" % said if said else ", printing nothing"))
@@ -1358,6 +1358,8 @@ def rename_pm_in_log(oke, old, new, wait=10):
             held = oke.try_lock("learn-apply")
         if not held:
             return False
+        if not os.path.exists(learned_path(oke)):
+            return True  # nothing learned yet: nothing to rename
         with io.open(learned_path(oke), "rb") as f:
             raw = f.read()
         out, changed = [], False
@@ -1377,7 +1379,8 @@ def rename_pm_in_log(oke, old, new, wait=10):
                 f.write(b"\n".join(out))
             oke.replace_file(tmp, path)
         return True
-    except Exception:
+    except Exception as e:  # noqa: BLE001 - the caller reports it
+        oke.log_crash("renaming the PM in learned.log", e)
         return False
     finally:
         if held:

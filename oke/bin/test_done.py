@@ -544,7 +544,7 @@ class TestRunTimed(unittest.TestCase):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.assertLess(time.time() - start, 15)
         self.assertEqual(r.returncode, oke.TIMED_OUT)
-        self.assertIn(b"OKe stopped it", r.stdout)
+        self.assertEqual(r.stdout.strip(), b"a")  # what it printed, as it printed it: the exit code says it was stopped
 
     def test_input_and_output(self):
         r = oke.run_timed([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"],

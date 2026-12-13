@@ -9,6 +9,7 @@ import unittest
 from test_oke import SpawnBase
 import team as oke
 import runtime_bg
+import runtime_herdr
 
 ROWS = [
     {"id": "a1", "sessionId": "s-1", "name": "fix-a-w1", "state": "working", "cwd": "/r"},
@@ -176,12 +177,12 @@ class TestBgRuntime(BgBase):
         self.assertEqual(wt["path"], os.path.join(self.repo, ".claude", "worktrees", "oke-fix-a"))
         self.assertTrue(os.path.isdir(wt["path"]))
         # main stays clean; a second worktree adds no second line
-        self.rt.worktree_remove(self.rt.worktree_create(self.repo, "oke/fix-b", "fix-b")["id"])
+        runtime_herdr.remove_checkout(self.rt.worktree_create(self.repo, "oke/fix-b", "fix-b")["path"], self.repo, False)
         status = subprocess.check_output(["git", "-C", self.repo, "status", "--porcelain"])
         self.assertEqual(status.strip(), b"")
         with open(os.path.join(self.repo, ".git", "info", "exclude")) as f:
             self.assertEqual(f.read().count("/.claude/worktrees/"), 1)
-        self.rt.worktree_remove(wt["id"])
+        runtime_herdr.remove_checkout(wt["path"], self.repo, False)
         self.assertFalse(os.path.isdir(wt["path"]))
 
 

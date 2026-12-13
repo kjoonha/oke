@@ -274,6 +274,21 @@ class TestRuntimeCommands(SpawnBase):
         self.git(self.repo, "checkout", "-q", "-b", "oke/fix-b")  # the main checkout never counts
         self.assertIsNone(runtime_herdr.checkout_of(self.repo, "oke/fix-b"))
 
+    def test_removing_a_worktree_keeps_the_record_of_another_missing_one(self):
+        # a worktree on a drive not mounted now looks missing: `git worktree prune` would forget it
+        mine, away = self.path("wt-mine"), self.path("wt-away")
+        self.git(self.repo, "worktree", "add", "-q", mine, "-b", "oke/mine")
+        self.git(self.repo, "worktree", "add", "-q", away, "-b", "user/away")
+        shutil.rmtree(away)
+        runtime_herdr.remove_checkout(mine, self.repo, False)
+        self.assertFalse(os.path.isdir(mine))
+        listed = [oke.normalize_path(p) for p, _ in runtime_herdr.worktree_list(self.repo)]
+        self.assertNotIn(oke.normalize_path(mine), listed)
+        self.assertIn(oke.normalize_path(away), listed)
+        # a missing folder drops only its own record
+        runtime_herdr.forget_worktree(self.repo, mine)
+        self.assertIn(oke.normalize_path(away), [oke.normalize_path(p) for p, _ in runtime_herdr.worktree_list(self.repo)])
+
     def test_a_job_in_a_subfolder_gets_the_folder_of_its_repository(self):
         sub = os.path.join(self.repo, "pkg")
         os.makedirs(sub)

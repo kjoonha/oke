@@ -283,6 +283,12 @@ ICON_SETS = ("emoji", "nerd", "plain")
 FEEDBACK_REPEAT = 600  # seconds: the same line of the same kind within this is counted once
 
 
+def log_crash(where, e):
+    """A failure OKe goes on without (a hook, an optional part of a screen), kept as OKe feedback so it is
+    seen and fixed, never silent. Never raises."""
+    return log_feedback("cli", "%s failed: %s: %s" % (where, type(e).__name__, e))
+
+
 def feedback_path():
     return os.path.join(oke_home(), "feedback.jsonl")
 
@@ -490,7 +496,8 @@ TIMED_OUT = 124  # the exit code OKe gives a command it stopped at its time limi
 
 def run_timed(argv, timeout=GIT_TIMEOUT, input=None, **kw):
     """subprocess.run with a time limit: a command still running then is killed with everything it
-    started and gets exit TIMED_OUT, with what it printed so far. Output goes through temporary
+    started and gets exit TIMED_OUT, with what it printed so far (the exit code alone says it was stopped:
+    its output is left as the command printed it, for callers that parse it). Output goes through temporary
     files, not pipes: a process the command left running that holds them cannot stall OKe."""
     files = {}
     for name in ("stdout", "stderr"):
@@ -504,19 +511,16 @@ def run_timed(argv, timeout=GIT_TIMEOUT, input=None, **kw):
         kw.setdefault("start_new_session", True)  # its own process group: kill_tree stops it, not OKe
     try:
         p = subprocess.Popen(argv, **kw)
-        late = False
         try:
             code = p.wait(timeout)
         except subprocess.TimeoutExpired:
             kill_tree(p)
-            code, late = TIMED_OUT, True
+            code = TIMED_OUT
         out = {}
         for name in ("stdout", "stderr"):
             if name in files:
                 files[name].seek(0)
                 out[name] = files[name].read()
-        if late and "stdout" in out:
-            out["stdout"] += ("\n(OKe stopped it after %d s)" % timeout).encode("utf-8")
         return subprocess.CompletedProcess(argv, code, out.get("stdout"), out.get("stderr"))
     finally:
         for f in files.values():

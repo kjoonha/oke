@@ -44,8 +44,9 @@ def check_name(page):
 
 
 def _read(path):
+    """The text of `path` (a byte-order mark a Windows editor wrote is dropped), or None when it is missing."""
     try:
-        with io.open(path, encoding="utf-8") as f:
+        with io.open(path, encoding="utf-8-sig") as f:
             return f.read()
     except (IOError, OSError):
         return None
@@ -237,7 +238,7 @@ def log(wiki, label, note, now=None):
 
 def when_of(text):
     """The `when:` text a page starts with; WikiError when it has none or it is too long."""
-    first = (text or "").lstrip("﻿").split("\n", 1)[0].strip()
+    first = (text or "").split("\n", 1)[0].strip()
     m = WHEN.match(first)
     if not m:
         raise WikiError("a page starts with a line `when: <when to read it, the trigger first>` (at most %d "
@@ -455,7 +456,7 @@ def rename_soul(wiki, name):
     if text is None:
         return False
     first, nl, rest = text.partition("\n")
-    if not first.lstrip(u"﻿").startswith("# "):
+    if not first.startswith("# "):
         return False
     _write(path, "# %s%s%s" % (name, nl, rest))
     return True
@@ -757,7 +758,8 @@ def _flags(folders):
                                                    item["text"], m))
                 else:
                     marks.setdefault(folder, {}).setdefault(item["rel"], {})[item["key"]] = m
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - the marks are extra: the snapshot shows without them
+        _problem("provenance marks failed: %s: %s" % (type(e).__name__, e))
         return {}, []
     return marks, pages
 

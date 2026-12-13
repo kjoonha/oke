@@ -329,21 +329,21 @@ class TestWiki(SpawnBase):
         with io.open(oke.events_path(), encoding="utf-8") as f:
             self.assertEqual(f.read().count("no stamp in the wiki folder"), 2)  # one a day
 
-    def test_no_stamp_anywhere_still_logs_once_in_a_process(self):
+    def test_no_stamp_anywhere_is_logged_and_the_tick_goes_on(self):
+        # every tick is a process of its own: nothing in memory would carry to the next one
         real = oke._stamp
 
         def no_stamp(path, now):
             raise IOError("read-only")
         oke._stamp = no_stamp
         try:
-            now = wiki.time.time()
-            self.assertIsNone(oke.daily_wiki_cleanup(now))
-            self.assertIsNone(oke.daily_wiki_cleanup(now + 60))
+            self.assertIsNone(oke.daily_wiki_cleanup(wiki.time.time()))
         finally:
             oke._stamp = real
-            oke._cleaned[0] = None
         with io.open(oke.events_path(), encoding="utf-8") as f:
-            self.assertEqual(f.read().count("no stamp in the wiki folder"), 1)
+            text = f.read()
+        self.assertEqual(text.count("no stamp in the wiki folder"), 1)
+        self.assertEqual(text.count("wiki_cleanup_failed: read-only"), 1)
 
     def test_a_failing_daily_cleanup_never_fails_the_tick(self):
         real = oke.clean_wikis
@@ -555,6 +555,19 @@ class TestWiki(SpawnBase):
         self.assertEqual((mine.get("uses"), mine.get("wrong")), (1, None))
         self.assertEqual((shared.get("uses"), shared.get("wrong")), (1, 1))
         self.assertEqual(wiki.load_meta(other)["pages"]["deploy.md"]["uses"], 1)
+
+    def test_a_file_saved_with_a_byte_order_mark_reads_as_any_other(self):
+        # a Windows editor may start a hand-edited file with one: never part of the first line
+        w = self.path("bom-wiki")
+        os.makedirs(w)
+        with io.open(os.path.join(w, "soul.md"), "w", encoding="utf-8-sig") as f:
+            f.write(u"# web\nbuilds the api\n")
+        with io.open(os.path.join(w, "memory.md"), "w", encoding="utf-8-sig") as f:
+            f.write(u"- first\n- second\n")
+        self.assertEqual(wiki.soul_about(w), "builds the api")
+        self.assertEqual(wiki.entries_of(wiki._read(os.path.join(w, "memory.md"))), ["first", "second"])
+        self.assertTrue(wiki.rename_soul(w, "api"))
+        self.assertEqual(wiki._read(os.path.join(w, "soul.md")), u"# api\nbuilds the api\n")
 
 
 class TestKeys(SpawnBase):
