@@ -988,18 +988,18 @@ function section(board: string, title: string, max: number): string[] {
   if (at < 0) return []
   const end = lines.findIndex((l, i) => i > at && l.startsWith('## '))
   return lines.slice(at + 1, end < 0 ? undefined : end)
-    .map(l => l.replace(/^[-*]\s+/, ''))
+    .map(l => l.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, ''))
     .filter(l => l && !/^(none|-)$/i.test(l))
     .slice(0, max)
 }
 
-/** board.md sections shown under an agent's todos: title, mark, label, color. Decisions (made already) asks
- * nothing of the person: it shows only in the opened board.md. */
-const noteMarks = (): [string, string, string, string][] => [
-  ['Decision needed', '?', 'decide', INK.yellow],
-  ['Blocked', '✗', 'blocked', INK.red],
-  ['To check', '!', 'check', INK.magenta],
-]
+/** How a job's note (oke.py's job_notes: kind, text, by) shows on its card: mark and color by kind. */
+const noteMarks = (): Record<string, [string, string]> => ({
+  decide: ['?', INK.yellow],
+  blocked: ['✗', INK.red],
+  check: ['!', INK.magenta],
+  decided: ['✓', INK.cyan],
+})
 const NOTES = noteMarks()
 
 const TASK_TOOLS = ['TaskCreate', 'TaskUpdate', 'TodoWrite']
@@ -1676,7 +1676,7 @@ function retint(name: string | null) {
   Object.assign(INK, inkOf(name))
   Object.assign(STATUS, statusMarks())
   Object.assign(TODO, todoMarks())
-  NOTES.splice(0, NOTES.length, ...noteMarks())
+  Object.assign(NOTES, noteMarks())
 }
 
 /** A PM's color on the board: its place among the board's PMs picks a coat. */
@@ -2226,15 +2226,10 @@ export const register: Register = on => {
       return <Text color={INK.green}>{` ${bar.length <= 12 ? bar : ''} ${done}/${list.length}`}</Text>
     }
 
-    // a PM's own check and blocked lines: only those that name a job still on the board (they piled up)
-    const onBoard = tree.flatMap(r => r.jobs).filter(j => !j.archived).map(j => j.job)
-    const namesJob = (line: string) => onBoard.some(j =>
-      new RegExp(`(^|[^\\w-])${j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(line))
-    const noteChip = chip
+    // a job's notes, as oke.py's job_notes read them from its PM's board.md and its subagents' reports
     const noteRows = (notes: [string, string, string][], wrap: 'wrap' | 'truncate-end', max: number) => notes.slice(0, max).map(([kind, text]) => {
-      const [, mark, label, noteColor] = NOTES.find(n => n[2] === kind)
-        ?? (kind === 'decided' ? ['', '✓', 'decided', INK.cyan] : ['', '!', kind, INK.magenta])
-      return <Text wrap={wrap}>{noteChip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${text}`}</Text></Text>
+      const [mark, noteColor] = NOTES[kind] ?? ['!', INK.magenta]
+      return <Text wrap={wrap}>{chip(`${mark} ${kind}`, noteColor)}<Text color={INK.white}>{` ${text}`}</Text></Text>
     })
 
     const toggle = (agent: string) =>
@@ -2263,10 +2258,6 @@ export const register: Register = on => {
       const t = times[n.agent]
       const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, INK.dim]
       const isOpen = open.includes(n.agent)
-      const notes = NOTES.flatMap(([title, mark, label, noteColor]) =>
-        section(n.board, title, 100).filter(line => n.role !== 'pm' || label === 'decide' || namesJob(line)).slice(0, 5).map(line => (
-          <Text>{chip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${line}`}</Text></Text>
-        )))
       return (
         <Box flexDirection="column" marginTop={1}>
           <Button key={`open-${n.agent}`} plain onPress={() => toggle(n.agent)}>
@@ -2277,8 +2268,8 @@ export const register: Register = on => {
             <Text color={INK.dim}>{isOpen ? '  ▾' : '  ▸'}</Text>
           </Button>
           <Box flexDirection="column" paddingLeft={2}>
+            {/* its notes are its job's: the card above lists them (job.notes) */}
             {todoRows(n.todos ?? [], section(n.board, 'Now', 3))}
-            {notes}
             {isOpen
               ? [
                   <Box flexDirection="row" marginTop={1}>

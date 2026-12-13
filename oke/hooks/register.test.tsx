@@ -431,6 +431,31 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
   tickRole = 'pm'
 })
 
+test('an open card lists its job\'s notes once, as oke.py read them, and its PM\'s numbered Now lines', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  const pm = { ...BOARD[0]!.jobs[0]!.agents[0]!, board: '## Now\n1. writing sub\n2) its tests\n\n## Decision needed\n- floats or ints?\n' }
+  tickBoard = [{ ...BOARD[0], jobs: [{ ...BOARD[0]!.jobs[0]!, pending: null, agents: [pm],
+    notes: [['decide', 'floats or ints?', 'pm'], ['check', 'sub of negatives', 'reviewer'], ['decided', 'ints', 'orchestrator']] }] }]
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'open-job:calc-sub' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    expect(texts.filter(t => /decide.*floats or ints\?/.test(t))).toEqual([' ? decide  floats or ints?'])
+    expect(texts.some(t => /^ ! check  sub of negatives$/.test(t))).toBe(true)
+    expect(texts.some(t => /^ ✓ decided  ints$/.test(t))).toBe(true)
+    expect(texts.some(t => /└ writing sub$/.test(t))).toBe(true)
+    expect(texts.some(t => /^\s+its tests$/.test(t))).toBe(true)
+    await ui.unmount()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
+  }
+})
+
 test('the step line says how long the step runs', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
