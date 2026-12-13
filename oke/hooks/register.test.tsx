@@ -1748,14 +1748,14 @@ test('the status line row: emoji and numbers, the least needed dropped first, un
   const team = statusBits({ who: 'OKe', orchestrator: true, ctx: 90, waits: 1, working: 2 })
   expect(team.map(b => b.text)).toEqual(['🎼 OKe', '🙋 1', '💬 90%', '🏃 2'])
   expect(team[2]!.color).not.toBe(statusBits({ who: 'x', ctx: 10 })[1]!.color)  // nearly full: another color
-  expect(withOkeRow('orca', 'OKE', 3)).toBe('orca\nOKE')
+  expect(withOkeRow('their line', 'OKE', 3)).toBe('their line\nOKE')
   expect(withOkeRow('a\nb\nc\n', 'OKE', 3)).toBe('a\nb\nc  OKE')  // no row to spare: after the last
   expect(withOkeRow(null, 'OKE', 1)).toBe('OKE')
 })
 
 const STATUS_LINE = {
   plugin: 'oke', component: 'StatusLine', requestId: 'status', surface: 'terminal',
-  props: { text: 'orca line', isManaged: false, isWorking: false, maxRows: 3, columns: 80 },
+  props: { text: 'their line', isManaged: false, isWorking: false, maxRows: 3, columns: 80 },
 } as any
 
 for (const on_ of [true, false]) {
@@ -1775,7 +1775,7 @@ for (const on_ of [true, false]) {
     try {
       await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
       const ui = await $.ui.mount(STATUS_LINE)
-      expect(plainText(drawn)).toBe(on_ ? 'orca line\n👤 toy  💬 34%  🧠 50%  ✨ 3' : 'orca line')
+      expect(plainText(drawn)).toBe(on_ ? 'their line\n👤 toy  💬 34%  🧠 50%  ✨ 3' : 'their line')
       await ui.unmount()
       if (on_) {
         // no row to spare: after the command's row, in what that row leaves of the width
