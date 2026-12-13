@@ -199,6 +199,8 @@ HISTORY = ("This is a thread of dialogues between you and your mentor {mentor}:\
            "provided by your mentor, including any possible updates.")
 CHAIN = ("This is a list of coding guidelines: {topics}. Some guidelines might have been updated. You must follow all "
          "the latest versions of the guidelines. Write a {query}. Do not provide example usage.")
+RULES_USER = ("These are your mentor's coding guidelines, as your memory keeps them:\n{rules}\n\n")
+CONTEXT_USER = "{context}\n\n"
 TASK = ("Write a {query}. Do not provide example usage. You must follow all the latest coding guidelines provided by "
         "your mentor {mentor}, including any possible updates.")
 
@@ -377,7 +379,7 @@ def run(args):
                 history += "\n\n Session %d \n\n" % i + s["text"]
             chain = ", ".join(t for s in d["sessions"] for ty, t in zip(s["type"], s["topic"]) if "instruction" in ty)
             sys_mentee = PREAMBLE.format(**ctx)
-            if "oke" in arms:
+            if any(a.startswith("oke") or a in ("rules_user", "okerules_user") for a in arms):
                 learned = []
                 home, repo, pm = learn_dialogue(P, d, did, root, ledger, learned)
                 row["cost_usd"]["learn"] = round(ledger.spent - spent0, 4)
@@ -390,7 +392,7 @@ def run(args):
                                "pages": len(P.wiki.pages(folder))}
             for arm in arms:
                 a0, outs, contexts = ledger.spent, [], []
-                for k, q in enumerate(queries):
+                for k, q in [(k, q) for _ in range(args.samples) for k, q in enumerate(queries)]:
                     if ledger.exhausted():
                         raise RuntimeError("budget")
                     if arm == "none":
@@ -400,6 +402,17 @@ def run(args):
                                            sys_mentee, ledger)
                     elif arm == "chain":
                         text, _ = generate(P, CHAIN.format(topics=chain, query=q), PLAIN_PREAMBLE, ledger)
+                    elif arm == "oke_user":  # where Claude Code puts a SessionStart hook's text: in the conversation
+                        start, first = oke_context(P, did, pm, repo, q, k)
+                        text, _ = generate(P, CONTEXT_USER.format(context=start + ("\n\n" + first if first else "")) +
+                                           TASK.format(query=q, mentor=ctx["mentor"]), sys_mentee, ledger)
+                    elif arm == "okerules_user":  # the rules as OKe's start text ends with them, nothing else
+                        text, _ = generate(P, P.core.rules_block(pm) + "\n" + TASK.format(query=q, mentor=ctx["mentor"]),
+                                           sys_mentee, ledger)
+                    elif arm == "rules_user":  # the stored rules alone, plainly: how far a better showing could go
+                        rules = "\n".join("- " + r for r in P.wiki.memory_entries(P.oke.wiki_dir(pm), "rules"))
+                        text, _ = generate(P, RULES_USER.format(rules=rules) + TASK.format(query=q, mentor=ctx["mentor"]),
+                                           sys_mentee, ledger)
                     else:
                         start, first = oke_context(P, did, pm, repo, q, k)
                         contexts.append(start + "\n" + first)
@@ -445,6 +458,7 @@ def main(argv=None):
     p.add_argument("--ids", help="these dialogue ids instead of a sample (a smoke run)")
     p.add_argument("--arms", default="none,oke,chain,history")
     p.add_argument("--budget-usd", type=float, default=5.0)
+    p.add_argument("--samples", type=int, default=1, help="answers per query and arm")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--out", default=os.path.join(common.RESULTS if hasattr(common, "RESULTS") else "results",
                                                  "%s-ext-memorycode.json" % time.strftime("%Y%m%d")))

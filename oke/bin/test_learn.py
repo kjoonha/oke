@@ -2007,6 +2007,30 @@ class TestRecallJournalConfirm(LearnBase):
                         rec["repo"] = {"name": "shop", "root": root}
         oke.wiki.meta_update(oke.wiki_dir(pm), go)
 
+    def test_a_session_read_late_never_undoes_what_a_later_one_said(self):
+        self.add_pm("backend", "the API")
+        later = {"session": "s2", "pm": "backend", "meta": {"said": "2026-07-10T12:00:00Z"},
+                 "items": [{"target": "memory", "text": "The favorite frontend framework is Svelte", "evidence": "user"}]}
+        learn.apply_entry(later)
+        rec = [r for r in learn.prov.lines(oke.wiki_dir("backend")).values() if "Svelte" in r.get("text", "")][0]
+        self.assertEqual(rec["said"], "2026-07-10T12:00:00Z")
+        older = {"session": "s1", "pm": "backend", "meta": {"said": "2026-07-05T12:00:00Z"},
+                 "items": [{"target": "memory", "text": "The favorite frontend framework is React", "evidence": "user",
+                            "replaces": "The favorite frontend framework is Svelte"}]}
+        learn.apply_entry(older)  # read after s2 though said before it
+        self.assertIn("Svelte", self.memory("backend"))
+        self.assertNotIn("React", self.memory("backend"))
+        learn.apply_entry({"session": "s1", "pm": "backend", "meta": {"said": "2026-07-05T12:00:00Z"},
+                           "items": [{"target": "memory", "remove": "favorite frontend framework is Svelte"}]})
+        self.assertIn("Svelte", self.memory("backend"))
+        newer = dict(older, session="s3", meta={"said": "2026-07-20T12:00:00Z"})
+        learn.apply_entry(newer)  # said after it: replaces as before
+        self.assertIn("React", self.memory("backend"))
+        self.assertNotIn("Svelte", self.memory("backend"))
+        self.assertEqual(learn.transcript_meta(['{"timestamp": "2026-07-05T09:00:00.123Z"}',
+                                                '{"timestamp": "2026-07-05T10:30:00.000Z"}', 'x'])["said"],
+                         "2026-07-05T10:30:00Z")
+
     def test_the_snapshot_shows_the_repositorys_facts_first_then_the_newest_within_its_budget(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
@@ -2070,6 +2094,17 @@ class TestRecallJournalConfirm(LearnBase):
             basic.first_prompt_context("s1", "add a migration to the orders table: which partition?")
         self.assertEqual(again.getvalue(), "")  # once per session
 
+    def test_the_first_prompt_puts_the_users_rules_beside_the_request(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.assertEqual(self.cli("rules", "add", "Never push to main", "--pm", "backend"), 0, self.err)
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            basic.first_prompt_context("s1", "rename the login handler")  # no line fits: the rules alone
+        got = json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(got.startswith("## Rules the user set"), got)
+        self.assertIn("- Never push to main", got)
+
     def test_the_extractor_sees_a_long_memory_in_part_and_an_agents_note_whole(self):
         self.add_pm("backend", "the API")
         folder = oke.wiki_dir("backend")
@@ -2084,6 +2119,16 @@ class TestRecallJournalConfirm(LearnBase):
         note = learn.tool_line({"name": "Write", "input": {"file_path": "C:/u/.claude/projects/p/memory/MEMORY.md",
                                                           "content": "- tests need APP_ENV=test"}})
         self.assertEqual(note, "tool: Write C:/u/.claude/projects/p/memory/MEMORY.md -> - tests need APP_ENV=test")
+
+    def test_a_sessions_start_text_ends_with_the_users_rules(self):
+        self.add_pm("backend", "the API")
+        self.assertEqual(self.cli("rules", "add", "Never push to main", "--pm", "backend"), 0, self.err)
+        self.assertEqual(self.cli("rules", "add", "Answer in Korean", "--pm", "shared"), 0, self.err)
+        basic.touch_session("s1", pm="backend")
+        text = basic.start_context("s1", "startup")
+        self.assertTrue(text.rstrip().endswith("- Never push to main\n- Answer in Korean"), text[-300:])
+        self.assertEqual(text.count("Never push to main"), 1)  # not in the snapshot as well
+        self.assertIn("Never push to main", oke.memory_snapshot("backend"))  # a subagent's snapshot keeps them
 
     def test_the_user_lists_adds_and_removes_rules(self):
         self.add_pm("backend", "the API")

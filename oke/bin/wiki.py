@@ -821,7 +821,7 @@ def memory_shown(wiki, cwd=None, budget=MEMORY_SHOWN):
     def rank(k):
         rec = recs.get(keys[k]) if keys[k] else None
         rec = rec if isinstance(rec, dict) else {}
-        when = str(rec.get("learned") or "9999")  # stamps sort as text
+        when = str(rec.get("said") or rec.get("learned") or "9999")  # when it was said; stamps sort as text
         return (0 if rec and _in_repo(rec, cwd) else 1, _neg(when), -k)
     chosen, used = set(), 0
     for k in sorted(range(len(rows)), key=rank):
@@ -837,11 +837,23 @@ def _neg(text):
     return tuple(-ord(c) for c in text)
 
 
-def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None, cwd=None):
+def rules_block(shared, pm_wiki=None):
+    """The user's standing rules as the last thing a session's start text says (measured: in a snapshot's
+    middle, under a file's name, sessions followed them far less often than as a plain list), or ""."""
+    rows = [e for folder in ([pm_wiki] if pm_wiki else []) + [shared]
+            for e in entries_of(_read(os.path.join(folder, "rules.md")))]
+    if not rows:
+        return ""
+    return ("## Rules the user set\nFollow every one of them in all you write and do in this session, unless the "
+            "user says otherwise now:\n" + "\n".join("- " + r for r in rows) + "\n")
+
+
+def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None, cwd=None, rules=True):
     """What a session gets in its assignment, frozen for that session: the PM's soul.md (for
     the PM), the user's profile, and the memory and page index of its PM's wiki and the
     shared wiki. Pages are opened on demand. A line whose files changed since OKe learned it
-    carries `[verify first: ...]`; with no provenance the text is what it always was."""
+    carries `[verify first: ...]`; with no provenance the text is what it always was. `rules` False leaves the
+    rules out (a session's start text puts them last, as `rules_block` writes them)."""
     slash = lambda p: p.replace("\\", "/")  # noqa: E731
     marks, flagged_pages = _flags([pm_wiki, shared])
     # an empty file is left out, not shown as "none": a fresh PM's snapshot was mostly empty blocks
@@ -857,16 +869,18 @@ def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None, cwd=None):
         lines, left = memory_shown(folder, cwd)
         blocks.append((title, _marked(folder, "memory.md", "\n".join(lines), marks)))
         return left
-    if pm_wiki:
+    if pm_wiki and rules:
         blocks.append(("rules.md of PM %s (standing rules: always follow them)" % pm,
                        _marked(pm_wiki, "rules.md", _read(os.path.join(pm_wiki, "rules.md")), marks)))
+    if pm_wiki:
         hidden += learned(pm_wiki, "memory.md of PM %s (facts learned in its sessions)" % pm)
         index = _read(os.path.join(pm_wiki, "index.md"))
         blocks.append(("index.md of PM %s (pages in `%s/pages/`)" % (pm, slash(pm_wiki)), index))
         if (index or "").strip():
             pages.append(pm_wiki)
-    blocks.append(("rules.md of the shared wiki (standing rules: always follow them)",
-                   _marked(shared, "rules.md", _read(os.path.join(shared, "rules.md")), marks)))
+    if rules:
+        blocks.append(("rules.md of the shared wiki (standing rules: always follow them)",
+                       _marked(shared, "rules.md", _read(os.path.join(shared, "rules.md")), marks)))
     hidden += learned(shared, "memory.md of the shared wiki")
     index = _read(os.path.join(shared, "index.md"))
     blocks.append(("index.md of the shared wiki (pages in `%s/pages/`)" % slash(shared), index))

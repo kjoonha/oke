@@ -76,6 +76,14 @@ class TestHybrid(unittest.TestCase):
         self.assertEqual(recall.hybrid(DOCS, "deploy", 3, encoder=lambda t, k: None),
                          recall.Lexical().fit(DOCS).rank("deploy", 3))
 
+    def test_a_search_made_of_identifiers_ranks_by_words_alone(self):
+        def never(texts, kind):
+            raise AssertionError("no embedding for an identifier search")
+        for q in ("get_logger", "`SHOP_ENV=test`", "--offline"):
+            self.assertEqual(recall.hybrid(DOCS, q, 3, encoder=never), recall.Lexical().fit(DOCS).rank(q, 3))
+        self.assertFalse(recall.code_query(u"배포는 어떻게 해?"))
+        self.assertFalse(recall.code_query("get_logger or print"))  # words beside it: meaning helps
+
     def test_no_docs(self):
         self.assertEqual(recall.hybrid([], u"배포", 3, encoder=fake_encoder()), [])
 

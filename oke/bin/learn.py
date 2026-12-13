@@ -139,9 +139,10 @@ META_PATHS = 200  # tool paths one extraction's meta keeps
 
 
 def transcript_meta(raw_lines):
-    """{"cwd", "branch", "paths"} of a transcript: the last working folder and git branch it names, and
-    the paths of the files its tool calls touched (oldest first, each once)."""
-    cwd = branch = None
+    """{"cwd", "branch", "paths", "said"} of a transcript: the last working folder and git branch it names, the
+    paths of the files its tool calls touched (oldest first, each once), and when its newest message was written
+    (a wiki stamp: what it says was said then, however late OKe reads it)."""
+    cwd = branch = said = None
     paths = []
     for raw in raw_lines:
         try:
@@ -154,6 +155,9 @@ def transcript_meta(raw_lines):
             cwd = rec["cwd"]
         if isinstance(rec.get("gitBranch"), str) and rec["gitBranch"]:
             branch = rec["gitBranch"]
+        when = said_stamp(rec.get("timestamp"))
+        if when and (said is None or when > said):
+            said = when
         msg = rec.get("message")
         content = msg.get("content") if isinstance(msg, dict) else None
         for b in content if isinstance(content, list) else []:
@@ -162,7 +166,18 @@ def transcript_meta(raw_lines):
                 v = args.get(k)
                 if isinstance(v, str) and v and v not in paths:
                     paths.append(v)
-    return {"cwd": cwd, "branch": branch, "paths": paths[-META_PATHS:]}
+    out = {"cwd": cwd, "branch": branch, "paths": paths[-META_PATHS:]}
+    if said:
+        out["said"] = said
+    return out
+
+
+def said_stamp(value):
+    """A transcript's ISO timestamp ("2026-07-10T12:00:00.000Z") as a wiki stamp, or None."""
+    text = str(value or "")
+    if len(text) < 19 or text[4] != "-" or text[10] != "T":
+        return None
+    return text[:19] + "Z" if parse_stamp(text[:19] + "Z") is not None else None
 
 
 def condense(raw_lines):
@@ -755,7 +770,37 @@ def apply_item(pm, item, out=None, info=None):
     of the line's record, and `_rules_full` when a rule went to memory.md because rules.md is full.
     `info` is what the records say (prov.record)."""
     folder = wiki_folder(pm, item.get("target"))
+    newer = said_later(folder, item, (info or {}).get("said"))
+    if newer:
+        raise core.wiki.WikiError("it was said before the line it would replace (%s, said %s): the newer line stays"
+                                  % (newer[0][:80], newer[1]))
     return tracked(folder, info, lambda: _apply_item(pm, item, out), out)
+
+
+def said_later(folder, item, said):
+    """(line, when) when `item` replaces a line that was said after `said` (a session read late must not undo
+    what a later one said), else None. A line's time is its record's `said`, else when OKe learned it."""
+    replaces = item.get("replaces") if isinstance(item.get("replaces"), str) else None
+    if not said or not replaces:
+        return None
+    w = core.wiki
+    target = item.get("target")
+    try:
+        if target == "page":
+            page = str(item.get("page") or "")
+            text = w.read_text(w.page_path(folder, page)) or "" if page else ""
+            hits = [l for l in text.splitlines()[1:] if replaces in l]
+            if len(hits) != 1:
+                return None
+            rel, line = "pages/" + page, hits[0]
+        else:
+            rows = w._rows(w._lines(folder, target))
+            rel, line = target + ".md", rows[w._unique(rows, replaces, target)][1]
+    except w.WikiError:
+        return None
+    rec = prov.lines(folder).get(prov.key(rel, line)) or {}
+    when = str(rec.get("said") or rec.get("learned") or "")
+    return (line, when) if when and when > said else None
 
 
 def _apply_item(pm, item, out=None):
@@ -923,6 +968,8 @@ def item_info(entry, item, repo):
             "files": item.get("files") if isinstance(item.get("files"), list) else [],
             "commands": item.get("commands") if isinstance(item.get("commands"), list) else [],
             "anchor": item.get("target") != "user"}
+    if said_stamp(meta.get("said")):
+        info["said"] = meta["said"]
     return info
 
 
@@ -970,6 +1017,10 @@ def apply_entry(entry):
                     if item.get("target") not in ITEM_TARGETS:
                         raise core.wiki.WikiError("a removal with target %r" % item.get("target"))
                     folder = wiki_folder(pm, item.get("target"))
+                    newer = said_later(folder, dict(item, replaces=item["remove"]), (meta or {}).get("said"))
+                    if newer:
+                        raise core.wiki.WikiError("it was said before the line it would remove (%s, said %s)"
+                                                  % (newer[0][:80], newer[1]))
                     gone = remove_item(folder, item)
                     done = item["target"]
                 else:

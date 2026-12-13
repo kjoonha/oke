@@ -213,10 +213,11 @@ def start_context(session, source, state=None):
         return ("You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s\n\n"
                 "OKe PMs:\n%s%s\n\n"
                 "When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` prints "
-                "a preamble to put at the top of the Agent prompt. %s" % (
-                    bound, session, source, core.memory_snapshot(bound, soul=True, cwd=(read_session(session) or {}).get("cwd")),
+                "a preamble to put at the top of the Agent prompt. %s%s" % (
+                    bound, session, source,
+                    core.memory_snapshot(bound, soul=True, cwd=(read_session(session) or {}).get("cwd"), rules=False),
                     roster_text(rows), peek,
-                    command, recall_note(command)))
+                    command, recall_note(command), ("\n\n" + core.rules_block(bound)) if core.rules_block(bound) else ""))
     if not rows:
         return "OKe session id: %s" % session
     return (
@@ -333,7 +334,9 @@ FIRST_QUERY = 2000  # characters of the prompt searched with
 def first_prompt_context(session, prompt):
     """On a bound session's first prompt, print the lines of its PM's wiki (and the shared wiki) that fit the
     prompt and that its snapshot did not show: memory.md has no cap, so the snapshot shows only part of it,
-    and agents seldom search by themselves. Once per session (its record keeps `first_recall`)."""
+    and agents seldom search by themselves. Once per session (its record keeps `first_recall`). The user's rules
+    come first, next to the request: measured on MemoryCode, sessions kept rules given beside the task far more
+    often than the same rules given only in the session's start text."""
     import learn  # imports this module: not at the top
     rec = read_session(session) or {}
     pm = rec.get("pm")
@@ -366,10 +369,13 @@ def first_prompt_context(session, prompt):
             continue
         lines.append(line)
         used += len(line) + 1
+    parts = [core.rules_block(pm)] if core.rules_block(pm) else []
     if lines:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": (
-            "OKe: lines of PM %s's wikis that may fit this request, beyond the snapshot (a page whole: "
-            "`wiki read <page> --wiki <pm>`):\n%s" % (pm, "\n".join(lines)))}}, ensure_ascii=False))
+        parts.append("OKe: lines of PM %s's wikis that may fit this request, beyond the snapshot (a page whole: "
+                     "`wiki read <page> --wiki <pm>`):\n%s" % (pm, "\n".join(lines)))
+    if parts:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                 "additionalContext": "\n".join(parts)}}, ensure_ascii=False))
 
 
 def subagent_pm(path):

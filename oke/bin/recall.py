@@ -200,11 +200,25 @@ def _unit(v):
     return [a / n for a in v]
 
 
+_CODE = re.compile(r"[_./\\:()\[\]#$@=]|[a-z][A-Z]|[A-Za-z]\d|\d[A-Za-z]|^--?\w")
+
+
+def code_query(query):
+    """Whether every word of the query is an identifier, a path, a flag or a command name with code marks
+    (`apply_tax`, `user.py`, `--offline`, `getUser`): the words name the line exactly, and meaning would rank
+    near-misses above it."""
+    words = [w.strip("`'\"") for w in (query or "").split()]
+    words = [w for w in words if w]
+    return bool(words) and all(_CODE.search(w) for w in words)
+
+
 def hybrid(docs, query, k, encoder=None):
     """[(doc_index, confidence in [0,1])], best first, at most k: BM25 fused with embedding similarity by
     reciprocal rank fusion when embeddings are available, else exactly Lexical's ranking. A confidence of 1 is
     first in both rankings; first in one of them alone is 0.5."""
     lexical = Lexical().fit(docs).rank(query, max(k, len(docs))) if docs else []
+    if code_query(query):
+        return lexical[:k]
     try:
         close = semantic(docs, query, encoder)
     except Exception:  # noqa: BLE001 - embeddings are extra: BM25 answers without them

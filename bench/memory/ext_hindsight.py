@@ -304,6 +304,7 @@ def cmd_retain(args, P, ledger, root):
         facts = stored(P, pm)
         row["facts"] = len(facts)
         row["targets"] = [i.get("target") for i in proposed if isinstance(i, dict)]
+        row["user_lines"] = P.wiki.memory_entries(P.oke.shared_wiki(), "user")  # what every session would see
         rendered = "\n".join(facts) or "(no facts)"
         j0 = common.cost_log_total(jhome)
         traps = case.get("traps") or []

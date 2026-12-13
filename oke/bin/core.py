@@ -418,13 +418,18 @@ def real_dir(path):
     return normalize_path(os.path.realpath(os.path.abspath(native_path(path))))
 
 
-def memory_snapshot(pm, soul=False, orchestrator=False, cwd=None):
+def memory_snapshot(pm, soul=False, orchestrator=False, cwd=None, rules=True):
     """The wikis' snapshot a session of PM `pm`'s (its own with `soul`, else a worker's or
     reviewer's) gets in its assignment; `pm` None: the shared wiki only, and for the `orchestrator`
     every PM's soul line and page index as well. `cwd`: where the session works (memory.md's facts
     learned in that repository come first)."""
     pms = [(n, pm_wiki_path(n)) for n in sorted(load_state()["pms"])] if orchestrator else None
-    return wiki.snapshot(shared_wiki(), wiki_dir(pm) if pm else None, pm, soul, pms=pms, cwd=cwd)
+    return wiki.snapshot(shared_wiki(), wiki_dir(pm) if pm else None, pm, soul, pms=pms, cwd=cwd, rules=rules)
+
+
+def rules_block(pm):
+    """PM `pm`'s and the shared wiki's rules, as a session's start text ends with them."""
+    return wiki.rules_block(shared_wiki(), wiki_dir(pm) if pm else None)
 
 
 def write_pm_assignment(state, name, bump=True):

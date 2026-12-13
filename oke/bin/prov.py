@@ -298,6 +298,8 @@ def record(text, info):
            "evidence": info.get("evidence") if info.get("evidence") in EVIDENCE else "unknown"}
     if info.get("session"):
         rec["session"] = str(info["session"])[:80]
+    if isinstance(info.get("said"), str) and len(info["said"]) == 20:
+        rec["said"] = info["said"]
     if source == "import":
         rec["checked"] = False
     repo = info.get("repo") if isinstance(info.get("repo"), dict) else None
