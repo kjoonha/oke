@@ -1842,3 +1842,124 @@ class TestControls(LearnBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRecallJournalConfirm(LearnBase):
+    """The journal an extraction leaves, `oke recall` over the wikis and the journal, the count of a line
+    later sessions confirmed, and <private> text kept from the extractor."""
+
+    def queue_up(self, sid, pm, items, journal=None, meta=None):
+        os.makedirs(os.path.join(self.home, "learn", "queue"), exist_ok=True)
+        name = "%s-%s-%d.json" % (time.strftime("%Y%m%dT%H%M%S"), sid, len(self.queue()))
+        with io.open(os.path.join(self.home, "learn", "queue", name), "w", encoding="utf-8") as f:
+            json.dump({"session": sid, "pm": pm, "items": list(items), "journal": journal or [], "meta": meta or {}}, f)
+
+    def apply(self):
+        self.assertEqual(self.cli("learn", "apply"), 0, self.err)
+
+    def journal_text(self, pm):
+        folder = learn.journal_dir(pm)
+        return "".join(oke.wiki._read(os.path.join(folder, n)) or "" for n in sorted(os.listdir(folder))) \
+            if os.path.isdir(folder) else ""
+
+    def test_an_extraction_with_only_a_journal_writes_the_journal_and_no_wiki(self):
+        self.add_pm("backend", "the API")
+        self.append(line("user", "fix the importer test"), line("assistant", "Fixed it by pinning the clock."))
+        self.bind(pm="backend")
+        self.say(result=json.dumps({"pm": {"new": {"name": "importer", "about": "x"}}, "items": [],
+                                    "journal": ["Fixed the flaky importer test by pinning the clock", "Left: CI"]}))
+        self.assertEqual(self.extract(), 0, self.err)
+        text = self.journal_text("backend")
+        self.assertIn("- Fixed the flaky importer test by pinning the clock\n- Left: CI\n", text)
+        self.assertIn("session s1", text)
+        self.assertEqual(sorted(oke.load_state()["pms"]), ["backend"])  # a journal alone makes no PM
+        self.assertEqual(self.memory("backend"), "")
+        self.assertEqual(self.learned(), [])
+        self.assertIn("## The journal", self.calls()[0]["stdin"])
+
+    def test_a_journal_with_a_secret_is_dropped_and_old_months_go(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        os.makedirs(learn.journal_dir("backend"))
+        old = os.path.join(learn.journal_dir("backend"), "2001-01.md")
+        io.open(old, "w").close()
+        self.queue_up("s1", None, [], ["the token is ghp_" + "a" * 30])
+        self.apply()
+        self.assertNotIn("ghp_", self.journal_text("backend"))
+        self.queue_up("s1", None, [], ["Moved the deploy to Fridays"], {"cwd": "/w/shop", "branch": "main"})
+        self.apply()
+        self.assertIn("· shop (main)\n- Moved the deploy to Fridays", self.journal_text("backend"))
+        self.assertFalse(os.path.exists(old))
+
+    def test_no_journal_when_journal_days_is_zero(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        with mock.patch.dict(learn.LEARN_DEFAULTS, {"journal_days": 0}):
+            self.queue_up("s1", None, [], ["Moved the deploy to Fridays"])
+            self.apply()
+        self.assertEqual(self.journal_text("backend"), "")
+
+    def test_recall_finds_memory_page_lines_and_journal_across_pms(self):
+        self.add_pm("backend", "the API")
+        self.add_pm("docs", "the docs site")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [{"target": "memory", "text": "Run the tests with SHOP_ENV=test pytest -q"}],
+                      ["Moved the deploy to Fridays after the outage"])
+        self.bind("s2", pm="docs")
+        self.queue_up("s2", None, [{"target": "page", "page": "release.md",
+                                    "text": "when: before a docs release\n1. mkdocs build --strict\n2. 배포는 금요일에 한다"}])
+        self.apply()
+        self.assertEqual(self.cli("recall", "SHOP_ENV", "pytest"), 0, self.err)
+        self.assertTrue(self.out.startswith("backend memory.md: Run the tests with SHOP_ENV=test pytest -q"), self.out)
+        self.assertEqual(self.cli("recall", "deploy", "Fridays", "--json"), 0, self.err)
+        hits = json.loads(self.out)["hits"]
+        self.assertTrue(hits[0]["where"].startswith("backend journal "), hits)
+        self.assertEqual(self.cli("recall", "배포", "금요일"), 0, self.err)
+        self.assertIn("docs pages/release.md: 2. 배포는 금요일에 한다", self.out)
+        self.assertIn("oke wiki read <page>", self.out)
+        self.assertEqual(self.cli("recall", "deploy", "--pm", "docs", "--no-journal"), 0, self.err)
+        self.assertNotIn("journal", self.out)
+        self.assertEqual(self.cli("recall", "deploy", "--pm", "nobody"), 1)
+        self.assertEqual(self.cli("recall", "zzzqqq"), 0, self.err)
+        self.assertIn("nothing OKe keeps matches", self.out)
+
+    def test_a_line_another_session_proposes_again_counts_a_confirmation(self):
+        self.add_pm("backend", "the API")
+        item = {"target": "memory", "text": "Migrations run with make migrate"}
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [item])
+        self.apply()
+        self.queue_up("s1", None, [item])  # its own session: no confirmation
+        self.bind("s2", pm="backend")
+        self.queue_up("s2", None, [{"target": "memory", "text": "Migrations run with make migrate!"}])  # near
+        self.queue_up("s2", None, [item])  # the same session again: counted once
+        self.bind("s3", pm="backend")
+        self.queue_up("s3", None, [item])
+        self.apply()
+        self.assertEqual(self.memory("backend").count("make migrate"), 1)
+        self.assertEqual(self.cli("why", "make migrate", "--json"), 0, self.err)
+        rec = json.loads(self.out)["record"]
+        self.assertEqual((rec["confirmed"], rec["last_session"], rec["session"]), (2, "s3", "s1"))
+        self.assertEqual(self.cli("why", "make migrate"), 0, self.err)
+        self.assertIn("confirmed by 2 later sessions", self.out)
+
+    def test_private_text_and_secret_values_never_reach_the_extractor(self):
+        self.add_pm("backend", "the API")
+        self.append(line("user", "deploy with <private>the vault code is 4242</private> the usual flow"),
+                    line("assistant", [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                        "input": {"command": "curl -H 'x: ghp_%s' https://api" % ("b" * 30)}}]),
+                    line("user", "and <private>never this either"))
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        prompt = self.calls()[0]["stdin"]
+        self.assertIn("user: deploy with [private] the usual flow", prompt)
+        self.assertNotIn("4242", prompt)
+        self.assertNotIn("never this", prompt)
+        self.assertNotIn("ghp_bbbb", prompt)
+        self.assertIn("[secret]", prompt)
+
+    def test_a_bound_session_is_told_how_to_recall(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.assertIn(" recall <words>`", basic.start_context("s1", "startup"))

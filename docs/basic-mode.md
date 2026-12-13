@@ -14,6 +14,9 @@ Open Claude Code in any folder. There is nothing to run. (`oke` below is `sh <pl
 - **`/oke:memory`.** Lists the newest facts and whether learning is on; `/oke:memory forget <text>`, `undo`, `why <text>`, `pause`, `resume`, `exclude [folder]`, `include [folder]` and `status` do what the commands below do.
 - **Pause, exclude, cap.** `oke learn pause` stops all learning until `oke learn resume`. `oke learn exclude [<folder>]` (default: the current folder; `--remove` takes it back) means OKe never reads a session in that folder or below it, say a client's repository. `learn.daily_usd` (default 2.00) stops extraction for the day once that day's extractions cost that much; the band says so once. `oke learn status` prints all of it and today's cost.
 - **Undo and forget.** `oke undo [--pm <pm>]` puts back what the newest extraction wrote (it refuses when the files changed since). `oke forget "<text>" [--pm <pm>]` removes the one memory entry or page line holding that text. The ✕ next to a fact in the open band does the same as `oke forget`.
+- **Journal and search.** Each extraction also leaves one to three lines of what that part of the session did and left open, in `~/.oke/journal/<pm>/<YYYY-MM>.md` (sessions bound to no PM: `_unbound`). It is not wiki: no session starts with it, and it may hold the task's progress. A month's file goes after `learn.journal_days`; text the curator would refuse (an injection, a secret) is dropped. `oke recall <words> [--pm <pm>] [--no-journal] [--limit N] [--json]` searches every PM's memory and page lines, the shared wiki and the journal (BM25, Korean by syllable pairs), best first, read-only; a session is told to use it when its snapshot does not answer, and OKe's mod lets it run without a prompt.
+- **Confirmations.** When a later session proposes a line the wiki holds already, the curator writes nothing and counts a confirmation in that line's record (`confirmed`, `last_seen`; a session counts once, never for its own line). `oke why` shows it.
+- **Private text.** Before the learner reads a session, OKe blanks `<private>...</private>` (an unclosed tag: to the end of the message) and the secret values the curator refuses (tokens, keys, passwords).
 - **Where a fact came from.** Each wiki folder has a `.meta.json` beside its markdown: per-page use counts, and for each line the curator wrote, when and from which session, whether you said it or the session saw it, the repo and the files it is about. The markdown stays the source of truth; delete `.meta.json` and only counts and provenance go. `oke why "<text>" [--pm <pm>] [--json]` prints the record and whether its files still match. At session start a line whose files changed, vanished or lost a symbol since OKe learned it carries `[verify first: ...]` in the snapshot (page lines in a short `Verify first` block). The check only reads files; lines without a record, and imported ones, are never marked. `oke pm export --no-provenance` leaves the records out of a bundle.
 - **`/oke:hire <role>`.** Looks for a PM that fits the role: use it as it is, rename it (and update its soul) or create a new one (`oke pm add <name> --about "<soul>"`). Then it offers to work as that PM in this session.
 - **Another PM, as a subagent.** In a bound session, name another PM in your request and the session runs it as a subagent with the preamble `oke be <pm> --subagent` prints (its soul and snapshot). What that subagent learns goes to that PM.
@@ -41,7 +44,7 @@ Optional. Only the values you set override the defaults. OKe keeps its files in 
   "theme": "disco",
   "statusline": true,
   "learn": {"model": "sonnet", "every_kb": 200, "first_kb": 50, "min_chars": 150, "daily_usd": 2.0,
-            "enabled": true, "exclude": []}
+            "enabled": true, "exclude": [], "journal_days": 90}
 }
 ```
 
@@ -49,6 +52,7 @@ Optional. Only the values you set override the defaults. OKe keeps its files in 
 - `learn.every_kb`: the KB a transcript grows by before the Stop hook extracts mid-session (default `200`); `learn.first_kb` the same for a session's first extraction (default `50`, `0`: as `every_kb`). PreCompact and SessionEnd always extract.
 - `learn.min_chars`: a condensed session shorter than this asks no model (default `150`).
 - `learn.daily_usd`: no extraction once today's extractions cost this much (default `2.0`; `0`: no cap).
+- `learn.journal_days`: how long the journal keeps a month's file (default `90`; `0`: no journal).
 - `learn.enabled`: `false` pauses learning (`oke learn pause`). `learn.exclude`: folders whose sessions OKe never reads (`oke learn exclude`).
 - `wiki_path`: where the wikis live.
 - `theme`: the characters in the band above the prompt: `disco` (default), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, many animals and colour schemes (`tokyo-night`, `dracula`, `nord`, ...). An unknown name falls back to `disco`. A colour scheme theme colours the board too.

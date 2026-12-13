@@ -1377,6 +1377,7 @@ test('binding a session and reading OKe\'s own files need no permission prompt, 
   const script = 'C:/Users/u/.claude/plugins/oke/bin/oke.py'
   const py = '"C:/Program Files/Python313/python.exe"'
   for (const args of ['be backend --session 1a2b', 'learned --session s1 --limit 10', 'why "SHOP_ENV"', 'learn status',
+    'recall "deploy order" --pm backend',
     'pm list --json', 'wiki read tests.md --wiki backend']) {
     expect(ownOkeCommand(`${py} "${script}" ${args}`, script)).toBe(true)
     expect(ownOkeCommand(`python3 ${script} ${args}`, script)).toBe(true)

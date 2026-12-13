@@ -169,3 +169,17 @@ The old task had no trap for sonnet: asked for a discount "rounded to cents", th
 The warm session takes a turn more (it writes the Decimal version and a test of the half-up case). With the other four tasks from the three-repeat run, the totals the README quotes are: cold 11/15 passed, trap hit 7, 8.2 turns; warm 15/15, trap hit 0, 6.9 turns.
 
 The snapshot also lost its empty blocks: an empty file is left out, not shown as `none`, and pages are explained only when an index lists one. A fresh PM with one memory line went from 884 to 210 characters.
+
+## Journal, recall, confirmations, private text (`results/20261213-journal-extract.json`, sonnet, 15 cases, $0.39)
+
+The extractor now also answers `journal` (1 to 3 lines of what the session did and left open); the transcript has `<private>` parts and secret values blanked first.
+
+| metric | Phase 3 | now |
+|---|---|---|
+| recall, kept_recall | 0.91 (10/11) | 0.82 (9/11) |
+| precision_strict, distractor_leak, empty_correct, target_acc, replace_ok | 1.00, 0.00, 1.00, 1.00, 1.00 | same |
+| evidence_acc | 0.80 | 0.78 |
+| prompt_chars (15 cases) | 196,357 | 223,357 (+14%: the journal section of extract.md) |
+| cost of the run | $0.345 | $0.394 (+14%) |
+
+The one fact lost is case `agent-transcript` (the model answered no items). It is noise, not the journal: run 3 more times on each tree, the case found its fact 2 of 3 times here and 1 of 3 times on main (29af1a5). The journal lines, read by hand on 3 cases (`--cases` sample, $0.15), name the request, what was done and what is left, in the user's language (the Korean case answered in Korean), and hold no secret.

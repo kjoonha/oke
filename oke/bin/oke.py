@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """OKe's command line. Python 3.8 or later, standard library only.
 
-Basic mode's commands (`hook`, `be`, `learn`, `learned`, `forget`, `undo`, `why`) run on core.py and basic.py
+Basic mode's commands (`hook`, `be`, `learn`, `learned`, `forget`, `undo`, `why`, `recall`) run on core.py and basic.py
 alone, so a hook or a session binding itself loads no team-mode code. Every other command (team mode, `pm`,
 `wiki`, `board`, `automate`, ...) runs in team.py.
 """
 import io
 import sys
 
-BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why")  # core.BASIC_COMMANDS
+BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why", "recall")  # core.BASIC_COMMANDS
 
 
 def main(argv=None):

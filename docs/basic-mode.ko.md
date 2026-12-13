@@ -14,6 +14,9 @@
 - **`/oke:memory`.** 최근 사실과 학습이 켜져 있는지 보여 준다. `/oke:memory forget <글>`, `undo`, `why <글>`, `pause`, `resume`, `exclude [폴더]`, `include [폴더]`, `status` 는 아래 명령과 같다.
 - **멈춤, 제외, 상한.** `oke learn pause` 는 `oke learn resume` 까지 아무것도 배우지 않는다. `oke learn exclude [<폴더>]` (기본: 지금 폴더. `--remove` 로 되돌린다) 는 그 폴더와 그 아래의 세션을 절대 읽지 않는다 (고객사 저장소처럼). `learn.daily_usd` (기본 2.00) 는 그날 추출 비용이 그만큼 되면 그날은 더 추출하지 않으며, 띠가 한 번 알려 준다. `oke learn status` 는 이 모두와 오늘 비용을 보여 준다.
 - **되돌리기와 잊기.** `oke undo [--pm <pm>]` 은 가장 최근 추출이 쓴 것을 되돌린다 (그 뒤 파일이 바뀌었으면 거절한다). `oke forget "<글>" [--pm <pm>]` 은 그 글을 담은 memory 항목이나 page 한 줄을 지운다. 펼친 띠에서 사실 옆의 ✕ 는 `oke forget` 과 같다.
+- **일지와 검색.** 추출할 때마다 그 부분에서 세션이 한 일과 남은 일을 한 줄에서 세 줄로 `~/.oke/journal/<pm>/<YYYY-MM>.md` 에 남긴다 (PM 에 묶이지 않은 세션은 `_unbound`). wiki 가 아니다: 어느 세션도 이것을 안고 시작하지 않으며, 작업의 진행 상황을 담아도 된다. 달별 파일은 `learn.journal_days` 가 지나면 지운다. curator 가 거절할 글 (인젝션, 비밀) 은 버린다. `oke recall <단어> [--pm <pm>] [--no-journal] [--limit N] [--json]` 은 모든 PM 의 memory 와 page 줄, 공유 wiki, 일지를 찾아 (BM25, 한글은 두 글자씩) 맞는 순서로 보여 준다. 읽기만 한다. 세션은 snapshot 으로 답이 안 될 때 이것을 쓰라는 안내를 받고, OKe 의 mod 가 권한 확인 없이 허락한다.
+- **확인 횟수.** 나중 세션이 wiki 에 이미 있는 줄을 다시 제안하면 curator 는 아무것도 쓰지 않고 그 줄의 기록에 확인을 하나 센다 (`confirmed`, `last_seen`. 한 세션은 한 번만, 자기가 쓴 줄은 세지 않는다). `oke why` 가 보여 준다.
+- **비공개 글.** 학습 모델이 세션을 읽기 전에 OKe 는 `<private>...</private>` (닫지 않으면 그 메시지 끝까지) 와 curator 가 거절하는 비밀 값 (토큰, 키, 비밀번호) 을 지운다.
 - **사실의 출처.** wiki 폴더마다 markdown 옆에 `.meta.json` 이 있다: page 별 사용 횟수, 그리고 curator 가 쓴 줄마다 언제 어느 세션에서 배웠는지, 사용자가 말한 것인지 세션이 본 것인지, 어느 repo 와 파일에 관한 것인지. 진실의 원천은 markdown 이고, `.meta.json` 을 지우면 횟수와 출처만 사라진다. `oke why "<글>" [--pm <pm>] [--json]` 은 그 기록과 파일이 아직 맞는지 보여 준다. 세션이 시작될 때 OKe 가 배운 뒤 파일이 바뀌었거나 없어졌거나 symbol 이 사라진 줄은 snapshot 에서 `[verify first: ...]` 가 붙는다 (page 줄은 짧은 `Verify first` 블록에). 검사는 파일을 읽기만 하며, 기록이 없는 줄과 import 한 줄은 표시하지 않는다. `oke pm export --no-provenance` 는 묶음에서 출처 기록을 뺀다.
 - **`/oke:hire <역할>`.** 역할에 맞는 PM 을 찾는다: 그대로 쓰거나, 이름을 바꾸거나 (soul 도 고친다), 새로 만든다 (`oke pm add <name> --about "<soul>"`). 그리고 이 세션이 그 PM 으로 일할지 묻는다.
 - **다른 PM 을 subagent 로.** PM 에 묶인 세션에서 요청에 다른 PM 의 이름을 말하면, 세션이 `oke be <pm> --subagent` 가 찍는 머리글 (soul 과 snapshot) 을 붙여 그 PM 을 subagent 로 돌린다. 그 subagent 가 배운 것은 그 PM 에 쌓인다.
@@ -41,7 +44,7 @@
   "theme": "disco",
   "statusline": true,
   "learn": {"model": "sonnet", "every_kb": 200, "first_kb": 50, "min_chars": 150, "daily_usd": 2.0,
-            "enabled": true, "exclude": []}
+            "enabled": true, "exclude": [], "journal_days": 90}
 }
 ```
 
@@ -49,6 +52,7 @@
 - `learn.every_kb`: Stop hook 이 세션 도중에 추출하기까지 대화 기록이 늘어야 하는 KB (기본 `200`). `learn.first_kb` 는 세션의 첫 추출에 쓰는 같은 값 (기본 `50`, `0` 이면 `every_kb`). PreCompact 와 SessionEnd 는 항상 추출한다.
 - `learn.min_chars`: 요약한 세션이 이보다 짧으면 모델을 부르지 않는다 (기본 `150`).
 - `learn.daily_usd`: 오늘 추출 비용이 이만큼 되면 더 추출하지 않는다 (기본 `2.0`, `0` 이면 상한 없음).
+- `learn.journal_days`: 일지의 달별 파일을 두는 기간 (기본 `90`, `0` 이면 일지 없음).
 - `learn.enabled`: `false` 면 학습을 멈춘다 (`oke learn pause`). `learn.exclude`: OKe 가 세션을 읽지 않는 폴더 (`oke learn exclude`).
 - `wiki_path`: wiki 를 두는 곳.
 - `theme`: 프롬프트 위 띠의 캐릭터: `disco` (기본), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, 여러 동물과 색 구성 (`tokyo-night`, `dracula`, `nord`, ...). 모르는 이름은 `disco` 가 된다. 색 구성 theme 은 보드 색도 바꾼다.

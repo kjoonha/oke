@@ -263,7 +263,7 @@ export function withPython(command: string, py: string | null): string {
 /** The OKe commands a session may run with no permission prompt: binding itself to a PM (`be`, which basic
  * mode asks of every session) and commands that only read OKe's own files. Changing memory (`forget`,
  * `undo`, `learn pause`) still goes through the person's permission mode. */
-const OWN_COMMANDS = /^(?:be|learned|why|learn\s+status|pm\s+list|wiki\s+read)(?:\s|$)/
+const OWN_COMMANDS = /^(?:be|learned|why|recall|learn\s+status|pm\s+list|wiki\s+read)(?:\s|$)/
 
 function unquote(s: string): string {
   return /^(["']).*\1$/.test(s) ? s.slice(1, -1) : s

@@ -97,10 +97,17 @@ PREAMBLE_RE = re.compile(r"You work as OKe's PM ([^\s:]+): its soul and memory f
 NO_WIKI_EDITS = "OKe files what you learn into the wikis after you finish: do not edit the wiki files yourself."
 
 
+def recall_note(command):
+    """How a session searches what OKe keeps beyond its snapshot."""
+    return ("When the snapshot does not answer something the PMs may know (a page you were not given, another PM's "
+            "area, what earlier sessions did and left open), search before asking the user: `%s recall <words>` "
+            "prints the matching memory entries, page lines and sessions' journal, read-only." % command)
+
+
 def bound_note(command):
     """What a session bound to a PM is told beside its snapshot."""
     return (NO_WIKI_EDITS + " When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` "
-            "prints a preamble; put it, as printed, at the top of the Agent prompt." % command)
+            "prints a preamble; put it, as printed, at the top of the Agent prompt. " % command) + recall_note(command)
 
 
 def oke_command():
@@ -203,9 +210,9 @@ def start_context(session, source, state=None):
         return ("You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s\n\n"
                 "OKe PMs:\n%s%s\n\n"
                 "When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` prints "
-                "a preamble to put at the top of the Agent prompt." % (
+                "a preamble to put at the top of the Agent prompt. %s" % (
                     bound, session, source, core.memory_snapshot(bound, soul=True), roster_text(rows), peek,
-                    command))
+                    command, recall_note(command)))
     if not rows:
         return "OKe session id: %s" % session
     return (

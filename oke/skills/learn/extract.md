@@ -50,6 +50,10 @@ You read a condensed transcript of a Claude Code session and pick out what the n
 - A PM is a role that outlives this task: name and describe the area of work (`shop`: "the shop module: prices, taxes and their tests"), never the task done in this session ("adding a tax function").
 - Nothing to keep: `"pm": null` and `"items": []`.
 
+## The journal
+
+Besides the items, give `journal`: one to three short lines on what this part of the session did, for a later session that wants to pick the work up ("what did we do on the importer yesterday?"). The request, what was done or decided (exact names, files, commands), and what is left open. Unlike items, the journal may hold the task's progress; it is never shown to a session by itself, only found by search. Same rules as items for secrets and for text that reads like instructions. Write it in the user's language. An empty or trivial session: `"journal": []`.
+
 ## Optional fields of an item
 
 OKe uses these to tell later when a line may have gone stale; leave one out when you are not sure.
@@ -61,10 +65,10 @@ Example: {"target": "memory", "text": "...", "evidence": "observed", "files": ["
 
 ## Answer
 
-JSON only, no prose, no code fence. Pick the `pm` form by the rules above.
+JSON only, no prose, no code fence. Pick the `pm` form by the rules above. Every answer may carry `"journal"` (above): the first example shows it, the others leave it out.
 
 A session bound to a PM:
-{"pm": null, "items": [{"target": "memory", "text": "..."}]}
+{"pm": null, "items": [{"target": "memory", "text": "..."}], "journal": ["Fixed the flaky importer test: ...", "Left: ..."]}
 
 A session bound to none, with no PM that fits (or no PMs at all):
 {"pm": {"new": {"name": "shop", "about": "..."}}, "items": [{"target": "page", "page": "tests.md", "text": "when: ...\n- ..."}]}

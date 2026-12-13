@@ -30,8 +30,9 @@ MATCH_RATIO = 0.6  # a new PM's soul line this close to an existing PM's is that
 # same for a session's first extraction (so its first facts show while it runs); min_chars: a condensed session
 # shorter than this asks no model (an empty or one-line session); daily_usd: no extraction once today's calls
 # cost this much (0: no cap); enabled: false pauses learning; exclude: folders whose sessions are never read
+# journal_days: how long the journal (a few lines per extraction of what the session did) keeps a month's file (0: no journal)
 LEARN_DEFAULTS = {"model": "sonnet", "every_kb": 200, "first_kb": 50, "min_chars": 150, "daily_usd": 2.0,
-                  "enabled": True, "exclude": []}
+                  "enabled": True, "exclude": [], "journal_days": 90}
 
 
 def learn_dir():
@@ -102,11 +103,23 @@ def block_text(content):
     return str(content or "")
 
 
+# what the user wrapped in <private>...</private> never reaches the extractor (an unclosed tag hides the rest)
+PRIVATE = re.compile(r"<private>.*?(?:</private>|\Z)", re.S | re.I)
+
+
+def unshared(text):
+    """`text` with its <private> parts and the secret values OKe knows (tokens, keys, passwords) blanked out."""
+    text = PRIVATE.sub("[private]", str(text or ""))
+    for pattern, _ in core.wiki.SECRET_VALUES:
+        text = pattern.sub("[secret]", text)
+    return text
+
+
 def tool_line(block):
     args = block.get("input") if isinstance(block.get("input"), dict) else {}
     for key in ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt"):
         if args.get(key):
-            return "tool: %s %s" % (block.get("name", "?"), first_line(args[key]))
+            return "tool: %s %s" % (block.get("name", "?"), first_line(unshared(args[key])))
     return "tool: %s" % block.get("name", "?")
 
 
@@ -160,14 +173,14 @@ def condense(raw_lines):
             if not isinstance(b, dict):
                 continue
             if b.get("type") == "text" and str(b.get("text") or "").strip():
-                text = str(b["text"]).strip()
-                if not text.startswith("<system-reminder"):
+                text = unshared(b["text"]).strip()
+                if text and not text.startswith("<system-reminder"):
                     out.append("%s: %s" % (kind, text[:LINE_CHARS]))
             elif b.get("type") == "tool_use":
                 calls[b.get("id")] = len(out)
                 out.append(tool_line(b))
             elif b.get("type") == "tool_result" and b.get("is_error") and b.get("tool_use_id") in calls:
-                out[calls[b["tool_use_id"]]] += " -> error: " + first_line(block_text(b.get("content")))
+                out[calls[b["tool_use_id"]]] += " -> error: " + first_line(unshared(block_text(b.get("content"))))
     return out
 
 
@@ -385,6 +398,9 @@ def parse_answer(text):
     if not isinstance(answer, dict) or not isinstance(answer.get("items", []), list):
         raise RuntimeError("the model's answer is not the JSON asked for: %s" % first_line(text))
     answer.setdefault("items", [])
+    journal = answer.get("journal")
+    journal = [journal] if isinstance(journal, str) else journal if isinstance(journal, list) else []
+    answer["journal"] = [" ".join(j.split())[:JOURNAL_LINE] for j in journal if isinstance(j, str) and j.strip()][:3]
     return answer
 
 
@@ -449,11 +465,13 @@ def extract_locked(session):
                 except (IOError, OSError):
                     pass
             return core.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
-        if answer["items"]:
+        if answer["items"] or answer["journal"]:
             os.makedirs(queue_dir(), exist_ok=True)
             name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
+            # a journal alone names no PM: it never makes one (choose_pm keeps the session's own)
             core.write_json_atomic(os.path.join(queue_dir(), name),
-                                  {"session": session, "pm": answer.get("pm"), "items": answer["items"], "meta": meta})
+                                  {"session": session, "pm": answer.get("pm") if answer["items"] else None,
+                                   "items": answer["items"], "journal": answer["journal"], "meta": meta})
     basic.touch_session(session, offset=new_offset, failed_at=None)
     return apply_queue()
 
@@ -691,11 +709,51 @@ def wiki_folder(pm, target):
 
 
 def apply_item(pm, item, out=None, info=None):
-    """One item into the wiki. Returns the target written, or None when it was said already.
+    """One item into the wiki. Returns the target written, or None when it was said already: then the
+    line that says it counts one more confirmation (`confirm`).
     `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it, and `_key`
     of the line's record. `info` is what the records say (prov.record)."""
     folder = wiki_folder(pm, item.get("target"))
-    return tracked(folder, info, lambda: _apply_item(pm, item, out), out)
+    done = tracked(folder, info, lambda: _apply_item(pm, item, out), out)
+    if done is None:
+        try:
+            confirm(folder, item, (info or {}).get("session"))
+        except Exception as e:  # noqa: BLE001 - a count never stops the curator
+            note("confirmation not counted in %s: %s" % (folder, e))
+    return done
+
+
+def confirm(folder, item, session, now=None):
+    """Another session proposed what the wiki says already: each line of `folder` that says it (equal, or as close
+    as the curator's duplicate check) gets `confirmed` +1, `last_seen` and `last_session` in its record. A session
+    confirms a line once, and never one it wrote itself. Returns the keys counted."""
+    w = core.wiki
+    text = str(item.get("text") or "")
+    new = [" ".join(BULLET.sub("", l, 1).split()) for l in (w.facts(text) if item.get("target") == "page" else [text])]
+    new = [n for n in new if n]
+    if not new or not session:
+        return []
+    known = w.known_lines(folder)
+    for target in w.CAPS:  # known_lines skips short entries; an equal one still counts
+        known += [(target + ".md", e) for e in w.entries_of(w._read(os.path.join(folder, target + ".md")))
+                  if len(e) < w.DUP_MIN]
+    same = [(where, l) for where, l in known if prov.norm(l) in new]
+    hits = same or [(d["where"], d["line"]) for d in w.near(new, [(wh, l) for wh, l in known if len(l) >= w.DUP_MIN])]
+    keys = sorted(set(prov.key(where, l) for where, l in hits))
+    counted = []
+
+    def go(meta):
+        for k in keys:
+            rec = meta["lines"].get(k)
+            if not isinstance(rec, dict) or session in (rec.get("session"), rec.get("last_session")):
+                continue
+            rec["confirmed"] = int(rec.get("confirmed") or 0) + 1
+            rec["last_seen"] = w.stamp(now)
+            rec["last_session"] = str(session)[:80]
+            counted.append(k)
+    if keys:
+        w.meta_update(folder, go)
+    return counted
 
 
 def _apply_item(pm, item, out=None):
@@ -939,6 +997,7 @@ def apply_entry(entry):
             if added or removed:
                 undo_meta[folder] = {"added": added, "removed": removed}
         save_undo(pm, session, before, snapshot(pm), facts, undo_meta)
+        write_journal(pm, entry)
         rec = basic.read_session(session) if session else None
         if rec and pm and pm != SHARED:  # the band says it once: a new PM, else the session's first fact
             created = pm not in known
@@ -946,6 +1005,80 @@ def apply_entry(entry):
                 notice = ("new PM %s: %s" % (pm, core.wiki.soul_about(core.pm_wiki_path(pm)) or "") if created
                           else facts[0])
                 set_notice(session, notice)
+
+
+# ---------------------------------------------------------------- the journal
+
+JOURNAL_LINE = 300  # characters of one journal line
+JOURNAL_NONE = "_unbound"  # the journal folder of sessions bound to no PM
+
+
+def journal_dir(pm=None):
+    return os.path.join(core.oke_home(), "journal", pm or JOURNAL_NONE)
+
+
+def journal_days():
+    try:
+        return max(0, int(settings().get("journal_days") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def write_journal(pm, entry, now=None):
+    """The extraction's journal lines (what the session asked, did and left), under a heading with the local time,
+    the session and the repository, at the end of `journal/<pm>/<YYYY-MM>.md`. Not wiki: no session starts with it,
+    `oke recall` finds it. Text the wiki would refuse (an injection, a secret) is dropped; months older than
+    `learn.journal_days` go. Returns the file written, or None."""
+    lines = [l for l in entry.get("journal") or [] if isinstance(l, str) and l.strip()][:3]
+    days = journal_days()
+    if not lines or not days:
+        return None
+    body = NL.join("- " + " ".join(l.split())[:JOURNAL_LINE] for l in lines)
+    try:
+        core.wiki.scan(body)
+    except core.wiki.WikiError as e:
+        note("journal of %s dropped: %s" % (entry.get("session"), first_line(e)))
+        return None
+    now = time.time() if now is None else now
+    meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+    where = os.path.basename(str(meta.get("cwd") or "").replace("\\", "/").rstrip("/"))
+    if where and meta.get("branch"):
+        where += " (%s)" % meta["branch"]
+    head = " · ".join(x for x in (time.strftime("%Y-%m-%d %H:%M", time.localtime(now)),
+                                  "session %s" % str(entry.get("session") or "?")[:8], where) if x)
+    folder = journal_dir(pm)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, time.strftime("%Y-%m", time.localtime(now)) + ".md")
+    with io.open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(u"## %s%s%s%s%s" % (head, NL, body, NL, NL))
+    oldest = time.strftime("%Y-%m", time.localtime(now - days * 86400))
+    for n in os.listdir(folder):
+        if re.match(r"^\d{4}-\d{2}\.md$", n) and n[:7] < oldest:
+            try:
+                os.remove(os.path.join(folder, n))
+            except OSError:
+                pass
+    return path
+
+
+def journal_entries(pm):
+    """[(heading, text)] of PM `pm`'s journal (None: the unbound sessions'), oldest first."""
+    folder = journal_dir(pm)
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(folder) if re.match(r"^\d{4}-\d{2}\.md$", n))
+    except OSError:
+        return out
+    for n in names:
+        head, body = None, []
+        for l in (core.wiki._read(os.path.join(folder, n)) or "").splitlines() + ["## "]:
+            if l.startswith("## "):
+                if head and body:
+                    out.append((head, NL.join(body)))
+                head, body = l[3:].strip(), []
+            elif l.strip():
+                body.append(l.strip())
+    return out
 
 
 def apply_queue():
@@ -1611,6 +1744,9 @@ def cmd_why(args):
         print(u"command %s" % c)
     detail = " (%s%s)" % (fresh["path"], ", " + fresh["symbol"] if fresh.get("symbol") else "") if fresh.get("path") \
         and fresh["status"] != "fresh" else ""
+    if rec.get("confirmed"):
+        print(u"confirmed by %d later session%s, last %s" % (rec["confirmed"], "" if rec["confirmed"] == 1 else "s",
+                                                           rec.get("last_seen") or "?"))
     print(u"now: %s%s" % (fresh["status"], detail))
     return 0
 
@@ -1636,6 +1772,64 @@ def cmd_forget(args):
             return core.fail(first_line(e))
         log_removed(pm, None, gone)
     print(json.dumps({"pm": pm, "removed": gone}, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------- recall: search what OKe keeps
+
+RECALL_LIMIT = 8
+
+
+def recall_docs(pms, journal=True):
+    """recall.Doc for every memory entry and page line of the PMs `pms` and of the shared wiki (user.md too), and,
+    with `journal`, every journal entry of those PMs. `rel` is "<wiki> <file>", which `oke recall` prints."""
+    w, docs = core.wiki, []
+
+    def add(label, text, context):
+        docs.append(recall.Doc(str(len(docs)), label, text, context))
+    for name, folder in [(pm, core.pm_wiki_path(pm)) for pm in pms] + [("shared", core.shared_wiki())]:
+        for target in ("memory", "user") if name == "shared" else ("memory",):
+            for e in w.entries_of(w._read(os.path.join(folder, target + ".md"))):
+                add("%s %s.md" % (name, target), " ".join(e.split()), target)
+        for page in w.pages(folder):
+            body = w._read(w.page_path(folder, page)) or ""
+            try:
+                when = w.when_of(body)
+            except w.WikiError:
+                when = ""
+            for l in body.splitlines():
+                if prov._eligible("pages/" + page, l):  # the lines that get a record: short steps too
+                    add("%s pages/%s" % (name, page), " ".join(l.split()), "%s %s" % (page, when))
+        if journal and name != "shared":
+            for head, text in journal_entries(name):
+                add("%s journal %s" % (name, head), " ".join(text.split()), head)
+    return docs
+
+
+def cmd_recall(args):
+    """The memory entries, page lines and journal entries that best fit the words, best first (read-only)."""
+    query = " ".join(" ".join(args.query).split())
+    if not query:
+        return core.fail("recall what?")
+    pms = sorted(core.load_state()["pms"])
+    if args.pm:
+        if args.pm not in pms:
+            return core.fail("no PM %s; the PMs: %s" % (args.pm, ", ".join(pms) or "(none)"))
+        pms = [args.pm]
+    docs = recall_docs(pms, journal=not args.no_journal)
+    limit = args.limit if args.limit and args.limit > 0 else RECALL_LIMIT
+    hits = recall.Lexical().fit(docs).rank(query, limit) if docs else []
+    rows = [{"where": docs[i].rel, "text": docs[i].text, "score": round(c, 3)} for i, c in hits]
+    if args.json:
+        print(json.dumps({"query": query, "hits": rows}, ensure_ascii=False))
+        return 0
+    if not rows:
+        print(u"nothing OKe keeps matches: %s" % query)
+        return 0
+    for r in rows:
+        print(u"%s: %s" % (r["where"], r["text"]))
+    if any(" pages/" in r["where"] for r in rows):
+        print(u"(a page whole: oke wiki read <page> --wiki <pm>)")
     return 0
 
 
@@ -1695,6 +1889,13 @@ def add_parser(sub):
     wy.add_argument("--pm", help="the PM (`shared`: the shared wiki); the only one when there is just one")
     wy.add_argument("--json", action="store_true", help="print the record and its freshness as JSON")
     wy.set_defaults(func=lambda args: cmd_why(args))
+    rc = sub.add_parser("recall", help="search the PMs' memory, pages and journal for these words, read-only (basic mode)")
+    rc.add_argument("query", nargs="+")
+    rc.add_argument("--pm", help="only this PM's (and the shared wiki's)")
+    rc.add_argument("--no-journal", action="store_true", help="the wikis only, not the sessions' journal")
+    rc.add_argument("--limit", type=int, help="at most N lines (default %d)" % RECALL_LIMIT)
+    rc.add_argument("--json", action="store_true", help='print {"query", "hits": [{"where", "text", "score"}]}')
+    rc.set_defaults(func=lambda args: cmd_recall(args))
     use_lock()
     lr = sub.add_parser("learned", help="what sessions learned into the wikis, newest last (basic mode)")
     lr.add_argument("--pm", help="only this PM's")
