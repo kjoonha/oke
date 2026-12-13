@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenied, sendDenied, pmJob, spawnDenied, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
+import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1887,6 +1887,21 @@ test('a review round\'s files are not a job PM\'s to write', () => {
   expect(reviewFilesDenied('Write', { file_path: 'C:/oke/jobs/fix-a/plan.md' }, 'C:/oke')).toBeNull()
   expect(reviewFilesDenied('Write', { file_path: 'C:/oke/jobs/fix-a/fix-a-w/x.md' }, 'C:/oke')).toBeNull()
   expect(reviewFilesDenied('Read', { file_path: 'C:/oke/jobs/fix-a/fix-a-rv/report.md' }, 'C:/oke')).toBeNull()
+})
+
+test('OKe\'s state file and its lock are OKe\'s, to every file tool', () => {
+  for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']) {
+    expect(stateDenied(tool, { file_path: 'C:\\oke\\state.json' }, 'C:/oke/')).toMatch(/state file/)
+  }
+  expect(stateDenied('Write', { file_path: 'c:/OKE/state.json.lock' }, 'C:/oke')).toMatch(/state file/)
+  expect(stateDenied('NotebookEdit', { notebook_path: '/c/oke/state.json' }, 'C:/oke')).toMatch(/state file/)
+  expect(stateDenied('Write', { file_path: '/home/u/.oke/state.json' }, '/home/u/.oke')).toMatch(/state file/)
+  // case counts off Windows
+  expect(stateDenied('Write', { file_path: '/home/u/.OKE/state.json' }, '/home/u/.oke')).toBeNull()
+  expect(stateDenied('Write', { file_path: 'C:/oke/jobs/j/state.json' }, 'C:/oke')).toBeNull()
+  expect(stateDenied('Read', { file_path: 'C:/oke/state.json' }, 'C:/oke')).toBeNull()
+  expect(stateDenied('Write', { file_path: 'C:/oke/state.json' }, null)).toBeNull()
+  expect(reviewFilesDenied('MultiEdit', { file_path: 'C:/oke/jobs/fix-a/fix-a-rv/report.md' }, 'C:/oke')).toMatch(/review round's files/)
 })
 
 test('a job PM cannot give its own verdict or continue its reviewer; its subagents report for themselves', async ($, on) => {

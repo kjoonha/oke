@@ -165,14 +165,23 @@ export function reportGuard(command: string, caller: string | null, id: string |
   return { command: `${text.slice(0, at)} --by ${id}${key ? `:${key}` : ''}${text.slice(at)}` }
 }
 
+// the tools that change a file: the file guards read their `file_path` (`notebook_path`)
+const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+
+/** [the file an edit tool's `input` changes, `dir`], both as one path form (forward slashes; on Windows lower case),
+ * `dir` without a trailing slash: what the file guards compare. */
+function editTarget(input: any, dir: string): [string, string] {
+  const win = /^[a-z]:/i.test(dir)
+  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
+  return [norm(String(input?.file_path ?? input?.notebook_path ?? '')), norm(dir).replace(/\/+$/, '')]
+}
+
 /** The refusal for an Edit or Write of a review round's files (`jobs/<job>/<job>-rv/`, OKe's and the reviewer's)
  * in a job PM's session, else null: what the reviewer reads is what `job review` wrote, unsteered. */
 export function reviewFilesDenied(tool: string, input: any, home: string | null): string | null {
-  if (!home || !['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) return null
-  const win = /^[a-z]:/i.test(home)
-  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
-  const file = norm(String(input?.file_path ?? input?.notebook_path ?? ''))
-  const jobs = norm(home).replace(/\/+$/, '') + '/jobs/'
+  if (!home || !EDIT_TOOLS.includes(tool)) return null
+  const [file, base] = editTarget(input, home)
+  const jobs = base + '/jobs/'
   if (!file.startsWith(jobs)) return null
   const m = /^([^/]+)\/([^/]+)\//.exec(file.slice(jobs.length))
   return m && m[2] === `${m[1]}-rv`
@@ -920,11 +929,9 @@ export function todoLine(jobs: { pending: string | null, phase: string, handover
 
 /** The refusal for an Edit or Write of OKe's state file (or its lock) in a team session, else null. */
 export function stateDenied(tool: string, input: any, dir: string | null): string | null {
-  if (!dir || !['Edit', 'Write', 'NotebookEdit'].includes(tool)) return null
-  const win = /^[a-z]:/i.test(dir)
-  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
-  const file = norm(String(input.file_path ?? input.notebook_path ?? ''))
-  const state = norm(dir).replace(/\/+$/, '') + '/state.json'
+  if (!dir || !EDIT_TOOLS.includes(tool)) return null
+  const [file, base] = editTarget(input, dir)
+  const state = base + '/state.json'
   return file === state || file === state + '.lock'
     ? "OKe's state file is OKe's; use the `oke` command." : null
 }
