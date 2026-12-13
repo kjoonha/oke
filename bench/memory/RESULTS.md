@@ -286,3 +286,16 @@ multilingual-e5-small (ONNX, CPU), fused with BM25 by RRF; measured after plain 
 | stress, test | 0.90 → 1.00 | 1.00 → 1.00 | 0.00 → 0.60 |
 
 ko_pure is a Korean question against an English wiki with no shared word: embeddings find it 55 to 65 % of the time, words never. Nothing here was fitted to the queries. Similarity is no relevance score ("오늘 날씨" scored above "배포는 어떻게 해?"), so the first prompt brings an embedding-only hit only when BM25 agrees (fused confidence above 0.5), and only when the wiki's vectors are cached: the curator encodes new lines after each extraction, and `oke setup embeddings` encodes all of them once (a first load costs about 3 s; a hook never pays it).
+
+## Public tests run through OKe (2026-12-14, $7.55)
+
+Scripts `ext_search.py`, `ext_memorycode.py`, `ext_hindsight.py`; datasets stay outside the repository (LOCOMO is non-commercial). No criterion was changed after a result.
+
+**Search, claude-mem's method** (`results/20261214-ext-search-*.json`, free). LOCOMO, 1,535 questions, R@10 / nDCG@10: OKe BM25 0.588 / 0.452, OKe hybrid (as the product runs it) 0.650 / 0.509; claude-mem published keyword 0.569 / 0.444, its hybrid 0.557 / 0.399. Identifier lookups over OKe's commits (only 14 qualify): BM25 1.000 / 0.998, hybrid 0.941 / 0.813: fusing embeddings lowers exact identifier ranking, as it did for claude-mem. Hybrid takes about 0.34 s a query (BM25 3.6 ms): it refits BM25 and scores the whole corpus each call. On LOCOMO hybrid adds almost nothing over embeddings alone (0.650 vs 0.648).
+
+**MemoryCode** (ACL 2025; `results/20261214-ext-memorycode*.json`, 14 short dialogues, sonnet, $4.95). Share of the latest instructions the generated code follows: no memory 0.00, OKe 0.58 (a second sample 0.36), the instruction list 0.81, the full history 0.99. Storage was not the loss: all 20 instructions went to rules.md in their latest version, chained updates included (read by hand in 5 dialogues). The loss is in using them: per-dialogue scores flip 1.0 and 0.0 between samples. Unverified hypothesis: the snapshot reaches the model through `--append-system-prompt` inside agent framing, while the list and history arms put the instructions in the user message; Claude Code itself delivers SessionStart text differently, so the outcome bench shares this caveat. `claude -p` cannot set temperature 0 (the paper did).
+
+**Hindsight's evals** (`results/20261214-ext-hindsight-*.json`, judge opus, $2.60).
+- Retain: 20 of 22 graded cases (20 skipped as not applying, each with its reason). The two misses ask for features OKe does not have (Hindsight's world/experience fact types; storing an assistant's unverified claim). Found: one-off personal events (an interview tomorrow, health) went to user.md, which every session sees; a one-off choice for one prototype went to memory.md.
+- Consolidation: 3 of 5. Both misses: OKe keeps no time at which a fact was said, so a statement made earlier but learned later replaces the newer one.
+- Coding agents: 8 of 8 (4 scenarios, 2 runs). Memory stayed at 1-2 lines, so the snapshot held everything and the first-prompt search added nothing; `oke recall` ran in 2 of 8 sessions.
