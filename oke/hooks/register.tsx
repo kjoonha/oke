@@ -66,7 +66,7 @@ let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
 let inTurn: boolean | null = null
-let firstAsked = false  // this process asked oke for the first prompt's wiki lines (oke keeps it once per session)
+let firstAsked = false  // this process asked oke for the wiki lines of its first prompt once bound (oke keeps it once per session)
 // a job PM's one open job (tick): its phase, and the reviewer's prompt `job review` printed for its current round
 export type JobInfo = { phase: string, reviewer_prompt?: string | null }
 let jobInfo: Record<string, JobInfo> = {}
@@ -263,8 +263,9 @@ export function withPython(command: string, py: string | null): string {
 /** The OKe commands a session may run with no permission prompt: binding itself to a PM (`be`, which basic
  * mode asks of every session) and commands that only read OKe's own files. Changing memory (`forget`,
  * `undo`, `learn pause`) still goes through the person's permission mode. */
-// `rules` alone or `rules list` only reads; `rules add` and `rules remove` change what every session follows
-const OWN_COMMANDS = /^(?:be|learned|why|recall|rules(?:\s+list)?(?=\s+--|$)|learn\s+status|pm\s+list|wiki\s+read)(?:\s|$)/
+// `rules` reads only when nothing but `list` and `--pm <name>` follow it: argparse takes `add` or `remove`
+// anywhere after the options, and those change what every session follows
+const OWN_COMMANDS = /^(?:be|learned|why|recall|rules(?:\s+(?:list|--pm\s+\S+))*$|learn\s+status|pm\s+list|wiki\s+read)(?:\s|$)/
 
 function unquote(s: string): string {
   return /^(["']).*\1$/.test(s) ? s.slice(1, -1) : s
@@ -445,9 +446,10 @@ async function learnedNews($: any): Promise<string | null> {
  * snapshot left out (memory.md has no cap); null when none. Asked once per process; oke answers once per session. */
 async function firstRecall($: any, text: string): Promise<string | null> {
   if (role !== null || !sessionId || firstAsked || !text.trim()) return null
-  firstAsked = true
   try {
+    // a session that binds itself during its first turn (`oke be`) gets the lines with its first prompt after
     if (!(await sessionBound($))) return null
+    firstAsked = true
     const out = await oke($, ['hook', 'first-prompt'], { stdin: JSON.stringify({ session_id: sessionId, prompt: text }) })
     const got = out?.hookSpecificOutput?.additionalContext
     return typeof got === 'string' && got ? got : null

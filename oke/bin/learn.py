@@ -106,12 +106,16 @@ def block_text(content):
 
 
 # what the user wrapped in <private>...</private> never reaches the extractor (an unclosed tag hides the rest)
-PRIVATE = re.compile(r"<private>.*?(?:</private>|\Z)", re.S | re.I)
+PRIVATE = re.compile(r"<private>(.*?)(?:</private>|\Z)", re.S | re.I)
+# a private key whole, its body too (the secret pattern alone names only its first line)
+PEM_KEY = re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z]+ )*PRIVATE KEY-----|\Z)", re.S)
+PRIVATE_MIN = 3  # a wrapped text shorter than this is not looked for elsewhere: it would blank common words
 
 
 def unshared(text):
     """`text` with its <private> parts and the secret values OKe knows (tokens, keys, passwords) blanked out."""
     text = PRIVATE.sub("[private]", str(text or ""))
+    text = PEM_KEY.sub("[secret]", text)
     for pattern, _ in core.wiki.SECRET_VALUES:
         text = pattern.sub("[secret]", text)
     return text
@@ -180,9 +184,30 @@ def said_stamp(value):
     return text[:19] + "Z" if parse_stamp(text[:19] + "Z") is not None else None
 
 
-def condense(raw_lines):
+def private_spans(raw_lines):
+    """The texts the user wrapped in <private>...</private> in these JSONL lines."""
+    spans = set()
+    for raw in raw_lines:
+        if "<private>" not in raw.lower():
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        msg = rec.get("message") if isinstance(rec, dict) and rec.get("type") == "user" else None
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for b in [{"type": "text", "text": content}] if isinstance(content, str) else (content or []):
+            if isinstance(b, dict) and b.get("type") == "text":
+                spans.update(m.strip() for m in PRIVATE.findall(str(b.get("text") or "")) if len(m.strip()) >= PRIVATE_MIN)
+    return spans
+
+
+def condense(raw_lines, hidden=()):
     """The transcript's JSONL lines as short text: user and assistant text, one line per tool
-    call (with the first line of its error), no tool output."""
+    call (with the first line of its error), no tool output. What the user wrapped in <private> is blanked
+    wherever it comes back (the assistant repeating it, a command quoting it), as is every text in `hidden`
+    (the private texts of the transcript's earlier part)."""
+    spans = sorted(set(hidden) | private_spans(raw_lines), key=len, reverse=True)
     out, calls = [], {}
     for raw in raw_lines:
         try:
@@ -207,7 +232,18 @@ def condense(raw_lines):
                 out.append(tool_line(b))
             elif b.get("type") == "tool_result" and b.get("is_error") and b.get("tool_use_id") in calls:
                 out[calls[b["tool_use_id"]]] += " -> error: " + first_line(unshared(block_text(b.get("content"))))
+    for span in spans:
+        out = [l.replace(span, "[private]") for l in out]
     return out
+
+
+def earlier_private(path, offset):
+    """The private texts of the transcript's first `offset` bytes, the part an earlier extraction read."""
+    if not offset:
+        return set()
+    with open(path, "rb") as f:
+        data = f.read(offset)
+    return private_spans(l for l in data.decode("utf-8", "replace").splitlines() if "<private>" in l.lower())
 
 
 def cap_newest(text, cap=CAP_CHARS):
@@ -481,7 +517,11 @@ def extract_locked(session):
     except (IOError, OSError) as e:
         note("extract %s: cannot read the transcript: %s" % (session, e))
         return core.fail("cannot read the transcript: %s" % e)
-    text = cap_newest("\n".join(condense(lines)))
+    try:
+        hidden = earlier_private(rec["transcript"], int(rec.get("offset") or 0))
+    except (IOError, OSError):
+        hidden = set()
+    text = cap_newest("\n".join(condense(lines, hidden)))
     meta = transcript_meta(lines)
     off = learning_off(meta["cwd"] or rec.get("cwd"))
     if off or len(text.strip()) < int(settings().get("min_chars") or 0):
@@ -1003,6 +1043,8 @@ def apply_entry(entry):
                     note("dropped, over %d removals in one extraction: %s"
                          % (MAX_REMOVALS, json.dumps(item, ensure_ascii=False)[:200]))
                     continue
+            if item.get("target") == "rules" and item.get("evidence") != "user":
+                item["target"] = "memory"  # only what the user said binds every session; the rest is a fact
             if agent and item.get("target") == "user":
                 note("dropped, a user fact from an agent's transcript: %s"
                      % json.dumps(item, ensure_ascii=False)[:200])
@@ -1223,41 +1265,48 @@ def migrate_rules(dry_run=False, state=None):
     """Once: memory.md had a cap and held the user's own instructions among the facts; now rules.md holds what a
     session is shown whole and memory.md has no cap. Each wiki's memory.md entries the user said (their record's
     evidence is "user") move to rules.md, their records with them, while rules.md stays within its cap (the rest
-    stay facts). memory.md, rules.md and .meta.json are copied first under ~/.oke/backup/; `oke learn migrate
-    --undo` puts them back. Returns {"moved": {wiki: [entries]}, "backup": folder} or None when it ran before."""
+    stay facts). Every wiki's memory.md, rules.md and .meta.json are copied under ~/.oke/backup/ and the manifest is
+    written before any wiki changes, so `oke learn migrate --undo` can put them back even after a failure halfway.
+    Returns {"moved": {wiki: [entries]}, "backup": folder} or None when it ran before."""
     if os.path.exists(migration_path()):
         return None
     w = core.wiki
-    moved, stamp = {}, time.strftime("%Y%m%dT%H%M%S")
-    backup = os.path.join(core.oke_home(), "backup", "rules-migration-" + stamp)
-    manifest = {"time": w.stamp(), "backup": backup, "wikis": {}}
+    plan = {}
     for name, folder in all_wiki_folders(state):
         entries = w.memory_entries(folder, "memory") if os.path.isdir(folder) else []
         recs = prov.lines(folder) if entries else {}
-        said = [e for e in entries
-                if (recs.get(prov.key("memory.md", "- " + e)) or {}).get("evidence") == "user"]
+        said = []
+        for e in entries:
+            if (recs.get(prov.key("memory.md", "- " + e)) or {}).get("evidence") == "user" and e not in said:
+                said.append(e)
         if not said:
             continue
-        room = w.RULES_CHARS - len(w.read_text(w.memory_path(folder, "rules")) or "")
+        rules_now = w.read_text(w.memory_path(folder, "rules")) or ""
+        room = w.RULES_CHARS - len("".join(l + "\n" for l in rules_now.splitlines()))
         take = []
         for e in said:
             if len(e) + 3 <= room:
                 take.append(e)
                 room -= len(e) + 3
-        if not take:
-            continue
-        moved[name] = take
-        if dry_run:
-            continue
+        if take:
+            plan[name] = (folder, take)
+    moved = dict((n, t) for n, (_, t) in plan.items())
+    if dry_run:
+        return {"moved": moved, "backup": None}
+    backup = os.path.join(core.oke_home(), "backup", "rules-migration-" + time.strftime("%Y%m%dT%H%M%S"))
+    manifest = {"time": w.stamp(), "backup": backup, "wikis": {}}
+    for name, (folder, take) in plan.items():
         keep = os.path.join(backup, name)
         os.makedirs(keep, exist_ok=True)
         for f in ("memory.md", "rules.md", ".meta.json"):
             text = w.read_text(os.path.join(folder, f))
             if text is not None:
                 files.write_text_atomic(os.path.join(keep, f), text)
-        for e in take:
-            w.memory_remove(folder, "memory", e, "migrate")
-            w.memory_add(folder, "rules", e, "migrate", dup_ok=True)
+        manifest["wikis"][name] = {"folder": folder, "moved": take}
+    os.makedirs(learn_dir(), exist_ok=True)
+    core.write_json_atomic(migration_path(), manifest)  # from here on --undo can restore, whatever happens next
+    for name, (folder, take) in plan.items():
+        w.memory_move(folder, "memory", "rules", take, "migrate")
 
         def move(meta, take=take):
             for e in take:
@@ -1265,15 +1314,12 @@ def migrate_rules(dry_run=False, state=None):
                 if isinstance(rec, dict):
                     meta["lines"][prov.key("rules.md", "- " + e)] = rec
         w.meta_update(folder, move)
-        manifest["wikis"][name] = {"folder": folder, "moved": take,
-                                   "after": dict((f, _sha_file(os.path.join(folder, f))) for f in ("memory.md", "rules.md"))}
-    if not dry_run:
-        os.makedirs(learn_dir(), exist_ok=True)
-        core.write_json_atomic(migration_path(), manifest)
-        if moved:
-            note("rules.md: moved the user's own entries out of memory.md (%s); backup in %s"
-                 % (", ".join("%s %d" % (n, len(v)) for n, v in sorted(moved.items())), backup))
-    return {"moved": moved, "backup": backup if moved and not dry_run else None}
+        manifest["wikis"][name]["after"] = dict((f, _sha_file(os.path.join(folder, f))) for f in ("memory.md", "rules.md"))
+    core.write_json_atomic(migration_path(), manifest)
+    if moved:
+        note("rules.md: moved the user's own entries out of memory.md (%s); backup in %s"
+             % (", ".join("%s %d" % (n, len(v)) for n, v in sorted(moved.items())), backup))
+    return {"moved": moved, "backup": backup if moved else None}
 
 
 def undo_migration(force=False):
@@ -1309,15 +1355,23 @@ def migration_undone():
     return bool(glob.glob(glob.escape(migration_path()) + ".undone-*"))
 
 
-def migrate_quietly(state=None):
-    """The migration at a hook (`state`: the one it read): under the curator's lock, never in its way, never
-    failing the hook, and never again once the user undid it."""
-    if os.path.exists(migration_path()) or migration_undone() or not core.try_lock("learn-apply"):
+def migrate_once(state=None):
+    """The migration as a hook or the curator runs it, with the curator's lock held: not when it ran or the user
+    undid it, and never failing its caller (a failure is noted; learning goes on and the next caller tries)."""
+    if os.path.exists(migration_path()) or migration_undone():
         return
     try:
         migrate_rules(state=state)
-    except Exception as e:  # noqa: BLE001 - a session starts anyway; the next one tries again
+    except Exception as e:  # noqa: BLE001 - the session and the curator go on without it
         note("rules migration failed: %s: %s" % (type(e).__name__, e))
+
+
+def migrate_quietly(state=None):
+    """The migration at a hook (`state`: the one it read): under the curator's lock, never in its way."""
+    if os.path.exists(migration_path()) or migration_undone() or not core.try_lock("learn-apply"):
+        return
+    try:
+        migrate_once(state)
     finally:
         core.unlock("learn-apply")
 
@@ -1350,8 +1404,7 @@ def apply_queue():
         if not core.try_lock("learn-apply"):
             return 0
         try:
-            if not os.path.exists(migration_path()):
-                migrate_rules()
+            migrate_once()
             apply_files(skipped)
         finally:
             core.unlock("learn-apply")
@@ -1616,6 +1669,12 @@ def cmd_import_bundle(args):
     items = bundle_items(bundle)
     if too_many(items):
         return core.fail(too_many(items))
+    demoted = []
+    if not getattr(args, "keep_rules", False):  # a bundle may be anyone's: its rules bind no session unless asked
+        for i in items:
+            if i.get("target") == "rules":
+                i["target"] = "memory"
+                demoted.append(i["text"])
     name = args.as_name or bundle.get("name")
     soul = bundle.get("soul") if isinstance(bundle.get("soul"), str) else ""
     with core.locked():
@@ -1628,7 +1687,9 @@ def cmd_import_bundle(args):
             prov.attach(core.wiki_dir(pm), bundle_provenance_items(bundle))
     except (IOError, OSError, ValueError) as e:
         note("provenance of the import not attached: %s" % e)
-    return report(pm, created, items, written, refused)
+    return report(pm, created, items, written, refused, notes=[
+        "%d rule(s) of the bundle kept as facts, not rules: import with --keep-rules when the bundle is yours, or add "
+        "a rule with `oke rules add`" % len(demoted)] if demoted else None)
 
 
 def seed_text(path):
@@ -2138,9 +2199,10 @@ def rank_docs(docs, query, k):
     return hybrid(docs, query, k) if hybrid else recall.Lexical().fit(docs).rank(query, k)
 
 
-def recall_docs(pms, journal=True, times=None, standing=True):
+def recall_docs(pms, journal=True, times=None, standing=True, unbound=False):
     """recall.Doc for every memory entry and page line of the PMs `pms` and of the shared wiki (user.md too), and,
-    with `journal`, every journal entry of those PMs; with `standing`, the rules.md and user.md entries too (a
+    with `journal`, every journal entry of those PMs and the orchestrator's (the shared journal), and with
+    `unbound` the journal of sessions bound to no PM; with `standing`, the rules.md and user.md entries too (a
     session is shown those whole). `rel` is "<wiki> <file>", which `oke recall` prints. `times`
     (a list) gets each doc's time in seconds: when its line was learned (its record), when its journal entry was
     written, or None (a line written by hand)."""
@@ -2170,9 +2232,12 @@ def recall_docs(pms, journal=True, times=None, standing=True):
                 if prov.eligible("pages/" + page, l):  # the lines that get a record: short steps too
                     add("%s pages/%s" % (name, page), " ".join(l.split()), "%s %s" % (page, when),
                         learned("pages/" + page, l))
-        if journal and name != "shared":
+        if journal:
             for head, text, at in journal_entries(name):
                 add("%s journal %s" % (name, head), " ".join(text.split()), head, at)
+    if journal and unbound:
+        for head, text, at in journal_entries(None):
+            add("unbound journal %s" % head, " ".join(text.split()), head, at)
     return docs
 
 
@@ -2206,7 +2271,7 @@ def cmd_recall(args):
             return core.fail("no PM %s; the PMs: %s" % (args.pm, ", ".join(pms) or "(none)"))
         pms = [args.pm]
     times = []
-    docs = recall_docs(pms, journal=not args.no_journal, times=times)
+    docs = recall_docs(pms, journal=not args.no_journal, times=times, unbound=not args.pm)
     limit = args.limit if args.limit and args.limit > 0 else RECALL_LIMIT
     keep = [i for i in range(len(docs)) if (since is None and until is None) or (
         times[i] is not None and (since is None or times[i] >= since) and (until is None or times[i] < until))]

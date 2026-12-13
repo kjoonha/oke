@@ -24,7 +24,7 @@
 - **다른 PM 의 페이지.** PM 에 묶인 세션은 다른 PM 마다 soul 한 줄과 페이지 목차를 받고 시작한다. 요청이 다른 PM 의 영역에 걸치면 맞는 페이지를 읽고 (`oke wiki read <page> --wiki <pm>`, 읽기만), 어느 PM 의 페이지를 읽었는지 한 줄로 알려 준다.
 - **git 으로 시작하기.** `oke pm import --from-git <repo> [--since "90 days ago"] [--as <name>] [--about "<soul>"] [--dry-run]` 은 저장소의 커밋 메시지 (diff 와 merge 는 빼고, 최신부터 최대 400개, 기본 최근 180일) 를 읽고 그 안에 적힌 규칙, 함정, 명령만 담는다. 커밋 메시지는 사용자의 말이 아니므로 `user` 사실을 만들지 않는다.
 - **AGENTS.md.** `oke pm export <pm> --agents-md [-o AGENTS.md]` 는 PM 의 soul, memory, page 를 AGENTS.md 형식 markdown 으로 쓴다. Codex, Cursor 처럼 AGENTS.md 를 읽는 에이전트용이다.
-- **PM 공유.** `oke pm export <pm> [-o FILE]` 은 soul, memory, page 를 JSON 묶음 하나로 쓴다. `oke pm import <file|-> [--as <name>]` 은 묶음으로 PM 을 만들거나 보탠다. `oke pm import --from <CLAUDE.md|AGENTS.md|memory 폴더> [--as <name>] [--about "<soul>"] [--dry-run]` 은 기존 노트로 PM 을 시작시킨다: 모델이 오래 갈 사실만 골라 담고, `--dry-run` 은 쓰지 않고 골라낸 것만 보여 준다.
+- **PM 공유.** `oke pm export <pm> [-o FILE]` 은 soul, memory, page 를 JSON 묶음 하나로 쓴다. `oke pm import <file|-> [--as <name>] [--keep-rules]` 은 묶음으로 PM 을 만들거나 보탠다. 묶음은 누구 것이든 될 수 있어서 그 규칙은 사실로 들어온다. 내 묶음이면 `--keep-rules` 로 규칙 그대로 들인다. `oke pm import --from <CLAUDE.md|AGENTS.md|memory 폴더> [--as <name>] [--about "<soul>"] [--dry-run]` 은 기존 노트로 PM 을 시작시킨다: 모델이 오래 갈 사실만 골라 담고, `--dry-run` 은 쓰지 않고 골라낸 것만 보여 준다.
 - **wiki.** `~/.oke/wiki` (`wiki_path`). PM 마다 `soul.md` (200자 이하), `rules.md` (상시 규칙, 2,200자 이하), `memory.md` (짧은 사실, 상한 없음), `pages/<name>.md` (주제 하나씩, 6,000자 이하, `when:` 줄로 시작). 모든 PM 이 공유하는 `user.md` (사용자의 선호, 1,375자 이하). import 한 번에 page 50개, 항목 100개까지.
 - **권한 guard 없음.** 기본 모드는 guard 를 더하지 않는다: 사용자의 권한 모드가 그대로 적용되고, OKe 는 세션에서 아무것도 거절하지 않는다.
 

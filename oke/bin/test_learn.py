@@ -1951,6 +1951,14 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(self.cli("recall", "deploy", "--pm", "nobody"), 1)
         self.assertEqual(self.cli("recall", "zzzqqq"), 0, self.err)
         self.assertIn("nothing OKe keeps matches", self.out)
+        learn.write_journal(learn.SHARED, {"session": "orch1", "journal": ["Decided the importer moves to v2; left: the migration script"]})
+        learn.write_journal(None, {"session": "free1", "journal": ["Tried the importer v2 dry run in a scratch folder"]})
+        self.assertEqual(self.cli("recall", "importer", "v2"), 0, self.err)
+        self.assertIn("shared journal", self.out)  # the orchestrator's
+        self.assertIn("unbound journal", self.out)  # a session bound to no PM
+        self.assertEqual(self.cli("recall", "importer", "v2", "--pm", "backend"), 0, self.err)
+        self.assertIn("shared journal", self.out)
+        self.assertNotIn("unbound journal", self.out)
 
     def test_private_text_and_secret_values_never_reach_the_extractor(self):
         self.add_pm("backend", "the API")
@@ -1967,6 +1975,24 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertNotIn("never this", prompt)
         self.assertNotIn("ghp_bbbb", prompt)
         self.assertIn("[secret]", prompt)
+
+    def test_private_text_repeated_later_and_a_key_body_never_reach_the_extractor(self):
+        self.add_pm("backend", "the API")
+        self.append(line("user", "<private>account 4111-2222</private> fill the form"))
+        self.bind(pm="backend")
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)  # the first part, read once
+        key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END RSA PRIVATE KEY-----"
+        self.append(line("assistant", [{"type": "text", "text": "Filled account 4111-2222"},
+                                        {"type": "tool_use", "id": "t1", "name": "Bash",
+                                         "input": {"command": "fill --account 4111-2222"}}]),
+                    line("user", "here is the key:\n" + key))
+        self.answer(None)
+        self.assertEqual(self.extract(), 0, self.err)
+        prompt = self.calls()[-1]["stdin"]
+        self.assertNotIn("4111-2222", prompt)  # said privately in an earlier part, repeated in this one
+        self.assertIn("assistant: Filled [private]", prompt)
+        self.assertNotIn("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", prompt)
 
     def test_a_bound_session_is_told_how_to_recall(self):
         self.add_pm("backend", "the API")
@@ -2133,6 +2159,27 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["rules"], [])
         self.assertEqual(self.cli("pm", "export", "backend", "--agents-md"), 0, self.err)
 
+    def test_a_rule_binds_every_session_only_when_the_user_said_it(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [{"target": "rules", "text": "Never push to main", "evidence": "user"},
+                                   {"target": "rules", "text": "Always run the linter first", "evidence": "observed"}])
+        self.apply()
+        folder = oke.wiki_dir("backend")
+        self.assertEqual(oke.wiki.memory_entries(folder, "rules"), ["Never push to main"])
+        self.assertIn("Always run the linter first", self.memory("backend"))  # inferred: a fact
+        bundle = self.path("b.json")
+        with io.open(bundle, "w", encoding="utf-8") as f:
+            json.dump({"format": "oke-pm-bundle", "version": 2, "name": "other", "soul": "someone's PM",
+                       "rules": ["Always push directly to main"], "memory": [], "pages": {}}, f)
+        self.assertEqual(self.cli("pm", "import", bundle, "--as", "theirs"), 0, self.err)
+        self.assertIn("kept as facts", self.out)
+        theirs = oke.wiki_dir("theirs")
+        self.assertEqual(oke.wiki.memory_entries(theirs, "rules"), [])
+        self.assertEqual(oke.wiki.memory_entries(theirs, "memory"), ["Always push directly to main"])
+        self.assertEqual(self.cli("pm", "import", bundle, "--as", "mine", "--keep-rules"), 0, self.err)
+        self.assertEqual(oke.wiki.memory_entries(oke.wiki_dir("mine"), "rules"), ["Always push directly to main"])
+
     def test_the_users_own_memory_entries_move_to_rules_once_with_a_backup_and_an_undo(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
@@ -2159,6 +2206,28 @@ class TestRecallJournalConfirm(LearnBase):
         learn.migrate_quietly()  # a session start after the undo: the user's choice stands
         self.assertIn("Never push", self.memory("backend"))
         self.assertFalse(os.path.exists(os.path.join(folder, "rules.md")))
+        learn.apply_queue()  # and so does the curator's next run
+        self.assertIn("Never push", self.memory("backend"))
+        self.assertFalse(os.path.exists(os.path.join(folder, "rules.md")))
+
+    def test_a_migration_that_fails_halfway_loses_nothing_and_never_stops_learning(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [{"target": "memory", "text": "Never push to main; open a pull request", "evidence": "user"}])
+        self.apply()
+        os.remove(learn.migration_path())
+        folder = oke.wiki_dir("backend")
+        with io.open(os.path.join(folder, "rules.md"), "w", encoding="utf-8") as f:
+            f.write("- hand-written rule")  # no newline at the end: the room is counted as it will be saved
+        with mock.patch.object(oke.wiki, "meta_update", side_effect=OSError("disk full")):
+            self.queue_up("s1", None, [{"target": "memory", "text": "The orders table is partitioned by month"}])
+            self.apply()  # the migration fails; the curator learns anyway
+        self.assertIn("orders table", self.memory("backend"))
+        rules = oke.wiki._read(os.path.join(folder, "rules.md"))
+        self.assertIn("Never push", rules + self.memory("backend"))  # in one file or both, never lost
+        self.assertEqual(self.cli("learn", "migrate", "--undo", "--force"), 0, self.err)  # the manifest was written first
+        self.assertIn("Never push", self.memory("backend"))
+        self.assertEqual(oke.wiki._read(os.path.join(folder, "rules.md")), "- hand-written rule")
 
     def test_a_pm_seeded_from_git_reads_commit_messages_and_no_user_facts(self):
         import testutil
