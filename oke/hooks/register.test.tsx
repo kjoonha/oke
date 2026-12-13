@@ -1316,6 +1316,8 @@ test('python3 before oke.py becomes python where python3 does not run', () => {
   expect(withPython(cmd, null)).toBe(cmd)
   expect(withPython('cd r; python3 /p/bin/oke.py job phase j done', 'python')).toBe('cd r; python /p/bin/oke.py job phase j done')
   expect(withPython('echo mypython3 /p/oke.py', 'python')).toBe('echo mypython3 /p/oke.py')
+  expect(withPython('O="python3 C:/p/oke/bin/oke.py"; $O pm add shop', 'python')).toBe('O="python C:/p/oke/bin/oke.py"; $O pm add shop')
+  expect(withPython("OKE='python3 \"${R}/bin/oke.py\"'", 'python')).toBe("OKE='python \"${R}/bin/oke.py\"'")
 })
 
 test('binding a session and reading OKe\'s own files need no permission prompt, and nothing rides along', () => {

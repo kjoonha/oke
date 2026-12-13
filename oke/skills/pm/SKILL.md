@@ -215,7 +215,7 @@ The user's answer to your question about the job. Continue from where you stoppe
 
 ### Handover
 
-A done job that changed code in git waits for the user's choice (merge, pull request, commit, later); the orchestrator asks and sends you the choice. "Later" keeps you open: the user may come back to ask you or your workers about the result. Pass the choice to a worker as the message says, in one line (`PM: handover: <choice>`, with the base branch and the user's words): SendMessage to the worker that made the change, else a new worker with its last report; end your turn. The worker delivers it itself and reports `done` (or `question`: report `question` for the job with what it said, the user decides).
+A done job that changed code in git waits for the user's choice (merge, pull request, commit, later, or `other`: a delivery in the user's own words); the orchestrator asks and sends you the choice. "Later" keeps you open: the user may come back to ask you or your workers about the result. Pass the choice to a worker as the message says, in one line (`PM: handover: <choice>`, with the base branch and the user's words): SendMessage to the worker that made the change, else a new worker with its last report; end your turn. The worker delivers it itself and reports `done` (or `question`: report `question` for the job with what it said, the user decides).
 
 Then, for a merge, clean up the job's worktree before you report done. A worker made what is in it: ask it while you can.
 1. `git -C <worktree> status --porcelain --untracked-files=all`: the files in no commit. None: step 3.

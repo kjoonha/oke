@@ -3860,7 +3860,7 @@ def hands_over(info):
 
 
 # what the worker delivers for the user (agents/worker.md says how)
-DELIVERIES = ("merge", "pr", "commit", "commit-push")
+DELIVERIES = ("merge", "pr", "commit", "commit-push", "other")  # a handover its job PM delivers
 HANDOVER_LABELS = {
     "revise": "Ask for changes (same job and worker, reviewed again)",
     "merge": "Merge into {base} (and push it, when it has a remote)",
@@ -3869,6 +3869,9 @@ HANDOVER_LABELS = {
     "commit-push": "Commit the job's files here and push",
     "later": "Decide later (the job stays waiting; nothing is asked again)",
     "close": "Close the job as it is (nothing is delivered; its changes stay where they are)",
+    # never offered: a delivery the user asks for in words that no choice is (seen live: "push it and open a PR"
+    # for a job whose repository has no pull requests; the job was reopened and went back to intake)
+    "other": "What the user asked for (in their words)",
 }
 HANDOVER_TEXT = (
     "The user chose for job {job}: {label}.{words}\nHave a worker deliver it: spawn an oke:worker subagent "
@@ -4043,8 +4046,9 @@ def cmd_job_handover(args):
     if info.get("handover") == "close" and any(isinstance(a, dict) and a.get("job") == args.slug
                                                 for a in load_state().get("archives") or []):
         return fail("job %s: the user chose close; OKe archives it once its job PM is gone" % args.slug)
-    if args.choice not in offered:
-        return fail("job %s offers %s now, not %s (`job handover %s` shows where its change is)"
+    if args.choice not in offered + ["other"]:
+        return fail("job %s offers %s now, not %s (`job handover %s` shows where its change is; a delivery "
+                    "the user asks for in other words: `other --text -`)"
                     % (args.slug, ", ".join(offered), args.choice, args.slug))
     if args.choice == "later":
         with locked():
@@ -4080,15 +4084,18 @@ def cmd_job_handover(args):
         print(json.dumps(out, ensure_ascii=False))
         return 0
     text = (stdin_text() if args.text == "-" else args.text or "").strip()
+    if args.choice in ("revise", "other") and not text:
+        return fail("%s needs the user's words (--text, or --text - with them on stdin)" % args.choice)
     if args.choice == "revise":
-        if not text:
-            return fail("revise needs the user's words (--text, or --text - with them on stdin)")
         message = REVISE_TEXT.format(job=args.slug, text=text, reports=reports_named(args.slug))
     else:
-        label = [c["label"] for c in offer["choices"] if c["key"] == args.choice][0]
+        label = HANDOVER_LABELS[args.choice].format(base=offer["base"] or "its base")
         message = HANDOVER_TEXT.format(
             job=args.slug, label=label, choice=args.choice, reports=reports_named(args.slug),
-            base_word=" into %s" % offer["base"] if offer["base"] else "",
+            # `other`: the user's words say where it goes (seen in review: "into main" beside "merge it into
+            # develop" could send the merge to the base)
+            base_word=(" (the job's base: %s)" if args.choice == "other" else " into %s") % offer["base"]
+            if offer["base"] else "",
             words="\nThe user's words: %s" % text if text else "",
             words_tail=" and the user's words" if text else "")
     pm = info.get("pm")

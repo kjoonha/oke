@@ -251,7 +251,8 @@ function here(): string[] {
  * python3 fails" kept calling python3, then did the job by hand. */
 export function withPython(command: string, py: string | null): string {
   if (py !== 'python') return command
-  return command.replace(/(^|[\s;&|(`$])python3(?=\s+["']?[^\s"']*oke\.py)/g, '$1python')
+  // also inside a quoted variable (seen live: `O="python3 C:/.../oke.py"; $O pm add ...` ran the Store stub)
+  return command.replace(/(^|[\s;&|(`$"'=])python3(?=\s+["']?[^\s"']*oke\.py)/g, '$1python')
 }
 
 /** The OKe commands a session may run with no permission prompt: binding itself to a PM (`be`, which basic

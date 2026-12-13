@@ -206,6 +206,30 @@ class TestFinish(FewerTurnsBase):
         self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
         self.assertNotIn("fix-a", oke.load_state()["jobs"])  # delivered: archived
 
+    def test_a_delivery_in_the_users_words_goes_to_the_pm_without_a_reopen(self):
+        # seen live: "push it and open a PR" for a job put off, in a repository with no pull requests: the
+        # orchestrator reopened the job and it went back to intake
+        self.verified("fix-a")
+        with io.open(os.path.join(self.repo, "change.txt"), "w", encoding="utf-8") as f:
+            f.write(u"the job's change")
+        self.as_orchestrator(["job", "finish", "fix-a"])
+        self.as_orchestrator(["job", "handover", "fix-a", "later"])
+        given = []
+        was = oke.give_job
+        self.addCleanup(setattr, oke, "give_job", was)
+        oke.give_job = lambda job, kind, text: given.append((job, kind, text)) or 0
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "other"]), 1)  # needs the words
+        self.assertEqual(given, [])
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "other", "--text", "push the branch"]), 0,
+                         self.err)
+        self.assertIn("`Job fix-a: handover: other`", given[0][2])
+        self.assertIn("The user's words: push the branch", given[0][2])
+        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "working")  # not back to intake
+        self.assertEqual(self.as_orchestrator(["job", "handover", "fix-a", "pushit"]), 1)
+        # delivered: its PM reports done, and finish archives it (it does not ask the handover again)
+        self.assertEqual(self.as_orchestrator(["job", "finish", "fix-a"]), 0, self.err)
+        self.assertNotIn("fix-a", oke.load_state()["jobs"])
+
     def test_close_archives_the_job_and_delivers_nothing(self):
         self.verified("fix-a")
         with io.open(os.path.join(self.repo, "change.txt"), "w", encoding="utf-8") as f:
