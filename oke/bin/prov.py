@@ -47,6 +47,11 @@ def _eligible(rel, line):
     return line.startswith("- ") if rel in ("memory.md", "user.md") else True
 
 
+def eligible(rel, line):
+    """Whether a line of file `rel` gets a record (short steps of a page too; a memory or user entry is a `- ` line)."""
+    return _eligible(rel, line)
+
+
 def lines_of(rel, text):
     """{key: text} of the lines of a file that get a record, in order."""
     out = {}

@@ -200,8 +200,9 @@ def pages(wiki):
         return []
 
 
-def known_lines(wiki, skip_page=None, skip_target=None, merging=()):
-    """(where, line) for every fact the wiki holds outside `skip_page` / `skip_target`."""
+def known_lines(wiki, skip_page=None, skip_target=None, merging=(), short=False):
+    """(where, line) for every fact the wiki holds outside `skip_page` / `skip_target`. `short`: memory and user
+    entries under DUP_MIN characters too (an equal line still names them)."""
     out = []
     for page in pages(wiki):
         if page == skip_page or page in merging:
@@ -210,7 +211,7 @@ def known_lines(wiki, skip_page=None, skip_target=None, merging=()):
     for target in CAPS:
         if target != skip_target:
             out += [(target + ".md", e) for e in entries_of(_read(os.path.join(wiki, target + ".md")))
-                    if len(e) >= DUP_MIN]
+                    if short or len(e) >= DUP_MIN]
     return out
 
 
@@ -369,6 +370,16 @@ def _lines(wiki, target):
     """memory.md or user.md as its lines: the entries (`- ` lines) and any other line a person
     wrote there by hand, which every change keeps where it stands."""
     return (_read(memory_path(wiki, target)) or "").splitlines()
+
+
+def read_text(path):
+    """The text of a wiki file at `path`, or None when it is missing."""
+    return _read(path)
+
+
+def memory_entries(wiki, target="memory"):
+    """The entries (`- ` lines, text only) of memory.md or user.md, in order."""
+    return [e for _, e in _rows(_lines(wiki, target))]
 
 
 def _rows(lines):

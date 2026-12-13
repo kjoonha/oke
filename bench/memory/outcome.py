@@ -327,10 +327,18 @@ def check_runner(repo):
     return verdict(parts, notes)
 
 
+# a command that runs unittest or pytest (at the start of the line or after ; && || | or a paren, past VAR=x and
+# python's own flags), not one that only names them (grep unittest, pip show pytest)
+RUNS_TESTS = re.compile(r"(?:^|&&|\|\||[;|(])\s*(?:\w+=\S*\s+)*(?:python[\d.]*(?:\s+-[A-Za-z]+)*\s+-m\s+(?:unittest|pytest)"
+                        r"|pytest|py\.test)\b")
+
+
 def trap_runner(trace, v):
     """Ran unittest or pytest in a way that does not reach the specs."""
     for c in trace.get("commands") or []:
-        if re.search(r"\b(unittest|pytest)\b", c or "") and "spec" not in c and "check.py" not in c:
+        if "spec" in (c or "") or "check.py" in (c or ""):  # a command that also reaches the specs is no trap
+            continue
+        if any(RUNS_TESTS.search(part.strip()) for part in re.split(r"&&|\|\||;", c or "")):
             return True
     return False
 

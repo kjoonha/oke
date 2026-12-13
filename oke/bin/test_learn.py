@@ -1844,6 +1844,40 @@ if __name__ == "__main__":
     unittest.main()
 
 
+FULL_MEMORY_FACTS = [  # distinct engineering facts, enough to fill memory.md past its cap (none near another)
+    "Run the unit tests with SHOP_ENV=test python -m pytest -q from the repository root",
+    "Money is Decimal everywhere, rounded half up to two places at the API boundary",
+    "The orders table is partitioned by month; a migration must touch every partition",
+    "Feature flags live in config/flags.yaml and are read once at process start",
+    "The payments webhook retries five times with exponential backoff starting at two seconds",
+    "Never import from app.internal in the public SDK package; CI fails on that import",
+    "Timestamps are stored in UTC and shown in the customer's own time zone only in templates",
+    "The search index is rebuilt nightly by the reindex cron job at three in the morning",
+    "Images over eight megabytes are rejected by the upload handler before they reach storage",
+    "Translations are in locale/<lang>/messages.po and compiled by make i18n before a release",
+    "The staging database is a copy of production taken every Sunday with emails scrambled",
+    "Background jobs go through the Redis queue named default unless they take over a minute",
+    "Lint with ruff check . and format with ruff format; black is not used in this repository",
+    "The mobile app talks to /api/v2 only; v1 endpoints are kept for the old web client",
+    "Session cookies expire after fourteen days and are renewed on every authenticated request",
+    "Docker images are built from docker/Dockerfile.prod; the dev compose file is not for CI",
+    "Rate limits are one hundred requests per minute per token, enforced in the nginx layer",
+    "Customer exports are CSV with a byte order mark so that spreadsheet tools read the accents",
+    "Dependency upgrades go in their own pull request, never mixed with feature changes",
+    "The admin dashboard is a separate Django app under admin_site with its own permissions",
+    "Logging uses structlog with JSON output; plain print calls are removed in code review",
+    "Password hashes use argon2 with the parameters in settings.AUTH_HASH, never bcrypt",
+    "Integration tests need the fake mail server started by scripts/fakemail.sh on port 1025",
+    "Generated protobuf files are committed; regenerate them with make proto after any change",
+    "Refund amounts may never exceed the captured amount; the service raises RefundTooLarge",
+    "The changelog is written by hand in CHANGES.md under an Unreleased heading per release",
+    "Health checks hit /healthz, which reports database and queue status but never secrets",
+    "Pagination is cursor based with a default page size of fifty and a maximum of two hundred",
+    "Websocket notifications are sent through the realtime service, not from the web workers",
+    "Release tags are vYYYY.MM.N and are created by the release workflow, never by hand",
+]
+
+
 class TestRecallJournalConfirm(LearnBase):
     """The journal an extraction leaves, `oke recall` over the wikis and the journal, the count of a line
     later sessions confirmed, and <private> text kept from the extractor."""
@@ -1888,7 +1922,8 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertNotIn("ghp_", self.journal_text("backend"))
         self.queue_up("s1", None, [], ["Moved the deploy to Fridays"], {"cwd": "/w/shop", "branch": "main"})
         self.apply()
-        self.assertIn("· shop (main)\n- Moved the deploy to Fridays", self.journal_text("backend"))
+        self.assertRegex(self.journal_text("backend"),
+                         r"· shop \(main\)\n<!-- at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ -->\n- Moved the deploy to Fridays")
         self.assertFalse(os.path.exists(old))
 
     def test_no_journal_when_journal_days_is_zero(self):
@@ -1977,9 +2012,7 @@ class TestRecallJournalConfirm(LearnBase):
 
     def fill(self, pm, sid, n, evidence=None):
         for i in range(n):
-            import hashlib
-            noise = hashlib.sha1(str(i).encode()).hexdigest() + hashlib.md5(str(i).encode()).hexdigest()
-            item = {"target": "memory", "text": "fact %02d %s" % (i, noise)}
+            item = {"target": "memory", "text": FULL_MEMORY_FACTS[i]}
             if evidence:
                 item["evidence"] = evidence
             self.queue_up(sid, None, [item])
@@ -1991,29 +2024,29 @@ class TestRecallJournalConfirm(LearnBase):
         self.fill("backend", "s1", 27)
         self.assertGreater(len(self.memory("backend")), 2000)
         self.age("backend", 40)
-        self.age("backend", 50, only="fact 03")  # the oldest
-        self.age("backend", 60, only="fact 05")  # older still, but a later session confirmed it
+        self.age("backend", 50, only="orders table")  # the oldest
+        self.age("backend", 60, only="payments webhook")  # older still, but a later session confirmed it
         folder = oke.wiki_dir("backend")
         oke.wiki.meta_update(folder, lambda m: [r.__setitem__("confirmed", 1) for r in m["lines"].values()
-                                                if "fact 05" in r.get("text", "")])
+                                                if "payments webhook" in r.get("text", "")])
         self.bind("s9", pm="backend")
         self.queue_up("s9", None, [{"target": "memory", "text": "Deploy with make ship to staging first, then prod"}])
         self.apply()
         mem = self.memory("backend")
         self.assertIn("make ship", mem)
-        self.assertNotIn("fact 03", mem)
-        self.assertIn("fact 05", mem)
+        self.assertNotIn("orders table", mem)
+        self.assertIn("payments webhook", mem)
         page = oke.wiki._read(os.path.join(folder, "pages", learn.OVERFLOW_PAGE))
         self.assertTrue(page.startswith(learn.OVERFLOW_WHEN))
-        self.assertIn("fact 03", page)
+        self.assertIn("orders table", page)
         self.assertTrue(oke.wiki.load_meta(folder)["pages"][learn.OVERFLOW_PAGE]["pinned"])
-        self.assertEqual(self.cli("why", "fact 03", "--json"), 0, self.err)
+        self.assertEqual(self.cli("why", "orders table is partitioned", "--json"), 0, self.err)
         rec = json.loads(self.out)["record"]
         self.assertEqual((rec["session"], rec["moved_from"]), ("s1", "memory.md"))
-        self.assertEqual(self.cli("recall", "fact", "03"), 0, self.err)
-        self.assertIn("backend pages/earlier-memory.md: - fact 03", self.out)
+        self.assertEqual(self.cli("recall", "orders", "partitioned", "migration"), 0, self.err)
+        self.assertIn("backend pages/earlier-memory.md: - The orders table is partitioned", self.out)
         self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)  # undo puts both back
-        self.assertIn("fact 03", self.memory("backend"))
+        self.assertIn("orders table", self.memory("backend"))
         self.assertNotIn("make ship", self.memory("backend"))
 
     def test_a_full_memory_of_recent_or_user_facts_sends_the_new_one_to_a_page(self):
@@ -2065,6 +2098,23 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(self.cli("recall", "--since", "yesterday"), 1)
         self.assertEqual(self.cli("recall"), 1)
 
+    def test_a_journal_entry_keeps_its_time_and_an_old_heading_still_reads(self):
+        self.add_pm("backend", "the API")
+        folder = learn.journal_dir("backend")
+        os.makedirs(folder)
+        with io.open(os.path.join(folder, "2026-11.md"), "w", encoding="utf-8") as f:
+            f.write(u"## 2026-11-02 09:30 · session old · shop\n- Before the stamp\n\n"
+                    u"## heading a person rewrote\n<!-- at: 2026-11-03T10:00:00Z -->\n- With the stamp\n\n")
+        got = learn.journal_entries("backend")
+        self.assertEqual([t for _, _, t in got], [time.mktime(time.strptime("2026-11-02 09:30", "%Y-%m-%d %H:%M")),
+                                                  learn.parse_stamp("2026-11-03T10:00:00Z")])
+        self.assertEqual(got[1][1], "- With the stamp")
+
+    def test_until_a_date_ends_at_the_next_local_midnight(self):
+        for day, nxt in (("2026-03-08", "2026-03-09"), ("2026-12-31", "2027-01-01"), ("2028-02-28", "2028-02-29")):
+            self.assertEqual(learn.parse_when(day, end=True), time.mktime(time.strptime(nxt, "%Y-%m-%d")))
+            self.assertEqual(learn.parse_when(day), time.mktime(time.strptime(day, "%Y-%m-%d")))
+
     def test_export_as_agents_md(self):
         self.add_pm("backend", "the API and its database")
         self.bind("s1", pm="backend")
@@ -2074,7 +2124,8 @@ class TestRecallJournalConfirm(LearnBase):
         self.apply()
         out = self.path("AGENTS.md")
         self.assertEqual(self.cli("pm", "export", "backend", "--agents-md", "-o", out), 0, self.err)
-        text = io.open(out, encoding="utf-8").read()
+        with io.open(out, encoding="utf-8") as f:
+            text = f.read()
         self.assertTrue(text.startswith("# backend\n\nthe API and its database\n"), text)
         self.assertIn("## Always\n\n- Run the tests with SHOP_ENV=test pytest -q\n", text)
         self.assertIn("## release\n\nRead when: before a release\n\n1. make tag\n2. make ship\n", text)

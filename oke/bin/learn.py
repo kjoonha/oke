@@ -1,6 +1,7 @@
 """Basic mode's learning: `oke learn extract` reads what a session did and asks a small model what
 is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki from it."""
 import calendar
+import datetime
 import difflib
 import io
 import json
@@ -733,10 +734,7 @@ def confirm(folder, item, session, now=None):
     new = [n for n in new if n]
     if not new or not session:
         return []
-    known = w.known_lines(folder)
-    for target in w.CAPS:  # known_lines skips short entries; an equal one still counts
-        known += [(target + ".md", e) for e in w.entries_of(w._read(os.path.join(folder, target + ".md")))
-                  if len(e) < w.DUP_MIN]
+    known = w.known_lines(folder, short=True)  # a short entry still counts when equal
     same = [(where, l) for where, l in known if prov.norm(l) in new]
     hits = same or [(d["where"], d["line"]) for d in w.near(new, [(wh, l) for wh, l in known if len(l) >= w.DUP_MIN])]
     keys = sorted(set(prov.key(where, l) for where, l in hits))
@@ -819,7 +817,7 @@ def coldest_entry(folder, now=None):
     then the oldest."""
     now = time.time() if now is None else now
     recs, picks = prov.lines(folder), []
-    text = core.wiki._read(os.path.join(folder, "memory.md")) or ""
+    text = core.wiki.read_text(os.path.join(folder, "memory.md")) or ""
     for k, line in prov.lines_of("memory.md", text).items():
         rec = recs.get(k)
         if not isinstance(rec, dict) or rec.get("evidence") == "user" or rec.get("source") == "import":
@@ -1108,8 +1106,8 @@ def write_journal(pm, entry, now=None):
     folder = journal_dir(pm)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, time.strftime("%Y-%m", time.localtime(now)) + ".md")
-    with io.open(path, "a", encoding="utf-8", newline="\n") as f:
-        f.write(u"## %s%s%s%s%s" % (head, NL, body, NL, NL))
+    with io.open(path, "a", encoding="utf-8", newline="\n") as f:  # the heading is for people, `at` for recall
+        f.write(u"## %s%s<!-- at: %s -->%s%s%s%s" % (head, NL, core.wiki.stamp(now), NL, body, NL, NL))
     oldest = time.strftime("%Y-%m", time.localtime(now - days * 86400))
     for n in os.listdir(folder):
         if re.match(r"^\d{4}-\d{2}\.md$", n) and n[:7] < oldest:
@@ -1120,8 +1118,23 @@ def write_journal(pm, entry, now=None):
     return path
 
 
+JOURNAL_AT = re.compile(r"^<!-- at: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) -->$")
+
+
+def journal_time(head, at=None):
+    """Seconds since the epoch of a journal entry: its `<!-- at: ... -->` stamp (UTC), else (an entry written before
+    the stamp) the local time at the start of its heading, else None."""
+    if at:
+        return parse_stamp(at)
+    try:
+        return time.mktime(time.strptime(head[:16], "%Y-%m-%d %H:%M"))
+    except ValueError:
+        return None
+
+
 def journal_entries(pm):
-    """[(heading, text)] of PM `pm`'s journal (None: the unbound sessions'), oldest first."""
+    """[(heading, text, time)] of PM `pm`'s journal (None: the unbound sessions'), oldest first; time in seconds
+    since the epoch, or None."""
     folder = journal_dir(pm)
     out = []
     try:
@@ -1129,12 +1142,15 @@ def journal_entries(pm):
     except OSError:
         return out
     for n in names:
-        head, body = None, []
-        for l in (core.wiki._read(os.path.join(folder, n)) or "").splitlines() + ["## "]:
+        head, at, body = None, None, []
+        for l in (core.wiki.read_text(os.path.join(folder, n)) or "").splitlines() + ["## "]:
+            m = JOURNAL_AT.match(l.strip())
             if l.startswith("## "):
                 if head and body:
-                    out.append((head, NL.join(body)))
-                head, body = l[3:].strip(), []
+                    out.append((head, NL.join(body), journal_time(head, at)))
+                head, at, body = l[3:].strip(), None, []
+            elif m:
+                at = m.group(1)
             elif l.strip():
                 body.append(l.strip())
     return out
@@ -1242,7 +1258,7 @@ def export_agents_md(args, folder):
     w = core.wiki
     parts = ["# %s" % args.name, "", w.soul_about(folder) or "", "",
              "Kept by OKe (role memory for coding agents). Edit it in OKe, not here: a new export replaces this file.", ""]
-    memory = [e for _, e in w._rows(w._lines(folder, "memory"))]
+    memory = w.memory_entries(folder, "memory")
     if memory:
         parts += ["## Always", ""] + ["- " + " ".join(e.split()) for e in memory] + [""]
     for n in w.pages(folder):
@@ -1924,37 +1940,35 @@ def recall_docs(pms, journal=True, times=None):
             rec = recs.get(prov.key(rel, line)) or {}
             return parse_stamp(rec.get("learned"))
         for target in ("memory", "user") if name == "shared" else ("memory",):
-            for e in w.entries_of(w._read(os.path.join(folder, target + ".md"))):
+            for e in w.memory_entries(folder, target):
                 add("%s %s.md" % (name, target), " ".join(e.split()), target, learned(target + ".md", e))
         for page in w.pages(folder):
-            body = w._read(w.page_path(folder, page)) or ""
+            body = w.read_text(w.page_path(folder, page)) or ""
             try:
                 when = w.when_of(body)
             except w.WikiError:
                 when = ""
             for l in body.splitlines():
-                if prov._eligible("pages/" + page, l):  # the lines that get a record: short steps too
+                if prov.eligible("pages/" + page, l):  # the lines that get a record: short steps too
                     add("%s pages/%s" % (name, page), " ".join(l.split()), "%s %s" % (page, when),
                         learned("pages/" + page, l))
         if journal and name != "shared":
-            for head, text in journal_entries(name):
-                try:
-                    at = time.mktime(time.strptime(head[:16], "%Y-%m-%d %H:%M"))
-                except ValueError:
-                    at = None
+            for head, text, at in journal_entries(name):
                 add("%s journal %s" % (name, head), " ".join(text.split()), head, at)
     return docs
 
 
-def parse_when(text, now=None):
-    """Seconds since the epoch for `--since`/`--until`: `<N>d` or `<N>h` ago, or a local date YYYY-MM-DD (its start).
+def parse_when(text, now=None, end=False):
+    """Seconds since the epoch for `--since`/`--until`: `<N>d` or `<N>h` ago, or a local date YYYY-MM-DD: its start,
+    or with `end` the start of the next day (local midnight, so a day of 23 or 25 hours ends where it does).
     Raises ValueError."""
     text = str(text or "").strip()
     now = time.time() if now is None else now
     m = re.match(r"^(\d+)\s*([dh])$", text)
     if m:
         return now - int(m.group(1)) * (86400 if m.group(2) == "d" else 3600)
-    return time.mktime(time.strptime(text, "%Y-%m-%d"))
+    day = datetime.datetime.strptime(text, "%Y-%m-%d").date() + datetime.timedelta(days=1 if end else 0)
+    return time.mktime(day.timetuple())
 
 
 def cmd_recall(args):
@@ -1963,11 +1977,9 @@ def cmd_recall(args):
     query = " ".join(" ".join(args.query).split())
     try:
         since = parse_when(args.since) if args.since else None
-        until = parse_when(args.until) if args.until else None
+        until = parse_when(args.until, end=True) if args.until else None  # a date as --until includes that day
     except ValueError:
         return core.fail("--since and --until take 7d, 12h or a date like 2026-12-01")
-    if until is not None and args.until and re.match(r"^\d{4}-\d{2}-\d{2}$", args.until.strip()):
-        until += 86400  # a date as --until includes that day
     if not query and since is None and until is None:
         return core.fail("recall what? give words, or --since / --until")
     pms = sorted(core.load_state()["pms"])
