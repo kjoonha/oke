@@ -767,12 +767,8 @@ def save_undo(pm, session, before, after, facts, meta=None):
         core.write_json_atomic(path, rec)
         mine = []
         for n in sorted(os.listdir(undo_dir())):
-            try:
-                with io.open(os.path.join(undo_dir(), n), encoding="utf-8") as f:
-                    if json.load(f).get("pm") == pm:
-                        mine.append(n)
-            except (IOError, OSError, ValueError):
-                continue
+            if core.user_json(os.path.join(undo_dir(), n)).get("pm") == pm:
+                mine.append(n)
         for n in mine[:-UNDO_KEEP]:
             try:
                 os.remove(os.path.join(undo_dir(), n))
@@ -1486,9 +1482,8 @@ def cmd_undo(args):
         names = sorted(n for n in os.listdir(undo_dir()) if n.endswith(".json")) if os.path.isdir(undo_dir()) else []
         found = None
         for n in reversed(names):
-            with io.open(os.path.join(undo_dir(), n), encoding="utf-8") as f:
-                rec = json.load(f)
-            if rec.get("pm") == pm:
+            rec = core.user_json(os.path.join(undo_dir(), n))
+            if rec.get("pm") == pm and isinstance(rec.get("files"), dict):
                 found = (n, rec)
                 break
         if not found:
@@ -1648,7 +1643,7 @@ def cmd_learn_set(action, folder):
     """`oke learn pause|resume|exclude|status`: the `learn` keys of config.json, the user's other keys kept."""
     path = config_path()
     try:
-        with io.open(path, encoding="utf-8") as f:
+        with io.open(path, encoding="utf-8-sig") as f:
             config = json.load(f)
     except (IOError, OSError):
         config = {}

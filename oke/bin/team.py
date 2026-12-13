@@ -22,7 +22,7 @@ import time
 from core import (  # noqa: F401 (shared with basic mode; tests and team code use them as oke.X)
     CURRENT_COMMAND, EMPTY_STATE, ICON_SETS, PM_NAME, ORCH_NAME,
     GIT_TIMEOUT, TIMED_OUT, FEEDBACK_REPEAT, fail, native_path,
-    normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json,
+    normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json, read_text,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,
     feedback_path, log_feedback, log_crash, pm_wiki_path, wiki_dir, shared_wiki, pm_dir,
@@ -279,16 +279,6 @@ def mcp_rule_name(name):
     return re.sub(r"[^A-Za-z0-9_-]", "_", name)
 
 
-def plugin_json(path):
-    """A plugin's JSON file as a dict ({} when missing or unreadable; a BOM from a Windows editor is fine)."""
-    try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
-    except (IOError, OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def plugin_mcp_servers(folder):
     """Names of the MCP servers of the plugin installed at `folder`: plugin.json `mcpServers` (servers, a
     file of them, or a list of either) and `.mcp.json`."""
@@ -298,7 +288,7 @@ def plugin_mcp_servers(folder):
         if isinstance(found, dict):
             found = found.get("mcpServers", found)
         if isinstance(found, str):
-            found = plugin_json(os.path.join(folder, found))
+            found = user_json(os.path.join(folder, found))
             found = found.get("mcpServers", found)
         if isinstance(found, list):
             for item in found:
@@ -306,8 +296,8 @@ def plugin_mcp_servers(folder):
         elif isinstance(found, dict):
             servers.update(n for n, v in found.items() if isinstance(v, dict))
 
-    add(plugin_json(os.path.join(folder, ".claude-plugin", "plugin.json")).get("mcpServers"))
-    add(plugin_json(os.path.join(folder, ".mcp.json")))
+    add(user_json(os.path.join(folder, ".claude-plugin", "plugin.json")).get("mcpServers"))
+    add(user_json(os.path.join(folder, ".mcp.json")))
     return servers
 
 
@@ -316,7 +306,7 @@ def plugin_mcp_rules(plugins):
     Code installed them in (which one loads depends on the folder; an extra rule does no harm): Claude
     Code names a plugin's server `plugin_<plugin>_<server>`. A dontAsk agent refuses a tool no rule
     allows, without asking."""
-    installed = plugin_json(os.path.join(claude_config_dir(), "plugins", "installed_plugins.json")).get("plugins")
+    installed = user_json(os.path.join(claude_config_dir(), "plugins", "installed_plugins.json")).get("plugins")
     rules = []
     for plugin in plugins:
         entries = (installed or {}).get(plugin) if isinstance(installed, dict) else None
@@ -1657,11 +1647,7 @@ def pass_on_untold(state):
 
 def report_body(path):
     """The text below a report's first `---` line, or ""."""
-    try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            lines = f.read().splitlines()
-    except (IOError, OSError, UnicodeDecodeError):
-        return ""
+    lines = read_text(path).splitlines()
     strip = [l.strip() for l in lines]
     return "\n".join(lines[strip.index("---") + 1:]) if "---" in strip else ""
 
@@ -2379,22 +2365,14 @@ def whoami(state, pane, session=None):
 
 def users_words(job_dir):
     """The `## User's words` of a job's intake.md, on one line ("" when there are none)."""
-    try:
-        with io.open(os.path.join(job_dir, "intake.md"), encoding="utf-8-sig") as f:
-            text = f.read()
-    except (IOError, OSError, UnicodeDecodeError):
-        return ""
+    text = read_text(os.path.join(job_dir, "intake.md"))
     words = text_section(text, u"User's words") or ""
     return " ".join(words.split())
 
 
 def job_summary(job_dir):
     """The first line of a job's intake.md `## Desired result` ("" when there is none)."""
-    try:
-        with io.open(os.path.join(job_dir, "intake.md"), encoding="utf-8-sig") as f:
-            text = f.read()
-    except (IOError, OSError, UnicodeDecodeError):
-        return ""
+    text = read_text(os.path.join(job_dir, "intake.md"))
     for line in (text_section(text, "Desired result") or "").splitlines():
         if line.strip():
             return line.strip().lstrip("-* ").strip()
@@ -2406,11 +2384,7 @@ RESULT_MAX = 2000  # characters of a done job's result the board gets
 
 def job_result(job_dir):
     """The `## Summary` of a done job's PM report: its result on the board ("" when there is none)."""
-    try:
-        with io.open(os.path.join(job_dir, "pm", "report.md"), encoding="utf-8-sig") as f:
-            text = f.read()
-    except (IOError, OSError, UnicodeDecodeError):
-        return ""
+    text = read_text(os.path.join(job_dir, "pm", "report.md"))
     return (text_section(text, "Summary") or "").strip()[:RESULT_MAX]
 
 
@@ -2847,11 +2821,7 @@ def answered(folder):
 
 def assignment_goal(folder):
     """The first line of an assignment's body (past its header and headings), shortened."""
-    try:
-        with io.open(os.path.join(folder, "assignment.md"), encoding="utf-8-sig") as f:
-            text = f.read()
-    except (IOError, OSError, UnicodeDecodeError):
-        return ""
+    text = read_text(os.path.join(folder, "assignment.md"))
     body = text.split("\n---\n", 1)[1] if "\n---\n" in text else text
     for line in body.splitlines():
         line = line.strip()
@@ -3427,10 +3397,7 @@ def give_assignment(job, kind, text):
     old = (read_header(path) or {}).get("seq")
     seq = old + 1 if isinstance(old, int) else 1
     intake = os.path.join(oke_home(), "jobs", job, "intake.md")
-    try:
-        goal = text_section(io.open(intake, encoding="utf-8-sig").read(), u"Desired result") or u""
-    except (IOError, OSError, ValueError):
-        goal = u""
+    goal = text_section(read_text(intake), u"Desired result") or u""
     details = []
     if kind in ("design", "plan"):
         details.append(u"intake: %s" % intake.replace("\\", "/"))
@@ -3641,11 +3608,10 @@ def hand_off_message(job, seq, path, kind, text):
     """The PM's message for a new assignment. A short Instruction rides in it, so the PM need not read the
     assignment for it."""
     message = "Job %s: assignment updated (seq %d). Re-read %s." % (job, seq, path)
-    try:
-        with io.open(native_path(path), encoding="utf-8-sig") as f:
-            instruction = text_section(f.read(), u"Instruction") or u""
-    except (IOError, OSError, ValueError):
+    text = read_text(native_path(path), None)
+    if text is None:
         return message
+    instruction = text_section(text, u"Instruction") or u""
     flat = u"; ".join(" ".join(line.split()) for line in instruction.splitlines() if line.strip())
     if flat.startswith(u"kind: %s" % kind) and len(flat) <= INSTRUCTION_IN_MESSAGE:
         message += u" Its Instruction: %s" % flat
@@ -3658,11 +3624,7 @@ def intake_in_message(job):
     """What a plan's message says of the job's intake and path: the intake itself when short
     (the planner needs it first), else where it is."""
     intake = os.path.join(oke_home(), "jobs", job, "intake.md")
-    try:
-        with io.open(intake, encoding="utf-8-sig") as f:
-            text = f.read()
-    except (IOError, OSError, ValueError):
-        text = None
+    text = read_text(intake, None)
     # below its header, when it has one
     body = None if text is None else (report_body(intake) if re.search(r"^---\s*$", text, re.M) else text)
     info = load_state()["jobs"].get(job) or {}
@@ -4114,10 +4076,8 @@ def finish_by_code(job):
 
 def plan_header_path(job):
     """The first `path:` line of plan.md's header (above its first ---), or None."""
-    try:
-        with io.open(os.path.join(oke_home(), "jobs", job, "plan.md"), encoding="utf-8-sig") as f:
-            text = f.read()
-    except (IOError, OSError, ValueError):
+    text = read_text(os.path.join(oke_home(), "jobs", job, "plan.md"), None)
+    if text is None:
         return None
     head = text.split("\n---", 1)[0] if "\n---" in text else ""
     m = re.search(r"^path:\s*(\S.*?)\s*$", head, re.M)
@@ -4630,11 +4590,10 @@ def review_block(job):
 def review_verdict(path):
     """The verdict on the first non-empty line after the header's `---`, or None.
     Only that line counts: a finding in the body may quote `verdict: pass`."""
-    try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            lines = f.read().splitlines()
-    except (IOError, OSError, UnicodeDecodeError):
+    text = read_text(path, None)
+    if text is None:
         return None
+    lines = text.splitlines()
     if "---" not in [l.strip() for l in lines]:
         return None
     body = lines[[l.strip() for l in lines].index("---") + 1:]

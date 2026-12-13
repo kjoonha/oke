@@ -86,11 +86,7 @@ def load_config():
         "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
         # `learn`, basic mode's learning: learn.LEARN_DEFAULTS, which learn.settings lays it over
     }
-    try:
-        with io.open(os.path.join(home, "config.json"), encoding="utf-8") as f:
-            user = json.load(f)
-    except (IOError, OSError, ValueError):
-        user = {}
+    user = read_json(os.path.join(home, "config.json"), {})
     if isinstance(user, dict):
         models = user.pop("models", None)
         effort = user.pop("effort", None)
@@ -105,11 +101,10 @@ def load_config():
 
 def read_header(path):
     """Return the `key: value` lines above the first `---`, or None."""
-    try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            lines = f.read().splitlines()
-    except (IOError, OSError, UnicodeDecodeError):
+    text = read_text(path, None)
+    if text is None:
         return None
+    lines = text.splitlines()
     header = {}
     for line in lines:
         if line.strip() == "---":
@@ -130,11 +125,23 @@ def write_json_atomic(path, obj):
     write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + u"\n", fsync=True)
 
 
-def read_json(path, default):
+def read_text(path, default=""):
+    """A text file's text (a BOM from a Windows editor dropped), or `default` when it cannot be read."""
     try:
-        with io.open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (IOError, OSError, ValueError):
+        with io.open(path, encoding="utf-8-sig") as f:
+            return f.read()
+    except (IOError, OSError, ValueError):  # ValueError: UnicodeDecodeError
+        return default
+
+
+def read_json(path, default):
+    """A JSON file's value (a BOM is fine), or `default` when it is missing or not JSON."""
+    text = read_text(path, None)
+    if text is None:
+        return default
+    try:
+        return json.loads(text)
+    except ValueError:
         return default
 
 

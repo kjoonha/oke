@@ -13,7 +13,7 @@ import re
 import subprocess
 import time
 
-from core import TIMED_OUT, child_env, claude_argv, run_timed
+from core import TIMED_OUT, child_env, claude_argv, read_json, run_timed
 from files import write_private
 from runtime_herdr import HerdrError, git, git_worktree_add, text_of
 
@@ -70,11 +70,10 @@ def claude_json_path():
 def trusted_by_claude(folder):
     """Has the user accepted Claude Code's trust dialog for `folder` or a folder above it
     (the home folder itself does not count)? None when ~/.claude.json cannot be read."""
-    try:
-        with io.open(claude_json_path(), encoding="utf-8") as f:
-            projects = json.load(f).get("projects") or {}
-    except (IOError, OSError, ValueError, AttributeError):
+    data = read_json(claude_json_path(), None)
+    if not isinstance(data, dict):
         return None
+    projects = data.get("projects") if isinstance(data.get("projects"), dict) else {}
 
     def norm(p):
         p = os.path.normcase(os.path.abspath(p)).replace("\\", "/")

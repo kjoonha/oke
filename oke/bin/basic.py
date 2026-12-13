@@ -24,12 +24,8 @@ def session_path(session):
 
 
 def read_session(session):
-    try:
-        with io.open(session_path(session), encoding="utf-8") as f:
-            rec = json.load(f)
-        return rec if isinstance(rec, dict) else None
-    except (IOError, OSError, ValueError):
-        return None
+    rec = core.read_json(session_path(session), None)
+    return rec if isinstance(rec, dict) else None
 
 
 def write_session(session, rec):
