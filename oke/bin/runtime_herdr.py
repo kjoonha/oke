@@ -654,9 +654,9 @@ class HerdrRuntime(object):
 
     def place_for_repo(self, repo, label):
         """A place for a new PM: next to a pane already in `repo`, else a new workspace."""
-        want = os.path.normcase(os.path.abspath(repo))
+        want = norm_path(repo)
         for p in herdr("pane", "list").get("panes", []):
-            if p.get("cwd") and os.path.normcase(os.path.abspath(p["cwd"])) == want:
+            if p.get("cwd") and norm_path(p["cwd"]) == want:
                 return self.split(p["pane_id"], repo)
         return self.first_tab(herdr("workspace", "create", "--cwd", repo, "--label", label, "--no-focus"), label)
 

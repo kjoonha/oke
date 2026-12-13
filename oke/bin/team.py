@@ -954,9 +954,18 @@ def place_holds_agent(place, name):
         return None
 
 
-def record_agents(record):
-    """The agents of the runtime the session of `record` runs in (OKe's own when it names none)."""
-    return runtime_named(record_runtime(record) or places().name).agents()
+def runtime_of(record):
+    """The name of the runtime the session of `record` runs in (OKe's own when it names none)."""
+    return record_runtime(record) or places().name
+
+
+def agents_for(record, agents=None):
+    """The agents of the runtime the session of `record` runs in. `agents`: OKe's own runtime's list, when the
+    caller has it already (a session in another runtime is asked there)."""
+    there = runtime_of(record)
+    if agents is not None and there == places().name:
+        return agents
+    return runtime_named(there).agents()
 
 
 def pm_alive(state, job):
@@ -995,9 +1004,9 @@ def record_liveness(record):
     if not record.get("agent"):
         return False
     try:
-        return bool(live_agent(record, record_agents(record)))
+        return bool(live_agent(record, agents_for(record)))
     except HerdrError as e:
-        if e.code == "herdr_unavailable" and (record_runtime(record) or places().name) != places().name:
+        if e.code == "herdr_unavailable" and runtime_of(record) != places().name:
             return False
         return None
     except StateError:
@@ -1010,7 +1019,7 @@ def close_record(record):
     close it), else None."""
     if not record.get("agent") and not record.get("session"):
         return None
-    there = record_runtime(record) or places().name
+    there = runtime_of(record)
     try:
         rt = runtime_named(there)
         live = live_agent(record, rt.agents())
@@ -1062,8 +1071,7 @@ def close_later(agents=None):
     due = []
     for r in closing:
         try:
-            listed = agents if agents is not None and (record_runtime(r) or places().name) == places().name \
-                else record_agents(r)
+            listed = agents_for(r, agents)
         except (HerdrError, StateError):
             continue
         a = live_agent(r, listed)
@@ -1155,7 +1163,7 @@ def live_role_sessions(state, name):
     live = []
     for job, rec in role_sessions(state, name):
         try:
-            if live_agent(rec, record_agents(rec)):
+            if live_agent(rec, agents_for(rec)):
                 live.append(job)
         except (HerdrError, StateError):
             live.append(job)
@@ -1565,9 +1573,7 @@ def pm_state(state, job, agents=None):
     if not record.get("agent"):
         return "gone"
     try:
-        there = record_runtime(record) or places().name
-        listed = agents if agents is not None and there == places().name else record_agents(record)
-        a = live_agent(record, listed)
+        a = live_agent(record, agents_for(record, agents))
     except (HerdrError, StateError):
         return None
     if not a:
@@ -1914,7 +1920,7 @@ def job_work(args):
     write_text_atomic(os.path.join(stamp_dir, WORK_STAMP), u"%d\n" % int(time.time()))
     cmd = basic.oke_command()
     out = {"job": args.slug, "phase": (load_state()["jobs"].get(args.slug) or {}).get("phase"),
-           "cwd": shown_path(job_cwd(info)),
+           "cwd": job_cwd(info),
            "worker_prompt": "Job %s: <what this worker does>. Your oke command: %s" % (args.slug, cmd),
            "next": ("spawn oke:worker subagents (the Agent tool, in the background), as many as the work needs, "
                     "split as you judge. Each prompt starts `Job %s: ` and names the oke command `%s`; each "
@@ -2280,9 +2286,10 @@ def job_cwd(info):
     """Where a job's files are, and where its PM runs (forward slashes): its own worktree, else its path (None
     before it has one: its role's folder then). The orchestrator settles it at intake, before the first `job
     give`, and the PM never moves: `oke worktree` refuses once it started. Never the job's own PM folder: `job
-    archive` moves it while its PM may still run."""
+    archive` moves it while its PM may still run. Spelled as the disk spells it (shown_path): a path is stored
+    lower-cased on Windows, and Claude Code started in a lower-cased folder says it is no git repository."""
     where = (info.get("worktree") or {}).get("path") or info.get("path")
-    return native_path(where).replace("\\", "/") if where else None
+    return shown_path(native_path(where).replace("\\", "/")) if where else None
 
 
 def review_round(job):
@@ -2535,7 +2542,7 @@ def board_tree(state, agents, only_key=None, only_job=None):
     live = {places().name: agents}  # the list in hand: no second call for the same runtime
 
     def listed(record):
-        there = record_runtime(record) or places().name
+        there = runtime_of(record)
         if there not in live:
             try:
                 live[there] = runtime_named(there).agents()
@@ -2779,7 +2786,7 @@ def cmd_tick(args):
             info = state["jobs"].get(name) or {}
             cwd = job_cwd(info)
             out["pm"] = key  # its role: the mod gives its workers the role's wiki snapshot
-            out["job_info"] = {name: {"cwd": shown_path(cwd) if cwd else None, "phase": info.get("phase"),
+            out["job_info"] = {name: {"cwd": cwd, "phase": info.get("phase"),
                                       "review_round": info.get("review_round"),
                                       "reviewer_prompt": info.get("reviewer_prompt")}}
             if name not in state["jobs"]:
@@ -2984,7 +2991,7 @@ def status_locked(args, herdr_info):
     for name, job in state["jobs"].items():
         key = job.get("pm")
         record = job_pm_record(state, name)
-        here = (record_runtime(record) or places().name) == places().name
+        here = runtime_of(record) == places().name
         found = live_agent(record, agents) if record.get("agent") and here else None
         if found:
             pane = found.get("pane_id")
@@ -4397,7 +4404,7 @@ def cmd_reviewer(args):
     info = state["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job: %s" % args.slug)
-    cwd = shown_path(job_cwd(info))  # the reviewer's git runs there: as the disk spells it
+    cwd = job_cwd(info)  # the reviewer's git runs there
     if not cwd:
         return fail("job %s has no path yet" % args.slug)
     folder = child_folder(args.slug, "reviewer")

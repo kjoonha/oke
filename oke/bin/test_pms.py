@@ -460,7 +460,7 @@ class TestJobPath(PmBase):
         self.assertEqual((info["path"], info["direct"]), (drive.lower() + "/", True))
         self.assertEqual(self.cli("job", "path", "calc", drive + "/"), 0, self.err)
         self.assertTrue(json.loads(self.out)["unchanged"])
-        self.assertEqual(oke.job_cwd(info), drive.lower() + "/")  # where its work subagent runs
+        self.assertEqual(oke.job_cwd(info), drive + "/")  # where its work subagent runs, as the disk spells it
 
     def test_a_jobs_own_worktree_branch_is_not_an_earlier_jobs(self):
         # e2e: the worktree is made at intake, so oke/<job> exists before `job planned` moves it to working
