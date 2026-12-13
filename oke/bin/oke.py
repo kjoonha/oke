@@ -13,6 +13,9 @@ BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why", "re
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:2] == ["setup", "embeddings"]:  # the optional local embeddings (setup_embed.py)
+        import setup_embed
+        return setup_embed.main(argv[2:])
     if argv and argv[0] in BASIC_COMMANDS:
         import core
         return core.main_basic(argv)

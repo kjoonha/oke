@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Internal ranking of wiki lines. Nothing here is wired into a hook: learn.build_prompt ranks neighbour
-lines for the extractor with it."""
+"""Ranking of wiki lines: BM25 (`Lexical`), and `hybrid`, BM25 fused with embedding similarity when the optional
+embeddings are installed (embed.py), so a question in one language finds a line written in another."""
 import collections
 import math
 import re
@@ -129,3 +129,80 @@ class Lexical(object):
                 scored.append((i, s))
         scored.sort(key=lambda p: (-p[1], p[0]))
         return [(i, s / (s + CONF_HALF)) for i, s in scored[:k]]
+
+
+RRF_K = 60  # reciprocal rank fusion: score = sum over the rankings of 1 / (RRF_K + rank)
+# The embedding ranking adds its best EMB_TOP lines and nothing else. Its similarities carry no usable floor:
+# e5 scores every pair high (about 0.7 to 0.85) and an unrelated question ("오늘 날씨") can score above a
+# related one, so it takes part by rank, as one vote beside BM25. CENTER: subtract the corpus' mean vector from
+# every vector first (it spreads the scores out; see bench/memory RESULTS for whether it ranks better).
+EMB_TOP = 10
+CENTER = True
+
+
+def passage_text(doc):
+    """What a doc's vector is made from: its line, after its page name and when: text when it has them."""
+    return ("%s: %s" % (doc.context, doc.text)) if (doc.context or "").strip() else doc.text
+
+
+def semantic(docs, query, encoder=None, top=None):
+    """[(doc_index, similarity)] of the `top` (EMB_TOP) docs closest to the query by meaning, best first, or None
+    when embeddings are not available. `encoder(texts, kind)` stands in for embed.encode (tests)."""
+    if encoder is None:
+        import embed
+        if not embed.available():
+            return None
+        encoder = embed.encode
+    if not docs:
+        return []
+    q = encoder([query], "query")
+    vecs = encoder([passage_text(d) for d in docs], "passage")
+    if not q or vecs is None or len(vecs) != len(docs):
+        return None
+    center = CENTER and len(vecs) > 2
+    try:
+        import numpy as np  # there whenever the embeddings are (embed.py's venv)
+    except ImportError:
+        np = None
+    if np is not None:
+        m, qv = np.asarray(vecs, dtype=np.float32), np.asarray(q[0], dtype=np.float32)
+        if center:
+            mean = m.mean(axis=0)
+            m, qv = m - mean, qv - mean
+            m /= np.clip(np.linalg.norm(m, axis=1, keepdims=True), 1e-12, None)
+            qv /= max(float(np.linalg.norm(qv)), 1e-12)
+        scores = (m @ qv).tolist()
+    else:
+        qv = q[0]
+        if center:
+            mean = [sum(v[j] for v in vecs) / len(vecs) for j in range(len(qv))]
+            unit = lambda v: _unit([a - b for a, b in zip(v, mean)])  # noqa: E731
+            qv, vecs = unit(qv), [unit(v) for v in vecs]
+        scores = [sum(a * b for a, b in zip(qv, v)) for v in vecs]
+    sims = sorted(enumerate(scores), key=lambda p: (-p[1], p[0]))
+    return sims[:top or EMB_TOP]
+
+
+def _unit(v):
+    n = math.sqrt(sum(a * a for a in v)) or 1.0
+    return [a / n for a in v]
+
+
+def hybrid(docs, query, k, encoder=None):
+    """[(doc_index, confidence in [0,1])], best first, at most k: BM25 fused with embedding similarity by
+    reciprocal rank fusion when embeddings are available, else exactly Lexical's ranking. A confidence of 1 is
+    first in both rankings; first in one of them alone is 0.5."""
+    lexical = Lexical().fit(docs).rank(query, max(k, len(docs))) if docs else []
+    try:
+        close = semantic(docs, query, encoder)
+    except Exception:  # noqa: BLE001 - embeddings are extra: BM25 answers without them
+        close = None
+    if close is None:
+        return lexical[:k]
+    fused = collections.defaultdict(float)
+    for ranking in (lexical, close):
+        for rank, (i, _) in enumerate(ranking, 1):
+            fused[i] += 1.0 / (RRF_K + rank)
+    best = 2.0 / (RRF_K + 1)
+    ordered = sorted(fused.items(), key=lambda p: (-p[1], p[0]))
+    return [(i, min(1.0, s / best)) for i, s in ordered[:k]]

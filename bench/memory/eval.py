@@ -186,9 +186,18 @@ def flat(d, prefix=""):
 
 
 def cmd_recall(args, P=None):
-    """Free: `oke recall`'s scorer (the product's recall.Lexical over learn.recall_docs) against the naive BM25
-    reference, recall@3 by language, on the pick queries and corpus. No model call."""
+    """Free: `oke recall`'s scorer (the product's recall.hybrid over learn.recall_docs: BM25, fused with the local
+    embeddings when they are installed and --embed is not off) against the naive BM25 reference, recall@3 by
+    language, on the pick queries and corpus. No model call. The embeddings are looked for in $OKE_EMBED_HOME
+    (the run's OKE_HOME is a temp folder)."""
     P = P or common.Product()
+    rec = P.learn.recall
+    if args.embed == "off":
+        os.environ["OKE_EMBED"] = "0"
+    import embed
+    embed.reset()
+    if args.center is not None:
+        rec.CENTER = args.center == "on"
     root = common.temp_root()
     _, everything = pick_queries(args)
     try:
@@ -203,11 +212,14 @@ def cmd_recall(args, P=None):
                 keyed.append("memory.md#" + arms.memory_id(d.text))
             else:
                 keyed.append(rel)
-        lex = P.learn.recall.Lexical().fit(docs)
+        use = embed.available()
+        if args.embed == "on" and not use:
+            raise SystemExit("--embed on: no embeddings here (set OKE_EMBED_HOME to where `oke setup embeddings` put them)")
         rows = []
+        started = time.time()
         for q in everything:
             top, seen = [], set()
-            for i, c in lex.rank(q["q"], 50):
+            for i, c in rec.hybrid(docs, q["q"], 50):
                 if keyed[i] and keyed[i] not in seen:
                     seen.add(keyed[i])
                     top.append([keyed[i], c])
@@ -217,7 +229,9 @@ def cmd_recall(args, P=None):
         test = [r for r in rows if args.split == "all" or r["split"] == args.split]
         res = {"corpus": "stress" if args.stress else "large" if args.large else "normal",
                "split": args.split, "product": metrics.score_lexical(test),
-               "reference": pick_eval.lexical_report(everything, folder)[args.split]["no_threshold"]}
+               "reference": pick_eval.lexical_report(everything, folder)[args.split]["no_threshold"],
+               "embeddings": use, "center": rec.CENTER if use else None, "docs": len(docs),
+               "seconds": round(time.time() - started, 2)}
     finally:
         shutil.rmtree(root, ignore_errors=True)
     print("%-10s %-22s %-22s" % ("language", "oke recall recall@3", "naive BM25 recall@3"))
@@ -263,6 +277,8 @@ def parser():
     p.add_argument("--make-keys", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="print prompt sizes and the estimated cost; call no model")
     p.add_argument("--out")
+    p.add_argument("--embed", default="auto", choices=["auto", "on", "off"], help="recall: the local embeddings")
+    p.add_argument("--center", choices=["on", "off"], help="recall: mean-center the vectors (default recall.CENTER)")
     return p
 
 
