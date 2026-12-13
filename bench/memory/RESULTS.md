@@ -183,3 +183,39 @@ The extractor now also answers `journal` (1 to 3 lines of what the session did a
 | cost of the run | $0.345 | $0.394 (+14%) |
 
 The one fact lost is case `agent-transcript` (the model answered no items). It is noise, not the journal: run 3 more times on each tree, the case found its fact 2 of 3 times here and 1 of 3 times on main (29af1a5). The journal lines, read by hand on 3 cases (`--cases` sample, $0.15), name the request, what was done and what is left, in the user's language (the Korean case answered in Korean), and hold no secret.
+
+## Seed from git, a full memory, recall by time and in Korean, AGENTS.md
+
+### Outcome with a git arm (`results/20261213-outcome-git-r3.json` + `results/20261213-outcome-envvar-r3.json`, sonnet, 3 repeats, $2.23 + $0.38)
+
+New arm `git` (`--outcome-arms cold,warm,git`): the toy repo's history holds the commit that states the trap between ordinary ones, and the PM is seeded by the product's `oke pm import --from-git` (about $0.009 a seed) before the session. The seeds kept exactly the trap's rule in all five tasks (one or two memory lines; e.g. "Run tests with `APP_ENV=test python -m unittest discover -s tests` ...").
+
+The env-var trap detector was wrong: it matched "is Postgres running" anywhere in a tool output, and a session that `cat`s `inventory/db.py` prints that text in the `raise` line. It now matches only the raised error (`ConnectionError: could not connect to the database`), and env-var was run again for all three arms. The 2026-12-09 env-var hits were real (each cold session ran the tests without APP_ENV first), so the README's figures stand.
+
+| arm | pass | trap hit | turns | $ / session |
+|---|---|---|---|---|
+| cold | 12/15 | 4/15 | 4.4 | 0.046 |
+| warm | 15/15 | 1/15 | 3.5 | 0.039 |
+| git | 15/15 | 0/15 | 4.6 | 0.047 (+ $0.009 seed) |
+
+- git matches warm on pass and trap: when the knowledge is in the commit messages, seeding from git gives what a learned memory gives. It is an optimistic arm: a real history states its traps less plainly, if at all.
+- money-decimal is still the task that discriminates (cold 0/3, warm and git 3/3).
+- warm's one trap hit is custom-runner, once (a session ran unittest first though the memory named tools/check.py): n = 3 per cell, noise.
+- git sessions take about a turn more than warm (they read more before acting).
+
+### `oke recall` in Korean (`eval.py recall`, free, `results/20261213-recall-*.json`)
+
+recall@3 of the needed page or entry over the pick queries (the English wiki of the pick eval):
+
+| corpus, split | en | ko_mixed | ko_pure | naive BM25 ko_pure |
+|---|---|---|---|---|
+| normal, test | 0.75 | 1.00 | 0.95 | 0.00 |
+| normal, dev | 1.00 | 0.95 | 0.80 | 0.00 |
+| stress (200 pages), test | 0.75 | 0.95 | 0.75 | 0.00 |
+| stress, dev | 1.00 | 0.95 | 0.70 | 0.00 |
+
+Without the table ko_pure was 0.00 for the product's scorer too: the queries share no word with an English wiki. The Korean-English table (`recall.KO_EN`, about 120 general development words) was written with these queries in view: read the ko_pure figures as an upper bound until a fresh query set measures them. Semantic (embedding) search is not added: it would need a dependency, and the remaining gap is left to the session itself, which is told to search with the wiki's own words.
+
+### Latency (`results/20261213-latency.json`, free)
+
+session-start and prompt hooks p50 about 88 ms, as on main the same day. build_prompt at 600 and 1000 wiki lines is 41 and 70 ms p50, the same on main (29af1a5) measured right after: not this branch's, but well above the 5 to 8 ms of 2026-12-04; worth a look.

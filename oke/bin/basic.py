@@ -101,7 +101,9 @@ def recall_note(command):
     """How a session searches what OKe keeps beyond its snapshot."""
     return ("When the snapshot does not answer something the PMs may know (a page you were not given, another PM's "
             "area, what earlier sessions did and left open), search before asking the user: `%s recall <words>` "
-            "prints the matching memory entries, page lines and sessions' journal, read-only." % command)
+            "prints the matching memory entries, page lines and sessions' journal, read-only. Search with the words the "
+            "wiki would use (identifiers, commands, file names, and English terms when it is written in English); "
+            "`--since 7d` keeps what was learned or done in the last 7 days." % command)
 
 
 def bound_note(command):

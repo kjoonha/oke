@@ -5793,10 +5793,15 @@ def build_parser():
     p.add_argument("name")
     p.add_argument("-o", "--output", metavar="FILE", help="write the bundle here, not to stdout")
     p.add_argument("--no-provenance", action="store_true", help="leave out where each line came from")
+    p.add_argument("--agents-md", action="store_true",
+                   help="write AGENTS.md-style markdown (for Codex, Cursor and other agents), not a bundle")
     p = pm_sub.add_parser("import", help="make or extend a PM from a bundle, or seed one from notes with --from")
     p.add_argument("file", nargs="?", help="a bundle from `pm export` (- is stdin)")
     p.add_argument("--from", dest="from_path", metavar="PATH",
                    help="a CLAUDE.md, an AGENTS.md or a Claude Code memory folder: a model keeps the durable facts")
+    p.add_argument("--from-git", dest="from_git", metavar="REPO",
+                   help="a git repository: a model keeps the durable facts its commit messages state (no diffs)")
+    p.add_argument("--since", help="with --from-git: commits since this (git's --since, default '180 days ago')")
     p.add_argument("--as", dest="as_name", metavar="NAME",
                    help="the PM to make or extend (default: the bundle's name, or the model's pick)")
     p.add_argument("--about", help="with --from: the soul of a PM made now (at most 200 characters)")

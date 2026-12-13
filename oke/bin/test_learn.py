@@ -1963,3 +1963,128 @@ class TestRecallJournalConfirm(LearnBase):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
         self.assertIn(" recall <words>`", basic.start_context("s1", "startup"))
+
+    def age(self, pm, days, only=None):
+        """Every record of the PM's memory lines (or those holding `only`) learned `days` ago."""
+        folder = oke.wiki_dir(pm)
+        old = oke.wiki.stamp(time.time() - days * 86400)
+
+        def go(meta):
+            for k, rec in meta["lines"].items():
+                if k.startswith("memory.md#") and (only is None or only in rec.get("text", "")):
+                    rec["learned"] = old
+        oke.wiki.meta_update(folder, go)
+
+    def fill(self, pm, sid, n, evidence=None):
+        for i in range(n):
+            import hashlib
+            noise = hashlib.sha1(str(i).encode()).hexdigest() + hashlib.md5(str(i).encode()).hexdigest()
+            item = {"target": "memory", "text": "fact %02d %s" % (i, noise)}
+            if evidence:
+                item["evidence"] = evidence
+            self.queue_up(sid, None, [item])
+        self.apply()
+
+    def test_a_full_memory_moves_its_coldest_entry_to_a_page_and_keeps_the_new_one(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.fill("backend", "s1", 27)
+        self.assertGreater(len(self.memory("backend")), 2000)
+        self.age("backend", 40)
+        self.age("backend", 50, only="fact 03")  # the oldest
+        self.age("backend", 60, only="fact 05")  # older still, but a later session confirmed it
+        folder = oke.wiki_dir("backend")
+        oke.wiki.meta_update(folder, lambda m: [r.__setitem__("confirmed", 1) for r in m["lines"].values()
+                                                if "fact 05" in r.get("text", "")])
+        self.bind("s9", pm="backend")
+        self.queue_up("s9", None, [{"target": "memory", "text": "Deploy with make ship to staging first, then prod"}])
+        self.apply()
+        mem = self.memory("backend")
+        self.assertIn("make ship", mem)
+        self.assertNotIn("fact 03", mem)
+        self.assertIn("fact 05", mem)
+        page = oke.wiki._read(os.path.join(folder, "pages", learn.OVERFLOW_PAGE))
+        self.assertTrue(page.startswith(learn.OVERFLOW_WHEN))
+        self.assertIn("fact 03", page)
+        self.assertTrue(oke.wiki.load_meta(folder)["pages"][learn.OVERFLOW_PAGE]["pinned"])
+        self.assertEqual(self.cli("why", "fact 03", "--json"), 0, self.err)
+        rec = json.loads(self.out)["record"]
+        self.assertEqual((rec["session"], rec["moved_from"]), ("s1", "memory.md"))
+        self.assertEqual(self.cli("recall", "fact", "03"), 0, self.err)
+        self.assertIn("backend pages/earlier-memory.md: - fact 03", self.out)
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)  # undo puts both back
+        self.assertIn("fact 03", self.memory("backend"))
+        self.assertNotIn("make ship", self.memory("backend"))
+
+    def test_a_full_memory_of_recent_or_user_facts_sends_the_new_one_to_a_page(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.fill("backend", "s1", 27, evidence="user")
+        self.age("backend", 40)  # old, but the user said them
+        self.bind("s9", pm="backend")
+        self.queue_up("s9", None, [{"target": "memory", "text": "Deploy with make ship to staging first, then prod"}])
+        self.apply()
+        self.assertNotIn("make ship", self.memory("backend"))
+        self.assertEqual(self.learned()[-1]["target"], "page")
+        self.assertNotIn(learn.OVERFLOW_PAGE, oke.wiki.pages(oke.wiki_dir("backend")))
+
+    def test_a_pm_seeded_from_git_reads_commit_messages_and_no_user_facts(self):
+        import testutil
+        repo = testutil.plain_repo(self.path("shop"))
+        testutil._git(repo, "commit", "-q", "--allow-empty", "-m", "fix(tests): run the suite with APP_ENV=test",
+                      "-m", "Without it conftest reaches for Postgres.")
+        self.answer("shop", {"target": "memory", "text": "Run the tests with APP_ENV=test"},
+                    {"target": "user", "text": "The user likes short commits"})
+        self.assertEqual(self.cli("pm", "import", "--from-git", repo, "--as", "shop", "--about", "the shop", "--since", "1 year ago"), 0,
+                         self.err)
+        prompt = self.calls()[0]["stdin"]
+        self.assertIn("### git log of shop (2 commits, newest first)", prompt)
+        self.assertIn("fix(tests): run the suite with APP_ENV=test\nWithout it conftest reaches for Postgres.", prompt)
+        self.assertIn("APP_ENV=test", self.memory("shop"))
+        self.assertNotIn("short commits", oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")) or "")
+        self.assertEqual(self.cli("pm", "import", "--from-git", repo, "--from", repo), 1)
+        self.assertEqual(self.cli("pm", "import", "--from", repo, "--since", "1d"), 1)
+        self.assertEqual(self.cli("pm", "import", "--from-git", self.path("nowhere")), 1)
+
+    def test_recall_by_time_and_the_newest_with_no_words(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [{"target": "memory", "text": "Run the tests with SHOP_ENV=test pytest -q"},
+                                   {"target": "memory", "text": "Deploy with make ship to staging first"}],
+                      ["Moved the deploy to Fridays"])
+        self.apply()
+        self.age("backend", 20, only="SHOP_ENV")
+        self.assertEqual(self.cli("recall", "--since", "7d"), 0, self.err)
+        self.assertIn("make ship", self.out)
+        self.assertIn("journal", self.out)
+        self.assertNotIn("SHOP_ENV", self.out)
+        self.assertEqual(self.cli("recall", "tests", "--until", "10d"), 0, self.err)
+        self.assertIn("SHOP_ENV", self.out)
+        self.assertEqual(self.cli("recall", "deploy", "--since", "2001-01-01", "--until", "2001-01-02"), 0, self.err)
+        self.assertIn("nothing OKe keeps matches", self.out)
+        self.assertEqual(self.cli("recall", "--since", "yesterday"), 1)
+        self.assertEqual(self.cli("recall"), 1)
+
+    def test_recall_finds_an_english_line_for_korean_words(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [{"target": "memory", "text": "Deploy to staging before prod with make ship"},
+                                   {"target": "memory", "text": "Money is Decimal, rounded half up"}])
+        self.apply()
+        self.assertEqual(self.cli("recall", "배포는", "어떻게", "해?"), 0, self.err)
+        self.assertTrue(self.out.startswith("backend memory.md: Deploy to staging"), self.out)
+
+    def test_export_as_agents_md(self):
+        self.add_pm("backend", "the API and its database")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [{"target": "memory", "text": "Run the tests with SHOP_ENV=test pytest -q"},
+                                   {"target": "page", "page": "release.md",
+                                    "text": "when: before a release\n1. make tag\n2. make ship"}])
+        self.apply()
+        out = self.path("AGENTS.md")
+        self.assertEqual(self.cli("pm", "export", "backend", "--agents-md", "-o", out), 0, self.err)
+        text = io.open(out, encoding="utf-8").read()
+        self.assertTrue(text.startswith("# backend\n\nthe API and its database\n"), text)
+        self.assertIn("## Always\n\n- Run the tests with SHOP_ENV=test pytest -q\n", text)
+        self.assertIn("## release\n\nRead when: before a release\n\n1. make tag\n2. make ship\n", text)
+        self.assertNotIn("{", text)

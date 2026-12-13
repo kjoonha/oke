@@ -783,11 +783,70 @@ def _apply_item(pm, item, out=None):
     except w.WikiError as e:
         if e.kind == "dup":
             return None
+        if e.kind == "memory_cap" and target == "memory":  # room by moving cold entries out, at most 3
+            for _ in range(3):
+                if not demote_coldest(folder):
+                    break
+                try:
+                    w.memory_add(folder, target, text, "learn")
+                    return target
+                except w.WikiError as again:
+                    if again.kind != "memory_cap":
+                        raise
         if e.kind == "memory_cap":  # the topic gets a page instead
             put_page(folder, slug_page(text),
                      "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text, None, out)
             return "page"
         raise
+
+
+COLD_DAYS = 30  # a memory entry neither learned nor confirmed for this long may leave a full memory.md
+OVERFLOW_PAGE = "earlier-memory.md"
+OVERFLOW_WHEN = "when: an older fact may apply: entries moved out of memory.md when it was full"
+
+
+def parse_stamp(text):
+    """Seconds since the epoch of a wiki.stamp() text, or None."""
+    try:
+        return calendar.timegm(time.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return None
+
+
+def coldest_entry(folder, now=None):
+    """The memory entry of `folder` to move out when memory.md is full, or None. Only an entry OKe learned (it has a
+    record), that the user did not say, learned or last confirmed COLD_DAYS or more ago; of those the least confirmed,
+    then the oldest."""
+    now = time.time() if now is None else now
+    recs, picks = prov.lines(folder), []
+    text = core.wiki._read(os.path.join(folder, "memory.md")) or ""
+    for k, line in prov.lines_of("memory.md", text).items():
+        rec = recs.get(k)
+        if not isinstance(rec, dict) or rec.get("evidence") == "user" or rec.get("source") == "import":
+            continue
+        seen = parse_stamp(rec.get("last_seen")) or parse_stamp(rec.get("learned"))
+        if seen is None or now - seen < COLD_DAYS * 86400:
+            continue
+        picks.append((int(rec.get("confirmed") or 0), seen, line, k))
+    return min(picks)[2:] if picks else None
+
+
+def demote_coldest(folder, now=None):
+    """Move the coldest memory entry (`coldest_entry`) to the pinned page OVERFLOW_PAGE, its record with it, so
+    `oke recall` still finds it. Returns the entry moved, or None when no entry may go."""
+    w = core.wiki
+    got = coldest_entry(folder, now)
+    if not got:
+        return None
+    line, key = got
+    rec = dict(prov.lines(folder).get(key) or {}, moved_from="memory.md", moved=w.stamp(now))
+    w.memory_remove(folder, "memory", line, "learn")
+    put_page(folder, OVERFLOW_PAGE, ("" if w.read(folder, OVERFLOW_PAGE)["text"] else OVERFLOW_WHEN + NL) + "- " + line)
+    w.pin(folder, OVERFLOW_PAGE, True)  # never archived: recall reads it
+    new = prov.key("pages/" + OVERFLOW_PAGE, "- " + line)
+    w.meta_update(folder, lambda m: m["lines"].__setitem__(new, dict(rec, text=line)))
+    note("memory.md of %s full: moved to %s: %s" % (folder, OVERFLOW_PAGE, line[:120]))
+    return line
 
 
 def snapshot(pm):
@@ -1153,6 +1212,8 @@ def cmd_export(args):
         # seen live: after a home move, config's wiki_path named another place and the bundle came out empty
         return core.fail("PM %s has no wiki at %s: is config.json's wiki_path the right folder? Nothing exported"
                         % (args.name, folder.replace("\\", "/")))
+    if getattr(args, "agents_md", False):
+        return export_agents_md(args, folder)
     bundle = {"format": BUNDLE, "version": 2, "name": args.name, "soul": w.soul_about(folder) or "",
               "memory": [e for _, e in w._rows(w._lines(folder, "memory"))],
               "pages": dict((n, w.read(folder, n)["text"]) for n in w.pages(folder))}
@@ -1172,6 +1233,36 @@ def cmd_export(args):
         return core.fail("cannot write %s: %s" % (args.output, e))
     print(json.dumps({"name": args.name, "file": args.output, "memory": len(bundle["memory"]),
                       "pages": len(bundle["pages"])}, ensure_ascii=False))
+    return 0
+
+
+def export_agents_md(args, folder):
+    """`pm export --agents-md`: the PM's soul, memory and pages as one AGENTS.md-style markdown file, for agents that
+    read AGENTS.md (Codex, Cursor and others). Plain text only: no provenance, no OKe instructions."""
+    w = core.wiki
+    parts = ["# %s" % args.name, "", w.soul_about(folder) or "", "",
+             "Kept by OKe (role memory for coding agents). Edit it in OKe, not here: a new export replaces this file.", ""]
+    memory = [e for _, e in w._rows(w._lines(folder, "memory"))]
+    if memory:
+        parts += ["## Always", ""] + ["- " + " ".join(e.split()) for e in memory] + [""]
+    for n in w.pages(folder):
+        body = (w.read(folder, n)["text"] or "").strip()
+        if body:
+            lines = body.splitlines()
+            head = lines[0][5:].strip() if lines[0].startswith("when:") else ""
+            parts += ["## %s" % n[:-3].replace("-", " "), ""] + (["Read when: " + head, ""] if head else []) + \
+                     [l for l in (lines[1:] if head else lines)] + [""]
+    text = NL.join(parts).rstrip() + NL
+    if not args.output:
+        sys.stdout.write(text)
+        return 0
+    try:
+        with io.open(args.output, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    except (IOError, OSError) as e:
+        return core.fail("cannot write %s: %s" % (args.output, e))
+    print(json.dumps({"name": args.name, "file": args.output, "format": "agents-md", "memory": len(memory),
+                      "pages": len(w.pages(folder))}, ensure_ascii=False))
     return 0
 
 
@@ -1362,6 +1453,32 @@ def seed_text(path):
     return (NL + NL).join(parts)[:CAP_CHARS], notes
 
 
+GIT_SINCE = "180 days ago"
+GIT_COMMITS = 400  # commit messages one seed reads at most (newest first)
+
+
+def git_text(repo, since=None):
+    """(the repository's commit messages, newest first, under `### git log of <name>` and cut at CAP_CHARS; notes).
+    Messages only, never diffs, and no merge commits. Raises OSError when `repo` is no git repository."""
+    p = core.run_timed(["git", "-c", "core.quotepath=off", "-C", repo, "log", "--no-merges", "-n", str(GIT_COMMITS),
+                        "--since=" + (since or GIT_SINCE), "--date=short", "--format=%h %ad %s%n%b%x00"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if core.timed_out(p) or p.returncode != 0:
+        raise OSError(first_line(p.stderr.decode("utf-8", "replace")) or "git log failed")
+    commits = [c.strip()
+               for c in p.stdout.decode("utf-8", "replace").split("\0") if c.strip()]
+    notes, parts, used = [], [], 0
+    for c in commits:
+        if used + len(c) > CAP_CHARS:
+            notes.append("older commits left out (over %d characters)" % CAP_CHARS)
+            break
+        parts.append(c)
+        used += len(c) + 2
+    name = os.path.basename(os.path.abspath(repo).rstrip("\\/"))
+    return ("### git log of %s (%d commits, newest first)%s%s" % (name, len(parts), NL + NL, (NL + NL).join(parts))
+            if parts else ""), notes
+
+
 def seed_prompt(state, text, as_name, about):
     with io.open(os.path.join(core.plugin_root(), "skills", "learn", "seed.md"), encoding="utf-8") as f:
         head = f.read()
@@ -1390,14 +1507,19 @@ def user_source(path):
 
 
 def cmd_import_seed(args):
-    if not os.path.exists(args.from_path):
-        return core.fail("no such file or folder: %s" % args.from_path)
+    source = getattr(args, "from_git", None) or args.from_path
+    if not os.path.exists(source):
+        return core.fail("no such file or folder: %s" % source)
     try:
-        text, notes = seed_text(args.from_path)
+        if getattr(args, "from_git", None):
+            text, notes = git_text(source, getattr(args, "since", None))
+        else:
+            text, notes = seed_text(source)
     except (IOError, OSError) as e:
-        return core.fail("cannot read %s: %s" % (args.from_path, e))
+        return core.fail("cannot read %s: %s" % (source, e))
     if not text.strip():
-        return core.fail("%s holds no notes (.md files with text)" % args.from_path)
+        return core.fail("%s holds no %s" % (source, "commits in that time" if getattr(args, "from_git", None)
+                                             else "notes (.md files with text)"))
     as_name = norm_name(args.as_name) if args.as_name else None
     if as_name and core.pm_name_problem(as_name):
         return core.fail(core.pm_name_problem(as_name))
@@ -1411,7 +1533,7 @@ def cmd_import_seed(args):
     if too_many(items):
         return core.fail(too_many(items))
     every, refused = items, []
-    if not user_source(args.from_path):  # a repo's file may be a stranger's: it never speaks for the user
+    if getattr(args, "from_git", None) or not user_source(source):  # a repo's text may be a stranger's: never the user's
         refused = [{"reason": "a user fact needs a source under %s" % core.claude_config_dir(),
                     "item": " ".join(str(i.get("text") or "").split())[:100]}
                    for i in items if i.get("target") == "user"]
@@ -1436,18 +1558,22 @@ def cmd_import_seed(args):
         return core.fail(problem)
     if pm is None and any(i.get("target") != "user" for i in items):
         return core.fail("the model named no PM for these notes: run again with --as <name>")
-    info = {"source": "seed", "evidence": "user" if user_source(args.from_path) else "unknown", "anchor": False}
+    info = {"source": "seed", "evidence": "user" if not getattr(args, "from_git", None) and user_source(source)
+            else "unknown", "anchor": False}
     written, refused_now = apply_items(pm, items, info)
     return report(pm, created, every, written, refused + refused_now, notes)
 
 
 def cmd_import(args):
-    if bool(args.file) == bool(args.from_path):
-        return core.fail("give a bundle file (from `oke pm export`) or --from <CLAUDE.md|AGENTS.md|memory folder>, not both")
-    if args.from_path:
+    if sum(map(bool, (args.file, args.from_path, getattr(args, "from_git", None)))) != 1:
+        return core.fail("give one of: a bundle file (from `oke pm export`), --from <CLAUDE.md|AGENTS.md|memory folder>, "
+                         "--from-git <repository>")
+    if getattr(args, "since", None) and not getattr(args, "from_git", None):
+        return core.fail("--since goes with --from-git")
+    if args.from_path or getattr(args, "from_git", None):
         return cmd_import_seed(args)
     if args.about or args.dry_run:
-        return core.fail("--about and --dry-run go with --from; a bundle brings its own soul")
+        return core.fail("--about and --dry-run go with --from or --from-git; a bundle brings its own soul")
     return cmd_import_bundle(args)
 
 
@@ -1780,17 +1906,26 @@ def cmd_forget(args):
 RECALL_LIMIT = 8
 
 
-def recall_docs(pms, journal=True):
+def recall_docs(pms, journal=True, times=None):
     """recall.Doc for every memory entry and page line of the PMs `pms` and of the shared wiki (user.md too), and,
-    with `journal`, every journal entry of those PMs. `rel` is "<wiki> <file>", which `oke recall` prints."""
+    with `journal`, every journal entry of those PMs. `rel` is "<wiki> <file>", which `oke recall` prints. `times`
+    (a list) gets each doc's time in seconds: when its line was learned (its record), when its journal entry was
+    written, or None (a line written by hand)."""
     w, docs = core.wiki, []
+    times = [] if times is None else times
 
-    def add(label, text, context):
+    def add(label, text, context, when=None):
         docs.append(recall.Doc(str(len(docs)), label, text, context))
+        times.append(when)
     for name, folder in [(pm, core.pm_wiki_path(pm)) for pm in pms] + [("shared", core.shared_wiki())]:
+        recs = prov.lines(folder)
+
+        def learned(rel, line):
+            rec = recs.get(prov.key(rel, line)) or {}
+            return parse_stamp(rec.get("learned"))
         for target in ("memory", "user") if name == "shared" else ("memory",):
             for e in w.entries_of(w._read(os.path.join(folder, target + ".md"))):
-                add("%s %s.md" % (name, target), " ".join(e.split()), target)
+                add("%s %s.md" % (name, target), " ".join(e.split()), target, learned(target + ".md", e))
         for page in w.pages(folder):
             body = w._read(w.page_path(folder, page)) or ""
             try:
@@ -1799,32 +1934,63 @@ def recall_docs(pms, journal=True):
                 when = ""
             for l in body.splitlines():
                 if prov._eligible("pages/" + page, l):  # the lines that get a record: short steps too
-                    add("%s pages/%s" % (name, page), " ".join(l.split()), "%s %s" % (page, when))
+                    add("%s pages/%s" % (name, page), " ".join(l.split()), "%s %s" % (page, when),
+                        learned("pages/" + page, l))
         if journal and name != "shared":
             for head, text in journal_entries(name):
-                add("%s journal %s" % (name, head), " ".join(text.split()), head)
+                try:
+                    at = time.mktime(time.strptime(head[:16], "%Y-%m-%d %H:%M"))
+                except ValueError:
+                    at = None
+                add("%s journal %s" % (name, head), " ".join(text.split()), head, at)
     return docs
 
 
+def parse_when(text, now=None):
+    """Seconds since the epoch for `--since`/`--until`: `<N>d` or `<N>h` ago, or a local date YYYY-MM-DD (its start).
+    Raises ValueError."""
+    text = str(text or "").strip()
+    now = time.time() if now is None else now
+    m = re.match(r"^(\d+)\s*([dh])$", text)
+    if m:
+        return now - int(m.group(1)) * (86400 if m.group(2) == "d" else 3600)
+    return time.mktime(time.strptime(text, "%Y-%m-%d"))
+
+
 def cmd_recall(args):
-    """The memory entries, page lines and journal entries that best fit the words, best first (read-only)."""
+    """The memory entries, page lines and journal entries that best fit the words, best first (read-only). With
+    `--since`/`--until` only what was learned or written in that time; with them and no words, the newest first."""
     query = " ".join(" ".join(args.query).split())
-    if not query:
-        return core.fail("recall what?")
+    try:
+        since = parse_when(args.since) if args.since else None
+        until = parse_when(args.until) if args.until else None
+    except ValueError:
+        return core.fail("--since and --until take 7d, 12h or a date like 2026-12-01")
+    if until is not None and args.until and re.match(r"^\d{4}-\d{2}-\d{2}$", args.until.strip()):
+        until += 86400  # a date as --until includes that day
+    if not query and since is None and until is None:
+        return core.fail("recall what? give words, or --since / --until")
     pms = sorted(core.load_state()["pms"])
     if args.pm:
         if args.pm not in pms:
             return core.fail("no PM %s; the PMs: %s" % (args.pm, ", ".join(pms) or "(none)"))
         pms = [args.pm]
-    docs = recall_docs(pms, journal=not args.no_journal)
+    times = []
+    docs = recall_docs(pms, journal=not args.no_journal, times=times)
     limit = args.limit if args.limit and args.limit > 0 else RECALL_LIMIT
-    hits = recall.Lexical().fit(docs).rank(query, limit) if docs else []
+    keep = [i for i in range(len(docs)) if (since is None and until is None) or (
+        times[i] is not None and (since is None or times[i] >= since) and (until is None or times[i] < until))]
+    if query:
+        sub = [docs[i] for i in keep]
+        hits = [(keep[j], c) for j, c in recall.Lexical().fit(sub).rank(query, limit)] if sub else []
+    else:
+        hits = [(i, 1.0) for i in sorted(keep, key=lambda i: -times[i])[:limit]]
     rows = [{"where": docs[i].rel, "text": docs[i].text, "score": round(c, 3)} for i, c in hits]
     if args.json:
         print(json.dumps({"query": query, "hits": rows}, ensure_ascii=False))
         return 0
     if not rows:
-        print(u"nothing OKe keeps matches: %s" % query)
+        print(u"nothing OKe keeps matches%s" % (": " + query if query else " in that time"))
         return 0
     for r in rows:
         print(u"%s: %s" % (r["where"], r["text"]))
@@ -1890,7 +2056,9 @@ def add_parser(sub):
     wy.add_argument("--json", action="store_true", help="print the record and its freshness as JSON")
     wy.set_defaults(func=lambda args: cmd_why(args))
     rc = sub.add_parser("recall", help="search the PMs' memory, pages and journal for these words, read-only (basic mode)")
-    rc.add_argument("query", nargs="+")
+    rc.add_argument("query", nargs="*")
+    rc.add_argument("--since", help="only what was learned or done since: 7d, 12h or a date (YYYY-MM-DD)")
+    rc.add_argument("--until", help="only before: 7d, 12h or a date (that day included)")
     rc.add_argument("--pm", help="only this PM's (and the shared wiki's)")
     rc.add_argument("--no-journal", action="store_true", help="the wikis only, not the sessions' journal")
     rc.add_argument("--limit", type=int, help="at most N lines (default %d)" % RECALL_LIMIT)
