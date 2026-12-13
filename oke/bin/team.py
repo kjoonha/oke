@@ -160,14 +160,13 @@ def places():
     """The runtime that runs OKe's agents and opens a job's places (worktrees, their tabs): $OKE_RUNTIME
     (tests), else the one state.json names (the orchestrator claims it where it starts: herdr
     tabs beside the orchestrator's inside herdr, else background sessions), else default_runtime()."""
-    state = read_json(state_path(), {})
-    for _ in range(3):
-        if state or not os.path.exists(state_path()):
-            break
-        time.sleep(0.05)  # seen on Windows: a read while the file is replaced fails; it is there again
-        state = read_json(state_path(), {})
-    name = os.environ.get("OKE_RUNTIME") \
-        or (state.get("runtime") if isinstance(state, dict) else None) or default_runtime()
+    name = os.environ.get("OKE_RUNTIME")
+    if not name:
+        try:
+            name = load_state().get("runtime")
+        except StateError:  # unreadable: the default, as with no state.json yet
+            name = None
+    name = name or default_runtime()
     return runtime_named(name)
 
 
@@ -560,21 +559,29 @@ def known_agent(name):
     return None
 
 
+def known_runtime(name):
+    """(runtime, record) of OKe agent `name`: the runtime its session runs in; None for a name OKe never gave."""
+    found = known_agent(name)
+    if not found:
+        return None
+    return (runtime_named(found[0]) if found[0] else places()), found[1]
+
+
 def named_target(name):
     """(runtime, target) for an agent command on `name`: the runtime its session runs in, and the name that
     runtime knows it by. After a herdr restart the runtime may have lost the name OKe gave (seen live:
     `oke close <pm>`, `keys`, `attach` failed by name): its session, found by its id, is then named by its
     pane. A name OKe never gave goes to the runtime as it is."""
-    found = known_agent(name)
-    if not found:
+    known = known_runtime(name)
+    if not known:
         return places(), name
-    rt = runtime_named(found[0]) if found[0] else places()
+    rt, record = known
     try:
-        row = live_agent(found[1], rt.agents())
+        row = live_agent(record, rt.agents())
     except (HerdrError, StateError):
         row = None
     if not row:
-        return rt, found[1].get("agent") or name
+        return rt, record.get("agent") or name
     return rt, row.get("name") or row.get("pane_id") or name
 
 
@@ -582,11 +589,11 @@ def named_place(name):
     """The place `close` closes for `name`: a pane id as it is; an OKe agent's name: the pane its session
     runs in now, or None when it does not run. Never the recorded pane: herdr gives pane ids again after a
     restart, and that pane may hold another agent now."""
-    found = known_agent(name)
-    if not found:
+    known = known_runtime(name)
+    if not known:
         return places(), name
-    rt = runtime_named(found[0]) if found[0] else places()
-    row = live_agent(found[1], rt.agents())  # a runtime that cannot say: the error says so
+    rt, record = known
+    row = live_agent(record, rt.agents())  # a runtime that cannot say: the error says so
     return rt, (row or {}).get("pane_id")
 
 
@@ -810,10 +817,10 @@ def set_job_path(state, name, path, branch_taken=None):
         job["direct"] = True
     else:
         job.pop("direct", None)
-    places = state["pms"][job["pm"]].setdefault("places", [])
-    if folder in places:
-        places.remove(folder)
-    places.insert(0, folder)
+    folders = state["pms"][job["pm"]].setdefault("places", [])
+    if folder in folders:
+        folders.remove(folder)
+    folders.insert(0, folder)
     return job
 
 
@@ -882,6 +889,7 @@ def record_runtime(record):
         return None
     if record.get("runtime") in RUNTIMES:
         return record["runtime"]  # a job PM's record names it (a bg place may be a folder, c:/x)
+    # the orchestrator's record names none: its pane says
     return "herdr" if ":" in pane and not pane.startswith("session:") else "bg"
 
 
@@ -1201,16 +1209,15 @@ def cmd_pm(args):
             log_crash("pm list's learned lines", e)
             learned = {}
         for name in sorted(state["pms"]):
-            places = state["pms"][name].get("places") or []
             entry = {"name": name, "about": wiki.soul_about(pm_wiki_path(name)),
-                     "places": places,
+                     "places": state["pms"][name].get("places") or [],
                      "open_jobs": sorted(open_jobs(state, name)),
                      "pm_dir": pm_dir(name).replace("\\", "/"),
                      "memory_lines": len(wiki._rows(wiki._lines(pm_wiki_path(name), "memory"))),
                      # false: the role learned nothing yet, so there is nothing to consult it for
                      "knows": role_learned(name),
                      "learned": learned.get(name, [])}
-            for place in places if want else []:
+            for place in entry["places"] if want else []:
                 if under(want, place) and len(place) > best[0]:
                     best = (len(place), name)
             out.append(entry)
@@ -1560,9 +1567,7 @@ def owes(state, name):
     seq, header, _ = pm_job_report(name)
     if seq is None or job.get("sent_seq") != seq:
         return False
-    if final_report(seq, header):
-        return job.get("seen") != seen_mark(header)
-    return True
+    return not final_report(seq, header) or unseen_report(job, seq, header)
 
 
 def pm_state(state, job, agents=None):
@@ -1726,6 +1731,11 @@ def pm_question_problem(job):
     return question_problem(os.path.join(pm_job_dir(job), "report.md"))
 
 
+def unseen_report(job, seq, header):
+    """Is the report (`seq`, `header`) of job record `job` final, and not passed on to the orchestrator yet?"""
+    return final_report(seq, header) and job.get("seen") != seen_mark(header)
+
+
 def seen_mark(header):
     """A blocked report may follow a question at the same seq: both must come through."""
     return "%s:%s" % (header.get("type"), header.get("seq"))
@@ -1748,9 +1758,8 @@ def fresh_reports(state, key):
         seq, header, mtime = pm_job_report(name)
         if seq is not None:
             jobs.append((name, seq, header, mtime))
-    return [j for j in jobs if final_report(j[1], j[2])
-                  and state["jobs"][j[0]].get("seen") != seen_mark(j[2])
-                  and not report_held(j[0], state["jobs"][j[0]], j[2])]
+    return [j for j in jobs if unseen_report(state["jobs"][j[0]], j[1], j[2])
+            and not report_held(j[0], state["jobs"][j[0]], j[2])]
 
 
 def pass_on_report(state, name, header):

@@ -153,6 +153,9 @@ class StateError(Exception):
     pass
 
 
+STATE_READ_TRIES = 4
+
+
 def load_state(recover=False):
     """Only `oke status` (run by the orchestrator, the single writer) passes
     recover=True and may set a broken state.json aside."""
@@ -160,11 +163,16 @@ def load_state(recover=False):
     state = json.loads(json.dumps(EMPTY_STATE))
     if not os.path.exists(path):
         return state
-    try:
-        with io.open(path, encoding="utf-8") as f:
-            text = f.read()
-    except (IOError, OSError) as e:
-        raise StateError("cannot read state.json right now: %s" % e)
+    for attempt in range(STATE_READ_TRIES):
+        try:
+            with io.open(path, encoding="utf-8") as f:
+                text = f.read()
+            break
+        except (IOError, OSError) as e:
+            # Windows: a read while a writer swaps the file in (os.replace) fails for a moment
+            if attempt == STATE_READ_TRIES - 1 or not os.path.exists(path):
+                raise StateError("cannot read state.json right now: %s" % e)
+            time.sleep(0.05)
     try:
         loaded = json.loads(text)
         if not isinstance(loaded, dict):

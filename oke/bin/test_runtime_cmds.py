@@ -99,7 +99,6 @@ class TestRuntimeCommands(SpawnBase):
     def test_the_shell_of_a_repository_workspace_opened_for_a_job_closes_with_it(self):
         # seen live: the repository's workspace, opened for a job's worktree, kept its first shell after the job
         self.job("fix-a", "working")
-        wt = self.wt_path("fix-a")
         self.fake({"workspace list": [J({"workspaces": []})], "pane list": [J({"panes": []})],
                    "workspace create": [J({"workspace": {"workspace_id": "w8"}, "root_pane": {"pane_id": "w8:p1"}})],
                    "worktree list": [J({"worktrees": []})], "worktree open": [self.WT_OPENED]})
