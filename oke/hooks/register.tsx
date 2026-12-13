@@ -111,7 +111,7 @@ const OWN_REPORTS: Record<string, [string, string]> = {
   verdict: [REVIEWER, 'only the round\'s oke:reviewer subagent runs `job verdict` (the reviewer gives its own verdict; the job PM never does). Spawn one with the reviewer_prompt `job review` printed.'],
   worked: [WORKER, 'only an oke:worker subagent runs `job worked` (a worker writes its own report). Have a worker report its work.'],
 }
-// the shell tools whose `command` the report guards read
+// the shell tools whose `command` the report guards read, and whose python3 before oke.py withPython mends
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor']
 // the Agent tool, and its older name: a spawn guard missed under either is no guard
 const AGENT_TOOLS = ['Agent', 'Task']
@@ -1826,7 +1826,7 @@ export const register: Register = on => {
         }
         if (Object.keys(fix).length) e = { ...e, ...fix }
       }
-      if (e.tool === 'Bash' && /python3\s/.test(String(e.command ?? '')) && /oke\.py/.test(String(e.command))) {
+      if (SHELL_TOOLS.includes(e.tool) && /python3\s/.test(String(e.command ?? '')) && /oke\.py/.test(String(e.command))) {
         const command = withPython(String(e.command), await findPython($))
         if (command !== e.command) e = { ...e, command }
       }

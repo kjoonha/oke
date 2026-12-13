@@ -47,6 +47,7 @@ let promptHookOut: any = {}  // oke hook prompt: what a plain session's PM learn
 let subRows: Record<string, any[]> = {}  // oke job subagent: each job's rows, as OKe keeps them
 let backgroundCalls: any[] = []  // oke job background: what each call said (its stdin, or `none`)
 let subagentGate: Promise<void> | null = null  // while set, an oke job subagent hangs until it resolves
+let noPython3 = false  // python3 does not run here (the Windows Store stub): python does
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -90,6 +91,7 @@ function sessionFile(on: any) {
 function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
+    if (noPython3 && e.argv[0] === 'python3') return { value: { exitCode: 9009, stdout: '', stderr: 'Python was not found' } }
     if (e.argv[2] === 'learned' && learnedOut === 'fail') return { value: { exitCode: 2, stdout: '', stderr: 'boom' } }
     if (e.argv[2] === 'learned' && learnedGate) {
       const stdout = JSON.stringify(learnedOut)
@@ -1318,6 +1320,27 @@ test('python3 before oke.py becomes python where python3 does not run', () => {
   expect(withPython('echo mypython3 /p/oke.py', 'python')).toBe('echo mypython3 /p/oke.py')
   expect(withPython('O="python3 C:/p/oke/bin/oke.py"; $O pm add shop', 'python')).toBe('O="python C:/p/oke/bin/oke.py"; $O pm add shop')
   expect(withPython("OKE='python3 \"${R}/bin/oke.py\"'", 'python')).toBe("OKE='python \"${R}/bin/oke.py\"'")
+})
+
+test('every shell tool runs oke.py with the python that runs here', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  noPython3 = true
+  engine(on, [], [])
+  const ran: any[] = []
+  on('tool.call', (_: any, e: any) => {
+    ran.push(e)
+    return { result: { stdout: '' } }
+  })
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    for (const tool of ['Bash', 'PowerShell', 'Monitor']) {
+      await $.tool.call({ tool, command: 'python3 C:/p/oke/bin/oke.py pm list' } as any)
+      expect([tool, ran.at(-1).command]).toEqual([tool, 'python C:/p/oke/bin/oke.py pm list'])
+    }
+  } finally {
+    noPython3 = false
+  }
 })
 
 test('binding a session and reading OKe\'s own files need no permission prompt, and nothing rides along', () => {
