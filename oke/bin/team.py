@@ -22,7 +22,7 @@ import time
 from core import (  # noqa: F401 (shared with basic mode; tests and team code use them as oke.X)
     CURRENT_COMMAND, EMPTY_STATE, ICON_SETS, PM_NAME, ORCH_NAME,
     GIT_TIMEOUT, TIMED_OUT, FEEDBACK_REPEAT, fail, native_path,
-    normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json, read_text,
+    normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json, read_text, read_feedback,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,
     feedback_path, log_feedback, log_crash, pm_wiki_path, wiki_dir, shared_wiki, pm_dir,
@@ -491,22 +491,6 @@ def cmd_extras(args):
 
 
 FEEDBACK_KINDS = ("agent", "cli", "deny", "dead", "moved")
-
-
-def read_feedback():
-    entries = []
-    try:
-        with io.open(feedback_path(), encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(e, dict):
-                    entries.append(e)
-    except (IOError, OSError):
-        pass
-    return entries
 
 
 def cmd_feedback(args):

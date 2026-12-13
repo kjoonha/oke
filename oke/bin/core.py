@@ -312,6 +312,23 @@ def feedback_path():
     return os.path.join(oke_home(), "feedback.jsonl")
 
 
+def read_feedback():
+    """The entries of ~/.oke/feedback.jsonl, oldest first (a torn or hand-edited line is skipped)."""
+    entries = []
+    try:
+        with io.open(feedback_path(), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict):
+                    entries.append(e)
+    except (IOError, OSError):
+        pass
+    return entries
+
+
 def log_feedback(kind, text, who=None, job=None):
     """One line of OKe feedback (a problem or wish about OKe itself) into ~/.oke/feedback.jsonl, local only.
     The same kind and text within FEEDBACK_REPEAT is skipped. Never raises: a log must not stop the work."""
@@ -321,17 +338,10 @@ def log_feedback(kind, text, who=None, job=None):
     try:
         path = feedback_path()
         now = time.time()
-        if os.path.exists(path):
-            with io.open(path, encoding="utf-8", errors="replace") as f:
-                tail = f.readlines()[-50:]
-            for line in tail:
-                try:
-                    old = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(old, dict) and old.get("kind") == kind and old.get("text") == text \
-                        and isinstance(old.get("ts"), (int, float)) and now - old["ts"] < FEEDBACK_REPEAT:
-                    return False
+        for old in read_feedback()[-50:]:
+            if old.get("kind") == kind and old.get("text") == text \
+                    and isinstance(old.get("ts"), (int, float)) and now - old["ts"] < FEEDBACK_REPEAT:
+                return False
         entry = {"ts": round(now), "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)),
                  "kind": kind, "text": text}
         if who:
