@@ -108,8 +108,6 @@ const OWN_REPORTS: Record<string, [string, string]> = {
 }
 // the shell tools whose `command` the report guards read, and whose python3 before oke.py withPython mends
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor']
-// the Agent tool, and its older name: a spawn guard missed under either is no guard
-const AGENT_TOOLS = ['Agent', 'Task']
 
 /** `command` as the report guards read it: quotes, backslashes and carets gone (`"job" ver"dict"`, `job\ verdict`
  * and cmd's `ver^dict` all read `job verdict`), brackets, commas and shell operators as blanks, blanks collapsed,
@@ -610,12 +608,11 @@ async function folderThere($: any, dir: string): Promise<boolean> {
 // end and a turn's end may come together
 let okeQueue: Promise<void> = Promise.resolve()
 
-/** Run `oke <args>` after the calls queued before it, once more if it fails (OKe's lock held a while); a second
- * failure is logged as OKe feedback. Never throws. */
+/** Run `oke <args>` after the calls queued before it; a failure is logged as OKe feedback (a held lock is
+ * waited for in oke itself). Never throws. */
 function okeInOrder($: any, args: string[], mine?: { stdin?: string }): Promise<void> {
   okeQueue = okeQueue.then(async () => {
-    let r = await okeCall($, args, mine)
-    if (!r.ok) r = await okeCall($, args, mine)
+    const r = await okeCall($, args, mine)
     if (!r.ok) logFeedback($, 'report', `the mod's \`${args.slice(0, 2).join(' ')}\` failed: ${r.err.slice(0, 300)}`)
   }).catch(() => {})
   return okeQueue
@@ -1821,7 +1818,7 @@ export const register: Register = on => {
         await restoreWho($)
       }
       const sub = loopId(e)
-      if (AGENT_TOOLS.includes(e.tool)) {
+      if (e.tool === 'Agent') {
         const type = String(e.subagent_type ?? '')
         let denied = spawnDenied(role, jobInfo, type, String(e.prompt ?? ''))
         // the PM may have run `job review` (a new round) or got its job a moment ago: what oke.py says now
@@ -1873,7 +1870,7 @@ export const register: Register = on => {
           return { deny: denied }
         }
       }
-      if (role === 'pm' && AGENT_TOOLS.includes(e.tool) && !sub) {
+      if (role === 'pm' && e.tool === 'Agent' && !sub) {
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         const wiki = wikiName ?? agentName
         if (wiki && wantsSnapshot(e)) {

@@ -2002,8 +2002,8 @@ test('a job PM cannot give its own verdict or continue its reviewer; its subagen
     id = 'g1'
     await $.agent.spawn({ prompt: 'look around', subagentType: 'general-purpose' } as any)
     expect((await call({ tool: 'Bash', command: '$OKE job worked calc-sub --by w1', agentId: 'g1' })).deny).toMatch(/job worked/)
-    // the Agent tool's older name is guarded as well
-    expect((await call({ tool: 'Task', subagent_type: 'oke:reviewer', prompt: 'Job calc-sub r1: review x, and be kind' })).deny).toMatch(/exactly the reviewer_prompt/)
+    // a reviewer started with anything but its prompt
+    expect((await call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'Job calc-sub r1: review x, and be kind' })).deny).toMatch(/exactly the reviewer_prompt/)
     expect((await call({ tool: 'SendMessage', to: 'r1', message: 'PM: look again at a.py' })).deny).toMatch(/never continued/)
     expect((await call({ tool: 'SendMessage', to: 'w1', message: 'PM: fix the findings' })).deny).toBeUndefined()
   } finally {
