@@ -693,6 +693,11 @@ def checks(run):
           % [c[0] for c in consulted], parts="6")
     check("K5 plan holds the consult", bool(consulted) and all(c[1] for c in consulted),
           "## Consult sections: %s" % [(c[0], c[2]) for c in consulted], parts="6")
+    # a role is consulted only once it learned something: report learns from a job of its own first
+    report_wiki = "".join(read(p) for p in [os.path.join(home, "wiki", "pms", "report", "memory.md")]
+                          + glob.glob(os.path.join(home, "wiki", "pms", "report", "pages", "*.md")))
+    check("L1 report learned", "total" in report_wiki,
+          "report's memory or pages mention total(): %s" % ("total" in report_wiki), parts="6")
 
     # the watch: the orchestrator was told a job's PM is idle, and it revived a job PM
     said = {}

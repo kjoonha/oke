@@ -351,12 +351,37 @@ class TestGive(JobPmBase):
         self.assertEqual(self.cli("job", "give", "ask-c", "design"), 0, self.err)
 
     def test_consult_names_the_roles_wikis_read_only(self):
+        s = oke.load_state()
+        s["pms"].update({"report": {"places": []}, "data": {"places": []}})
+        oke.save_state(s)
+        for role in ("report", "data"):
+            self.put(os.path.join(oke.pm_wiki_path(role), "memory.md"), "- %s uses total()\n" % role)
         self.put(os.path.join(self.home, "jobs", "fix-a", "intake.md"),
                  "consult: report, data\n---\n## User's words\nfix a\n")
         code, out = self.run_cli("job", "give", "fix-a", "plan")
         self.assertEqual(code, 0, self.err)
         self.assertIn("Consult PMs: report (wiki: %s)" % oke.pm_wiki_path("report").replace("\\", "/"), out["tell"])
         self.assertIn("read their wikis, never write them", out["tell"])
+
+    def test_job_new_refuses_to_consult_a_role_that_learned_nothing(self):
+        # seen live: a role with only its soul line was recommended and consulted; the design said what it
+        # could not check
+        self.assertEqual(self.cli("pm", "add", "report", "--about", "the sales report"), 0, self.err)
+        intake = "job: tot\nconsult: report\n---\n## User's words\nchange total\n"
+        was = oke.stdin_text
+        self.addCleanup(setattr, oke, "stdin_text", was)
+        oke.stdin_text = lambda: intake
+        self.assertEqual(self.cli("job", "new", "tot", "--pm", self.role, "--intake", "-"), 1)
+        self.assertIn("role report has learned nothing yet", self.err)
+        self.assertNotIn("tot", oke.load_state()["jobs"])  # nothing made
+        oke.stdin_text = lambda: intake.replace("report", "nobody")
+        self.assertEqual(self.cli("job", "new", "tot", "--pm", self.role, "--intake", "-"), 1)
+        self.assertIn("consult names no role OKe knows: nobody", self.err)
+        self.put(os.path.join(oke.pm_wiki_path("report"), "memory.md"), "- report.py calls total() for a number\n")
+        oke.stdin_text = lambda: intake
+        self.assertEqual(self.cli("job", "new", "tot", "--pm", self.role, "--intake", "-"), 0, self.err)
+        self.assertEqual(self.cli("pm", "list"), 0, self.err)
+        self.assertEqual([p["knows"] for p in json.loads(self.out) if p["name"] == "report"], [True])
 
 
 class TestWorkAndReview(JobPmBase):

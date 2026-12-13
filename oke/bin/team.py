@@ -1233,6 +1233,8 @@ def cmd_pm(args):
                      "open_jobs": sorted(open_jobs(state, name)),
                      "pm_dir": pm_dir(name).replace("\\", "/"),
                      "memory_lines": len(wiki._rows(wiki._lines(pm_wiki_path(name), "memory"))),
+                     # false: the role learned nothing yet, so there is nothing to consult it for
+                     "knows": role_learned(name),
                      "learned": learned.get(name, [])}
             for place in places if want else []:
                 if under(want, place) and len(place) > best[0]:
@@ -3725,11 +3727,18 @@ def intake_in_message(job):
         (info.get("path") or "none").replace("\\", "/"), bool(info.get("direct")))
     # the PMs to consult are in the intake's header, which the message leaves out: the job PM reads their
     # wikis itself, read-only (no PM-to-PM messages)
-    consult = str(((read_header(intake) or {}) if text is not None else {}).get("consult") or "").strip()
-    if consult and consult.lower() != "none":
-        roles = [r for r in re.split(r"[,\s]+", consult) if r]
+    # an intake edited after `job new` may name a role that learned nothing: it is said, not read
+    roles = consult_roles(read_header(intake) if text is not None else None)
+    pms = load_state()["pms"]
+    useful = [r for r in roles if r in pms and role_learned(r)]
+    if useful:
         known += u" Consult PMs: %s (read their wikis, never write them)." % ", ".join(
-            u"%s (wiki: %s)" % (r, pm_wiki_path(r).replace("\\", "/")) for r in roles)
+            u"%s (wiki: %s)" % (r, pm_wiki_path(r).replace("\\", "/")) for r in useful)
+    if [r for r in roles if r in pms and r not in useful]:
+        known += u" Not consulted, it learned nothing yet: %s." % ", ".join(
+            r for r in roles if r in pms and r not in useful)
+    if [r for r in roles if r not in pms]:
+        known += u" Not consulted, no such role: %s." % ", ".join(r for r in roles if r not in pms)
     if body is None:
         return known
     flat = u"; ".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
@@ -4346,6 +4355,36 @@ def cmd_job_decided(args):
     return 0
 
 
+def consult_roles(header):
+    """The roles an intake's header names to consult (`consult: a, b`; `none` or no line: none)."""
+    consult = str((header or {}).get("consult") or "").strip()
+    return [] if consult.lower() in ("", "none") else [r for r in re.split(r"[,\s]+", consult) if r]
+
+
+def role_learned(name):
+    """Has role `name` learned anything: a line in its memory or a page in its wiki (its soul line is no
+    knowledge)? Consulting a role reads its wiki, so one that learned nothing has nothing to give."""
+    path = pm_wiki_path(name)
+    return bool(wiki._rows(wiki._lines(path, "memory")) or wiki.pages(path))
+
+
+def consult_problem(header):
+    """Why an intake's `consult:` cannot stand, or None. Seen live: an orchestrator recommended consulting a
+    role that had learned nothing (it judged by the role's description alone); the job PM read an empty wiki
+    and the design said what it could not check."""
+    pms = load_state()["pms"]
+    roles = consult_roles(header)
+    unknown = [r for r in roles if r not in pms]
+    if unknown:
+        return "consult names no role OKe knows: %s (`pm list` lists them)" % ", ".join(unknown)
+    empty = [r for r in roles if not role_learned(r)]
+    if empty:
+        return ("role %s has learned nothing yet (its wiki holds no memory and no page), so consulting it gives "
+                "nothing: leave it out of `consult:` and tell the user so; what the job does to that role's area "
+                "is a job for that role" % ", ".join(empty))
+    return None
+
+
 def new_with_intake(args):
     """`job new --intake -`: the new job, its intake.md from stdin, in one call."""
     text = stdin_text() if args.intake == "-" else args.intake
@@ -4353,6 +4392,16 @@ def new_with_intake(args):
         if args.intake != "-" and "\n" not in args.intake and os.path.isfile(args.intake):
             return fail("--intake takes the intake's text, not a path: `--intake - < %s`" % args.intake)
         return fail("the intake needs its `## User's words` section (the user's words, verbatim)")
+    header, lines = {}, (text or "").splitlines()
+    for line in lines if any(l.strip() == "---" for l in lines) else []:  # no `---`: no header, as read_header
+        if line.strip() == "---":
+            break
+        if ":" in line:
+            key, value = line.split(":", 1)
+            header[key.strip()] = value.strip()
+    problem = consult_problem(header)
+    if problem:
+        return fail("%s: nothing made" % problem)
     with locked():
         code, out = quietly(job_locked, args)
     if code:
