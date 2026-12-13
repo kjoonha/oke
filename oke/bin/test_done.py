@@ -252,6 +252,23 @@ class TestClean(DoneBase):
         self.assertFalse(os.path.isdir(self.wt))
         self.assertFalse(self.has_branch())
 
+    def test_merged_means_the_same_to_clean_and_to_the_handover(self):
+        base = oke.job_base(oke.load_state()["jobs"]["fix-a"], self.repo)
+        self.assertFalse(oke.branch_merged(self.repo, base, "oke/fix-a"))
+        self.git(self.repo, "merge", "-q", "--squash", "oke/fix-a")
+        self.git(self.repo, "commit", "-q", "-m", "squash")
+        self.assertTrue(oke.branch_merged(self.repo, base, "oke/fix-a"))  # git still counts it unmerged
+        self.assertGreater(oke.commits_ahead(self.repo, base, "oke/fix-a"), 0)
+
+    def test_a_worktrees_files_are_named_as_they_are(self):
+        # -z: a space, a rename or a Korean letter comes back as the name, never quoted or "old -> new"
+        with io.open(os.path.join(self.wt, u"a b 한.txt"), "w", encoding="utf-8") as f:
+            f.write(u"x")
+        self.git(self.wt, "add", "-A")
+        self.git(self.wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x")
+        self.git(self.wt, "mv", u"a b 한.txt", u"c d.txt")
+        self.assertEqual(oke.worktree_files(self.wt), [u"c d.txt"])
+
     def test_the_pm_cleans_while_the_job_delivers_a_merge(self):
         st = oke.load_state()
         st["jobs"]["fix-a"].update(phase="working", handover="merge")  # opened again for the merge

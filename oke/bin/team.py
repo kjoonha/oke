@@ -3359,10 +3359,9 @@ def queued_clean_refusal(job, force):
             return kept_files_error(wt, files)
     main = native_path(repo_dir(info.get("git_key") or "") or "") if info.get("git_key") else ""
     branch = job_branch(job)
-    if main and os.path.isdir(main) and git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0:
+    if main and os.path.isdir(main) and branch_exists(main, branch):
         base = job_base(info, main)
-        code, n = git_out(main, "rev-list", "--count", "%s..%s" % (base, branch))
-        if not (code == 0 and n.strip() == "0") and not squash_merged(main, base, branch):
+        if not branch_merged(main, base, branch):
             return "branch %s is not merged into %s, so it stays (`--force` deletes it)" % (branch, base)
     return None
 
@@ -3818,6 +3817,23 @@ def squash_merged(cwd, main, branch):
     return git_out(cwd, "--literal-pathspecs", "diff", "--quiet", main, branch, "--", *names)[0] == 0
 
 
+def branch_exists(cwd, branch):
+    """Is there a local branch `branch` in the repository at `cwd`?"""
+    return git_out(cwd, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
+
+
+def commits_ahead(cwd, base, branch):
+    """How many commits `branch` has that `base` has not, or None when git cannot say (a base it does not know)."""
+    code, n = git_out(cwd, "rev-list", "--count", "%s..%s" % (base, branch))
+    return int(n.strip()) if code == 0 and n.strip().isdigit() else None
+
+
+def branch_merged(cwd, base, branch):
+    """Is `branch` merged into `base`: no commit of its own, or squash-merged (every file it changed is in `base`
+    as it has it; git counts that branch unmerged)?"""
+    return commits_ahead(cwd, base, branch) == 0 or squash_merged(cwd, base, branch)
+
+
 def hands_over(info):
     """Does a finished job wait for the user's handover choice: it changed code in git (not an answer, not a
     folder outside git)?"""
@@ -3853,7 +3869,7 @@ def default_branch(cwd):
     if code == 0 and ref.strip():
         return ref.strip().split("/", 1)[-1]
     for name in ("main", "master"):
-        if git_out(cwd, "rev-parse", "-q", "--verify", "refs/heads/" + name)[0] == 0:
+        if branch_exists(cwd, name):
             return name
     return "main"
 
@@ -3890,10 +3906,11 @@ def branch_state(job, info):
     branch = job_branch(job)
     base = job_base(info, cwd)
     out.update(branch=branch, base=base)
-    code, n = git_out(cwd, "rev-list", "--count", "%s..%s" % (base, branch))
-    out["ahead"] = int(n.strip()) if code == 0 and n.strip().isdigit() else None  # None: base unknown
+    out["ahead"] = commits_ahead(cwd, base, branch)  # None: base unknown
     out["pushed"] = git_out(cwd, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch)[0] == 0
-    out["merged"] = out["ahead"] == 0 and not out["uncommitted"] and bool(info.get("worked") or info.get("reviewed"))
+    # merged as `job clean` counts it: a squash merge too
+    out["merged"] = (out["ahead"] == 0 or bool(out["ahead"]) and squash_merged(cwd, base, branch)) \
+        and not out["uncommitted"] and bool(info.get("worked") or info.get("reviewed"))
     if out["pushed"] and shutil.which("gh"):
         try:
             got = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url",
@@ -3906,28 +3923,40 @@ def branch_state(job, info):
     return out
 
 
-def status_names(cwd, *paths, **kw):
-    """(exit code, [path]) of what `git status` shows uncommitted in `cwd` (only under `paths` when given): each
-    untracked file by name (-uall, never `newdir/` for newdir/a.py), a rename by its new name, and every name as
-    it is (-z, quotepath off: a space, " -> " or a Korean letter in a name comes back unchanged).
-    `each_file=False`: an untracked folder comes back as one name, `dir/` (git's default). `ignored=True`: the
-    files git ignores, too."""
+def git_status(cwd, *paths, **kw):
+    """(exit code, [(XY, path)]) of what `git status` shows uncommitted in `cwd` (only under `paths` when given),
+    paths from the repository's top: each untracked file by name (-uall, never `newdir/` for newdir/a.py), a
+    rename by its new name, and every name as it is (-z, quotepath off: a space, " -> " or a Korean letter in a
+    name comes back unchanged). `each_file=False`: an untracked folder comes back as one name, `dir/` (git's
+    default). `ignored=True`: the files git ignores, too."""
     p = run_timed(["git", "-c", "core.quotepath=off", "-C", cwd, "status", "--porcelain", "-z"]
                   # -unormal, never the user's status.showUntrackedFiles=no: untracked files are always shown
                   + (["-uall"] if kw.get("each_file", True) else ["-unormal"])
                   + (["--ignored"] if kw.get("ignored") else [])
                   + (["--"] + list(paths) if paths else []), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     fields = p.stdout.decode("utf-8", "replace").split("\0")
-    names, i = [], 0
+    entries, i = [], 0
     while i < len(fields):
         entry = fields[i]
         i += 1
         if len(entry) < 4:
             continue
-        names.append(entry[3:])
+        entries.append((entry[:2], entry[3:]))
         if entry[0] in "RC" or entry[1] in "RC":
             i += 1  # a rename's or copy's source: a field of its own
-    return p.returncode, names
+    return p.returncode, entries
+
+
+def status_names(cwd, *paths, **kw):
+    """(exit code, [path]) of git_status."""
+    code, entries = git_status(cwd, *paths, **kw)
+    return code, [name for _, name in entries]
+
+
+def below_cwd(cwd, names):
+    """`names` (paths from the repository's top) under `cwd`, as paths from `cwd`."""
+    prefix = git_out(cwd, "rev-parse", "--show-prefix")[1]
+    return [n[len(prefix):] for n in names if n.startswith(prefix)]
 
 
 def uncommitted_words(st):
@@ -4375,40 +4404,20 @@ def new_with_intake(args):
 
 
 def untracked_files(cwd, below=False):
-    """The untracked files of a checkout (nothing git ignores), as
-    paths from its top; with `below`, only those under `cwd`, as paths from `cwd`."""
-    code, out = git_out(cwd, "status", "--porcelain", "-z", "--untracked-files=all")
+    """The untracked files of a checkout (nothing git ignores), as paths from its top; with `below`, only those
+    under `cwd`, as paths from `cwd`."""
+    code, entries = git_status(cwd)
     if code != 0:
         return []
-    prefix = git_out(cwd, "rev-parse", "--show-prefix")[1] if below else ""
-    found = []
-    for e in out.split("\0"):
-        if e.startswith("?? ") and e[3:].startswith(prefix):
-            found.append(e[3:][len(prefix):])
-    return found
+    found = [name for xy, name in entries if xy == "??"]
+    return below_cwd(cwd, found) if below else found
 
 
 def changed_files(cwd):
     """The files under `cwd` that differ from HEAD (changed, staged, deleted or untracked; nothing git
     ignores), as paths from `cwd`."""
-    # not git_out: its strip would cut the first entry's leading status space
-    p = run_timed(["git", "-C", cwd, "status", "--porcelain", "-z", "--untracked-files=all"],
-                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if p.returncode != 0:
-        return []
-    prefix = git_out(cwd, "rev-parse", "--show-prefix")[1]
-    found, entries = [], p.stdout.decode("utf-8", "replace").split("\0")
-    i = 0
-    while i < len(entries):
-        e = entries[i]
-        i += 1
-        if len(e) < 4:
-            continue
-        if e[0] in "RC":
-            i += 1  # a rename's or copy's source path follows
-        if e[3:].startswith(prefix):
-            found.append(e[3:][len(prefix):])
-    return found
+    code, names = status_names(cwd)
+    return below_cwd(cwd, names) if code == 0 else []
 
 
 def same_file_path(path):
@@ -4786,7 +4795,7 @@ def kept_worktrees(state=None):
         branch = None
         if kept.get("git_key") and not kept.get("direct"):
             main = native_path(repo_dir(kept["git_key"]))
-            if git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + job_branch(job))[0] == 0:
+            if branch_exists(main, job_branch(job)):
                 branch = job_branch(job)
         out[normalize_path(wt)] = {"job": job, "path": wt, "branch": branch, "done": kept.get("phase") == "done"}
     return sorted(out.values(), key=lambda k: k["job"])
@@ -4816,15 +4825,8 @@ def close_worktree_places(rt, main, wt, own=(), spare=None):
 def worktree_files(wt):
     """The files of the worktree at `wt` that are in no commit (changed, staged, deleted or untracked;
     nothing git ignores), as git names them; None when git cannot tell."""
-    code, out = git_out(wt, "-c", "core.quotepath=off", "status", "--porcelain", "-uall", keep_lead=True)
-    if code != 0:
-        return None
-    return [line[3:] for line in out.splitlines() if len(line) > 3]
-
-
-def worktree_changed(wt):
-    """Does the worktree at `wt` hold files in no commit (or can git not tell)?"""
-    return worktree_files(wt) != []
+    code, names = status_names(wt)
+    return names if code == 0 else None
 
 
 def kept_files_error(wt, files):
@@ -4856,7 +4858,7 @@ def remove_kept_worktree(job, kept, force, branch_force=False):
     if wt and os.path.isdir(wt) and os.listdir(wt):
         # a worktree with files in no commit stays, with its tabs, and the error names those files for
         # the user to decide on. What is no work (a cache) belongs in the repository's .gitignore
-        if force or not worktree_changed(wt):
+        if force or worktree_files(wt) == []:
             # its places close first, as a shell sitting in the folder keeps Windows from deleting it (seen
             # live: git's first try left a half-deleted folder git no longer knew), then the checkout goes,
             # again for a while while a file stays locked. Places are found by their paths, never by a
@@ -4880,7 +4882,7 @@ def remove_kept_worktree(job, kept, force, branch_force=False):
         return False, None, error
     err = run_timed(["git", "-C", main, "branch", "-D" if force or branch_force else "-d", branch],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE).stderr or b""
-    left = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
+    left = branch_exists(main, branch)
     return True, branch if left else None, err.decode("utf-8", "replace").strip() if left else ""
 
 
@@ -4909,7 +4911,7 @@ def clean_job(job, force=False):
     wt = (info.get("worktree") or {}).get("path")
     branch = job_branch(job)
     has_dir = bool(wt) and os.path.isdir(native_path(wt))
-    has_branch = git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] == 0
+    has_branch = branch_exists(main, branch)
     out = {"job": job}
     refusal = ""
     if not has_dir and not has_branch:
@@ -4959,10 +4961,9 @@ def goes_with_pm(job, info, state):
     if not main or not os.path.isdir(main):
         return "its repository %s is not there" % (main or "?")
     base, branch = job_base(info, main), job_branch(job)
-    if git_out(main, "rev-parse", "-q", "--verify", "refs/heads/" + branch)[0] != 0:
+    if not branch_exists(main, branch):
         return "its branch is gone"
-    code, n = git_out(main, "rev-list", "--count", "%s..%s" % (base, branch))
-    if not (code == 0 and n.strip() == "0") and not squash_merged(main, base, branch):
+    if not branch_merged(main, base, branch):
         return "not merged into %s: for the user to merge" % base
     wt = native_path((info.get("worktree") or {}).get("path") or "")
     if os.path.isdir(wt):
