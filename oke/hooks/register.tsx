@@ -124,11 +124,11 @@ async function sha256(text: string): Promise<string> {
   return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** Whether `command` runs the oke CLI: `oke.py`, the `$OKE` / `%OKE%` / `$env:OKE` variable, or the plugin's
- * bin folder `bin`. Never the bare letters "oke", which "invoke", "token" and "broken" hold. */
+/** Whether `command` runs the oke CLI: `oke.py` or the `bin/oke` launcher, the `$OKE` / `%OKE%` / `$env:OKE`
+ * variable, or the plugin's bin folder `bin`. Never the bare letters "oke", which "invoke", "token" and "broken" hold. */
 export function runsOke(command: string, bin?: string): boolean {
   const c = fwd(String(command ?? '')).toLowerCase()
-  return /oke\.py\b/.test(c) || /\$\{?oke\b|%oke%|\$env:oke\b/.test(c) || (!!bin && c.includes(fwd(bin).toLowerCase()))
+  return /oke\.py\b|\/bin\/oke(?![\w.-])/.test(c) || /\$\{?oke\b|%oke%|\$env:oke\b/.test(c) || (!!bin && c.includes(fwd(bin).toLowerCase()))
 }
 
 export type ReportGuard = { deny: string } | { command: string } | null
