@@ -293,9 +293,8 @@ class TestSpawnInBg(BgBase):
         st["runtime"] = "herdr"
         oke.save_state(st)
         self.assertEqual(oke.places().name, "herdr")
-        os.environ["OKE_PLACES"] = "bg"
+        os.environ["OKE_RUNTIME"] = "bg"  # the environment comes first (tests)
         self.assertEqual(oke.places().name, "bg")
-        del os.environ["OKE_PLACES"]
 
 
 class TestIdentityInBg(BgBase):

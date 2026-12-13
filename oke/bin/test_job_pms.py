@@ -655,7 +655,7 @@ class TestPlacedAtIntake(JobPmBase):
         self.assertEqual(code, 0, self.err)
         self.assertNotIn("next", out)  # no PM yet: nothing to start again
         wt = oke.load_state()["jobs"]["fix-a"]["worktree"]["path"]
-        self.assertEqual(oke.normalize_path(oke.pm_home(oke.load_state()["jobs"]["fix-a"])), oke.normalize_path(wt))
+        self.assertEqual(oke.normalize_path(oke.job_cwd(oke.load_state()["jobs"]["fix-a"])), oke.normalize_path(wt))
         self.assertEqual(oke.job_pm_running("fix-a"), "spawned")
         self.assertEqual(oke.normalize_path(self.rt.started[-1][1]), oke.normalize_path(wt))
         self.assertEqual(oke.normalize_path(oke.load_state()["jobs"]["fix-a"]["session"]["cwd"]), oke.normalize_path(wt))
@@ -684,16 +684,16 @@ class TestPlacedAtIntake(JobPmBase):
         oke.run_timed(["git", "-C", self.repo, "worktree", "add", "-q", "-b", "mine", other])
         self.assertEqual(self.cli("job", "path", "fix-a", other), 0, self.err)
         info = oke.load_state()["jobs"]["fix-a"]
-        self.assertEqual(oke.normalize_path(oke.pm_home(info)), oke.normalize_path(other))
+        self.assertEqual(oke.normalize_path(oke.job_cwd(info)), oke.normalize_path(other))
         self.assertEqual(oke.job_pm_running("fix-a"), "spawned")
         self.assertEqual(oke.normalize_path(self.rt.started[-1][1]), oke.normalize_path(other))
         self.assertTrue(self.rt.placed[-1]["git"])
 
     def test_a_pathless_and_a_direct_job(self):
-        self.assertIsNone(oke.pm_home({"pm": self.role}))
+        self.assertIsNone(oke.job_cwd({"pm": self.role}))
         plain = self.path("plain")
         os.makedirs(plain)
-        self.assertEqual(oke.normalize_path(oke.pm_home({"path": plain, "direct": True})), oke.normalize_path(plain))
+        self.assertEqual(oke.normalize_path(oke.job_cwd({"path": plain, "direct": True})), oke.normalize_path(plain))
         self.assertFalse(oke.job_place("x", {"path": plain, "direct": True, "git_key": "k"})["git"])
 
     def test_a_failed_resume_starts_fresh_where_a_fresh_one_belongs_and_records_it(self):

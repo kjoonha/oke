@@ -218,21 +218,21 @@ class TestStatus(Base):
         return self.made("tests/conftest.py stops the run unless SHOP_ENV=test")
 
     def test_untouched_is_fresh(self):
-        self.assertEqual(prov.status(self.fact()), "fresh")
+        self.assertEqual(prov.check(self.fact())["status"], "fresh")
 
     def test_touch_only_and_unrelated_edit_are_fresh(self):
         rec = self.fact()
         os.utime(self.path("tests", "conftest.py"), (1, 1))
-        self.assertEqual(prov.status(rec), "fresh")  # sha1 same
+        self.assertEqual(prov.check(rec)["status"], "fresh")  # sha1 same
         put(self.path("tests", "conftest.py"),
             "import os\n\nVALUE = 1\nif os.environ.get('SHOP_ENV') != 'test':\n    raise SystemExit('set SHOP_ENV=test')\n")
-        self.assertEqual(prov.status(rec), "fresh")  # the symbol is still there
+        self.assertEqual(prov.check(rec)["status"], "fresh")  # the symbol is still there
 
     def test_crlf_only_is_fresh(self):
         rec = self.fact()
         raw = prov._content(self.path("tests", "conftest.py")).replace(b"\n", b"\r\n")
         put(self.path("tests", "conftest.py"), raw)
-        self.assertEqual(prov.status(rec), "fresh")
+        self.assertEqual(prov.check(rec)["status"], "fresh")
 
     def test_a_symbol_removed(self):
         rec = self.fact()
@@ -244,12 +244,12 @@ class TestStatus(Base):
         rec = self.made("tests/conftest.py is where the fixtures are")
         self.assertEqual(rec["files"][0]["symbols"], [])
         put(self.path("tests", "conftest.py"), "print('other')\n")
-        self.assertEqual(prov.status(rec), "changed")
+        self.assertEqual(prov.check(rec)["status"], "changed")
 
     def test_deleted_and_renamed_are_gone(self):
         rec = self.fact()
         os.rename(self.path("tests", "conftest.py"), self.path("tests", "conf.py"))
-        self.assertEqual(prov.status(rec), "gone")
+        self.assertEqual(prov.check(rec)["status"], "gone")
 
     def test_a_branch_checkout_that_drops_the_symbol(self):
         rec = self.made("make check runs the linter")
@@ -260,13 +260,13 @@ class TestStatus(Base):
     def test_a_moved_repo_is_unknown(self):
         rec = self.fact()
         shutil.move(self.repo, self.repo + "-moved")
-        self.assertEqual(prov.status(rec), "unknown")
+        self.assertEqual(prov.check(rec)["status"], "unknown")
 
     def test_a_line_without_files_and_an_imported_one_are_unknown(self):
-        self.assertEqual(prov.status(self.made("Prices are integer cents")), "unknown")
+        self.assertEqual(prov.check(self.made("Prices are integer cents"))["status"], "unknown")
         rec = dict(self.fact(), imported={"files": [{"path": "tests/conftest.py"}]})
         put(self.path("tests", "conftest.py"), "x\n")
-        self.assertEqual(prov.status(rec), "unknown")
+        self.assertEqual(prov.check(rec)["status"], "unknown")
 
     def test_verify_first_lists_only_the_flagged_lines(self):
         self.fact()
@@ -281,8 +281,8 @@ class TestStatus(Base):
         rec["repo"] = dict(rec["repo"], root=gone, main_root=gone)
         shared = os.path.join(self.repo, ".oke", "shared")
         os.makedirs(shared)
-        self.assertEqual(prov.status(rec), "unknown")
-        self.assertEqual(prov.status(rec, shared), "fresh")
+        self.assertEqual(prov.check(rec)["status"], "unknown")
+        self.assertEqual(prov.check(rec, shared)["status"], "fresh")
         self.assertEqual(prov.resolve(rec, shared), self.repo.replace("\\", "/"))
         self.assertIsNone(prov.resolve(dict(rec, repo=dict(rec["repo"], name="other", main_name="other")), shared))
 
@@ -373,7 +373,7 @@ class TestImported(Base):
         self.assertEqual(n, 1)
         (rec,) = prov.lines(self.wiki).values()
         self.assertEqual((rec["source"], rec["checked"], rec["evidence"]), ("import", False, "user"))
-        self.assertEqual(prov.status(rec), "unknown")
+        self.assertEqual(prov.check(rec)["status"], "unknown")
         self.assertNotIn("files", rec)
 
     def test_exported_rows_hold_no_machine_paths(self):
@@ -393,19 +393,6 @@ def save_usage(w, data):  # replaces every page's entry with `data`
 
 
 class TestMeta(Base):
-    def test_the_usage_file_is_migrated_by_the_first_save(self):
-        put(os.path.join(self.wiki, ".usage.json"), json.dumps({"a.md": {"created": 5, "uses": 2}}))
-        self.assertEqual(load_usage(self.wiki)["a.md"]["uses"], 2)
-        self.assertFalse(os.path.exists(os.path.join(self.wiki, ".meta.json")))
-        usage = load_usage(self.wiki)
-        usage["a.md"]["uses"] = 3
-        save_usage(self.wiki, usage)
-        self.assertTrue(os.path.exists(os.path.join(self.wiki, ".meta.json")))
-        self.assertFalse(os.path.exists(os.path.join(self.wiki, ".usage.json")))
-        self.assertEqual(load_usage(self.wiki)["a.md"]["uses"], 3)
-        data = json.loads(wiki._read(os.path.join(self.wiki, ".meta.json")))
-        self.assertEqual(sorted(data), ["lines", "pages", "version"])
-
     def test_an_unreadable_sidecar_is_empty_and_reported_and_rewritten(self):
         told = []
         self.addCleanup(setattr, wiki, "PROBLEM", None)
@@ -476,7 +463,6 @@ class TestSidecarReads(Base):
         self.add("- a fact worth keeping here")
         wiki.pin(self.wiki, "x.md", True) if False else None
         before = wiki._read(self.meta())
-        put(os.path.join(self.wiki, ".usage.json"), json.dumps({"a.md": {"created": 1}}))
         for code in (errno.EACCES, errno.EIO, errno.ESTALE if hasattr(errno, "ESTALE") else errno.EIO):
             with self.failing(code):
                 wiki.meta_update(self.wiki, lambda m: m["pages"].__setitem__("zz.md", {"created": 2}))
@@ -506,30 +492,11 @@ class TestSidecarReads(Base):
         self.assertEqual(names, [".meta.json.bad", ".meta.json.bad.1", ".meta.json.bad.2"])
         self.assertEqual(wiki._read(self.meta() + ".bad.2"), bad + "5")
 
-    def test_usage_file_survives_a_write_that_did_not_read_it(self):
-        wiki.meta_update(self.wiki, lambda m: m["pages"].update({"a.md": {"created": 1}}))
-        usage = os.path.join(self.wiki, ".usage.json")
-        put(usage, json.dumps({"a.md": {"created": 1, "uses": 9}}))
-        with self.failing(errno.EIO, ".usage.json"):
-            wiki.meta_update(self.wiki, lambda m: m["pages"].__setitem__("b.md", {"created": 2}))
-        self.assertTrue(os.path.exists(usage))
-
     def test_secret_filter_on_read_and_shape(self):
         old = {"commands": ["pytest -k skip_existing", "make check", "mysql -u root -phunter2 shop",
                             "tool --password=abc", "curl https://bob:pw@host/x", "x sk-abcdefghijklmnop1234"]}
         self.assertEqual(prov.shown_commands(old), ["pytest -k skip_existing", "make check"])
         self.assertEqual(prov.shown_commands({}), [])
-
-    def test_a_newer_usage_file_from_an_older_oke_is_merged_then_removed(self):
-        wiki.meta_update(self.wiki, lambda m: m["pages"].update({"a.md": {"created": 1, "uses": 1}}))
-        usage = os.path.join(self.wiki, ".usage.json")
-        put(usage, json.dumps({"b.md": {"created": 5, "uses": 4}, "a.md": {"created": 1, "uses": 7}}))
-        os.utime(usage, (time.time() + 50, time.time() + 50))
-        self.assertEqual(load_usage(self.wiki)["b.md"]["uses"], 4)
-        wiki.meta_update(self.wiki, lambda m: None)
-        self.assertFalse(os.path.exists(usage))
-        pages = json.loads(wiki._read(self.meta()))["pages"]
-        self.assertEqual((pages["a.md"]["uses"], pages["b.md"]["uses"]), (7, 4))
 
     def test_page_counts_change_inside_the_update_so_a_concurrent_writer_is_kept(self):
         wiki.write(self.wiki, "t.md", "when: x\n- one", "new", "t", "n")
@@ -593,9 +560,9 @@ class TestFreshnessAfterTheWorktreeIsGone(Base):
         k = self.add("- tests/conftest.py needs SHOP_ENV", info=info)
         self.assertEqual(self.rec(k)["repo"]["main_root"], self.repo.replace("\\", "/"))
         shutil.rmtree(wt)
-        self.assertEqual(prov.status(self.rec(k)), "fresh")
+        self.assertEqual(prov.check(self.rec(k))["status"], "fresh")
         put(self.path("tests", "conftest.py"), "import os\n# nothing here\n")
-        self.assertEqual(prov.status(self.rec(k)), "symbol_missing")
+        self.assertEqual(prov.check(self.rec(k))["status"], "symbol_missing")
 
     def test_a_shared_wiki_found_by_the_main_checkouts_name(self):
         wt = self.make_worktree()
@@ -616,8 +583,8 @@ class TestFreshnessAfterTheWorktreeIsGone(Base):
         k = self.add("- tests/conftest.py needs SHOP_ENV")
         put(self.path("tests", "conftest.py"), "x = 1  # changed\n")
         with mock.patch.object(prov, "_content", return_value=None):
-            self.assertEqual(prov.status(self.rec(k)), "unknown")
-        self.assertEqual(prov.status(self.rec(k)), "symbol_missing")
+            self.assertEqual(prov.check(self.rec(k))["status"], "unknown")
+        self.assertEqual(prov.check(self.rec(k))["status"], "symbol_missing")
 
     def test_a_long_entry_gets_its_verify_mark_in_the_snapshot(self):
         long_line = "- tests/conftest.py needs SHOP_ENV " + "and more words " * 60

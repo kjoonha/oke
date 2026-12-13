@@ -145,12 +145,6 @@ class TestDone(DoneBase):
         self.job("fix-b", "planning")
         self.assertEqual(self.done("fix-b"), 1)
 
-    def test_a_plan_waiting_for_approval_in_an_older_state_reads_as_planning(self):
-        st = oke.load_state()
-        st["jobs"]["fix-a"]["phase"] = "awaiting_approval"
-        oke.write_json_atomic(oke.state_path(), st)
-        self.assertEqual(oke.load_state()["jobs"]["fix-a"]["phase"], "planning")
-
     def test_job_new_records_the_base_branch(self):
         current = self.git_out(self.repo, "symbolic-ref", "--short", "HEAD").strip()
         self.assertEqual(self.base, current)

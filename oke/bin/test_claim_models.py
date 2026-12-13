@@ -48,7 +48,7 @@ class TestAllowedModels(SpawnBase):
         config = oke.load_config()
         config.update(lean_launch=False, allowed_models=allowed)
         config["models"]["pm"] = "free-coder"
-        argv = oke.launch_args("pm", config, self.home, self.home, header=header)
+        argv = oke.launch_args(config, self.home, self.home, header=header)
         return argv[argv.index("--model") + 1]
 
     def test_a_header_model_outside_the_list_falls_back(self):

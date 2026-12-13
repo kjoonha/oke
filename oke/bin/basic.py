@@ -36,10 +36,6 @@ def write_session(oke, session, rec):
     oke.write_text_atomic(path, json.dumps(rec, ensure_ascii=False, indent=2) + "\n")
 
 
-# subprocess.DETACHED_PROCESS is Python 3.7+
-DETACHED_PROCESS = 0x00000008
-
-
 def touch_session(oke, session, **fields):
     """Create the session's record or refresh the given fields; the rest is kept."""
     rec = read_session(oke, session) or {"pm": None, "transcript": None, "offset": 0,
@@ -228,16 +224,11 @@ def start_context(oke, session, source):
 def spawn_extract(oke, session):
     """`oke learn extract` for `session`, detached: the hook returns at once, the model call runs on."""
     cmd = [sys.executable, os.path.join(oke.plugin_root(), "bin", "oke.py"), "learn", "extract", "--session", session]
-    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-    if os.name == "nt":  # close_fds with redirected stdio raises on Windows before Python 3.7
-        for fd in (0, 1, 2):  # the hook's stdout pipe must not stay open in the detached extractor
-            try:
-                os.set_inheritable(fd, False)
-            except OSError:
-                pass
-        kw["creationflags"] = DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    # close_fds: the hook's stdout pipe must not stay open in the detached extractor
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
-        kw["close_fds"] = True
         kw["start_new_session"] = True
     subprocess.Popen(cmd, **kw)
 
@@ -370,7 +361,7 @@ def cmd_hook(oke, args):
         if isinstance(mode, str) and mode:
             rec = read_session(oke, session)
             if rec is None or rec.get("permission_mode") != mode:
-                # the orchestrator's children start in its permission class (oke.orchestrator_bypasses)
+                # the orchestrator's children start in its permission class (team.launcher_bypasses)
                 touch_session(oke, session, permission_mode=mode)
         if args.event == "prompt":  # every prompt of every session: the cheap checks first, in there
             prompt_context(oke, session)

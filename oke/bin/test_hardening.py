@@ -3,6 +3,8 @@
 reviewer verdict and permissions, orchestrator conflict)."""
 import json
 import os
+import shutil
+import tempfile
 import unittest
 from unittest import mock
 
@@ -84,29 +86,24 @@ class TestVerdict(SpawnBase):
 class TestClaudeDevFixes(unittest.TestCase):
     config = {"models": {}, "wiki_path": "/w", "lean_launch": False}
 
-    def denied(self, role, folder=None):
-        from test_oke import rules
-        return rules(oke.launch_args(role, self.config, "/h", "/p", folder=folder), "deny")
+    def setUp(self):
+        self.home = tempfile.mkdtemp()  # the job PM's settings file goes there
+        self.addCleanup(shutil.rmtree, self.home, True)
 
-    def test_no_role_gets_git_deny_rules_from_oke(self):
+    def test_a_job_pm_gets_no_git_deny_rules_from_oke(self):
         # the model judges its git; the user's own deny rules are the safety net
         from test_oke import rules
-        for role in ("orchestrator", "pm", "worker", "reviewer"):
-            self.assertEqual(self.denied(role), [], role)
-            self.assertEqual(rules(oke.launch_args(role, dict(self.config, lean_launch=True), "/h", "/p"), "deny"),
-                             [], role)
-
-    def test_the_orchestrator_keeps_whole_tree_calls(self):
-        self.assertNotIn("Bash(git stash:*)", self.denied("orchestrator"))
-        self.assertNotIn("Bash(git checkout -- .)", self.denied("orchestrator"))
+        for lean in (False, True):
+            args = oke.launch_args(dict(self.config, lean_launch=lean), self.home, "/p")
+            self.assertEqual(rules(args, "deny"), [], lean)
 
     def test_effort_per_role_is_the_effort_flag(self):
         # the flag takes max too (effortLevel in settings does not), and works without lean
         c = dict(self.config, effort={"pm": "max"})
-        r = oke.launch_args("pm", c, "/h", "/p")
+        r = oke.launch_args(c, self.home, "/p")
         self.assertEqual(r[r.index("--effort") + 1], "max")
-        self.assertNotIn("--effort", oke.launch_args("pm", dict(self.config, effort={"orchestrator": "max"}), "/h", "/p"))
-        self.assertNotIn("--effort", oke.launch_args("pm", dict(c, effort={"pm": "huge"}), "/h", "/p"))
+        self.assertNotIn("--effort", oke.launch_args(dict(self.config, effort={"orchestrator": "max"}), self.home, "/p"))
+        self.assertNotIn("--effort", oke.launch_args(dict(c, effort={"pm": "huge"}), self.home, "/p"))
 
 
 if __name__ == "__main__":

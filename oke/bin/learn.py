@@ -24,7 +24,6 @@ NEIGHBOUR_CHARS = 8000  # ... and this many characters
 CAP_CHARS = 60000  # of the condensed transcript one extraction reads; the newest part stays
 LINE_CHARS = 2000  # of one text of the transcript
 NL = chr(10)
-CREATE_NO_WINDOW = 0x08000000  # a detached parent's child gets no console window on Windows
 TIMEOUT = 300  # seconds the model call may take
 MATCH_RATIO = 0.6  # a new PM's soul line this close to an existing PM's is that PM
 # model: the extractor's; every_kb: transcript growth before the Stop hook extracts mid-session; first_kb: the
@@ -44,7 +43,9 @@ def queue_dir(oke):
 
 
 def settings(oke):
-    return dict(LEARN_DEFAULTS, **(oke.load_config().get("learn") or {}))
+    """LEARN_DEFAULTS with config.json's `learn` laid over them (a `learn` that is no object is ignored)."""
+    own = oke.load_config().get("learn")
+    return dict(LEARN_DEFAULTS, **(own if isinstance(own, dict) else {}))
 
 
 def excluded(oke, cwd, cfg=None):
@@ -220,21 +221,21 @@ def opened_pages(oke, pm, text, cap=OPENED_CHARS):
     def job_is_pm(c):  # `--job <job>` of this PM's own job reads this PM's wiki
         return all((jobs.get(j) or {}).get("pm") == pm for j in re.findall(r"--job[ =](\S+)", c))
     calls_own = [c for c in calls if job_is_pm(c) and all(w == pm for w in re.findall(r"--wiki[ =](\S+)", c))]
-    for label, wiki, marker in (("", own, "pms/%s/pages/" % pm),):
-        for name in oke.wiki.pages(wiki):
-            hit = any(marker + name in c for c in calls)
-            if not hit and wiki == own:  # `oke wiki read <name>` opens the PM's own page
-                hit = any(re.search(r"wiki read\s+(?:\S*/)?%s(?:\s|$)" % re.escape(name), c) for c in calls_own)
-            body = oke.wiki._read(oke.wiki.page_path(wiki, name)) if hit else None
-            if not body:
-                continue
-            room = cap - used
-            if room <= 0:
-                out.append("(more pages were opened; cut at %d characters)" % cap)
-                return (NL + NL).join(out)
-            chunk = body if len(body) <= room else body[:room] + NL + "(cut at %d characters)" % cap
-            out.append("### %s%s%s%s%s" % (label, name, NL, NL, chunk))
-            used += len(body)
+    marker = "pms/%s/pages/" % pm
+    for name in oke.wiki.pages(own):
+        hit = any(marker + name in c for c in calls)
+        if not hit:  # `oke wiki read <name>` opens the PM's own page
+            hit = any(re.search(r"wiki read\s+(?:\S*/)?%s(?:\s|$)" % re.escape(name), c) for c in calls_own)
+        body = oke.wiki._read(oke.wiki.page_path(own, name)) if hit else None
+        if not body:
+            continue
+        room = cap - used
+        if room <= 0:
+            out.append("(more pages were opened; cut at %d characters)" % cap)
+            return (NL + NL).join(out)
+        chunk = body if len(body) <= room else body[:room] + NL + "(cut at %d characters)" % cap
+        out.append("### %s%s%s%s" % (name, NL, NL, chunk))
+        used += len(body)
     return (NL + NL).join(out)
 
 
@@ -354,7 +355,8 @@ def run_model(oke, prompt, session=None):
     env = dict((k, v) for k, v in runtime_bg.child_env().items() if not k.startswith("HERDR_"))
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     env["OKE_LEARNER"] = "1"
-    kw = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
+    # a detached parent's child gets no console window on Windows
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
         p = oke.run_timed(cmd, TIMEOUT, input=prompt.encode("utf-8"), stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, cwd=learn_dir(oke), env=env, **kw)
@@ -1725,10 +1727,9 @@ def add_parser(sub, oke):
     lr.set_defaults(func=lambda args: cmd_learned(oke, args))
     learn = sub.add_parser("learn", help="what sessions learned into the wikis (basic mode)")
     ls = learn.add_subparsers(dest="action")
-    ls.required = True  # the keyword argument is Python 3.7+
+    ls.required = True
     ex = ls.add_parser("extract", help="ask a small model what a session learned, then apply it")
     ex.add_argument("--session", required=True)
-    ex.add_argument("--wait", action="store_true", help="accepted for callers that wait; it always runs to the end")
     ex.set_defaults(func=lambda args: cmd_extract(oke, args))
     ap = ls.add_parser("apply", help="the curator: write the queued extractions into the wikis")
     ap.set_defaults(func=lambda args: apply_queue(oke))

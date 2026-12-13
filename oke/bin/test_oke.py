@@ -272,11 +272,6 @@ class TestState(Base):
         self.assertEqual(c["models"], {"pm": "opus", "worker": "haiku", "reviewer": "opus"})
         self.assertFalse(c["wiki_path"].startswith("~"))
 
-    def test_an_old_state_with_a_plan_awaiting_approval_reads_as_planning(self):
-        self.write("home/state.json", json.dumps({"orchestrator": {}, "pms": {}, "jobs": {
-            "old": {"pm": "pm-x", "path": None, "phase": "awaiting_approval"}}}))
-        self.assertEqual(oke.load_state()["jobs"]["old"]["phase"], "planning")
-
     def test_give_execute_is_an_unknown_kind(self):
         self.assertEqual(self.cli("job", "give", "fix-a", "execute"), 1)
         self.assertIn("invalid choice: 'execute'", self.err)
@@ -847,7 +842,7 @@ class TestSpawn(SpawnBase):
         old = os.environ.get("CLAUDE_CONFIG_DIR")
         os.environ["CLAUDE_CONFIG_DIR"] = conf
         try:
-            args = oke.launch_args("pm", oke.load_config(), self.home, "/p")
+            args = oke.launch_args(oke.load_config(), self.home, "/p")
         finally:
             if old is None:
                 del os.environ["CLAUDE_CONFIG_DIR"]
@@ -877,7 +872,7 @@ class TestSpawn(SpawnBase):
         os.environ["CLAUDE_CONFIG_DIR"] = conf
         try:
             c = oke.load_config()
-            args = oke.launch_args("pm", c, self.home, "/p")
+            args = oke.launch_args(c, self.home, "/p")
         finally:
             if old is None:
                 del os.environ["CLAUDE_CONFIG_DIR"]
@@ -895,14 +890,14 @@ class TestSpawn(SpawnBase):
         self.assertNotIn("effortLevel", lean)
         self.assertNotIn("modelSettings", lean)
         self.assertEqual(args[args.index("--model") + 1], "opus")
-        picked = oke.launch_args("pm", c, self.home, "/p", header={"model": "sonnet"})
+        picked = oke.launch_args(c, self.home, "/p", header={"model": "sonnet"})
         self.assertEqual(picked[picked.index("--model") + 1], "sonnet")  # the job's assignment chose it
         self.assertEqual(lean["env"], {"PYTHONUTF8": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
                                        "OKE_TEAM": "1", "OKE_HOME": oke.oke_home()})
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
         self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
         self.assertNotIn("--add-dir", args)
-        plain = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p", extra_dirs=["/"])
+        plain = oke.launch_args(dict(c, lean_launch=False), self.home, "/p", extra_dirs=["/"])
         self.assertNotIn("--setting-sources", plain)
         # no --add-dir: it stops a new session at the folder-trust dialog (Esc there ends the session)
         self.assertNotIn("--add-dir", plain)
@@ -912,18 +907,18 @@ class TestSpawn(SpawnBase):
         # a herdr pane does not inherit OKE_HOME: without it the mod read ~/.oke ("unknown job": seen live)
         self.assertEqual(ps["env"], {"OKE_HOME": oke.oke_home(), "OKE_TEAM": "1"})
         self.assertNotIn("promptSuggestionEnabled", lean)  # a message goes in with SendMessage: no typing
-        w = oke.launch_args("pm", c, self.home, "/p")
+        w = oke.launch_args(c, self.home, "/p")
         self.assertTrue({"Agent", "WebFetch", "WebSearch", "TaskGet"} <= set(w[w.index("--tools") + 1].split(",")))
         self.assertEqual("PowerShell" in w[w.index("--tools") + 1].split(","), os.name == "nt")
         # a lean child does not see the user's bypass acceptance: no warning dialog
         self.assertNotIn("bypassPermissions", w)
         self.assertEqual(w[w.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual(rules(w), w[w.index("--tools") + 1].split(","))
-        full = oke.launch_args("pm", dict(c, lean_launch=False), self.home, "/p")
+        full = oke.launch_args(dict(c, lean_launch=False), self.home, "/p")
         # without lean settings too, the starting session's class: dontAsk with the role's tools allowed
         self.assertEqual(full[full.index("--permission-mode") + 1], "dontAsk")
         self.assertIn("Skill", rules(full))
-        wf = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
+        wf = oke.launch_args(dict(c, lean_launch=False), self.home, "/p")
         self.assertEqual(rules(wf, "deny"), [])
         self.assertNotIn("--disallowedTools", wf)
         # an orchestrator in bypass mode: its children in that class too (else each message between them
@@ -933,13 +928,13 @@ class TestSpawn(SpawnBase):
         oke.save_state(state)
         basic.touch_session(oke, "orch-sid", permission_mode="bypassPermissions")
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-        b = oke.launch_args("pm", c, self.home, "/p")
+        b = oke.launch_args(c, self.home, "/p")
         self.assertEqual(b[b.index("--permission-mode") + 1], "bypassPermissions")
         self.assertEqual(rules(b), b[b.index("--tools") + 1].split(","))
         with open(b[b.index("--settings") + 1]) as f:
             self.assertTrue(json.load(f)["skipDangerousModePermissionPrompt"])
         basic.touch_session(oke, "orch-sid", permission_mode="auto")
-        a = oke.launch_args("pm", c, self.home, "/p")
+        a = oke.launch_args(c, self.home, "/p")
         self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
         with open(a[a.index("--settings") + 1]) as f:
             self.assertNotIn("skipDangerousModePermissionPrompt", json.load(f))
@@ -947,11 +942,11 @@ class TestSpawn(SpawnBase):
         basic.touch_session(oke, "pm-sid", permission_mode="bypassPermissions")
         os.environ["CLAUDE_CODE_SESSION_ID"] = "pm-sid"
         self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
-        w2 = oke.launch_args("worker", c, self.home, "/p")
+        w2 = oke.launch_args(c, self.home, "/p")
         self.assertEqual(w2[w2.index("--permission-mode") + 1], "bypassPermissions")
-        w3 = oke.launch_args("worker", dict(c, lean_launch=False), self.home, "/p")
+        w3 = oke.launch_args(dict(c, lean_launch=False), self.home, "/p")
         self.assertEqual(w3[w3.index("--permission-mode") + 1], "bypassPermissions")
-        self.assertNotIn("--disallowedTools", oke.launch_args("worker", c, self.home, "/p"))
+        self.assertNotIn("--disallowedTools", oke.launch_args(c, self.home, "/p"))
 
     def test_assignment_header_switches_on_tools_mcp_and_plugins(self):
         conf = os.path.join(self.home, "claude-conf")
@@ -980,9 +975,9 @@ class TestSpawn(SpawnBase):
         os.environ["CLAUDE_CONFIG_DIR"] = conf
         try:
             header = {"tools": "WebFetch, Bash", "mcp": "codegraph, nope", "plugins": "sp@m"}
-            args = oke.launch_args("pm", oke.load_config(), self.home, "/p", folder=folder, header=header)
+            args = oke.launch_args(oke.load_config(), self.home, "/p", folder=folder, header=header)
             self.assertEqual(oke.user_plugins(), ["sp@m"])
-            plain = oke.launch_args("worker", dict(oke.load_config(), lean_launch=False), self.home, "/p",
+            plain = oke.launch_args(dict(oke.load_config(), lean_launch=False), self.home, "/p",
                                     folder=folder)
         finally:
             if old is None:

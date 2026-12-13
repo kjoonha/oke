@@ -18,10 +18,6 @@ from files import replace_file, write_private, write_text_atomic  # noqa: F401 (
 RUNTIME_NAMES = ("herdr", "bg")  # team mode's runtimes, by the name state.json keeps
 
 
-# state.json of an OKe before 2026-12-04: a plan that waited for approval
-OLD_PHASES = {"awaiting_approval": "planning"}
-
-
 EMPTY_STATE = {"orchestrator": {}, "pms": {}, "jobs": {}}
 # more top-level keys state.json keeps when it has them:
 # "closing": job PMs that closed their own job, closed once their turn ended; "cleans": `job clean`s and
@@ -87,9 +83,7 @@ def load_config():
         # they owe an answer before OKe tells the one above (the orchestrator, the PM)
         "watch_minutes": 10,
         "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
-        # basic mode's learning: the model that reads a session at compact and end, and the KB a
-        # transcript grows by before the Stop hook extracts mid-session
-        "learn": {"model": "sonnet", "every_kb": 200},
+        # `learn`, basic mode's learning: learn.LEARN_DEFAULTS, which learn.settings lays it over
     }
     try:
         with io.open(os.path.join(home, "config.json"), encoding="utf-8") as f:
@@ -176,9 +170,6 @@ def load_state(recover=False):
     for key in EMPTY_STATE:
         if isinstance(loaded.get(key), dict):
             state[key] = loaded[key]
-    for job in state["jobs"].values():
-        if isinstance(job, dict) and job.get("phase") in OLD_PHASES:
-            job["phase"] = OLD_PHASES[job["phase"]]
     if loaded.get("runtime") in RUNTIME_NAMES:
         state["runtime"] = loaded["runtime"]
     for key in KEPT_KEYS:
@@ -384,53 +375,9 @@ def under(path, folder):
 
 
 def real_dir(path):
-    """`path` normalized with its links resolved, as git resolves a checkout's top, and on
-    Windows its 8.3 short names (KNOWLE~1) made long."""
-    return normalize_path(long_path(os.path.realpath(os.path.abspath(native_path(path)))))
-
-
-def long_path(p):
-    """On Windows, `p` with the short names of its longest existing part made long
-    (Python 3.6's realpath leaves them); elsewhere `p`."""
-    if os.name != "nt":
-        return p
-    head, tail = p, []
-    while head and not os.path.exists(head):
-        head, part = os.path.split(head)
-        if not part:
-            return p
-        tail.insert(0, part)
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.windll.kernel32
-        buf = ctypes.create_unicode_buffer(32768)
-        # the final path resolves junctions and links too (Python 3.6's realpath does not)
-        k32.CreateFileW.restype = wintypes.HANDLE
-        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-        k32.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        # no access needed, any sharing, FILE_FLAG_BACKUP_SEMANTICS so a folder opens too
-        h = k32.CreateFileW(head, 0, 7, None, 3, 0x02000000, None)
-        if h and h != wintypes.HANDLE(-1).value:
-            try:
-                n = k32.GetFinalPathNameByHandleW(h, buf, 32768, 0)
-            finally:
-                k32.CloseHandle(h)
-            if 0 < n < 32768:
-                final = buf.value
-                if final.startswith("\\\\?\\UNC\\"):
-                    final = "\\\\" + final[8:]
-                elif final.startswith("\\\\?\\"):
-                    final = final[4:]
-                return os.path.join(final, *tail) if tail else final
-        n = k32.GetLongPathNameW(head, buf, 32768)
-        if 0 < n < 32768:
-            head = buf.value
-    except (ImportError, AttributeError, OSError, ValueError):
-        pass
-    return os.path.join(head, *tail) if tail else head
+    """`path` normalized with its links resolved, as git resolves a checkout's top (on Windows, realpath
+    also makes 8.3 short names such as KNOWLE~1 long)."""
+    return normalize_path(os.path.realpath(os.path.abspath(native_path(path))))
 
 
 def memory_snapshot(pm, soul=False, orchestrator=False):

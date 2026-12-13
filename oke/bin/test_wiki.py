@@ -349,7 +349,7 @@ class TestWiki(SpawnBase):
         real = oke.clean_wikis
 
         def broken(*a, **kw):
-            raise ValueError("a broken .usage.json")
+            raise ValueError("a broken .meta.json")
         oke.clean_wikis = broken
         try:
             now = wiki.time.time()
@@ -358,7 +358,7 @@ class TestWiki(SpawnBase):
         finally:
             oke.clean_wikis = real
         with io.open(oke.events_path(), encoding="utf-8") as f:
-            self.assertEqual(f.read().count("wiki_cleanup_failed: a broken .usage.json"), 1)
+            self.assertEqual(f.read().count("wiki_cleanup_failed: a broken .meta.json"), 1)
         self.assertEqual(oke.daily_wiki_cleanup(now + 2 * wiki.DAY), {})
 
     def fill(self):

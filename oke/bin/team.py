@@ -20,13 +20,13 @@ import sys
 import time
 
 from core import (  # noqa: F401 (shared with basic mode; tests and team code use them as oke.X)
-    CURRENT_COMMAND, EMPTY_STATE, OLD_PHASES, ICON_SETS, PM_NAME, ORCH_NAME,
+    CURRENT_COMMAND, EMPTY_STATE, ICON_SETS, PM_NAME, ORCH_NAME,
     GIT_TIMEOUT, TIMED_OUT, FEEDBACK_REPEAT, _lock_fds, fail, native_path,
     normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,
     feedback_path, log_feedback, log_crash, pm_wiki_path, wiki_dir, shared_wiki, pm_dir,
-    about_problem, pm_name_problem, under, real_dir, long_path, memory_snapshot,
+    about_problem, pm_name_problem, under, real_dir, memory_snapshot,
     write_pm_assignment, all_keys, records, stdin_text, run_timed, call_timed,
     kill_tree,
     RUNTIME_NAMES, BASIC_COMMANDS,
@@ -157,8 +157,8 @@ _runtimes = {}
 
 
 def places():
-    """The runtime that runs OKe's agents and opens a job's places (worktrees, their tabs): $OKE_PLACES or
-    $OKE_RUNTIME (tests), else the one state.json names (the orchestrator claims it where it starts: herdr
+    """The runtime that runs OKe's agents and opens a job's places (worktrees, their tabs): $OKE_RUNTIME
+    (tests), else the one state.json names (the orchestrator claims it where it starts: herdr
     tabs beside the orchestrator's inside herdr, else background sessions), else default_runtime()."""
     state = read_json(state_path(), {})
     for _ in range(3):
@@ -166,7 +166,7 @@ def places():
             break
         time.sleep(0.05)  # seen on Windows: a read while the file is replaced fails; it is there again
         state = read_json(state_path(), {})
-    name = os.environ.get("OKE_PLACES") or os.environ.get("OKE_RUNTIME") \
+    name = os.environ.get("OKE_RUNTIME") \
         or (state.get("runtime") if isinstance(state, dict) else None) or default_runtime()
     return runtime_named(name)
 
@@ -208,10 +208,10 @@ FIRST_PROMPT = ("You are OKe PM {agent}, the PM of job {agent} only (role {role}
                 "SendMessage.")
 
 
-def pm_system_prompt(folder, job=None, out=None):
+def pm_system_prompt(folder, job, out):
     """The file a job PM session's system prompt gets (`--append-system-prompt-file`): the oke:pm skill, with
     the plugin's folder written in, its role's standing assignment as it is now (`folder`: the role's folder),
-    and the one job it is the PM of. Written to `out` (default: `folder`), again at each start."""
+    and the one job it is the PM of. Written to folder `out`, again at each start."""
     with io.open(os.path.join(plugin_root(), "skills", "pm", "SKILL.md"), encoding="utf-8") as f:
         skill = f.read().replace(u"\r\n", u"\n")
     if skill.startswith(u"---\n"):
@@ -356,8 +356,7 @@ def launcher_bypasses():
 def write_lean_settings(folder, plugins=(), dirs=(), bypass=False, allow=()):
     """Settings for a lean session (a job PM): only the user's herdr hooks (herdr learns the session
     id from them), PreToolUse guards, deny rules, env, and the plugins
-    its assignment asks for.
-    Returns the file path, or None if unwritable."""
+    its assignment asks for. Returns the file path."""
     user = user_json(os.path.join(claude_config_dir(), "settings.json"))
     hooks = {}
     for event, groups in (user.get("hooks") or {}).items():
@@ -397,17 +396,13 @@ def write_lean_settings(folder, plugins=(), dirs=(), bypass=False, allow=()):
         # trusted (seen live with a fresh OKe home); this settings key does not
         settings["permissions"]["additionalDirectories"] = list(dirs)
     path = os.path.join(folder, "lean-settings.json")
-    try:
-        write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
-    except (IOError, OSError):
-        return None
+    write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
     return path
 
 
 def write_dirs_settings(folder, dirs, allow=()):
     """Settings for a job PM started without lean_launch: the folders it may read beyond its own and its
-    allow rules, laid over the user's settings (which it reads as usual). Returns the file path,
-    or None if unwritable."""
+    allow rules, laid over the user's settings (which it reads as usual). Returns the file path."""
     path = os.path.join(folder, "dirs-settings.json")
     settings = {"permissions": {"additionalDirectories": list(dirs)}}
     if allow:
@@ -415,10 +410,7 @@ def write_dirs_settings(folder, dirs, allow=()):
     # as a lean child's: a herdr pane does not inherit OKE_HOME, and without it the agent's mod looked
     # its job up in ~/.oke ("unknown job": seen live); basic mode's hooks skip a team agent
     settings["env"] = dict(OKE_HOME=oke_home(), OKE_TEAM="1")
-    try:
-        write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
-    except (IOError, OSError):
-        return None
+    write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
     return path
 
 
@@ -729,9 +721,11 @@ def cmd_rt(args):
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort`
 
 
-def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header=None, extra_dirs=()):
-    """`header` is the agent's assignment header: its `tools:`, `mcp:` and `plugins:`
-    (comma separated) are what the PM switched on for this job."""
+def launch_args(config, home, plugin_dir, resume=None, folder=None, header=None, extra_dirs=()):
+    """The command line of a job PM (the one agent OKe launches). `header` is its assignment header: its
+    `tools:`, `mcp:` and `plugins:` (comma separated) are what the PM switched on for this job. Its settings
+    file goes in `folder` (default `home`), which must be writable."""
+    role = "pm"
     model = (header or {}).get("model") or config["models"].get(role, "opus")
     allowed = [m for m in config.get("allowed_models") or [] if isinstance(m, str)]
     if allowed and model not in allowed:
@@ -746,7 +740,7 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
         args += ["--effort", effort]  # config.json `effort`; a role left out keeps the user's setting
     bypass = launcher_bypasses()
     lean = config.get("lean_launch", True)
-    tools = ROLE_TOOLS.get(role, ROLE_TOOLS["pm"])
+    tools = ROLE_TOOLS[role]
     tools = tools + [t for t in header_list(header, "tools") if t not in tools]
     servers = {}
     if lean:
@@ -763,37 +757,24 @@ def launch_args(role, config, home, plugin_dir, resume=None, folder=None, header
     allow = sorted(set(allow), key=allow.index)
     # The rules go in the settings file, not on the command line: herdr types the command into the pane,
     # and 40 rules took minutes to type on a busy machine (agents timed out starting: seen live)
-    plain = None
-    settings = lean and write_lean_settings(folder, header_list(header, "plugins"), dirs,
-                                            bypass=bypass, allow=allow)
-    if settings:
+    if lean:
+        settings = write_lean_settings(folder, header_list(header, "plugins"), dirs, bypass=bypass, allow=allow)
         args += ["--setting-sources", "project,local", "--strict-mcp-config", "--settings", settings,
                  "--tools", ",".join(tools)]
         if servers:
             path = os.path.join(folder, "mcp.json")
-            try:
-                write_private(path, json.dumps({"mcpServers": servers}, indent=2, ensure_ascii=False))
-                args += ["--mcp-config", path]
-            except (IOError, OSError):
-                pass  # the child starts without them
+            write_private(path, json.dumps({"mcpServers": servers}, indent=2, ensure_ascii=False))
+            args += ["--mcp-config", path]
     else:
         # `--add-dir` stops a new session at the folder-trust dialog for a folder never trusted (a PM's `/`
         # on every start: seen on a user's machine, where Esc on it ended the PM); the settings key does not
-        plain = write_dirs_settings(folder, dirs, allow=allow)
-        if plain:
-            args += ["--settings", plain]
-        else:  # unwritable: on the command line
-            for d in dirs:
-                args += ["--add-dir", d]
+        args += ["--settings", write_dirs_settings(folder, dirs, allow=allow)]
     if resume:
         args += ["--resume", resume]
     # in the starting session's permission class, or each message between them waits for the user's
     # approval (seen live): bypass (its settings skip bypass mode's warning dialog), else dontAsk with
     # the agent's own tools allowed
     args += ["--permission-mode", "bypassPermissions" if bypass else "dontAsk"]
-    if not settings and not plain:
-        # these take every argument after them: last
-        args += ["--allowedTools"] + allow
     return args
 
 
@@ -1035,7 +1016,7 @@ def record_liveness(record):
 
 
 def close_record(record):
-    """Close the session of `record` (a job PM's, or an older layout's PM, worker or reviewer) in the runtime
+    """Close the session of `record` (a job PM's, or the orchestrator's) in the runtime
     it runs in (best effort). Returns its pane when it may still run (the runtime did not answer or did not
     close it), else None."""
     if not record.get("agent") and not record.get("session"):
@@ -1396,15 +1377,6 @@ def cmd_pm(args):
     return 0
 
 
-def pm_home(info):
-    """Where a job PM runs (forward slashes), or None: its role's folder (pm_dir) then. The folder its job works
-    in (job_cwd), which the orchestrator settles at intake, before the first `job give`: the worktree OKe made
-    for it (`oke worktree`), else its path as given (a main checkout, a linked worktree the user named, a
-    direct folder). The PM never moves: `oke worktree` refuses once it started. Never the job's own PM folder:
-    `job archive` moves it while its PM may still run."""
-    return job_cwd(info)
-
-
 def in_worktree(info, path):
     """Is `path` the worktree OKe made for the job (`oke worktree`), or inside it?"""
     wt = (info.get("worktree") or {}).get("path")
@@ -1422,7 +1394,7 @@ def job_place(job, info, record=None):
     session's record; a session resumes in the folder it started in (`cwd`), as Claude Code finds a
     conversation by its project folder, even when the job got a path since (a job with no folder, which got
     one), or the orchestrator changed its worktree (then `job revive --fresh` starts it in the new place)."""
-    cwd = pm_home(info)
+    cwd = job_cwd(info)
     git = bool(cwd) and bool(info.get("git_key")) and not info.get("direct")
     started = (record or {}).get("cwd")
     if started:
@@ -1479,7 +1451,7 @@ def spawn_pm(job, pane, resume=None):
     if not os.path.isdir(home):
         os.makedirs(home)
     started = job_pm_record(state, job).get("cwd") if resume else None
-    cwd = native_path(started or pm_home(info) or home)
+    cwd = native_path(started or job_cwd(info) or home)
     if not os.path.isdir(cwd):
         cwd = native_path(home)  # where the runtime places it then (place_for_job_pm)
     record = {"agent": job, "pane": pane, "session": None, "runtime": rt.name, "cwd": cwd.replace("\\", "/")}
@@ -1514,7 +1486,7 @@ def spawn_pm(job, pane, resume=None):
     # the role's standing assignment, with the extra tools, MCP servers and plugins this job asked for: its
     # subagents (workers, reviewers) inherit them, as they start with no session of their own
     standing = with_extras(read_header(os.path.join(pm_dir(role), "assignment.md")), job_extras(job, info))
-    cli_args = launch_args("pm", config, oke_home(), plugin_root(), resume, folder, standing, fs_roots())
+    cli_args = launch_args(config, oke_home(), plugin_root(), resume, folder, standing, fs_roots())
     cli_args = ["--append-system-prompt-file",
                 pm_system_prompt(pm_dir(role), job, folder).replace("\\", "/")] + cli_args
     if not resume:
@@ -2321,7 +2293,10 @@ def open_jobs(state, key=None):
 
 
 def job_cwd(info):
-    """Where a job's files are: its own worktree, else its path (None before it has one)."""
+    """Where a job's files are, and where its PM runs (forward slashes): its own worktree, else its path (None
+    before it has one: its role's folder then). The orchestrator settles it at intake, before the first `job
+    give`, and the PM never moves: `oke worktree` refuses once it started. Never the job's own PM folder: `job
+    archive` moves it while its PM may still run."""
     where = (info.get("worktree") or {}).get("path") or info.get("path")
     return native_path(where).replace("\\", "/") if where else None
 
@@ -2332,7 +2307,7 @@ def review_round(job):
     return int(seq) if str(seq).isdigit() else 0
 
 
-def agent_folder(role, name, key, record):
+def agent_folder(role, name):
     """The folder of an OKe agent's files for its mod: a job PM's is its job's PM folder (forward slashes). A job
     PM closing after its job was archived (closing_records): the archived job's PM folder, else None (the mod
     writes nothing then: never a jobs/<job>/pm made again)."""
@@ -2359,20 +2334,6 @@ def live_agent(record, agents):
         if same_agent(record, a):
             return a
     return None
-
-
-def update_record(role, key, name, fields):
-    with locked():
-        if role == "orchestrator":
-            state = load_state()
-            state["orchestrator"].update(fields)
-            save_state(state)
-        else:
-            state = load_state()
-            rec = (state["jobs"].get(name) or {}).get("session")
-            if isinstance(rec, dict):  # a job archived meanwhile stays archived
-                rec.update(fields)
-            save_state(state)
 
 
 def closing_records(state):
@@ -2831,7 +2792,7 @@ def cmd_tick(args):
     if me is not None:
         role, name, key, record = me
         out["role"], out["agent"] = role, name
-        out["folder"] = agent_folder(role, name, key, record)
+        out["folder"] = agent_folder(role, name)
         out["home"] = oke_home()
         config = load_config()
         out["theme"] = config["theme"]
@@ -4202,7 +4163,7 @@ def cmd_planned(args):
     if size != info.get("size"):
         with locked():
             state = load_state()
-            state["jobs"][args.slug]["size"] = size  # an older research size is replaced too
+            state["jobs"][args.slug]["size"] = size
             save_state(state)
     state = load_state()
     problems = plan_problems(args.slug, state)
@@ -5166,8 +5127,8 @@ def job_locked(args):
         if is_answer(info) and args.phase == "done":
             allowed = allowed + ("intake", "planning")  # the PM answered before any plan or work
         if is_answer(info) and args.phase in ("working", "reviewing"):
-            # an answer has no plan or work (an older research job that already works goes on as it was)
-            allowed = tuple(p for p in allowed or PHASES if p not in ("intake", "planning"))
+            return fail("job %s is an answer: it has no work or review (`job answer %s --undo` while it plans, "
+                        "if it needs a change after all)" % (args.slug, args.slug))
         if allowed is not None and now not in allowed:
             return fail("job %s cannot go from %s to %s: allowed only from %s"
                         % (args.slug, now, args.phase, ", ".join(allowed)))
@@ -5370,7 +5331,7 @@ def cmd_wiki(args):
         return wiki_snapshot(args)
     if args.action == "read":
         return wiki_locked(args)
-    with locked():  # .usage.json is read-modify-write, and `job archive` writes it too
+    with locked():  # .meta.json is read-modify-write, and `job archive` writes it too
         return wiki_locked(args)
 
 
@@ -5589,9 +5550,8 @@ def pending_item(name, job):
         if job.get("design_seen") == seq:
             return None  # shown once: the orchestrator's prompt carried it
         kind, since, mark = "design_reply", mtime, seq  # the PM's answer about the design: read it, go on
-    elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake" and (
-            is_answer(job) or os.path.isfile(os.path.join(oke_home(), "jobs", name, "plan.md")))):
-        # an older research job may report done still in intake: it is an answer too
+    elif rtype == "done" and (phase in ASKING_PHASES or phase == "intake"
+                              and os.path.isfile(os.path.join(oke_home(), "jobs", name, "plan.md"))):
         # seen live: an orchestrator never set planning, so a PM's plan report asked nobody
         # an answer (`job answer`) ends with its report: no plan to show, nothing to review
         kind, since, mark = "answer" if is_answer(job) else "report_done", mtime, seq
@@ -5934,12 +5894,3 @@ def main(argv=None):
         log_feedback("cli", "%s crashed: %s: %s" % (cmd, type(e).__name__, e))
         raise
 
-
-if __name__ == "__main__":
-    # Screen text contains characters a legacy locale (cp949, C) cannot encode.
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
-    code = main()
-    sys.stdout.flush()
-    sys.stderr.flush()
-    sys.exit(code)

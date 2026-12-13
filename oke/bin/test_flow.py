@@ -237,7 +237,6 @@ class TestPlanned(S3Base):
 
     def test_the_approval_phase_is_gone(self):
         self.assertNotIn("awaiting_approval", oke.PHASES)
-        self.assertEqual(oke.OLD_PHASES["awaiting_approval"], "planning")
 
     def test_peer_hold_unhold_and_split_are_unknown(self):
         self.job("fix-a", "working")

@@ -489,10 +489,6 @@ def check(rec, folder=None, memo=None):
     return worst
 
 
-def status(rec, folder=None):
-    return check(rec, folder)["status"]
-
-
 def verify_first(folder):
     """[{"key", "rel", "text", "learned", "status", "path", "symbol"}] of the lines whose files changed
     since OKe learned them. Read only."""

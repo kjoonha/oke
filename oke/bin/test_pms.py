@@ -372,7 +372,7 @@ class TestJobPath(PmBase):
     def launch(self, folder):
         """The added folders a PM starting in `folder` gets (spawn starts only PMs)."""
         header = oke.read_header(os.path.join(folder, "assignment.md"))
-        args = oke.launch_args("pm", oke.load_config(), oke.oke_home(), oke.plugin_root(), None, folder, header,
+        args = oke.launch_args(oke.load_config(), oke.oke_home(), oke.plugin_root(), None, folder, header,
                                oke.fs_roots())
         if "--settings" in args:
             with io.open(args[args.index("--settings") + 1], encoding="utf-8") as f:

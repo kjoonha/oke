@@ -81,7 +81,7 @@ class LearnBase(SpawnBase):
         return os.listdir(d) if os.path.isdir(d) else []
 
     def extract(self, sid="s1"):
-        return self.cli("learn", "extract", "--session", sid, "--wait")
+        return self.cli("learn", "extract", "--session", sid)
 
 
 class TestExtract(LearnBase):
@@ -1180,7 +1180,7 @@ class TestHooks(LearnBase):
                                     "items": [{"target": "memory", "text": "Run make check before a push"}]}))
         self.append(json.dumps({"type": "user", "message": {"role": "user", "content": "run the tests"}}))
         self.hook("session-end", "pmsess")
-        self.assertEqual(self.cli("learn", "extract", "--session", "pmsess", "--wait"), 0, self.err)
+        self.assertEqual(self.cli("learn", "extract", "--session", "pmsess"), 0, self.err)
         self.assertIn("make check", self.memory("backend"))
         self.assertEqual(sorted(oke.load_state()["pms"]), ["backend"])
 
@@ -1282,11 +1282,10 @@ class TestHooks(LearnBase):
         self.assertEqual(cmd[2:], ["learn", "extract", "--session", "s1"])
         for k in ("stdin", "stdout", "stderr"):
             self.assertEqual(kw[k], basic.subprocess.DEVNULL)
+        self.assertTrue(kw["close_fds"])  # the hook's own pipes stay out of it
         if os.name == "nt":
-            self.assertNotIn("close_fds", kw)  # Python 3.6 raises for it with redirected stdio
-            self.assertTrue(kw["creationflags"] & basic.DETACHED_PROCESS)
+            self.assertTrue(kw["creationflags"] & basic.subprocess.DETACHED_PROCESS)
         else:
-            self.assertTrue(kw["close_fds"])
             self.assertTrue(kw["start_new_session"])
 
     def test_a_new_transcript_resets_the_offset(self):

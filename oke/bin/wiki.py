@@ -473,7 +473,7 @@ def soul_about(wiki):
 # ---------------------------------------------------------------- usage and cleanup
 
 # One sidecar per wiki folder, `.meta.json`: {"version": 1, "pages": {<page>: usage}, "lines": {<key>: record}}.
-# `pages` is what `.usage.json` held (created, used, uses, wrong, wrong_why, pinned); `lines` is prov.py's
+# `pages` is each page's usage (created, used, uses, wrong, wrong_why, pinned); `lines` is prov.py's
 # provenance of memory entries and page lines. Markdown stays the source of truth: deleting the sidecar loses
 # only counts and provenance. Only code that holds the `records` lock writes it (hooks never do).
 META_VERSION = 1
@@ -483,10 +483,6 @@ PROBLEM = None  # callable(text): told when a sidecar cannot be read (learn.py s
 
 def meta_path(wiki):
     return os.path.join(wiki, ".meta.json")
-
-
-def usage_path(wiki):  # the file before .meta.json; read while .meta.json is missing, removed by the first save
-    return os.path.join(wiki, ".usage.json")
 
 
 def _json_file(path):
@@ -511,27 +507,9 @@ def _problem(text):
 
 
 def _load(wiki):
-    """(meta, state): state "ok", "bad" (the sidecar is not JSON: treated as empty), "error" (a file could
-    not be read: the meta is empty and must not be written back) or "merged" (an older OKe wrote
-    .usage.json after the sidecar: its page entries are in `pages`, and a write removes the file)."""
+    """(meta, state): state "ok", "missing", "bad" (the sidecar is not JSON: treated as empty) or "error" (it
+    could not be read: the meta is empty and must not be written back)."""
     data, state = _json_file(meta_path(wiki))
-    legacy = None
-    if state in ("missing", "ok"):
-        legacy, lstate = _json_file(usage_path(wiki))
-        if lstate in ("bad", "error"):
-            if state == "missing":  # the only record of the counts: do not replace it
-                state = lstate
-        elif legacy is not None and state == "missing":
-            data, state = {"pages": legacy}, "merged"
-        elif legacy is not None:
-            try:
-                newer = os.path.getmtime(usage_path(wiki)) > os.path.getmtime(meta_path(wiki))
-            except OSError:
-                newer = False
-            if newer:
-                pages = data.get("pages") if isinstance(data.get("pages"), dict) else {}
-                data = dict(data, pages=dict(pages, **dict((k, v) for k, v in legacy.items() if isinstance(v, dict))))
-                state = "merged"
     if state in ("bad", "error"):
         _problem("cannot read %s: it is treated as empty%s" % (
             meta_path(wiki), " and rewritten at the next change" if state == "bad" else ", and nothing is written"))
@@ -544,20 +522,14 @@ def _load(wiki):
 
 
 def load_meta(wiki):
-    """The sidecar as {"version", "pages", "lines"}. Missing: built from .usage.json when that is there.
-    Unreadable: empty, reported (a file that is not JSON is rewritten at the next write, its old text kept
+    """The sidecar as {"version", "pages", "lines"}; empty when missing. Unreadable: empty, reported (a file that is not JSON is rewritten at the next write, its old text kept
     as .meta.json.bad; one that cannot be read is never written over)."""
     return _load(wiki)[0]
 
 
-def save_meta(wiki, meta, merged=False):
-    """Write the sidecar. `merged`: .usage.json was read and its entries are in `meta`: it is removed."""
+def save_meta(wiki, meta):
+    """Write the sidecar."""
     _write(meta_path(wiki), json.dumps(meta, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
-    if merged:
-        try:
-            os.remove(usage_path(wiki))
-        except OSError:
-            pass
 
 
 def _keep_bad(wiki):
@@ -590,12 +562,12 @@ def meta_update(wiki, fn):
         fn(meta)
         if state == "error":
             return meta
-        if state == "merged" or json.dumps(meta, sort_keys=True) != before:
+        if json.dumps(meta, sort_keys=True) != before:
             if state == "bad" and os.path.exists(meta_path(wiki)):
                 if not _keep_bad(wiki):
                     _problem("cannot keep a copy of %s: it is left as it is" % meta_path(wiki))
                     return meta
-            save_meta(wiki, meta, state == "merged")
+            save_meta(wiki, meta)
         return meta
     finally:
         if cm is not None:

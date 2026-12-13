@@ -179,7 +179,7 @@ class TestPmWatch(PmJobBase):
     def test_a_seen_final_report_is_not_owed(self):
         self.pm_job("fix-a", 2, REPORT("done", 2))
         s = oke.load_state()
-        s["jobs"]["fix-a"].update(seen="done:2", phase="awaiting_approval")
+        s["jobs"]["fix-a"].update(seen="done:2", phase="planning")
         oke.save_state(s)
         self.fake({"agent get": [AGENT("idle")]})
         self.assertIsNone(self.wait())
