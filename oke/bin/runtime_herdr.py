@@ -14,7 +14,6 @@ import subprocess
 import time
 
 from core import GIT_TIMEOUT, TIMED_OUT, run_timed
-from files import replace_file, write_private, write_text_atomic  # noqa: F401 (callers import them from here too)
 
 REQUIRED_COMMANDS = ("agent start", "agent prompt", "agent wait", "agent read",
                      "agent send-keys", "pane split", "tab create")

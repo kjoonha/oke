@@ -1,6 +1,5 @@
 """OKe's watch: a job PM that owes its job an answer and, as herdr sees it, sits at a dialog, is gone, or is idle
 for watch_minutes is told about to the orchestrator."""
-import io
 import json
 from unittest import mock
 import os

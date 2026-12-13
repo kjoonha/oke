@@ -42,8 +42,8 @@ class TestBasic(SpawnBase):
 
     def learned_log(self):
         import learn
-        os.makedirs(learn.learn_dir(oke))
-        return io.open(learn.learned_path(oke), "a", encoding="utf-8")
+        os.makedirs(learn.learn_dir())
+        return io.open(learn.learned_path(), "a", encoding="utf-8")
 
     def test_rename_moves_wiki_and_session_bindings(self):
         self.add_pm("backend", "the API")
@@ -225,7 +225,7 @@ class TestBasic(SpawnBase):
                 self.assertEqual(self.cli("hook", event), 0, self.err)
             finally:
                 sys.stdin = old
-            self.assertEqual(basic.read_session(oke, "s9")["permission_mode"], mode)
+            self.assertEqual(basic.read_session("s9")["permission_mode"], mode)
 
     def test_a_hook_never_breaks_a_session(self):
         self.two_pms()

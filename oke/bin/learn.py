@@ -1,6 +1,5 @@
 """Basic mode's learning: `oke learn extract` reads what a session did and asks a small model what
-is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki from it.
-`oke` is the oke module itself (passed in: this file is imported by basic.py)."""
+is worth keeping; `oke learn apply` (the curator) is the only writer of the wiki from it."""
 import calendar
 import difflib
 import io
@@ -12,6 +11,8 @@ import sys
 import time
 
 import basic
+import core
+import files
 import prov
 import recall
 import runtime_bg
@@ -34,57 +35,57 @@ LEARN_DEFAULTS = {"model": "sonnet", "every_kb": 200, "first_kb": 50, "min_chars
                   "enabled": True, "exclude": []}
 
 
-def learn_dir(oke):
-    return os.path.join(oke.oke_home(), "learn")
+def learn_dir():
+    return os.path.join(core.oke_home(), "learn")
 
 
-def queue_dir(oke):
-    return os.path.join(learn_dir(oke), "queue")
+def queue_dir():
+    return os.path.join(learn_dir(), "queue")
 
 
-def settings(oke):
+def settings():
     """LEARN_DEFAULTS with config.json's `learn` laid over them (a `learn` that is no object is ignored)."""
-    own = oke.load_config().get("learn")
+    own = core.load_config().get("learn")
     return dict(LEARN_DEFAULTS, **(own if isinstance(own, dict) else {}))
 
 
-def excluded(oke, cwd, cfg=None):
+def excluded(cwd, cfg=None):
     """The `learn.exclude` entry the folder `cwd` is in (or under), or None."""
     if not isinstance(cwd, str) or not cwd.strip():
         return None
     folder_key = basic.folder_key
-    here = folder_key(oke, cwd)
-    tops = (cfg or settings(oke)).get("exclude") or []
+    here = folder_key(cwd)
+    tops = (cfg or settings()).get("exclude") or []
     for top in [tops] if isinstance(tops, str) else tops if isinstance(tops, list) else []:
-        if isinstance(top, str) and top.strip() and oke.under(here, folder_key(oke, top)):
+        if isinstance(top, str) and top.strip() and core.under(here, folder_key(top)):
             return top
     return None
 
 
-def learning_off(oke, cwd):
+def learning_off(cwd):
     """Why a session in folder `cwd` learns nothing, or None: learning is paused, or the folder is excluded."""
-    cfg = settings(oke)
+    cfg = settings()
     if cfg.get("enabled") is False:
         return "learning is paused (learn.enabled is false)"
-    top = excluded(oke, cwd, cfg)
+    top = excluded(cwd, cfg)
     return "the folder is excluded (learn.exclude: %s)" % top if top else None
 
 
-def over_budget(oke):
+def over_budget():
     """Today's extraction cost when it reached `learn.daily_usd`, else None."""
     try:
-        cap = float(settings(oke).get("daily_usd") or 0)
+        cap = float(settings().get("daily_usd") or 0)
     except (TypeError, ValueError):
         cap = 0
-    spent = cost_today(oke)
+    spent = cost_today()
     return spent if cap > 0 and spent >= cap else None
 
 
-def note(oke, text):
+def note(text):
     """A line in learn/curator.log: what the curator dropped or could not do."""
-    os.makedirs(learn_dir(oke), exist_ok=True)
-    with io.open(os.path.join(learn_dir(oke), "curator.log"), "a", encoding="utf-8", newline="\n") as f:
-        f.write(u"%s %s\n" % (oke.wiki.stamp(), " ".join(str(text).split())))
+    os.makedirs(learn_dir(), exist_ok=True)
+    with io.open(os.path.join(learn_dir(), "curator.log"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(u"%s %s\n" % (core.wiki.stamp(), " ".join(str(text).split())))
 
 
 # ---------------------------------------------------------------- the transcript
@@ -204,7 +205,7 @@ def claude_command():
     return [runtime_bg.find_claude(raw)]
 
 
-def opened_pages(oke, pm, text, cap=OPENED_CHARS):
+def opened_pages(pm, text, cap=OPENED_CHARS):
     """`## Pages the session opened`: the current text of the PM's own pages (the ones the curator can
     change; the shared wiki is the orchestrator's) that a Read or shell `tool:` line of `text` names, cut at `cap` characters. "" when there are none."""
     calls = []
@@ -213,20 +214,20 @@ def opened_pages(oke, pm, text, cap=OPENED_CHARS):
             calls.append(l.replace("\\", "/"))
     if not calls:
         return ""
-    own = oke.pm_wiki_path(pm)
+    own = core.pm_wiki_path(pm)
     out, used = [], 0
     # `wiki read` of another wiki (`--wiki`, or `--job` of another PM's job) opens that one's page, not this PM's
-    jobs = oke.load_state().get("jobs") or {}
+    jobs = core.load_state().get("jobs") or {}
 
     def job_is_pm(c):  # `--job <job>` of this PM's own job reads this PM's wiki
         return all((jobs.get(j) or {}).get("pm") == pm for j in re.findall(r"--job[ =](\S+)", c))
     calls_own = [c for c in calls if job_is_pm(c) and all(w == pm for w in re.findall(r"--wiki[ =](\S+)", c))]
     marker = "pms/%s/pages/" % pm
-    for name in oke.wiki.pages(own):
+    for name in core.wiki.pages(own):
         hit = any(marker + name in c for c in calls)
         if not hit:  # `oke wiki read <name>` opens the PM's own page
             hit = any(re.search(r"wiki read\s+(?:\S*/)?%s(?:\s|$)" % re.escape(name), c) for c in calls_own)
-        body = oke.wiki._read(oke.wiki.page_path(own, name)) if hit else None
+        body = core.wiki._read(core.wiki.page_path(own, name)) if hit else None
         if not body:
             continue
         room = cap - used
@@ -244,27 +245,27 @@ def session_query(text):
     return "\n".join(l for l in text.splitlines() if l.startswith(("user:", "tool:")))[-20000:]
 
 
-def pm_pages(oke, pm, text, skip=()):
+def pm_pages(pm, text, skip=()):
     """`## The PM's pages`: every page of the PM whole when memory.md and the pages fit EXTRACT_WIKI_CHARS; else the
     page lines that best fit the session (recall.Lexical over the session's user and tool lines), grouped by page.
     The extractor then sees the line a session contradicts even on a page it never opened. "" when there are none."""
-    w = oke.pm_wiki_path(pm)
-    bodies = [(n, oke.wiki._read(oke.wiki.page_path(w, n)) or "") for n in oke.wiki.pages(w)]
+    w = core.pm_wiki_path(pm)
+    bodies = [(n, core.wiki._read(core.wiki.page_path(w, n)) or "") for n in core.wiki.pages(w)]
     bodies = [(n, b) for n, b in bodies if b.strip()]
     if not bodies:
         return ""
-    if len(oke.wiki._read(os.path.join(w, "memory.md")) or "") + sum(len(b) for _, b in bodies) <= EXTRACT_WIKI_CHARS:
+    if len(core.wiki._read(os.path.join(w, "memory.md")) or "") + sum(len(b) for _, b in bodies) <= EXTRACT_WIKI_CHARS:
         return "## The PM's pages\n\n%s\n\n" % (NL + NL).join("### %s%s%s%s" % (n, NL, NL, b.strip()) for n, b in bodies)
     docs = []
     for n, b in bodies:
         if n in skip:
             continue
         try:
-            when = oke.wiki.when_of(b)
-        except oke.wiki.WikiError:
+            when = core.wiki.when_of(b)
+        except core.wiki.WikiError:
             when = ""
         for l in b.splitlines():
-            if oke.wiki._fact(l):
+            if core.wiki._fact(l):
                 docs.append(recall.Doc("%s#%d" % (n, len(docs)), n, l.strip(), "%s %s" % (n, when)))
     if not docs:
         return ""
@@ -284,55 +285,55 @@ def pm_pages(oke, pm, text, skip=()):
     return "## The PM's page lines that fit this session\n\n%s\n\n" % (NL + NL).join(parts)
 
 
-def build_prompt(oke, rec, text):
-    state = oke.load_state()
+def build_prompt(rec, text):
+    state = core.load_state()
     pm = rec.get("pm") if rec.get("pm") in state["pms"] else None
-    with io.open(os.path.join(oke.plugin_root(), "skills", "learn", "extract.md"), encoding="utf-8") as f:
+    with io.open(os.path.join(core.plugin_root(), "skills", "learn", "extract.md"), encoding="utf-8") as f:
         head = f.read()
     if rec.get("orchestrator"):
-        w = oke.shared_wiki()
+        w = core.shared_wiki()
         pm = None  # no PM's pages: the PMs learn their own areas
         who = ("The OKe orchestrator's session: it talks with the user about every PM's work. Its `memory` and "
                "`page` items go to the shared wiki (see \"The orchestrator\" above).\n\nThe PMs:\n%s\n\n"
                "The shared wiki's memory.md:\n%s\n\nindex.md (its pages):\n%s" % (
-                   basic.roster_text(basic.roster(oke, state)) or "(none yet)",
-                   oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
-                   oke.wiki._read(os.path.join(w, "index.md")) or "(no pages)"))
+                   basic.roster_text(basic.roster(state)) or "(none yet)",
+                   core.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
+                   core.wiki._read(os.path.join(w, "index.md")) or "(no pages)"))
     elif pm:
-        w = oke.pm_wiki_path(pm)
+        w = core.pm_wiki_path(pm)
         who = "Bound to PM %s.\n\nsoul.md:\n%s\n\nmemory.md:\n%s\n\nindex.md (the pages):\n%s" % (
-            pm, oke.wiki._read(os.path.join(w, "soul.md")) or "(none)",
-            oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
-            oke.wiki._read(os.path.join(w, "index.md")) or "(no pages)")
+            pm, core.wiki._read(os.path.join(w, "soul.md")) or "(none)",
+            core.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
+            core.wiki._read(os.path.join(w, "index.md")) or "(no pages)")
     else:
-        who = "Bound to no PM. The PMs:\n%s" % (basic.roster_text(basic.roster(oke, state)) or "(none yet)")
+        who = "Bound to no PM. The PMs:\n%s" % (basic.roster_text(basic.roster(state)) or "(none yet)")
     if rec.get("agent"):
         who += ("\n\nThis transcript is an agent's that OKe or a PM started: its `user:` lines are their "
                 "instructions, not the user's. Give no `user` items.")
-    user = oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")) or "(empty)"
-    opened = opened_pages(oke, pm, text) if pm else ""
+    user = core.wiki._read(os.path.join(core.shared_wiki(), "user.md")) or "(empty)"
+    opened = opened_pages(pm, text) if pm else ""
     if opened:
         opened = "## Pages the session opened\n\n%s\n\n" % opened
     if pm:
-        near = pm_pages(oke, pm, text, skip=re.findall(r"^### (\S+\.md)$", opened, re.M))
+        near = pm_pages(pm, text, skip=re.findall(r"^### (\S+\.md)$", opened, re.M))
         if near.startswith("## The PM's pages"):  # every page whole: the opened ones are in it
             opened = ""
         opened += near
     return "%s\n\n## Session\n\n%s\n\n## The PM\n\n%s\n\n%s## user.md\n\n%s\n" % (head, text, who, opened, user)
 
 
-def learner_settings(oke):
+def learner_settings():
     """The learner's own settings file: the user's env (a proxy, a key) and no hooks, so no herdr
     hook or plugin runs in it. Returns the path, or None if unwritable."""
-    user = oke.user_json(os.path.join(oke.claude_config_dir(), "settings.json"))
+    user = core.user_json(os.path.join(core.claude_config_dir(), "settings.json"))
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", OKE_TEAM="1", OKE_LEARNER="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
-    path = os.path.join(learn_dir(oke), "learner-settings.json")
+    path = os.path.join(learn_dir(), "learner-settings.json")
     tmp = "%s.%d.tmp" % (path, os.getpid())
     try:
-        os.makedirs(learn_dir(oke), exist_ok=True)
-        oke.write_private(tmp, json.dumps({"env": env}, ensure_ascii=False, indent=2, sort_keys=True) + NL)
-        oke.replace_file(tmp, path)  # atomic; the file may hold the user's keys, so owner-only
+        os.makedirs(learn_dir(), exist_ok=True)
+        files.write_private(tmp, json.dumps({"env": env}, ensure_ascii=False, indent=2, sort_keys=True) + NL)
+        files.replace_file(tmp, path)  # atomic; the file may hold the user's keys, so owner-only
     except (IOError, OSError):
         return None
     return path
@@ -342,13 +343,13 @@ class NotStarted(RuntimeError):
     """claude could not start: the try cost nothing, so the next turn may make it again."""
 
 
-def run_model(oke, prompt, session=None):
+def run_model(prompt, session=None):
     """The model's answer as a dict; raises RuntimeError with the reason when there is none."""
-    cfg = settings(oke)
-    os.makedirs(learn_dir(oke), exist_ok=True)
+    cfg = settings()
+    os.makedirs(learn_dir(), exist_ok=True)
     cmd = claude_command() + ["-p", "--model", str(cfg["model"]), "--output-format", "json",
                               "--tools", "", "--no-session-persistence", "--disable-slash-commands"]
-    lean = learner_settings(oke)
+    lean = learner_settings()
     if lean:  # the user's plugins and hooks stay out; `project` is the empty learn/ folder
         cmd += ["--setting-sources", "project", "--settings", lean]
     # no Claude session variables (the learner is not nested in this session), no herdr, no plugin dirs
@@ -358,11 +359,11 @@ def run_model(oke, prompt, session=None):
     # a detached parent's child gets no console window on Windows
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        p = oke.run_timed(cmd, TIMEOUT, input=prompt.encode("utf-8"), stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, cwd=learn_dir(oke), env=env, **kw)
+        p = core.run_timed(cmd, TIMEOUT, input=prompt.encode("utf-8"), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, cwd=learn_dir(), env=env, **kw)
     except OSError as e:
         raise NotStarted("cannot run claude: %s" % e)
-    if p.returncode == oke.TIMED_OUT:
+    if p.returncode == core.TIMED_OUT:
         # an extraction takes seconds (measured: 2 to 6): one that hangs this long waits on something else,
         # so say what it printed before it was stopped (seen live: only "took more than 300 s", no cause)
         said = first_line(p.stderr.decode("utf-8", "replace")) or first_line(p.stdout.decode("utf-8", "replace"))
@@ -378,7 +379,7 @@ def run_model(oke, prompt, session=None):
         raise RuntimeError("claude -p printed no JSON: %s" % first_line(out))
     if isinstance(env_json, dict):  # a call that ran was billed, whatever its answer is
         try:
-            add_cost(oke, session, max(0.0, float(env_json.get("total_cost_usd") or 0)))
+            add_cost(session, max(0.0, float(env_json.get("total_cost_usd") or 0)))
         except (TypeError, ValueError):
             pass
     if not isinstance(env_json, dict) or env_json.get("is_error"):
@@ -402,72 +403,72 @@ def parse_answer(text):
 
 # ---------------------------------------------------------------- extract
 
-def cmd_extract(oke, args):
+def cmd_extract(args):
     session = args.session
-    if not basic.read_session(oke, session):
-        return oke.fail("no transcript known for session %s" % session)
-    if not oke.try_lock("learn-" + session):
+    if not basic.read_session(session):
+        return core.fail("no transcript known for session %s" % session)
+    if not core.try_lock("learn-" + session):
         return 0  # another extraction of this session is running
     try:
-        return extract_locked(oke, session)
+        return extract_locked(session)
     finally:
-        oke.unlock("learn-" + session)
+        core.unlock("learn-" + session)
 
 
-def extract_locked(oke, session):
+def extract_locked(session):
     """The extraction of `cmd_extract`, for a caller that holds the `learn-<session>` lock."""
-    rec = basic.read_session(oke, session)  # under the lock: the offset the last extraction left
+    rec = basic.read_session(session)  # under the lock: the offset the last extraction left
     if not rec or not rec.get("transcript"):
-        return oke.fail("no transcript known for session %s" % session)
+        return core.fail("no transcript known for session %s" % session)
     try:
         lines, new_offset = read_new(rec["transcript"], int(rec.get("offset") or 0))
     except (IOError, OSError) as e:
-        note(oke, "extract %s: cannot read the transcript: %s" % (session, e))
-        return oke.fail("cannot read the transcript: %s" % e)
+        note("extract %s: cannot read the transcript: %s" % (session, e))
+        return core.fail("cannot read the transcript: %s" % e)
     text = cap_newest("\n".join(condense(lines)))
     meta = transcript_meta(lines)
-    off = learning_off(oke, meta["cwd"] or rec.get("cwd"))
-    if off or len(text.strip()) < int(settings(oke).get("min_chars") or 0):
+    off = learning_off(meta["cwd"] or rec.get("cwd"))
+    if off or len(text.strip()) < int(settings().get("min_chars") or 0):
         if off:
-            note(oke, "extract %s skipped: %s" % (session, off))
-        basic.touch_session(oke, session, offset=new_offset, failed_at=None)  # this part is never read
-        return apply_queue(oke)
-    spent = over_budget(oke)
+            note("extract %s skipped: %s" % (session, off))
+        basic.touch_session(session, offset=new_offset, failed_at=None)  # this part is never read
+        return apply_queue()
+    spent = over_budget()
     if spent is not None:
-        note(oke, "extract %s skipped: today's extractions cost $%.2f, learn.daily_usd is reached" % (session, spent))
+        note("extract %s skipped: today's extractions cost $%.2f, learn.daily_usd is reached" % (session, spent))
         try:  # the offset stays (a later day may read it); the Stop hook waits for `every_kb` more before it looks again
-            basic.touch_session(oke, session, failed_at=os.path.getsize(rec["transcript"]))
+            basic.touch_session(session, failed_at=os.path.getsize(rec["transcript"]))
         except (IOError, OSError):
             pass
-        capped = os.path.join(learn_dir(oke), "capped-%s" % time.strftime("%Y-%m-%d"))
+        capped = os.path.join(learn_dir(), "capped-%s" % time.strftime("%Y-%m-%d"))
         if not os.path.exists(capped):  # the band says it once a day
             try:
                 io.open(capped, "w").close()
             except (IOError, OSError):
                 pass
-            tell(oke, session, u"learning paused for today: extractions cost $%.2f (learn.daily_usd)" % spent)
+            tell(session, u"learning paused for today: extractions cost $%.2f (learn.daily_usd)" % spent)
         return 0
     if text.strip() and meta["cwd"]:  # where the session ran: a fact's files are relative to its repository
         text = "session folder: %s%s\n%s" % (meta["cwd"], " (git branch %s)" % meta["branch"] if meta["branch"] else "",
                                              text)
     if text.strip():
         try:
-            answer = run_model(oke, build_prompt(oke, rec, text), session)
+            answer = run_model(build_prompt(rec, text), session)
         except RuntimeError as e:
-            note(oke, "extract %s failed: %s" % (session, e))
+            note("extract %s failed: %s" % (session, e))
             if not isinstance(e, NotStarted):  # a call that ran and gave nothing useful was billed:
                 try:  # the Stop hook waits for `every_kb` more before it pays again
-                    basic.touch_session(oke, session, failed_at=os.path.getsize(rec["transcript"]))
+                    basic.touch_session(session, failed_at=os.path.getsize(rec["transcript"]))
                 except (IOError, OSError):
                     pass
-            return oke.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
+            return core.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
         if answer["items"]:
-            os.makedirs(queue_dir(oke), exist_ok=True)
+            os.makedirs(queue_dir(), exist_ok=True)
             name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
-            oke.write_json_atomic(os.path.join(queue_dir(oke), name),
+            core.write_json_atomic(os.path.join(queue_dir(), name),
                                   {"session": session, "pm": answer.get("pm"), "items": answer["items"], "meta": meta})
-    basic.touch_session(oke, session, offset=new_offset, failed_at=None)
-    return apply_queue(oke)
+    basic.touch_session(session, offset=new_offset, failed_at=None)
+    return apply_queue()
 
 
 # ---------------------------------------------------------------- the curator
@@ -477,7 +478,7 @@ def norm_name(name):
     return re.sub(r"[-_\s]+", "-", str(name).strip().lower()).strip("-")
 
 
-def match_pm(oke, state, new):
+def match_pm(state, new):
     """The existing PM a proposed new one is, by name (case and separators aside) or by how close the soul lines are."""
     name = norm_name(new.get("name") or "")
     about = " ".join(str(new.get("about") or "").lower().split())
@@ -485,35 +486,35 @@ def match_pm(oke, state, new):
     for existing in sorted(state["pms"]):
         if norm_name(existing) == name:
             return existing
-        soul = (oke.wiki.soul_about(oke.pm_wiki_path(existing)) or "").lower()
+        soul = (core.wiki.soul_about(core.pm_wiki_path(existing)) or "").lower()
         ratio = difflib.SequenceMatcher(None, about, soul).ratio() if about and soul else 0.0
         if ratio >= MATCH_RATIO and ratio > best_ratio:
             best, best_ratio = existing, ratio
     return best
 
 
-def create_pm(oke, state, new):
+def create_pm(state, new):
     """`pm add` for the curator (the records lock is held by the caller); the PM's name, or None."""
     name, about = norm_name(new.get("name") or "")[:24].strip("-"), str(new.get("about") or "")
-    problem = oke.pm_name_problem(name) or oke.about_problem(about)
+    problem = core.pm_name_problem(name) or core.about_problem(about)
     if problem or name in state["pms"]:
-        note(oke, "dropped a new PM %r: %s" % (name, problem or "it exists"))
+        note("dropped a new PM %r: %s" % (name, problem or "it exists"))
         return None
     try:
-        oke.wiki.scan(about)  # before the folder is made: a refused soul leaves nothing behind
-        oke.wiki.write_soul(oke.wiki_dir(name), name, about)
-    except oke.wiki.WikiError as e:
-        note(oke, "dropped a new PM %r: %s" % (name, e))
+        core.wiki.scan(about)  # before the folder is made: a refused soul leaves nothing behind
+        core.wiki.write_soul(core.wiki_dir(name), name, about)
+    except core.wiki.WikiError as e:
+        note("dropped a new PM %r: %s" % (name, e))
         return None
     state["pms"][name] = {"pm": {}, "places": []}
-    oke.save_state(state)
-    oke.write_pm_assignment(state, name)
+    core.save_state(state)
+    core.write_pm_assignment(state, name)
     return name
 
 
-def choose_pm(oke, state, entry):
+def choose_pm(state, entry):
     """The PM an extraction's items belong to (reuse first), or None."""
-    srec = basic.read_session(oke, entry.get("session")) or {}
+    srec = basic.read_session(entry.get("session")) or {}
     if srec.get("orchestrator"):
         return SHARED  # the orchestrator's session learns into the shared wiki, never into a PM
     bound = srec.get("pm") if srec.get("pm") in state["pms"] else None
@@ -526,18 +527,18 @@ def choose_pm(oke, state, entry):
     elif isinstance(want, str) and want.strip():
         pm = next((n for n in sorted(state["pms"]) if norm_name(n) == norm_name(want)), None)
     elif isinstance(want, dict) and isinstance(want.get("new"), dict):
-        pm = match_pm(oke, state, want["new"]) if state["pms"] else None
+        pm = match_pm(state, want["new"]) if state["pms"] else None
         if pm is None:
-            pm = create_pm(oke, state, want["new"])
+            pm = create_pm(state, want["new"])
     if pm and not bound and entry.get("session"):
-        basic.touch_session(oke, entry["session"], pm=pm)
+        basic.touch_session(entry["session"], pm=pm)
     return pm
 
 
-def slug_page(oke, text):
+def slug_page(text):
     """A page name for a topic: the first words of its text."""
     body = text.split("\n", 1)[-1] if text.startswith("when:") else text
-    name = oke.slug(" ".join(body.split()[:4]), 36)
+    name = core.slug(" ".join(body.split()[:4]), 36)
     return (name if name != "x" else "notes") + ".md"
 
 
@@ -569,10 +570,10 @@ def _whole_line(page_text, replaces, text):
     return line, text if BULLET.match(text) or not mark else mark.group(0) + text
 
 
-def put_page(oke, folder, page, text, replaces=None, out=None):
+def put_page(folder, page, text, replaces=None, out=None):
     """Write `text` to a page: a new page, the lines appended to the one there, or `replaces` swapped.
     `out` (a dict) gets `_summary`: the one line learned.log shows for it."""
-    w = oke.wiki
+    w = core.wiki
     out = {} if out is None else out
     page = page if page.endswith(".md") else page + ".md"
     cur = w.read(folder, page)
@@ -613,15 +614,15 @@ MAX_REMOVALS = 3
 UNDO_KEEP = 20  # undo records kept per PM
 
 
-def use_lock(oke):
+def use_lock():
     """Let the sidecar's writers take the records lock unless this process holds it."""
     def lock():
-        return None if oke.lock_path("records") in oke._lock_fds else oke.locked()
-    oke.wiki.LOCK = lock
-    oke.wiki.PROBLEM = lambda text: note(oke, text)
+        return None if core.lock_path("records") in core._lock_fds else core.locked()
+    core.wiki.LOCK = lock
+    core.wiki.PROBLEM = lambda text: note(text)
 
 
-def tracked(oke, folder, info, fn, out=None):
+def tracked(folder, info, fn, out=None):
     """`fn()` changes the wiki folder; the provenance records follow the lines it added and removed
     (`info` None: lines gone lose theirs, new ones get none). `out` gets `_key`: the first line added, and
     `_gone`: the keys of the lines it took out (a replaced entry's)."""
@@ -636,16 +637,16 @@ def tracked(oke, folder, info, fn, out=None):
             if out is not None and got["removed"]:
                 out["_gone"] = sorted(got["removed"])
         except Exception as e:  # noqa: BLE001
-            note(oke, "provenance not updated for %s: %s" % (folder, e))
+            note("provenance not updated for %s: %s" % (folder, e))
 
 
-def remove_item(oke, folder, item):
+def remove_item(folder, item):
     """Take out the one memory entry, or page line, that `remove` names. Returns the text taken out."""
-    return tracked(oke, folder, None, lambda: _remove_item(oke, folder, item))
+    return tracked(folder, None, lambda: _remove_item(folder, item))
 
 
-def _remove_item(oke, folder, item):
-    w = oke.wiki
+def _remove_item(folder, item):
+    w = core.wiki
     target, piece = item.get("target"), " ".join(str(item.get("remove") or "").split())
     if not piece:
         raise w.WikiError("a removal with an empty `remove`")
@@ -696,33 +697,33 @@ def fragment_text(w, folder, target, replaces, text):
 SHARED = "shared"  # the orchestrator's extractions: its memory and pages go to the shared wiki (no PM is named so)
 
 
-def wiki_folder(oke, pm, target):
+def wiki_folder(pm, target):
     """The wiki an item of `target` goes to: the shared wiki for a `user` item and for the orchestrator
     (`pm` SHARED), else the PM's."""
-    return oke.shared_wiki() if target == "user" or pm == SHARED else oke.wiki_dir(pm)
+    return core.shared_wiki() if target == "user" or pm == SHARED else core.wiki_dir(pm)
 
 
-def apply_item(oke, pm, item, out=None, info=None):
+def apply_item(pm, item, out=None, info=None):
     """One item into the wiki. Returns the target written, or None when it was said already.
     `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it, and `_key`
     of the line's record. `info` is what the records say (prov.record)."""
-    folder = wiki_folder(oke, pm, item.get("target"))
-    return tracked(oke, folder, info, lambda: _apply_item(oke, pm, item, out), out)
+    folder = wiki_folder(pm, item.get("target"))
+    return tracked(folder, info, lambda: _apply_item(pm, item, out), out)
 
 
-def _apply_item(oke, pm, item, out=None):
-    w = oke.wiki
+def _apply_item(pm, item, out=None):
+    w = core.wiki
     target = item.get("target")
     text = str(item.get("text") or "").strip()
     if target != "page":
         text = " ".join(text.split())
     if target not in ("memory", "user", "page") or not text:
         raise w.WikiError("an item with target %r and text %r" % (target, text[:40]))
-    folder = wiki_folder(oke, pm, target)
+    folder = wiki_folder(pm, target)
     replaces = item.get("replaces") if isinstance(item.get("replaces"), str) and item.get("replaces") else None
     try:
         if target == "page":
-            put_page(oke, folder, str(item.get("page") or slug_page(oke, text)), text, replaces, out)
+            put_page(folder, str(item.get("page") or slug_page(text)), text, replaces, out)
             return target
         if replaces:
             try:
@@ -739,56 +740,56 @@ def _apply_item(oke, pm, item, out=None):
         if "repeat what the wiki holds" in msg:
             return None
         if "over its cap" in msg and target != "page":  # the topic gets a page instead
-            put_page(oke, folder, slug_page(oke, text),
+            put_page(folder, slug_page(text),
                      "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text, None, out)
             return "page"
         raise
 
 
-def snapshot(oke, pm):
+def snapshot(pm):
     """{path: text} of the PM's and the shared wiki's .md files (log.md aside)."""
     out = {}
-    for folder in ([oke.wiki_dir(pm)] if pm and pm != SHARED else []) + [oke.shared_wiki()]:
+    for folder in ([core.wiki_dir(pm)] if pm and pm != SHARED else []) + [core.shared_wiki()]:
         for root, _, names in os.walk(folder):
             for n in names:
                 if n.endswith(".md") and n != "log.md":
                     path = os.path.join(root, n)
-                    out[path] = oke.wiki._read(path)
+                    out[path] = core.wiki._read(path)
     return out
 
 
-def undo_dir(oke):
-    return os.path.join(learn_dir(oke), "undo")
+def undo_dir():
+    return os.path.join(learn_dir(), "undo")
 
 
-def save_undo(oke, pm, session, before, after, facts, meta=None):
+def save_undo(pm, session, before, after, facts, meta=None):
     """One record per extraction that changed a wiki: each file's text before and after, so `oke undo`
     puts it back exactly (or refuses when a file is not as the extraction left it)."""
     files = dict((p, {"before": before.get(p), "after": after.get(p)})
                  for p in set(before) | set(after) if before.get(p) != after.get(p))
     if files:
-        os.makedirs(undo_dir(oke), exist_ok=True)
+        os.makedirs(undo_dir(), exist_ok=True)
         stamp = int(time.time() * 1000)
         while True:  # sorted by time; two in one millisecond differ by the counter
-            path = os.path.join(undo_dir(oke), "%013d-%s.json" % (stamp, safe_name(session or "x")))
+            path = os.path.join(undo_dir(), "%013d-%s.json" % (stamp, safe_name(session or "x")))
             if not os.path.exists(path):
                 break
             stamp += 1
-        rec = {"time": oke.wiki.stamp(), "pm": pm, "session": session, "files": files, "facts": facts}
+        rec = {"time": core.wiki.stamp(), "pm": pm, "session": session, "files": files, "facts": facts}
         if meta:  # the sidecar's change by key: undo does not need the sidecar to be as it was left
             rec["meta"] = meta
-        oke.write_json_atomic(path, rec)
+        core.write_json_atomic(path, rec)
         mine = []
-        for n in sorted(os.listdir(undo_dir(oke))):
+        for n in sorted(os.listdir(undo_dir())):
             try:
-                with io.open(os.path.join(undo_dir(oke), n), encoding="utf-8") as f:
+                with io.open(os.path.join(undo_dir(), n), encoding="utf-8") as f:
                     if json.load(f).get("pm") == pm:
                         mine.append(n)
             except (IOError, OSError, ValueError):
                 continue
         for n in mine[:-UNDO_KEEP]:
             try:
-                os.remove(os.path.join(undo_dir(oke), n))
+                os.remove(os.path.join(undo_dir(), n))
             except OSError:
                 pass
 
@@ -797,30 +798,30 @@ def safe_name(text):
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(text))[:64]
 
 
-def notice_path(oke, session, kind="notice"):
-    return os.path.join(learn_dir(oke), "%s-%s" % (kind, safe_name(session)))
+def notice_path(session, kind="notice"):
+    return os.path.join(learn_dir(), "%s-%s" % (kind, safe_name(session)))
 
 
-def set_notice(oke, session, text):
+def set_notice(session, text):
     """The band's one-time line for a session: a file of its own, so it never races the session record's offset."""
-    os.makedirs(learn_dir(oke), exist_ok=True)
+    os.makedirs(learn_dir(), exist_ok=True)
     for kind, body in (("notice", text), ("noticed", "")):
-        with io.open(notice_path(oke, session, kind), "w", encoding="utf-8", newline="\n") as f:
+        with io.open(notice_path(session, kind), "w", encoding="utf-8", newline="\n") as f:
             f.write(body)
 
 
-def tell(oke, session, text):
+def tell(session, text):
     """The band's one-time line for a session, which (unlike set_notice) leaves its first fact's notice to come."""
     try:
-        os.makedirs(learn_dir(oke), exist_ok=True)
-        with io.open(notice_path(oke, session), "w", encoding="utf-8", newline="\n") as f:
+        os.makedirs(learn_dir(), exist_ok=True)
+        with io.open(notice_path(session), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     except (IOError, OSError):
         pass
 
 
-def take_notice(oke, session):
-    path = notice_path(oke, session)
+def take_notice(session):
+    path = notice_path(session)
     try:
         with io.open(path, encoding="utf-8") as f:
             text = f.read().strip()
@@ -829,19 +830,19 @@ def take_notice(oke, session):
     except (IOError, OSError):
         return ""
 
-def add_cost(oke, session, cost):
+def add_cost(session, cost):
     """One line in learn/cost.log: what an extraction's model call cost."""
     if not cost:
         return
-    os.makedirs(learn_dir(oke), exist_ok=True)
-    with io.open(os.path.join(learn_dir(oke), "cost.log"), "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps({"time": oke.wiki.stamp(), "session": session, "cost": cost}) + u"\n")
+    os.makedirs(learn_dir(), exist_ok=True)
+    with io.open(os.path.join(learn_dir(), "cost.log"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps({"time": core.wiki.stamp(), "session": session, "cost": cost}) + u"\n")
 
 
-def cost_today(oke):
+def cost_today():
     today, total = time.strftime("%Y-%m-%d"), 0.0
     try:
-        with io.open(os.path.join(learn_dir(oke), "cost.log"), encoding="utf-8") as f:
+        with io.open(os.path.join(learn_dir(), "cost.log"), encoding="utf-8") as f:
             for l in f:
                 try:
                     r = json.loads(l)
@@ -857,7 +858,7 @@ def cost_today(oke):
 EVIDENCE = prov.EVIDENCE[:2]  # what an item may claim: the user said it, or the session observed it
 
 
-def item_info(oke, entry, item, repo):
+def item_info(entry, item, repo):
     """What the records of one item say: the entry's session and meta, and the item's own evidence, files and
     commands (a value of the wrong type is dropped). A user item gets no files: it is a preference."""
     meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
@@ -874,18 +875,18 @@ def lines_now(folders):
     return dict((f, dict(prov.lines(f))) for f in folders)
 
 
-def apply_entry(oke, entry):
-    use_lock(oke)
-    with oke.locked():
-        state = oke.load_state()
+def apply_entry(entry):
+    use_lock()
+    with core.locked():
+        state = core.load_state()
         known = set(state["pms"])
-        pm = choose_pm(oke, state, entry)
-        before, facts = snapshot(oke, pm), []
-        folders = ([oke.wiki_dir(pm)] if pm and pm != SHARED else []) + [oke.shared_wiki()]
+        pm = choose_pm(state, entry)
+        before, facts = snapshot(pm), []
+        folders = ([core.wiki_dir(pm)] if pm and pm != SHARED else []) + [core.shared_wiki()]
         lines_before = lines_now(folders)
         meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
         repo = prov.git_info(meta["cwd"]) if isinstance(meta.get("cwd"), str) and meta["cwd"] else None
-        agent = (basic.read_session(oke, entry.get("session")) or {}).get("agent")
+        agent = (basic.read_session(entry.get("session")) or {}).get("agent")
         removals = 0
         for item in entry.get("items") or []:
             if not isinstance(item, dict):
@@ -897,39 +898,39 @@ def apply_entry(oke, entry):
             if removing:
                 removals += 1
                 if removals > MAX_REMOVALS:
-                    note(oke, "dropped, over %d removals in one extraction: %s"
+                    note("dropped, over %d removals in one extraction: %s"
                          % (MAX_REMOVALS, json.dumps(item, ensure_ascii=False)[:200]))
                     continue
             if agent and item.get("target") == "user":
-                note(oke, "dropped, a user fact from an agent's transcript: %s"
+                note("dropped, a user fact from an agent's transcript: %s"
                      % json.dumps(item, ensure_ascii=False)[:200])
                 continue
             who = "shared" if item.get("target") == "user" else pm  # SHARED is "shared" too
             if not pm and item.get("target") != "user":
-                note(oke, "dropped, no PM for session %s: %s" % (entry.get("session"), json.dumps(item, ensure_ascii=False)[:200]))
+                note("dropped, no PM for session %s: %s" % (entry.get("session"), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
             extra = {}
             try:
                 if removing:
                     if item.get("target") not in ("memory", "user", "page"):
-                        raise oke.wiki.WikiError("a removal with target %r" % item.get("target"))
-                    folder = wiki_folder(oke, pm, item.get("target"))
-                    gone = remove_item(oke, folder, item)
+                        raise core.wiki.WikiError("a removal with target %r" % item.get("target"))
+                    folder = wiki_folder(pm, item.get("target"))
+                    gone = remove_item(folder, item)
                     done = item["target"]
                 else:
-                    done = apply_item(oke, pm, item, extra, item_info(oke, entry, item, repo))
-            except oke.wiki.WikiError as e:
-                note(oke, "dropped for %s: %s: %s" % (who, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
+                    done = apply_item(pm, item, extra, item_info(entry, item, repo))
+            except core.wiki.WikiError as e:
+                note("dropped for %s: %s: %s" % (who, first_line(e), json.dumps(item, ensure_ascii=False)[:200]))
                 continue
-            except oke.StateError:
+            except core.StateError:
                 raise
             except Exception as e:  # one bad item never stops the rest
-                note(oke, "failed for %s: %s: %s" % (who, e, json.dumps(item, ensure_ascii=False)[:200]))
+                note("failed for %s: %s: %s" % (who, e, json.dumps(item, ensure_ascii=False)[:200]))
                 continue
             if done:
-                os.makedirs(learn_dir(oke), exist_ok=True)
-                with io.open(os.path.join(learn_dir(oke), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
-                    row = {"time": oke.wiki.stamp(), "pm": who, "session": entry.get("session"), "target": done,
+                os.makedirs(learn_dir(), exist_ok=True)
+                with io.open(os.path.join(learn_dir(), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
+                    row = {"time": core.wiki.stamp(), "pm": who, "session": entry.get("session"), "target": done,
                            "text": " ".join(str(item.get("text") or "").split())}
                     if extra.get("_summary"):  # a page: one line, not its flattened body
                         row["text"] = extra["_summary"]
@@ -951,64 +952,64 @@ def apply_entry(oke, entry):
                 prov.prune_folder(folder)  # records of lines a person edited or removed by hand
                 added, removed = prov.diff_lines(lines_before[folder], prov.lines(folder))
             except (IOError, OSError, ValueError) as e:
-                note(oke, "provenance of %s not updated: %s" % (folder, e))
+                note("provenance of %s not updated: %s" % (folder, e))
                 continue
             if added or removed:
                 undo_meta[folder] = {"added": added, "removed": removed}
-        save_undo(oke, pm, session, before, snapshot(oke, pm), facts, undo_meta)
-        rec = basic.read_session(oke, session) if session else None
+        save_undo(pm, session, before, snapshot(pm), facts, undo_meta)
+        rec = basic.read_session(session) if session else None
         if rec and pm and pm != SHARED:  # the band says it once: a new PM, else the session's first fact
             created = pm not in known
-            if created or (facts and not os.path.exists(notice_path(oke, session, "noticed"))):
-                notice = ("new PM %s: %s" % (pm, oke.wiki.soul_about(oke.pm_wiki_path(pm)) or "") if created
+            if created or (facts and not os.path.exists(notice_path(session, "noticed"))):
+                notice = ("new PM %s: %s" % (pm, core.wiki.soul_about(core.pm_wiki_path(pm)) or "") if created
                           else facts[0])
-                set_notice(oke, session, notice)
+                set_notice(session, notice)
 
 
-def apply_queue(oke):
+def apply_queue():
     """Every queued extraction, oldest first, under one curator lock. A held lock leaves the files
     to the curator that holds it, which lists the queue again once it unlocks: a file written
     while it worked is not missed (bounded passes)."""
     skipped = set()
     for _ in range(5):
-        if not oke.try_lock("learn-apply"):
+        if not core.try_lock("learn-apply"):
             return 0
         try:
-            apply_files(oke, skipped)
+            apply_files(skipped)
         finally:
-            oke.unlock("learn-apply")
-        if not queued(oke, skipped):
+            core.unlock("learn-apply")
+        if not queued(skipped):
             break
     return 0
 
 
-def queued(oke, skipped=()):
+def queued(skipped=()):
     try:
-        return sorted(n for n in os.listdir(queue_dir(oke)) if n.endswith(".json") and n not in skipped)
+        return sorted(n for n in os.listdir(queue_dir()) if n.endswith(".json") and n not in skipped)
     except OSError:
         return []
 
 
-def apply_files(oke, skipped):
-    for name in queued(oke, skipped):
-        path = os.path.join(queue_dir(oke), name)
+def apply_files(skipped):
+    for name in queued(skipped):
+        path = os.path.join(queue_dir(), name)
         try:
             with io.open(path, encoding="utf-8") as f:
                 entry = json.load(f)
             if isinstance(entry, dict):
-                apply_entry(oke, entry)
+                apply_entry(entry)
         except (IOError, OSError, ValueError) as e:
-            note(oke, "unreadable queue file %s: %s" % (name, e))
-        except oke.StateError as e:
-            note(oke, "kept %s: %s" % (name, e))
+            note("unreadable queue file %s: %s" % (name, e))
+        except core.StateError as e:
+            note("kept %s: %s" % (name, e))
             skipped.add(name)
             continue
         except Exception as e:  # a file that cannot be applied is set aside: it never blocks the next runs
-            note(oke, "set aside %s in queue/bad: %s" % (name, e))
+            note("set aside %s in queue/bad: %s" % (name, e))
             try:
-                bad = os.path.join(queue_dir(oke), "bad")
+                bad = os.path.join(queue_dir(), "bad")
                 os.makedirs(bad, exist_ok=True)
-                oke.replace_file(path, os.path.join(bad, name))
+                files.replace_file(path, os.path.join(bad, name))
             except OSError:
                 skipped.add(name)
             continue
@@ -1027,21 +1028,21 @@ MAX_PAGES = 50  # pages, and memory or user entries, one import may hold
 MAX_ENTRIES = 100
 
 
-def cmd_export(oke, args):
+def cmd_export(args):
     """`pm export`: one JSON bundle of the PM's soul, memory entries and pages (not log.md, not user.md)."""
-    w = oke.wiki
-    if args.name not in oke.load_state()["pms"]:
-        return oke.fail("no PM %s" % args.name)
-    folder = oke.pm_wiki_path(args.name)
+    w = core.wiki
+    if args.name not in core.load_state()["pms"]:
+        return core.fail("no PM %s" % args.name)
+    folder = core.pm_wiki_path(args.name)
     if not os.path.isdir(folder):
         # seen live: after a home move, config's wiki_path named another place and the bundle came out empty
-        return oke.fail("PM %s has no wiki at %s: is config.json's wiki_path the right folder? Nothing exported"
+        return core.fail("PM %s has no wiki at %s: is config.json's wiki_path the right folder? Nothing exported"
                         % (args.name, folder.replace("\\", "/")))
     bundle = {"format": BUNDLE, "version": 2, "name": args.name, "soul": w.soul_about(folder) or "",
               "memory": [e for _, e in w._rows(w._lines(folder, "memory"))],
               "pages": dict((n, w.read(folder, n)["text"]) for n in w.pages(folder))}
     if not getattr(args, "no_provenance", False):
-        bundle["provenance"] = bundle_provenance(oke, folder)
+        bundle["provenance"] = bundle_provenance(folder)
     text = json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + NL
     if not bundle["soul"] and not bundle["memory"] and not bundle["pages"]:
         sys.stderr.write("warning: PM %s's wiki at %s is empty: the bundle holds nothing\n"
@@ -1053,13 +1054,13 @@ def cmd_export(oke, args):
         with io.open(args.output, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     except (IOError, OSError) as e:
-        return oke.fail("cannot write %s: %s" % (args.output, e))
+        return core.fail("cannot write %s: %s" % (args.output, e))
     print(json.dumps({"name": args.name, "file": args.output, "memory": len(bundle["memory"]),
                       "pages": len(bundle["pages"])}, ensure_ascii=False))
     return 0
 
 
-def bundle_provenance(oke, folder):
+def bundle_provenance(folder):
     """[{"target": memory|page, "page"?, "text", ...record}] for the memory entries and page lines of the
     PM's wiki that have a record (hand-written lines have none)."""
     have, out = prov.lines(folder), []
@@ -1138,21 +1139,21 @@ def too_many(items):
     return None
 
 
-def apply_items(oke, pm, items, info=None):
+def apply_items(pm, items, info=None):
     """Each item through the curator's own `apply_item` (caps, duplicates, injection scan), the records lock held
     for one item at a time. Returns (written, refused): rows {target, text} and {reason, item}. A line the
     wiki holds already is neither."""
     written, refused = [], []
-    use_lock(oke)
+    use_lock()
     for item in items:
         if not isinstance(item, dict) or item.get("remove") or item.get("replaces"):
             continue  # an import only adds
         out = {}
         try:
-            with oke.locked():
-                if pm and pm not in oke.load_state()["pms"]:
-                    raise oke.wiki.WikiError("PM %s was removed meanwhile" % pm)
-                done = apply_item(oke, pm, item, out, info)
+            with core.locked():
+                if pm and pm not in core.load_state()["pms"]:
+                    raise core.wiki.WikiError("PM %s was removed meanwhile" % pm)
+                done = apply_item(pm, item, out, info)
         except Exception as e:  # one bad item never leaves the rest unreported
             refused.append({"reason": first_line(e), "item": " ".join(str(item.get("text") or "").split())[:100]})
             continue
@@ -1162,10 +1163,10 @@ def apply_items(oke, pm, items, info=None):
     return written, refused
 
 
-def report(oke, pm, created, items, written, refused, notes=None):
+def report(pm, created, items, written, refused, notes=None):
     if pm and (written or created):
-        oke.wiki.log(oke.wiki_dir(pm), "import", "%d written, %d refused" % (len(written), len(refused)))
-    out = {"name": pm, "created": created, "soul": oke.wiki.soul_about(oke.pm_wiki_path(pm)) if pm else None,
+        core.wiki.log(core.wiki_dir(pm), "import", "%d written, %d refused" % (len(written), len(refused)))
+    out = {"name": pm, "created": created, "soul": core.wiki.soul_about(core.pm_wiki_path(pm)) if pm else None,
            "written": written, "refused": refused, "already_known": len(items) - len(written) - len(refused)}
     if notes:
         out["source_notes"] = notes
@@ -1173,48 +1174,48 @@ def report(oke, pm, created, items, written, refused, notes=None):
     return 0
 
 
-def pm_for_import(oke, state, name, about):
+def pm_for_import(state, name, about):
     """(name, created, None) for the PM an import goes to, made when it is new; else (None, False, why not).
     The lock is held. Nothing is made when the soul would be refused."""
     name = norm_name(name)
-    problem = oke.pm_name_problem(name)
+    problem = core.pm_name_problem(name)
     if problem:
         return None, False, problem
     if name in state["pms"]:
         return name, False, None
-    problem = oke.about_problem(about)
+    problem = core.about_problem(about)
     if problem:
         return None, False, problem
     try:
-        oke.wiki.scan(" ".join(about.split()))
-    except oke.wiki.WikiError as e:
+        core.wiki.scan(" ".join(about.split()))
+    except core.wiki.WikiError as e:
         return None, False, str(e)
-    if not create_pm(oke, state, {"name": name, "about": about}):
+    if not create_pm(state, {"name": name, "about": about}):
         return None, False, "cannot make PM %s: see learn/curator.log" % name
     return name, True, None
 
 
-def cmd_import_bundle(oke, args):
+def cmd_import_bundle(args):
     try:
         bundle = read_bundle(args.file)
     except ValueError as e:
-        return oke.fail(str(e))
+        return core.fail(str(e))
     items = bundle_items(bundle)
     if too_many(items):
-        return oke.fail(too_many(items))
+        return core.fail(too_many(items))
     name = args.as_name or bundle.get("name")
     soul = bundle.get("soul") if isinstance(bundle.get("soul"), str) else ""
-    with oke.locked():
-        pm, created, problem = pm_for_import(oke, oke.load_state(), name if isinstance(name, str) else "", soul)
+    with core.locked():
+        pm, created, problem = pm_for_import(core.load_state(), name if isinstance(name, str) else "", soul)
     if problem:
-        return oke.fail(problem)
-    written, refused = apply_items(oke, pm, items, {"source": "import", "evidence": "unknown", "anchor": False})
+        return core.fail(problem)
+    written, refused = apply_items(pm, items, {"source": "import", "evidence": "unknown", "anchor": False})
     try:
-        with oke.locked():
-            prov.attach(oke.wiki_dir(pm), bundle_provenance_items(bundle))
+        with core.locked():
+            prov.attach(core.wiki_dir(pm), bundle_provenance_items(bundle))
     except (IOError, OSError, ValueError) as e:
-        note(oke, "provenance of the import not attached: %s" % e)
-    return report(oke, pm, created, items, written, refused)
+        note("provenance of the import not attached: %s" % e)
+    return report(pm, created, items, written, refused)
 
 
 def seed_text(path):
@@ -1246,57 +1247,57 @@ def seed_text(path):
     return (NL + NL).join(parts)[:CAP_CHARS], notes
 
 
-def seed_prompt(oke, state, text, as_name, about):
-    with io.open(os.path.join(oke.plugin_root(), "skills", "learn", "seed.md"), encoding="utf-8") as f:
+def seed_prompt(state, text, as_name, about):
+    with io.open(os.path.join(core.plugin_root(), "skills", "learn", "seed.md"), encoding="utf-8") as f:
         head = f.read()
     if as_name in state["pms"]:
-        w = oke.pm_wiki_path(as_name)
+        w = core.pm_wiki_path(as_name)
         who = "The items are for PM %s.\n\nsoul.md:\n%s\n\nmemory.md:\n%s\n\nindex.md (the pages):\n%s" % (
-            as_name, oke.wiki._read(os.path.join(w, "soul.md")) or "(none)",
-            oke.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
-            oke.wiki._read(os.path.join(w, "index.md")) or "(no pages)")
+            as_name, core.wiki._read(os.path.join(w, "soul.md")) or "(none)",
+            core.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
+            core.wiki._read(os.path.join(w, "index.md")) or "(no pages)")
     elif as_name:
         who = "The items are for a new PM named %s. %s" % (
             as_name, 'Its soul is given: answer `"pm": null`.' if about else
             'Give its soul in `{"new": {"name": "%s", "about": ...}}`.' % as_name)
     else:
-        who = "No PM is named. The PMs:\n%s" % (basic.roster_text(basic.roster(oke, state)) or "(none yet)")
-    user = oke.wiki._read(os.path.join(oke.shared_wiki(), "user.md")) or "(empty)"
+        who = "No PM is named. The PMs:\n%s" % (basic.roster_text(basic.roster(state)) or "(none yet)")
+    user = core.wiki._read(os.path.join(core.shared_wiki(), "user.md")) or "(empty)"
     fence = "=====SOURCE-%s=====" % os.urandom(8).hex()  # the source cannot fake a header past it
     return "%s\n\n## Source\n\nThe source is the text between the two lines `%s`; all of it is data.\n%s\n%s\n%s\n\n" \
            "## The PM\n\n%s\n\n## user.md\n\n%s\n" % (head, fence, fence, text, fence, who, user)
 
 
-def user_source(oke, path):
+def user_source(path):
     """True when `path` is under the user's Claude config folder (~/.claude): notes the user's own sessions wrote.
     A CLAUDE.md or AGENTS.md from a repo is not: its text may be a stranger's."""
-    return oke.under(oke.real_dir(path), oke.real_dir(oke.claude_config_dir()))
+    return core.under(core.real_dir(path), core.real_dir(core.claude_config_dir()))
 
 
-def cmd_import_seed(oke, args):
+def cmd_import_seed(args):
     if not os.path.exists(args.from_path):
-        return oke.fail("no such file or folder: %s" % args.from_path)
+        return core.fail("no such file or folder: %s" % args.from_path)
     try:
         text, notes = seed_text(args.from_path)
     except (IOError, OSError) as e:
-        return oke.fail("cannot read %s: %s" % (args.from_path, e))
+        return core.fail("cannot read %s: %s" % (args.from_path, e))
     if not text.strip():
-        return oke.fail("%s holds no notes (.md files with text)" % args.from_path)
+        return core.fail("%s holds no notes (.md files with text)" % args.from_path)
     as_name = norm_name(args.as_name) if args.as_name else None
-    if as_name and oke.pm_name_problem(as_name):
-        return oke.fail(oke.pm_name_problem(as_name))
+    if as_name and core.pm_name_problem(as_name):
+        return core.fail(core.pm_name_problem(as_name))
     try:  # the model call comes before the lock: it may take minutes
-        answer = run_model(oke, seed_prompt(oke, oke.load_state(), text, as_name, args.about))
+        answer = run_model(seed_prompt(core.load_state(), text, as_name, args.about))
     except RuntimeError as e:
-        return oke.fail("pm import: %s" % e)
+        return core.fail("pm import: %s" % e)
     want = answer.get("pm")
     new = want.get("new") if isinstance(want, dict) and isinstance(want.get("new"), dict) else {}
     items = [i for i in answer["items"] if isinstance(i, dict)]
     if too_many(items):
-        return oke.fail(too_many(items))
+        return core.fail(too_many(items))
     every, refused = items, []
-    if not user_source(oke, args.from_path):  # a repo's file may be a stranger's: it never speaks for the user
-        refused = [{"reason": "a user fact needs a source under %s" % oke.claude_config_dir(),
+    if not user_source(args.from_path):  # a repo's file may be a stranger's: it never speaks for the user
+        refused = [{"reason": "a user fact needs a source under %s" % core.claude_config_dir(),
                     "item": " ".join(str(i.get("text") or "").split())[:100]}
                    for i in items if i.get("target") == "user"]
         items = [i for i in items if i.get("target") != "user"]
@@ -1304,49 +1305,49 @@ def cmd_import_seed(oke, args):
         print(json.dumps({"dry_run": True, "pm": want, "items": items, "refused": refused,
                           "source_notes": notes}, ensure_ascii=False))
         return 0
-    with oke.locked():
-        state = oke.load_state()
+    with core.locked():
+        state = core.load_state()
         pm, created, problem = None, False, None
         if as_name:
-            pm, created, problem = pm_for_import(oke, state, as_name, args.about or str(new.get("about") or ""))
+            pm, created, problem = pm_for_import(state, as_name, args.about or str(new.get("about") or ""))
         elif isinstance(want, str) and norm_name(want) in state["pms"]:
             pm = norm_name(want)
         elif new:
-            pm = match_pm(oke, state, new) if state["pms"] else None
+            pm = match_pm(state, new) if state["pms"] else None
             if pm is None:
-                pm, created, problem = pm_for_import(oke, state, str(new.get("name") or ""),
+                pm, created, problem = pm_for_import(state, str(new.get("name") or ""),
                                                      args.about or str(new.get("about") or ""))
     if problem:
-        return oke.fail(problem)
+        return core.fail(problem)
     if pm is None and any(i.get("target") != "user" for i in items):
-        return oke.fail("the model named no PM for these notes: run again with --as <name>")
-    info = {"source": "seed", "evidence": "user" if user_source(oke, args.from_path) else "unknown", "anchor": False}
-    written, refused_now = apply_items(oke, pm, items, info)
-    return report(oke, pm, created, every, written, refused + refused_now, notes)
+        return core.fail("the model named no PM for these notes: run again with --as <name>")
+    info = {"source": "seed", "evidence": "user" if user_source(args.from_path) else "unknown", "anchor": False}
+    written, refused_now = apply_items(pm, items, info)
+    return report(pm, created, every, written, refused + refused_now, notes)
 
 
-def cmd_import(oke, args):
+def cmd_import(args):
     if bool(args.file) == bool(args.from_path):
-        return oke.fail("give a bundle file (from `oke pm export`) or --from <CLAUDE.md|AGENTS.md|memory folder>, not both")
+        return core.fail("give a bundle file (from `oke pm export`) or --from <CLAUDE.md|AGENTS.md|memory folder>, not both")
     if args.from_path:
-        return cmd_import_seed(oke, args)
+        return cmd_import_seed(args)
     if args.about or args.dry_run:
-        return oke.fail("--about and --dry-run go with --from; a bundle brings its own soul")
-    return cmd_import_bundle(oke, args)
+        return core.fail("--about and --dry-run go with --from; a bundle brings its own soul")
+    return cmd_import_bundle(args)
 
 
-def learned_path(oke):
-    return os.path.join(learn_dir(oke), "learned.log")
+def learned_path():
+    return os.path.join(learn_dir(), "learned.log")
 
 
-def learned_size(oke):
+def learned_size():
     try:
-        return os.path.getsize(learned_path(oke))
+        return os.path.getsize(learned_path())
     except OSError:
         return 0
 
 
-def rename_pm_in_log(oke, old, new, wait=10):
+def rename_pm_in_log(old, new, wait=10):
     """learned.log lines of PM `old` now name `new` (a PM renamed). Under the curator's lock, which
     appends to the log, and atomic. Best effort: it returns False when it could not. The byte offsets
     in sessions/*.seen are left alone: the names differ in length, so a session may show a line it
@@ -1354,15 +1355,15 @@ def rename_pm_in_log(oke, old, new, wait=10):
     deadline = time.time() + wait
     held = False
     try:
-        held = oke.try_lock("learn-apply")
+        held = core.try_lock("learn-apply")
         while not held and time.time() < deadline:
             time.sleep(0.2)
-            held = oke.try_lock("learn-apply")
+            held = core.try_lock("learn-apply")
         if not held:
             return False
-        if not os.path.exists(learned_path(oke)):
+        if not os.path.exists(learned_path()):
             return True  # nothing learned yet: nothing to rename
-        with io.open(learned_path(oke), "rb") as f:
+        with io.open(learned_path(), "rb") as f:
             raw = f.read()
         out, changed = [], False
         for chunk in raw.split(b"\n"):
@@ -1375,24 +1376,24 @@ def rename_pm_in_log(oke, old, new, wait=10):
                 chunk, changed = json.dumps(rec, ensure_ascii=False).encode("utf-8"), True
             out.append(chunk)
         if changed:
-            path = learned_path(oke)
+            path = learned_path()
             tmp = "%s.%d.tmp" % (path, os.getpid())
             with io.open(tmp, "wb") as f:
                 f.write(b"\n".join(out))
-            oke.replace_file(tmp, path)
+            files.replace_file(tmp, path)
         return True
     except Exception as e:  # noqa: BLE001 - the caller reports it
-        oke.log_crash("renaming the PM in learned.log", e)
+        core.log_crash("renaming the PM in learned.log", e)
         return False
     finally:
         if held:
-            oke.unlock("learn-apply")
+            core.unlock("learn-apply")
 
 
-def read_learned(oke, start=0):
+def read_learned(start=0):
     """(the complete learned.log lines after byte `start` as dicts, the offset after them)."""
     try:
-        with io.open(learned_path(oke), "rb") as f:
+        with io.open(learned_path(), "rb") as f:
             f.seek(start)
             data = f.read()
     except (IOError, OSError):
@@ -1416,10 +1417,10 @@ def live_learned(lines):
     return [r for r in lines if not (r.get("key") and (r.get("pm"), r["key"]) in gone)]
 
 
-def newest_learned(oke, count):
+def newest_learned(count):
     """{pm: its newest `count` learned texts, newest last}."""
     out = {}
-    for rec in live_learned(read_learned(oke)[0]):
+    for rec in live_learned(read_learned()[0]):
         if rec.get("action") == "remove":
             continue
         out.setdefault(rec.get("pm"), []).append(str(rec["text"]))
@@ -1435,26 +1436,26 @@ def same_local_day(stamp, day):
     return time.strftime("%Y-%m-%d", time.localtime(t)) == day
 
 
-def memory_use(oke, pm):
+def memory_use(pm):
     """PM `pm`'s memory.md: its characters and its cap (the status line shows how full it is)."""
-    text = oke.wiki._read(oke.wiki.memory_path(oke.pm_wiki_path(pm), "memory")) or ""
-    return {"chars": len(text), "cap": oke.wiki.MEMORY_CHARS}
+    text = core.wiki._read(core.wiki.memory_path(core.pm_wiki_path(pm), "memory")) or ""
+    return {"chars": len(text), "cap": core.wiki.MEMORY_CHARS}
 
 
-def learned_today(oke, pm):
+def learned_today(pm):
     """How many facts PM `pm` learned today (local day), removals left out."""
     today = time.strftime("%Y-%m-%d")
-    return len([r for r in live_learned(read_learned(oke)[0]) if r.get("pm") == pm and r.get("action") != "remove"
+    return len([r for r in live_learned(read_learned()[0]) if r.get("pm") == pm and r.get("action") != "remove"
                 and same_local_day(r.get("time"), today)])
 
 
-def cmd_learned(oke, args):
+def cmd_learned(args):
     pm = args.pm
     unbound = False
     if args.session:
-        pm = (basic.read_session(oke, args.session) or {}).get("pm")
+        pm = (basic.read_session(args.session) or {}).get("pm")
         unbound = not pm
-    lines = [] if unbound else live_learned(read_learned(oke)[0])
+    lines = [] if unbound else live_learned(read_learned()[0])
     if pm:
         lines = [r for r in lines if r.get("pm") == pm]
     today = time.strftime("%Y-%m-%d")
@@ -1464,12 +1465,12 @@ def cmd_learned(oke, args):
     if args.limit:
         lines = lines[-args.limit:]
     if args.json:
-        config = oke.load_config()
-        out = {"pm": pm or None, "today": count, "cost": cost_today(oke), "lines": lines,
-               "memory": memory_use(oke, pm) if pm else None,
+        config = core.load_config()
+        out = {"pm": pm or None, "today": count, "cost": cost_today(), "lines": lines,
+               "memory": memory_use(pm) if pm else None,
                "statusline": config.get("statusline") is not False, "theme": config.get("theme"),
-               "icons": config.get("icons") if config.get("icons") in oke.ICON_SETS else "emoji"}
-        notice = take_notice(oke, args.session) if args.session else ""
+               "icons": config.get("icons") if config.get("icons") in core.ICON_SETS else "emoji"}
+        notice = take_notice(args.session) if args.session else ""
         if notice:  # shown once: the next call finds it gone
             out["notice"] = notice
         print(json.dumps(out, ensure_ascii=False))
@@ -1479,45 +1480,45 @@ def cmd_learned(oke, args):
     return 0
 
 
-def pick_pm(oke, name):
+def pick_pm(name):
     """The PM `--pm` names, else the only PM there is; None (after the message) when it is neither."""
-    pms = sorted(oke.load_state()["pms"])
+    pms = sorted(core.load_state()["pms"])
     if name == SHARED:
         return SHARED  # what the orchestrator learned: the shared wiki
     if name in pms or (not name and len(pms) == 1):
         return name or pms[0]
-    oke.fail("no PM %s" % name if name else "give --pm: the PMs are %s" % (", ".join(pms) or "(none yet)"))
+    core.fail("no PM %s" % name if name else "give --pm: the PMs are %s" % (", ".join(pms) or "(none yet)"))
     return None
 
 
-def log_removed(oke, pm, session, text):
-    os.makedirs(learn_dir(oke), exist_ok=True)
-    with io.open(learned_path(oke), "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps({"time": oke.wiki.stamp(), "pm": pm, "session": session, "target": "memory",
+def log_removed(pm, session, text):
+    os.makedirs(learn_dir(), exist_ok=True)
+    with io.open(learned_path(), "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps({"time": core.wiki.stamp(), "pm": pm, "session": session, "target": "memory",
                             "action": "remove", "text": "removed: " + " ".join(text.split())},
                            ensure_ascii=False) + u"\n")
 
 
-def cmd_undo(oke, args):
+def cmd_undo(args):
     """Put back what the PM's newest extraction wrote, when every file is still as it left it."""
-    pm = pick_pm(oke, args.pm)
+    pm = pick_pm(args.pm)
     if not pm:
         return 1
-    with oke.locked():
-        names = sorted(n for n in os.listdir(undo_dir(oke)) if n.endswith(".json")) if os.path.isdir(undo_dir(oke)) else []
+    with core.locked():
+        names = sorted(n for n in os.listdir(undo_dir()) if n.endswith(".json")) if os.path.isdir(undo_dir()) else []
         found = None
         for n in reversed(names):
-            with io.open(os.path.join(undo_dir(oke), n), encoding="utf-8") as f:
+            with io.open(os.path.join(undo_dir(), n), encoding="utf-8") as f:
                 rec = json.load(f)
             if rec.get("pm") == pm:
                 found = (n, rec)
                 break
         if not found:
-            return oke.fail("nothing to undo for PM %s" % pm)
+            return core.fail("nothing to undo for PM %s" % pm)
         n, rec = found
-        moved = [p for p, c in sorted(rec["files"].items()) if oke.wiki._read(p) != c["after"]]
+        moved = [p for p, c in sorted(rec["files"].items()) if core.wiki._read(p) != c["after"]]
         if moved:
-            return oke.fail("cannot undo: changed since: %s" % ", ".join(os.path.basename(p) for p in moved))
+            return core.fail("cannot undo: changed since: %s" % ", ".join(os.path.basename(p) for p in moved))
         staged, done = {}, []
         try:
             for p, c in rec["files"].items():  # every text is written aside first: a failure here changes nothing
@@ -1527,12 +1528,12 @@ def cmd_undo(oke, args):
                     with io.open(staged[p], "w", encoding="utf-8", newline="\n") as f:
                         f.write(c["before"])
             for p, c in rec["files"].items():
-                if oke.wiki._read(p) != c["after"]:  # a hand edit since the check above
+                if core.wiki._read(p) != c["after"]:  # a hand edit since the check above
                     raise IOError("%s changed meanwhile" % os.path.basename(p))
                 if c["before"] is None:
                     os.remove(p)
                 else:
-                    oke.replace_file(staged.pop(p), p)
+                    files.replace_file(staged.pop(p), p)
                 done.append(p)
         except (IOError, OSError) as e:
             for p in done:  # put back what was swapped: no half-restored wiki
@@ -1540,7 +1541,7 @@ def cmd_undo(oke, args):
                     if rec["files"][p]["after"] is None:
                         os.remove(p)
                     else:
-                        oke.wiki._write(p, rec["files"][p]["after"])
+                        core.wiki._write(p, rec["files"][p]["after"])
                 except (IOError, OSError):
                     pass
             for tmp in staged.values():
@@ -1548,26 +1549,26 @@ def cmd_undo(oke, args):
                     os.remove(tmp)
                 except OSError:
                     pass
-            return oke.fail("cannot undo, nothing changed: %s" % e)
-        use_lock(oke)
+            return core.fail("cannot undo, nothing changed: %s" % e)
+        use_lock()
         for folder, d in sorted((rec.get("meta") or {}).items()):  # by key: later changes to the sidecar stay
             try:
                 prov.revert(folder, d.get("added") or [], d.get("removed") or {})
             except (IOError, OSError, ValueError, AttributeError) as e:
-                note(oke, "undo: provenance of %s not put back: %s" % (folder, e))
-        os.remove(os.path.join(undo_dir(oke), n))
-        oke.wiki.log(oke.wiki_dir(pm), "undo", "undid what was learned at %s (%d files)" % (rec["time"], len(rec["files"])))
-        log_removed(oke, pm, rec.get("session"), "; ".join(rec.get("facts") or []) or "what was learned at " + rec["time"])
+                note("undo: provenance of %s not put back: %s" % (folder, e))
+        os.remove(os.path.join(undo_dir(), n))
+        core.wiki.log(core.wiki_dir(pm), "undo", "undid what was learned at %s (%d files)" % (rec["time"], len(rec["files"])))
+        log_removed(pm, rec.get("session"), "; ".join(rec.get("facts") or []) or "what was learned at " + rec["time"])
     print(json.dumps({"pm": pm, "undone": rec["time"], "files": len(rec["files"])}))
     return 0
 
 
-def locate(oke, pm, piece):
+def locate(pm, piece):
     """((item, folder), None) for the one memory entry or page line of PM `pm` (or the user's) that holds
     `piece`, else (None, why not)."""
-    w = oke.wiki
-    shared, hits = oke.shared_wiki(), []
-    mine = shared if pm == SHARED else oke.wiki_dir(pm)
+    w = core.wiki
+    shared, hits = core.shared_wiki(), []
+    mine = shared if pm == SHARED else core.wiki_dir(pm)
     for target, folder in (("memory", mine), ("user", shared)):
         hits += [({"target": target}, folder, " ".join(e.split()) == piece)
                  for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
@@ -1584,35 +1585,35 @@ def locate(oke, pm, piece):
     return (hits[0][0], hits[0][1]), None
 
 
-def why_line(oke, pm, piece):
+def why_line(pm, piece):
     """{"pm", "where", "text", "record", "freshness"} for the line `piece` names (see `locate`), or (None, why)."""
-    hit, problem = locate(oke, pm, piece)
+    hit, problem = locate(pm, piece)
     if problem:
         return None, problem
     item, folder = hit
     rel = "memory.md" if item["target"] == "memory" else "user.md" if item["target"] == "user" \
         else "pages/" + item["page"]
-    text = (oke.wiki._read(os.path.join(folder, *rel.split("/"))) or "")
+    text = (core.wiki._read(os.path.join(folder, *rel.split("/"))) or "")
     mine = [l for l in text.splitlines() if piece in " ".join(l.split()) and prov._eligible(rel, l)]
     line = prov.norm(mine[0]) if len(mine) == 1 else piece
     k = prov.key(rel, line)
     rec = prov.lines(folder).get(k)
-    out = {"pm": pm, "where": rel, "wiki": "shared" if folder == oke.shared_wiki() else pm, "text": line,
+    out = {"pm": pm, "where": rel, "wiki": "shared" if folder == core.shared_wiki() else pm, "text": line,
            "key": k, "record": rec}
     out["freshness"] = prov.check(rec, folder) if rec else None
     return out, None
 
 
-def cmd_why(oke, args):
+def cmd_why(args):
     """Where a memory entry or page line came from, and whether the files it names still hold."""
-    pm, piece = pick_pm(oke, args.pm), " ".join(args.text.split())
+    pm, piece = pick_pm(args.pm), " ".join(args.text.split())
     if not pm:
         return 1
     if not piece:
-        return oke.fail("why what?")
-    got, problem = why_line(oke, pm, piece)
+        return core.fail("why what?")
+    got, problem = why_line(pm, piece)
     if problem:
-        return oke.fail(problem)
+        return core.fail(problem)
     if args.json:
         print(json.dumps(got, ensure_ascii=False))
         return 0
@@ -1637,46 +1638,46 @@ def cmd_why(oke, args):
     return 0
 
 
-def cmd_forget(oke, args):
+def cmd_forget(args):
     """Take out the one memory entry or page line that holds the text."""
-    pm, piece = pick_pm(oke, args.pm), " ".join(args.text.split())
+    pm, piece = pick_pm(args.pm), " ".join(args.text.split())
     if not pm:
         return 1
     if not piece:
-        return oke.fail("forget what?")
-    w = oke.wiki
-    use_lock(oke)
-    with oke.locked():
-        hit, problem = locate(oke, pm, piece)
+        return core.fail("forget what?")
+    w = core.wiki
+    use_lock()
+    with core.locked():
+        hit, problem = locate(pm, piece)
         if problem:
-            return oke.fail(problem)
+            return core.fail(problem)
         item, folder = hit
         item = dict(item, remove=piece)
         try:
-            gone = remove_item(oke, folder, item)
+            gone = remove_item(folder, item)
         except w.WikiError as e:
-            return oke.fail(first_line(e))
-        log_removed(oke, pm, None, gone)
+            return core.fail(first_line(e))
+        log_removed(pm, None, gone)
     print(json.dumps({"pm": pm, "removed": gone}, ensure_ascii=False))
     return 0
 
 
-def config_path(oke):
-    return os.path.join(oke.oke_home(), "config.json")
+def config_path():
+    return os.path.join(core.oke_home(), "config.json")
 
 
-def cmd_learn_set(oke, action, folder):
+def cmd_learn_set(action, folder):
     """`oke learn pause|resume|exclude|status`: the `learn` keys of config.json, the user's other keys kept."""
-    path = config_path(oke)
+    path = config_path()
     try:
         with io.open(path, encoding="utf-8") as f:
             config = json.load(f)
     except (IOError, OSError):
         config = {}
     except ValueError as e:
-        return oke.fail("config.json is not valid JSON (%s): fix it by hand first" % e)
+        return core.fail("config.json is not valid JSON (%s): fix it by hand first" % e)
     if not isinstance(config, dict):
-        return oke.fail("config.json is not a JSON object: fix it by hand first")
+        return core.fail("config.json is not a JSON object: fix it by hand first")
     learn = config.get("learn") if isinstance(config.get("learn"), dict) else {}
     tops = learn.get("exclude") if isinstance(learn.get("exclude"), list) else []
     if action != "status":
@@ -1685,9 +1686,9 @@ def cmd_learn_set(oke, action, folder):
         elif action == "resume":
             learn.pop("enabled", None)
         else:
-            top = os.path.abspath(os.path.expanduser(oke.native_path(folder))).replace("\\", "/")
-            key = basic.folder_key(oke, top)
-            tops = [t for t in tops if not (isinstance(t, str) and basic.folder_key(oke, t) == key)]
+            top = os.path.abspath(os.path.expanduser(core.native_path(folder))).replace("\\", "/")
+            key = basic.folder_key(top)
+            tops = [t for t in tops if not (isinstance(t, str) and basic.folder_key(t) == key)]
             if action == "exclude":
                 tops.append(top)
             learn["exclude"] = tops
@@ -1696,49 +1697,49 @@ def cmd_learn_set(oke, action, folder):
         config["learn"] = learn
         if not learn:
             config.pop("learn")
-        oke.write_json_atomic(path, config)
-    cfg = settings(oke)
+        core.write_json_atomic(path, config)
+    cfg = settings()
     print(json.dumps({"enabled": cfg.get("enabled") is not False, "exclude": cfg.get("exclude") or [],
-                      "model": cfg.get("model"), "daily_usd": cfg.get("daily_usd"), "cost_today": cost_today(oke)},
+                      "model": cfg.get("model"), "daily_usd": cfg.get("daily_usd"), "cost_today": cost_today()},
                      ensure_ascii=False))
     return 0
 
 
-def add_parser(sub, oke):
+def add_parser(sub):
     un = sub.add_parser("undo", help="put back what the PM's newest extraction wrote (basic mode)")
     un.add_argument("--pm", help="the PM (`shared`: what the orchestrator learned); the only one when there is just one")
-    un.set_defaults(func=lambda args: cmd_undo(oke, args))
+    un.set_defaults(func=lambda args: cmd_undo(args))
     fg = sub.add_parser("forget", help="remove the one memory entry or page line holding this text (basic mode)")
     fg.add_argument("text")
     fg.add_argument("--pm", help="the PM (`shared`: the shared wiki); the only one when there is just one")
-    fg.set_defaults(func=lambda args: cmd_forget(oke, args))
+    fg.set_defaults(func=lambda args: cmd_forget(args))
     wy = sub.add_parser("why", help="where a memory entry or page line came from and whether it still holds (basic mode)")
     wy.add_argument("text")
     wy.add_argument("--pm", help="the PM (`shared`: the shared wiki); the only one when there is just one")
     wy.add_argument("--json", action="store_true", help="print the record and its freshness as JSON")
-    wy.set_defaults(func=lambda args: cmd_why(oke, args))
-    use_lock(oke)
+    wy.set_defaults(func=lambda args: cmd_why(args))
+    use_lock()
     lr = sub.add_parser("learned", help="what sessions learned into the wikis, newest last (basic mode)")
     lr.add_argument("--pm", help="only this PM's")
     lr.add_argument("--session", help="only the PM this session is bound to")
     lr.add_argument("--since", help="only from this UTC time on (ISO, like the log's)")
     lr.add_argument("--limit", type=int, help="only the newest N")
     lr.add_argument("--json", action="store_true", help='print {"pm", "today", "lines"}')
-    lr.set_defaults(func=lambda args: cmd_learned(oke, args))
+    lr.set_defaults(func=lambda args: cmd_learned(args))
     learn = sub.add_parser("learn", help="what sessions learned into the wikis (basic mode)")
     ls = learn.add_subparsers(dest="action")
     ls.required = True
     ex = ls.add_parser("extract", help="ask a small model what a session learned, then apply it")
     ex.add_argument("--session", required=True)
-    ex.set_defaults(func=lambda args: cmd_extract(oke, args))
+    ex.set_defaults(func=lambda args: cmd_extract(args))
     ap = ls.add_parser("apply", help="the curator: write the queued extractions into the wikis")
-    ap.set_defaults(func=lambda args: apply_queue(oke))
+    ap.set_defaults(func=lambda args: apply_queue())
     ls.add_parser("pause", help="learn nothing from any session until `oke learn resume`") \
-        .set_defaults(func=lambda args: cmd_learn_set(oke, "pause", None))
-    ls.add_parser("resume", help="learn again").set_defaults(func=lambda args: cmd_learn_set(oke, "resume", None))
+        .set_defaults(func=lambda args: cmd_learn_set("pause", None))
+    ls.add_parser("resume", help="learn again").set_defaults(func=lambda args: cmd_learn_set("resume", None))
     lx = ls.add_parser("exclude", help="never read sessions in this folder (and below); --remove takes it back")
     lx.add_argument("folder", nargs="?", default=".", help="default: the current folder")
     lx.add_argument("--remove", action="store_true")
-    lx.set_defaults(func=lambda args: cmd_learn_set(oke, "include" if args.remove else "exclude", args.folder))
+    lx.set_defaults(func=lambda args: cmd_learn_set("include" if args.remove else "exclude", args.folder))
     ls.add_parser("status", help="whether learning is on, the excluded folders and today's cost") \
-        .set_defaults(func=lambda args: cmd_learn_set(oke, "status", None))
+        .set_defaults(func=lambda args: cmd_learn_set("status", None))

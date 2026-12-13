@@ -37,7 +37,7 @@ import runtime_bg
 import runtime_herdr
 import wiki
 from runtime_herdr import DialogError, HerdrError, session_of
-from files import replace_file, write_private, write_text_atomic  # noqa: F401 (learn.py: oke.replace_file)
+from files import write_private, write_text_atomic
 
 PHASES = ("intake", "planning", "working", "reviewing", "done", "failed")
 
@@ -345,9 +345,8 @@ def launcher_bypasses():
     caller's own session (the orchestrator starting a PM, a PM its worker, a worker its reviewer), else
     the orchestrator's. Claude Code holds a message from a session of another permission class (bypass
     or prompting) until its user approves it, so an agent starts in the class of the one that talks to it."""
-    mod = sys.modules[__name__]
     for sid in (os.environ.get("CLAUDE_CODE_SESSION_ID"), (load_state().get("orchestrator") or {}).get("session")):
-        rec = basic.read_session(mod, sid) if sid else None
+        rec = basic.read_session(sid) if sid else None
         if rec and rec.get("permission_mode"):
             return rec["permission_mode"] == "bypassPermissions"
     return False
@@ -1200,7 +1199,7 @@ def cmd_pm(args):
         out, best = [], (0, None)
         try:
             import learn  # only some commands need it: not loaded at the top
-            learned = learn.newest_learned(sys.modules[__name__], 3)
+            learned = learn.newest_learned(3)
         except Exception as e:  # noqa: BLE001 - the list shows without it
             log_crash("pm list's learned lines", e)
             learned = {}
@@ -1228,7 +1227,7 @@ def cmd_pm(args):
         return 0
     if args.action in ("export", "import"):
         import learn  # only some commands need it: not loaded at the top
-        return (learn.cmd_export if args.action == "export" else learn.cmd_import)(sys.modules[__name__], args)
+        return (learn.cmd_export if args.action == "export" else learn.cmd_import)(args)
     with locked():
         state = load_state()
         if args.action == "add":
@@ -1303,9 +1302,9 @@ def cmd_pm(args):
                     j["pm"] = args.new
             save_state(state)
             # sessions bound to it follow, and so do its learned.log lines
-            basic.rebind_sessions(sys.modules[__name__], args.name, args.new)
+            basic.rebind_sessions(args.name, args.new)
             import learn  # only some commands need it: not loaded at the top
-            log_renamed = learn.rename_pm_in_log(sys.modules[__name__], args.name, args.new)
+            log_renamed = learn.rename_pm_in_log(args.name, args.new)
             done = board_done()  # its finished cards carry over too
             if any(e.get("pm") == args.name for e in done.values()):
                 for e in done.values():
@@ -1928,7 +1927,7 @@ def job_work(args):
     if not os.path.isdir(stamp_dir):
         os.makedirs(stamp_dir)
     write_text_atomic(os.path.join(stamp_dir, WORK_STAMP), u"%d\n" % int(time.time()))
-    cmd = basic.oke_command(sys.modules[__name__])
+    cmd = basic.oke_command()
     out = {"job": args.slug, "phase": (load_state()["jobs"].get(args.slug) or {}).get("phase"),
            "cwd": shown_path(job_cwd(info)),
            "worker_prompt": "Job %s: <what this worker does>. Your oke command: %s" % (args.slug, cmd),
@@ -1984,7 +1983,7 @@ def cmd_job_review(args):
     round_path = os.path.join(os.path.dirname(path), "assignment-%s.md" % made["seq"])
     shutil.copyfile(path, round_path)
     round_path = round_path.replace("\\", "/")
-    cmd = basic.oke_command(sys.modules[__name__])
+    cmd = basic.oke_command()
     prompt = "Job %s r%s: review %s. Your oke command: %s" % (args.slug, made["seq"], round_path, cmd)
     with locked():
         state = load_state()
@@ -2765,7 +2764,7 @@ def cmd_board(args):
     state = load_state()
     try:
         import learn  # only some commands need it: not loaded at the top
-        learned = learn.newest_learned(sys.modules[__name__], 3)
+        learned = learn.newest_learned(3)
     except Exception as e:  # noqa: BLE001 - the board shows without it
         log_crash("the board's learned lines", e)
         learned = {}
@@ -2814,8 +2813,8 @@ def cmd_tick(args):
                 out["job_info"] = {}  # closing after its archive (closing_records): no job is open for it
             try:  # the status line's memory and learned-today of its role; the tick goes on without them
                 import learn  # only some commands need it: not loaded at the top
-                out["self"] = {"memory": learn.memory_use(sys.modules[__name__], key),
-                               "today": learn.learned_today(sys.modules[__name__], key)}
+                out["self"] = {"memory": learn.memory_use(key),
+                               "today": learn.learned_today(key)}
             except Exception as e:  # noqa: BLE001
                 log_crash("the status line's memory", e)
                 out["self"] = None
@@ -5860,7 +5859,7 @@ def build_parser():
 
 
     automate.add_parser(sub, lambda args: automate.cmd(args, oke_home(), native_path))
-    basic.add_parser(sub, sys.modules[__name__])
+    basic.add_parser(sub)
     return parser
 
 

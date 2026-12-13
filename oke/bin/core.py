@@ -13,7 +13,7 @@ import sys
 import time
 
 import wiki
-from files import replace_file, write_private, write_text_atomic  # noqa: F401 (basic and learn: oke.replace_file)
+from files import write_text_atomic
 
 RUNTIME_NAMES = ("herdr", "bg")  # team mode's runtimes, by the name state.json keeps
 
@@ -514,7 +514,7 @@ def main_basic(argv):
     parser = argparse.ArgumentParser(prog="oke")
     sub = parser.add_subparsers(dest="command")
     sub.required = True
-    basic.add_parser(sub, sys.modules[__name__])
+    basic.add_parser(sub)
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:

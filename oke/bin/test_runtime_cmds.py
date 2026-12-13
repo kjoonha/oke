@@ -3,7 +3,6 @@ import io
 import json
 import os
 import shutil
-import stat
 import unittest
 
 import team as oke

@@ -9,6 +9,8 @@ from unittest import mock
 
 from test_oke import SpawnBase, HERE
 import basic
+import core
+import files
 import learn
 import team as oke
 
@@ -59,12 +61,12 @@ class LearnBase(SpawnBase):
                 f.write(l + "\n")
 
     def bind(self, sid="s1", pm=None, seen=None, **fields):
-        basic.touch_session(oke, sid, pm=pm, transcript=self.transcript, **fields)
+        basic.touch_session(sid, pm=pm, transcript=self.transcript, **fields)
         if seen is not None:
-            basic.write_seen(oke, sid, seen)
+            basic.write_seen(sid, seen)
 
     def offset(self, sid="s1"):
-        return basic.read_session(oke, sid)["offset"]
+        return basic.read_session(sid)["offset"]
 
     def memory(self, pm):
         return oke.wiki._read(os.path.join(oke.pm_wiki_path(pm), "memory.md")) or ""
@@ -150,21 +152,21 @@ class TestExtract(LearnBase):
         self.say(result="no json here")
         self.assertEqual(self.extract(), 1)
         size = os.path.getsize(self.transcript)
-        self.assertEqual(basic.read_session(oke, "s1")["failed_at"], size)
+        self.assertEqual(basic.read_session("s1")["failed_at"], size)
         with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"learn": {"every_kb": 2}}, f)
         self.append(line("user", "x" * 1000))
-        self.assertFalse(basic.grown_enough(oke, "s1"))  # offset 0 is far back, but the failure was here
+        self.assertFalse(basic.grown_enough("s1"))  # offset 0 is far back, but the failure was here
         self.append(line("user", "x" * 2500))
-        self.assertTrue(basic.grown_enough(oke, "s1"))
+        self.assertTrue(basic.grown_enough("s1"))
         self.answer(None, {"target": "memory", "text": "Run tests with SHOP_ENV=test"})
         self.assertEqual(self.extract(), 0, self.err)
-        self.assertIsNone(basic.read_session(oke, "s1")["failed_at"])
+        self.assertIsNone(basic.read_session("s1")["failed_at"])
         # claude cannot start: no money spent, no mark
         self.append(line("user", "more words"))
         os.environ["OKE_CLAUDE_BIN"] = os.path.join(self.home, "no-such-claude")
         self.assertEqual(self.extract(), 1)
-        self.assertIsNone(basic.read_session(oke, "s1")["failed_at"])
+        self.assertIsNone(basic.read_session("s1")["failed_at"])
 
     def test_the_prompt_lists_the_pms_pages(self):
         self.add_pm("backend", "the API")
@@ -276,7 +278,7 @@ class TestExtract(LearnBase):
                           ("Read", {"file_path": os.path.join(w, "pages", "other.md")}))
         with io.open(self.transcript, encoding="utf-8") as f:
             text = "\n".join(learn.condense(f.read().splitlines()))
-        out = learn.opened_pages(oke, "backend", text, cap=100)
+        out = learn.opened_pages("backend", text, cap=100)
         self.assertIn("### big.md", out)
         self.assertIn("(cut at 100 characters)", out)
         self.assertNotIn("OTHER-LINE", out)
@@ -288,7 +290,7 @@ class TestExtract(LearnBase):
         for cmd, shown in (("oke wiki read tests.md", True), ("oke wiki read tests.md --wiki backend", True),
                            ("oke wiki read tests.md --wiki shared", False), ("oke wiki read tests.md --wiki design", False),
                            ("oke wiki read tests.md --job fix-b", False)):  # no such job here
-            out = learn.opened_pages(oke, "backend", "tool: Bash " + cmd)
+            out = learn.opened_pages("backend", "tool: Bash " + cmd)
             self.assertEqual("OWN-LINE" in out, shown, cmd)
 
     def test_wiki_read_with_the_job_of_this_pm_counts(self):
@@ -299,7 +301,7 @@ class TestExtract(LearnBase):
         self.write_page(oke.pm_wiki_path("backend"), "tests.md", u"when: before the tests\n- OWN-LINE\n")
         for cmd, shown in (("oke wiki read tests.md --job fix-a", True), ("oke wiki read tests.md --job fix-b", False),
                            ("oke wiki read tests.md --job nope", False)):
-            out = learn.opened_pages(oke, "backend", "tool: Bash " + cmd)
+            out = learn.opened_pages("backend", "tool: Bash " + cmd)
             self.assertEqual("OWN-LINE" in out, shown, cmd)
 
     def test_a_held_lock_leaves_quietly(self):
@@ -362,7 +364,7 @@ class TestExtract(LearnBase):
         self.assertEqual(self.extract(), 0, self.err)
         self.assertIn("- design: the web UI", self.calls()[0]["stdin"])
         self.assertIn("Run npm run lint", self.memory("design"))
-        self.assertEqual(basic.read_session(oke, "s1")["pm"], "design")  # the session is bound to it now
+        self.assertEqual(basic.read_session("s1")["pm"], "design")  # the session is bound to it now
 
     def test_no_transcript_is_an_error(self):
         self.assertEqual(self.extract("nobody"), 1)
@@ -405,7 +407,7 @@ class TestCurator(LearnBase):
         self.queue_up("s1", "backend", {"target": "memory", "text": "Migrations run with make migrate"})
         self.apply()
         self.assertIn("make migrate", self.memory("backend"))
-        self.assertEqual(basic.read_session(oke, "s1")["pm"], "backend")
+        self.assertEqual(basic.read_session("s1")["pm"], "backend")
         self.assertEqual(self.queue(), [])
 
     def test_pm_null_goes_to_the_bound_pm_else_is_dropped_and_logged(self):
@@ -429,7 +431,7 @@ class TestCurator(LearnBase):
         self.assertEqual(oke.wiki.soul_about(oke.pm_wiki_path("backend")), "the API and its database")
         self.assertTrue(os.path.exists(os.path.join(oke.pm_dir("backend"), "assignment.md")))
         self.assertIn("make test", self.memory("backend"))
-        self.assertEqual(basic.read_session(oke, "s1")["pm"], "backend")
+        self.assertEqual(basic.read_session("s1")["pm"], "backend")
 
     def test_a_new_pm_close_to_an_existing_one_is_that_one(self):
         self.add_pm("backend", "the API and its database")
@@ -453,7 +455,7 @@ class TestCurator(LearnBase):
         self.apply()
         self.assertEqual(sorted(oke.load_state()["pms"]), ["backend", "photos"])
         self.assertIn("make thumbs", self.memory("photos"))
-        self.assertEqual(basic.read_session(oke, "s1")["pm"], "photos")
+        self.assertEqual(basic.read_session("s1")["pm"], "photos")
 
     def test_a_bad_new_pm_is_dropped_not_asked_about(self):
         self.bind()
@@ -516,8 +518,8 @@ class TestCurator(LearnBase):
         self.assertEqual(len(rows), 2)  # the log keeps both
         self.assertEqual(rows[1]["replaces"], [rows[0]["key"]])
         new = "Tests run with SHOP_ENV=test pytest -q in api/"
-        self.assertEqual(learn.newest_learned(oke, 3)["backend"], [new])
-        self.assertEqual(learn.learned_today(oke, "backend"), 1)
+        self.assertEqual(learn.newest_learned(3)["backend"], [new])
+        self.assertEqual(learn.learned_today("backend"), 1)
         self.assertEqual(self.cli("learned", "--pm", "backend", "--json"), 0, self.err)
         out = json.loads(self.out)
         self.assertEqual(([r["text"] for r in out["lines"]], out["today"]), ([new], 1))
@@ -640,7 +642,7 @@ class TestCurator(LearnBase):
         self.apply()
         self.assertIn("make seed", self.memory("backend"))
         self.assertNotIn("make seed", self.memory("design"))
-        self.assertEqual(basic.read_session(oke, "s1")["pm"], "backend")
+        self.assertEqual(basic.read_session("s1")["pm"], "backend")
 
     def test_a_file_queued_while_another_curator_holds_the_lock_is_applied(self):
         self.add_pm("backend", "the API")
@@ -649,12 +651,12 @@ class TestCurator(LearnBase):
         real = learn.apply_files
         calls = []
 
-        def late(o, skipped):
-            real(o, skipped)
+        def late(skipped):
+            real(skipped)
             if not calls:  # another extraction queues a file while this curator still holds the lock
                 self.assertFalse(oke.try_lock("learn-apply"))
-                os.makedirs(learn.queue_dir(o), exist_ok=True)
-                with io.open(os.path.join(learn.queue_dir(o), "99990101T000000-s1.json"), "w", encoding="utf-8") as f:
+                os.makedirs(learn.queue_dir(), exist_ok=True)
+                with io.open(os.path.join(learn.queue_dir(), "99990101T000000-s1.json"), "w", encoding="utf-8") as f:
                     json.dump({"session": "s1", "pm": None, "items": [{"target": "memory", "text": "Second: make two"}]}, f)
             calls.append(1)
         with mock.patch.object(learn, "apply_files", late):
@@ -666,28 +668,28 @@ class TestCurator(LearnBase):
         # seen live: only "claude -p took more than 300 s", with nothing to find the cause by
         import subprocess
         hung = subprocess.CompletedProcess([], oke.TIMED_OUT, b"", b"Waiting for login...\n")
-        with mock.patch.object(oke, "run_timed", return_value=hung):
+        with mock.patch.object(core, "run_timed", return_value=hung):
             with self.assertRaises(RuntimeError) as got:
-                learn.run_model(oke, "hi")
+                learn.run_model("hi")
         self.assertIn("took more than 300 s", str(got.exception))
         self.assertIn("model sonnet", str(got.exception))
         self.assertIn("it printed: Waiting for login...", str(got.exception))
         silent = subprocess.CompletedProcess([], oke.TIMED_OUT, b"", b"")
-        with mock.patch.object(oke, "run_timed", return_value=silent):
+        with mock.patch.object(core, "run_timed", return_value=silent):
             with self.assertRaises(RuntimeError) as got:
-                learn.run_model(oke, "hi")
+                learn.run_model("hi")
         self.assertIn("printing nothing", str(got.exception))
 
     def test_the_learner_has_no_herdr_env_and_no_hooks(self):
         self.say(result=json.dumps({"pm": None, "items": []}))
         with mock.patch.dict(os.environ, {"HERDR_PANE_ID": "p1", "HERDR_ENV": "x"}):
-            with mock.patch.object(oke, "run_timed", wraps=oke.run_timed) as rt:
-                learn.run_model(oke, "hi")
+            with mock.patch.object(core, "run_timed", wraps=core.run_timed) as rt:
+                learn.run_model("hi")
         self.assertFalse([k for k in rt.call_args[1]["env"] if k.startswith("HERDR_")])
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli",
                                           "CLAUDE_CODE_PLUGIN_DIRS": "/p", "ANTHROPIC_API_KEY": "k"}):
-            with mock.patch.object(oke, "run_timed", wraps=oke.run_timed) as rt2:
-                learn.run_model(oke, "hi")
+            with mock.patch.object(core, "run_timed", wraps=core.run_timed) as rt2:
+                learn.run_model("hi")
         env = rt2.call_args[1]["env"]
         for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_PLUGIN_DIRS"):
             self.assertNotIn(k, env)
@@ -699,7 +701,7 @@ class TestCurator(LearnBase):
 
     @unittest.skipIf(os.name == "nt", "file modes are POSIX")
     def test_the_learner_settings_are_owner_only(self):
-        path = learn.learner_settings(oke)
+        path = learn.learner_settings()
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         self.assertEqual(os.listdir(os.path.dirname(path)), ["learner-settings.json"])
 
@@ -728,10 +730,10 @@ class TestCurator(LearnBase):
         self.bind("s1", pm="backend")
         real = learn.apply_item
 
-        def boom(o, pm, item, out=None, info=None):
+        def boom(pm, item, out=None, info=None):
             if "bad" in item["text"]:
                 raise ValueError("kaboom")
-            return real(o, pm, item, out, info)
+            return real(pm, item, out, info)
         self.queue_up("s1", None, {"target": "memory", "text": "a bad one"},
                       {"target": "memory", "text": "Build with make all"})
         with mock.patch.object(learn, "apply_item", boom):
@@ -766,7 +768,7 @@ class TestCurator(LearnBase):
         self.assertGreaterEqual(time.time() - t0, 0.4)
         self.assertIn("SHOP_ENV=test", self.memory("backend"))
         self.assertNotIn("SHOP_ENV=test", self.memory("design"))
-        self.assertEqual(basic.read_session(oke, "s1")["pm"], "design")
+        self.assertEqual(basic.read_session("s1")["pm"], "design")
         self.assertEqual(self.offset(), os.path.getsize(self.transcript))
 
     def test_rename_rewrites_the_pm_of_learned_lines(self):
@@ -783,7 +785,7 @@ class TestCurator(LearnBase):
         # a curator lock held past the wait leaves the log alone
         self.assertTrue(oke.try_lock("learn-apply"))
         try:
-            self.assertFalse(learn.rename_pm_in_log(oke, "api", "x", wait=0))
+            self.assertFalse(learn.rename_pm_in_log("api", "x", wait=0))
         finally:
             oke.unlock("learn-apply")
         self.assertEqual([r["pm"] for r in self.learned()], ["api", "design", "api"])
@@ -797,7 +799,7 @@ class TestCurator(LearnBase):
         self.assertEqual(self.cli("be", "design", "--session", "s1"), 0, self.err)
         self.assertIn("SHOP_ENV=test", self.memory("backend"))
         self.assertNotIn("SHOP_ENV=test", self.memory("design"))
-        self.assertEqual(basic.read_session(oke, "s1")["pm"], "design")
+        self.assertEqual(basic.read_session("s1")["pm"], "design")
         self.assertEqual(self.offset(), os.path.getsize(self.transcript))
         # nothing new: no model call; a first bind: none either
         n = len(self.calls())
@@ -950,7 +952,7 @@ class TestTrust(LearnBase):
         self.queue_up("s1", None, {"target": "memory", "text": "Only fact"})
         self.apply()
         self.cli("learned", "--session", "s1", "--json")
-        os.remove(learn.notice_path(oke, "s1", "noticed"))
+        os.remove(learn.notice_path("s1", "noticed"))
         self.queue_up("s1", None, {"remove": "Only fact", "target": "memory"})
         self.apply()
         self.cli("learned", "--session", "s1", "--json")
@@ -990,13 +992,13 @@ class TestTrustFixes(TestTrust):
 
     def test_the_notice_leaves_the_session_record_alone(self):
         self.soul_page()
-        before = basic.read_session(oke, "s1")
+        before = basic.read_session("s1")
         self.queue_up("s1", None, {"target": "memory", "text": "A fact"})
         self.apply()
-        self.assertEqual(basic.read_session(oke, "s1"), before)
+        self.assertEqual(basic.read_session("s1"), before)
         self.assertEqual(self.cli("learned", "--session", "s1", "--json"), 0)
         self.assertEqual(json.loads(self.out)["notice"], "A fact")
-        self.assertEqual(basic.read_session(oke, "s1"), before)
+        self.assertEqual(basic.read_session("s1"), before)
 
     def test_a_failing_undo_changes_nothing_and_can_be_retried(self):
         self.soul_page()
@@ -1006,14 +1008,14 @@ class TestTrustFixes(TestTrust):
                       {"target": "page", "page": "p.md", "text": "when: x\n- line"})
         self.apply()
         memory, page = self.memory("backend"), self.wiki_text("pages", "p.md")
-        real, calls = oke.replace_file, []
+        real, calls = files.replace_file, []
 
         def flaky(src, dst):
             calls.append(dst)
             if len(calls) == 1:
                 raise OSError("locked")
             return real(src, dst)
-        with mock.patch.object(oke, "replace_file", flaky):
+        with mock.patch.object(files, "replace_file", flaky):
             self.assertEqual(self.cli("undo", "--pm", "backend"), 1)
         self.assertIn("nothing changed", self.err)
         self.assertEqual(self.memory("backend"), memory)
@@ -1040,7 +1042,7 @@ class TestTrustFixes(TestTrust):
         for i in range(learn.UNDO_KEEP + 3):
             self.queue_up("s1", None, {"target": "memory", "text": "Fact number %d" % i})
             self.apply()
-        self.assertEqual(len(os.listdir(learn.undo_dir(oke))), learn.UNDO_KEEP)
+        self.assertEqual(len(os.listdir(learn.undo_dir())), learn.UNDO_KEEP)
         self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
 
     def test_two_extractions_in_one_millisecond_keep_both_records(self):
@@ -1050,7 +1052,7 @@ class TestTrustFixes(TestTrust):
             self.apply()
             self.queue_up("s1", None, {"target": "memory", "text": "Second"})
             self.apply()
-        self.assertEqual(len(os.listdir(learn.undo_dir(oke))), 2)
+        self.assertEqual(len(os.listdir(learn.undo_dir())), 2)
         self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)
         self.assertIn("First", self.memory("backend"))
         self.assertNotIn("Second", self.memory("backend"))
@@ -1093,9 +1095,9 @@ class TestHooks(LearnBase):
         for event in ("pre-compact", "session-end"):
             spawn = self.hook(event)
             self.assertEqual(spawn.call_count, 1, event)
-            self.assertEqual(spawn.call_args[0][1], "s1")
+            self.assertEqual(spawn.call_args[0][0], "s1")
             self.assertEqual(self.out.strip(), "")
-        self.assertEqual(basic.read_session(oke, "s1")["transcript"], self.transcript)
+        self.assertEqual(basic.read_session("s1")["transcript"], self.transcript)
 
     def test_learner_and_team_sessions_spawn_nothing(self):
         os.environ["OKE_LEARNER"] = "1"
@@ -1118,8 +1120,8 @@ class TestHooks(LearnBase):
         for event in ("pre-compact", "session-end"):
             spawn = self.hook(event, "pmsess")
             self.assertEqual(spawn.call_count, 1, event)
-            self.assertEqual(spawn.call_args[0][1], "pmsess")
-        rec = basic.read_session(oke, "pmsess")
+            self.assertEqual(spawn.call_args[0][0], "pmsess")
+        rec = basic.read_session("pmsess")
         self.assertEqual((rec["pm"], rec["transcript"]), ("backend", self.transcript))
         # a session state does not know, started by OKe: nothing to bind it to
         os.environ["OKE_TEAM"] = "1"
@@ -1132,11 +1134,11 @@ class TestHooks(LearnBase):
         self.assertEqual(self.out.strip(), "")  # its start gets no roster: /oke:team gives it the PMs
         spawn = self.hook("session-end", "orch")
         self.assertEqual(spawn.call_count, 1)
-        rec = basic.read_session(oke, "orch")
+        rec = basic.read_session("orch")
         self.assertEqual((rec["pm"], rec["orchestrator"], rec["agent"]), (None, True, False))
-        self.assertIn("The OKe orchestrator's session", learn.build_prompt(oke, rec, "x"))
+        self.assertIn("The OKe orchestrator's session", learn.build_prompt(rec, "x"))
         # the model names a PM: its items still go to the shared wiki, never to that PM
-        learn.apply_entry(oke, {"session": "orch", "pm": "backend", "items": [
+        learn.apply_entry({"session": "orch", "pm": "backend", "items": [
             {"target": "memory", "text": "Every product screen ships with a dark mode"},
             {"target": "user", "text": "Answer in Korean"},
             {"target": "page", "page": "products.md", "text": "when: designing a product\n- dark mode first"}]})
@@ -1153,23 +1155,23 @@ class TestHooks(LearnBase):
         self.team()
         self.bind("orch", pm="backend")  # it worked as PM backend before /oke:team
         self.hook("stop", "orch")
-        rec = basic.read_session(oke, "orch")
+        rec = basic.read_session("orch")
         self.assertEqual((rec["pm"], rec["orchestrator"], rec["agent"]), (None, True, False))
         st = oke.load_state()
         st["orchestrator"]["session"] = "other"  # another orchestrator took over
         oke.save_state(st)
         self.hook("stop", "orch")
-        self.assertFalse(basic.read_session(oke, "orch")["orchestrator"])
+        self.assertFalse(basic.read_session("orch")["orchestrator"])
 
     def test_what_the_orchestrator_learned_can_be_undone_forgotten_and_explained(self):
         self.team()
         self.hook("session-end", "orch")
-        learn.apply_entry(oke, {"session": "orch", "pm": None, "items": [
+        learn.apply_entry({"session": "orch", "pm": None, "items": [
             {"target": "memory", "text": "Every product screen ships with a dark mode"}]})
         self.assertEqual(self.cli("why", "dark mode", "--pm", "shared"), 0, self.err)
         self.assertEqual(self.cli("forget", "dark mode", "--pm", "shared"), 0, self.err)
         self.assertNotIn("dark mode", oke.wiki._read(os.path.join(oke.shared_wiki(), "memory.md")) or "")
-        learn.apply_entry(oke, {"session": "orch", "pm": None, "items": [
+        learn.apply_entry({"session": "orch", "pm": None, "items": [
             {"target": "memory", "text": "Ship every screen with a light mode too"}]})
         self.assertEqual(self.cli("undo", "--pm", "shared"), 0, self.err)
         self.assertNotIn("light mode", oke.wiki._read(os.path.join(oke.shared_wiki(), "memory.md")) or "")
@@ -1198,34 +1200,34 @@ class TestHooks(LearnBase):
     def test_an_agents_transcript_gives_no_user_facts(self):
         self.add_pm("backend", "the API")
         self.bind("a1", pm="backend", agent=True)
-        self.assertIn("Give no `user` items", learn.build_prompt(oke, basic.read_session(oke, "a1"), "x"))
-        learn.apply_entry(oke, {"session": "a1", "pm": None, "items": [
+        self.assertIn("Give no `user` items", learn.build_prompt(basic.read_session("a1"), "x"))
+        learn.apply_entry({"session": "a1", "pm": None, "items": [
             {"target": "user", "text": "Answer in one line"}, {"target": "memory", "text": "Lint with ruff"}]})
         self.assertEqual([r["target"] for r in self.learned()], ["memory"])
 
     def test_a_removal_takes_out_one_entry_and_logs_it(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
-        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+        learn.apply_entry({"session": "s1", "pm": None, "items": [
             {"target": "memory", "text": "Run the tests with make test"},
             {"target": "memory", "text": "Lint with ruff before a commit"}]})
-        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+        learn.apply_entry({"session": "s1", "pm": None, "items": [
             {"target": "memory", "remove": "make test"}, {"target": "memory", "remove": "no such line"}]})
         mem = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "memory.md"))
         self.assertNotIn("make test", mem)
         self.assertIn("ruff", mem)
         last = self.learned()[-1]
         self.assertEqual((last["action"], last["text"]), ("remove", "removed: Run the tests with make test"))
-        self.assertEqual(learn.newest_learned(oke, 3)["backend"],
+        self.assertEqual(learn.newest_learned(3)["backend"],
                          ["Run the tests with make test", "Lint with ruff before a commit"])
 
     def test_removals_are_capped_and_a_page_without_lines_is_archived(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
-        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+        learn.apply_entry({"session": "s1", "pm": None, "items": [
             {"target": "memory", "text": t} for t in FACTS] + [
             {"target": "page", "page": "db.md", "text": "when: before a migration\n- migrate with alembic upgrade head"}]})
-        learn.apply_entry(oke, {"session": "s1", "pm": None, "items": [
+        learn.apply_entry({"session": "s1", "pm": None, "items": [
             {"target": "page", "page": "db.md", "remove": "alembic"}] + [
             {"target": "memory", "remove": t.split()[0]} for t in FACTS[:4]]})
         wiki = oke.pm_wiki_path("backend")
@@ -1236,7 +1238,7 @@ class TestHooks(LearnBase):
     def test_a_session_whose_pm_is_gone_drops_its_items(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="ghost")
-        learn.apply_entry(oke, {"session": "s1", "pm": {"new": {"name": "ghost2", "about": "x y z"}},
+        learn.apply_entry({"session": "s1", "pm": {"new": {"name": "ghost2", "about": "x y z"}},
                                 "items": [{"target": "memory", "text": "Something"}]})
         self.assertEqual(sorted(oke.load_state()["pms"]), ["backend"])
         self.assertEqual(self.learned(), [])
@@ -1257,8 +1259,8 @@ class TestHooks(LearnBase):
     def test_team_sessions_get_no_roster_and_no_prompt_delta(self):
         self.team()
         self.bind("pmsess", pm="backend", seen=0)
-        os.makedirs(os.path.dirname(learn.learned_path(oke)), exist_ok=True)
-        with io.open(learn.learned_path(oke), "w", encoding="utf-8") as f:
+        os.makedirs(os.path.dirname(learn.learned_path()), exist_ok=True)
+        with io.open(learn.learned_path(), "w", encoding="utf-8") as f:
             f.write(json.dumps({"time": "t", "pm": "backend", "target": "memory", "text": "a fact", "session": "x"}) + "\n")
         self.assertEqual(self.hook("session-start", "pmsess").call_count, 0)
         self.assertEqual(self.out.strip(), "")
@@ -1275,7 +1277,7 @@ class TestHooks(LearnBase):
 
     def test_the_spawn_is_detached_and_silent(self):
         with mock.patch.object(basic.subprocess, "Popen") as popen:
-            basic.spawn_extract(oke, "s1")
+            basic.spawn_extract("s1")
         cmd, kw = popen.call_args[0][0], popen.call_args[1]
         self.assertEqual(cmd[0], sys.executable)
         self.assertEqual(cmd[1:3][0].replace("\\", "/").split("/")[-1], "oke.py")
@@ -1289,15 +1291,15 @@ class TestHooks(LearnBase):
             self.assertTrue(kw["start_new_session"])
 
     def test_a_new_transcript_resets_the_offset(self):
-        basic.touch_session(oke, "s1", transcript="a.jsonl", offset=500)
-        basic.set_transcript(oke, "s1", "a.jsonl")
+        basic.touch_session("s1", transcript="a.jsonl", offset=500)
+        basic.set_transcript("s1", "a.jsonl")
         self.assertEqual(self.offset(), 500)
-        basic.set_transcript(oke, "s1", "b.jsonl")
+        basic.set_transcript("s1", "b.jsonl")
         self.assertEqual(self.offset(), 0)
 
     def test_a_hook_without_a_transcript_path_keeps_the_offset(self):
-        basic.touch_session(oke, "s1", transcript="a.jsonl", offset=500)
-        basic.set_transcript(oke, "s1", None)
+        basic.touch_session("s1", transcript="a.jsonl", offset=500)
+        basic.set_transcript("s1", None)
         self.assertEqual(self.offset(), 500)
 
     def test_a_failed_extraction_is_in_the_log(self):
@@ -1310,12 +1312,12 @@ class TestHooks(LearnBase):
 
     def test_stop_spawns_only_past_every_kb(self):
         self.append(line("user", "x" * 3000))  # about 3 KB
-        basic.touch_session(oke, "s1", transcript=self.transcript, offset=0)
+        basic.touch_session("s1", transcript=self.transcript, offset=0)
         self.assertEqual(self.hook("stop").call_count, 0)  # default 200 KB: not yet
         with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"learn": {"every_kb": 2}}, f)
         self.assertEqual(self.hook("stop").call_count, 1)
-        basic.touch_session(oke, "s1", offset=os.path.getsize(self.transcript) - 100)
+        basic.touch_session("s1", offset=os.path.getsize(self.transcript) - 100)
         self.assertEqual(self.hook("stop").call_count, 0)  # the extracted part does not count
         self.assertEqual(self.out.strip(), "")
 
@@ -1328,14 +1330,14 @@ class TestHooks(LearnBase):
 
     def test_a_subagent_working_as_a_pm_learns_into_it(self):
         self.add_pm("design", "the web UI")
-        path = self.subagent([{"type": "text", "text": basic.preamble(oke, "design") + "\n\nCheck the colours."}])
+        path = self.subagent([{"type": "text", "text": basic.preamble("design") + "\n\nCheck the colours."}])
         spawn = self.hook("subagent-stop", agent_id="a1", agent_transcript_path=path)
         self.assertEqual(spawn.call_count, 1)
-        sub = spawn.call_args[0][1]
+        sub = spawn.call_args[0][0]
         self.assertEqual(sub, "s1-agent-a1")
-        rec = basic.read_session(oke, sub)
+        rec = basic.read_session(sub)
         self.assertEqual((rec["pm"], rec["transcript"]), ("design", path))
-        self.assertIsNone(basic.read_session(oke, "s1"))  # the parent session is left alone
+        self.assertIsNone(basic.read_session("s1"))  # the parent session is left alone
 
     def test_a_plain_subagent_or_an_unknown_pm_learns_nothing(self):
         self.add_pm("design", "the web UI")
@@ -1377,7 +1379,7 @@ class TestSharedLearning(LearnBase):
         self.log(dict(self.fact("design", "same text"), key="memory.md#k1"),
                  dict(self.fact("backend", "same text"), key="memory.md#k1"),
                  dict(self.fact("backend", "newer text"), key="memory.md#k2", replaces=["memory.md#k1"]))
-        got = learn.newest_learned(oke, 3)
+        got = learn.newest_learned(3)
         self.assertEqual((got["design"], got["backend"]), (["same text"], ["newer text"]))
 
     def prompt(self, sid="s1"):
@@ -1396,7 +1398,7 @@ class TestSharedLearning(LearnBase):
     def test_the_curator_writes_the_session_into_the_log(self):
         self.add_pm("backend", "the API")
         entry = {"session": "s7", "pm": "backend", "items": [{"target": "memory", "text": "Use SHOP_ENV=test"}]}
-        learn.apply_entry(oke, entry)
+        learn.apply_entry(entry)
         self.assertEqual([(r["pm"], r["session"]) for r in self.learned()], [("backend", "s7")])
 
     def test_prompt_starts_at_the_end_then_shows_only_other_sessions_facts(self):
@@ -1405,7 +1407,7 @@ class TestSharedLearning(LearnBase):
         self.log(self.fact("backend", "old fact"))
         self.bind(pm="backend")
         self.assertIsNone(self.prompt())  # first prompt: the history is not injected
-        self.assertEqual(basic.read_seen(oke, "s1"), learn.learned_size(oke))
+        self.assertEqual(basic.read_seen("s1"), learn.learned_size())
         self.log(self.fact("backend", "from other"), self.fact("backend", "mine", session="s1"),
                  self.fact("design", "not my pm"))
         text = self.prompt()
@@ -1414,7 +1416,7 @@ class TestSharedLearning(LearnBase):
         self.assertNotIn("mine", text)
         self.assertNotIn("not my pm", text)
         self.assertNotIn("old fact", text)
-        self.assertEqual(basic.read_seen(oke, "s1"), learn.learned_size(oke))
+        self.assertEqual(basic.read_seen("s1"), learn.learned_size())
         self.assertIsNone(self.prompt())  # seen moved: nothing twice
 
     def test_prompt_shows_a_removal_apart_from_the_facts(self):
@@ -1436,19 +1438,19 @@ class TestSharedLearning(LearnBase):
         text = self.prompt()
         self.assertIn("from s2", text)
         self.assertNotIn("from my subagent", text)
-        basic.write_seen(oke, "s1", 10 ** 6)  # past the end: the log was cut
+        basic.write_seen("s1", 10 ** 6)  # past the end: the log was cut
         self.assertIsNone(self.prompt())
-        self.assertEqual(basic.read_seen(oke, "s1"), learn.learned_size(oke))
+        self.assertEqual(basic.read_seen("s1"), learn.learned_size())
         self.log(self.fact("backend", "after the cut", session="s2"))
         self.assertIn("after the cut", self.prompt())
 
     def test_an_unchanged_transcript_path_writes_nothing(self):
         self.bind(offset=7)
-        before = os.path.getmtime(basic.session_path(oke, "s1"))
+        before = os.path.getmtime(basic.session_path("s1"))
         with mock.patch.object(basic, "write_session") as write:
-            basic.set_transcript(oke, "s1", self.transcript)
+            basic.set_transcript("s1", self.transcript)
         self.assertEqual(write.call_count, 0)
-        self.assertEqual(os.path.getmtime(basic.session_path(oke, "s1")), before)
+        self.assertEqual(os.path.getmtime(basic.session_path("s1")), before)
 
     def test_prompt_caps_the_facts_and_skips_unbound_and_team_sessions(self):
         self.add_pm("backend", "the API")
@@ -1480,7 +1482,7 @@ class TestSharedLearning(LearnBase):
         self.assertEqual(out["memory"]["chars"], len(oke.wiki._read(oke.wiki.memory_path(
             oke.pm_wiki_path("backend"), "memory")) or ""))
         self.assertIs(out["statusline"], True)
-        self.assertEqual(learn.learned_today(oke, "backend"), 2)
+        self.assertEqual(learn.learned_today("backend"), 2)
         self.assertEqual([r["text"] for r in out["lines"]], ["old", "one", "two"])
         self.assertEqual(self.cli("learned", "--pm", "backend", "--since", "2021-01-01", "--limit", "1", "--json"), 0)
         self.assertEqual([r["text"] for r in json.loads(self.out)["lines"]], ["two"])
@@ -1496,7 +1498,7 @@ class TestSharedLearning(LearnBase):
         self.add_pm("design", "the UI")
         def board():
             return [t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), []),
-                                                  learned=learn.newest_learned(oke, 3))]
+                                                  learned=learn.newest_learned(3))]
         before = board()
         self.assertEqual(before, [t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), []))])
         self.assertFalse([l for l in before if "learned" in l])
@@ -1593,17 +1595,17 @@ class TestProvenance(LearnBase):
 
     def test_a_sidecar_failure_in_tracked_is_logged_and_never_replaces_the_result(self):
         with mock.patch.object(learn.prov, "sync_all", side_effect=OSError("disk says no")):
-            self.assertEqual(learn.tracked(oke, self.folder, None, lambda: 5), 5)
+            self.assertEqual(learn.tracked(self.folder, None, lambda: 5), 5)
             with self.assertRaises(KeyError):  # the markdown step's own error still comes out
-                learn.tracked(oke, self.folder, None, lambda: {}["x"])
-        log = oke.wiki._read(os.path.join(learn.learn_dir(oke), "curator.log"))
+                learn.tracked(self.folder, None, lambda: {}["x"])
+        log = oke.wiki._read(os.path.join(learn.learn_dir(), "curator.log"))
         self.assertIn("disk says no", log)
 
     def test_the_undo_record_is_saved_though_the_sidecar_cannot_be_updated(self):
         with mock.patch.object(learn.prov, "sync_all", side_effect=OSError("disk says no")):
             self.queue_up({"target": "memory", "text": "A fact the sidecar never hears of"}, cwd=self.repo)
         self.assertIn("A fact the sidecar never hears of", oke.wiki._read(os.path.join(self.folder, "memory.md")))
-        self.assertTrue(os.listdir(learn.undo_dir(oke)))
+        self.assertTrue(os.listdir(learn.undo_dir()))
 
     def test_undo_puts_a_removed_records_back(self):
         self.queue_up({"target": "memory", "text": "Use make test for the tests"}, cwd=self.repo)
@@ -1733,9 +1735,9 @@ class TestControls(LearnBase):
         self.assertEqual(len(self.calls()), 1)  # over it now: no second call
         offset = self.offset()
         self.assertLess(offset, os.path.getsize(self.transcript))
-        self.assertIn("learn.daily_usd", learn.take_notice(oke, "s1"))
+        self.assertIn("learn.daily_usd", learn.take_notice("s1"))
         self.assertEqual(self.extract(), 0, self.err)
-        self.assertEqual(learn.take_notice(oke, "s1"), "")  # once a day
+        self.assertEqual(learn.take_notice("s1"), "")  # once a day
         self.config(daily_usd=0)  # 0: no cap
         self.assertEqual(self.extract(), 0, self.err)
         self.assertEqual(len(self.calls()), 2)
@@ -1793,10 +1795,10 @@ class TestControls(LearnBase):
         self.bind(pm="backend")
         self.config(first_kb=1, every_kb=4)
         self.append(line("user", "x" * 1100))
-        self.assertTrue(basic.grown_enough(oke, "s1"))  # nothing read yet: first_kb
-        basic.touch_session(oke, "s1", offset=os.path.getsize(self.transcript))
+        self.assertTrue(basic.grown_enough("s1"))  # nothing read yet: first_kb
+        basic.touch_session("s1", offset=os.path.getsize(self.transcript))
         self.append(line("user", "x" * 1100))
-        self.assertFalse(basic.grown_enough(oke, "s1"))  # after that: every_kb
+        self.assertFalse(basic.grown_enough("s1"))  # after that: every_kb
 
 
 if __name__ == "__main__":

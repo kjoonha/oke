@@ -926,20 +926,20 @@ class TestSpawn(SpawnBase):
         state = oke.load_state()
         state["orchestrator"]["session"] = "orch-sid"
         oke.save_state(state)
-        basic.touch_session(oke, "orch-sid", permission_mode="bypassPermissions")
+        basic.touch_session("orch-sid", permission_mode="bypassPermissions")
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         b = oke.launch_args(c, self.home, "/p")
         self.assertEqual(b[b.index("--permission-mode") + 1], "bypassPermissions")
         self.assertEqual(rules(b), b[b.index("--tools") + 1].split(","))
         with open(b[b.index("--settings") + 1]) as f:
             self.assertTrue(json.load(f)["skipDangerousModePermissionPrompt"])
-        basic.touch_session(oke, "orch-sid", permission_mode="auto")
+        basic.touch_session("orch-sid", permission_mode="auto")
         a = oke.launch_args(c, self.home, "/p")
         self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
         with open(a[a.index("--settings") + 1]) as f:
             self.assertNotIn("skipDangerousModePermissionPrompt", json.load(f))
         # the caller's own session decides first: a PM in bypass starts its worker in bypass
-        basic.touch_session(oke, "pm-sid", permission_mode="bypassPermissions")
+        basic.touch_session("pm-sid", permission_mode="bypassPermissions")
         os.environ["CLAUDE_CODE_SESSION_ID"] = "pm-sid"
         self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
         w2 = oke.launch_args(c, self.home, "/p")

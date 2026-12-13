@@ -15,7 +15,8 @@ import subprocess
 import time
 
 from core import TIMED_OUT, run_timed
-from runtime_herdr import HerdrError, git, git_worktree_add, text_of, write_private
+from files import write_private
+from runtime_herdr import HerdrError, git, git_worktree_add, text_of
 
 # terminal escapes in `claude logs`: CSI, OSC (ended by BEL or ST), and two-byte ones
 ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")

@@ -21,7 +21,8 @@ import time
 
 import runtime_bg
 from core import TIMED_OUT, run_timed
-from runtime_herdr import HerdrError, write_private
+from files import write_private
+from runtime_herdr import HerdrError
 
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 MARK = "# oke-automate:"          # crontab line suffix that names the automation

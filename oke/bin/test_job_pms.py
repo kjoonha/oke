@@ -403,7 +403,7 @@ class TestWorkAndReview(JobPmBase):
         self.assertEqual(code, 0, self.err)
         path = os.path.join(oke.child_folder("fix-a", "reviewer"), "assignment-1.md").replace("\\", "/")
         self.assertEqual(out["reviewer_prompt"], "Job fix-a r1: review %s. Your oke command: %s"
-                         % (path, basic.oke_command(oke)))
+                         % (path, basic.oke_command()))
         self.assertTrue(os.path.isfile(path))
         info = oke.load_state()["jobs"]["fix-a"]
         self.assertEqual((info["review_round"], info["phase"]), (1, "reviewing"))
@@ -483,8 +483,8 @@ class TestTickAndWatch(JobPmBase):
 
     def test_a_job_pms_session_learns_into_its_role(self):
         self.record(session="s-job")
-        self.assertEqual(basic.team_pm(oke, "s-job"), self.role)
-        self.assertIsNone(basic.team_pm(oke, "s-other"))
+        self.assertEqual(basic.team_pm("s-job"), self.role)
+        self.assertIsNone(basic.team_pm("s-other"))
 
 
 class TestReviewIndependence(JobPmBase):
