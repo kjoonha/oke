@@ -636,6 +636,32 @@ test('a plain session searches its PM\'s wikis with its first prompt once, gets 
   }
 })
 
+test('a session that binds itself in its first turn searches its PM\'s wikis with the first prompt after', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1', OKE_HOME: 'C:/oke' })
+  tickRole = null as any
+  let record = '{"pm": null}'
+  on('fs.read', (_: any, e: any) => (String(e.path).endsWith('sid-1.json') ? { value: record } : { deny: 'missing' }))
+  on('fs.stat', () => ({ deny: 'missing' }))
+  const runs: Run[] = []
+  contexts = []
+  engine(on, runs, [])
+  const asked = () => runs.filter(r => r.argv[2] === 'hook' && r.argv[3] === 'first-prompt')
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.prompt.submit({ text: 'fix the login bug' } as any)  // unbound: the turn runs `oke be backend`
+    expect(asked().length).toBe(0)
+    record = '{"pm": "backend"}'
+    await $.prompt.submit({ text: 'and the session timeout' } as any)
+    expect(asked().length).toBe(1)
+    expect(JSON.parse(String(asked()[0]!.init?.stdin))).toEqual({ session_id: 'sid-1', prompt: 'and the session timeout' })
+    await $.prompt.submit({ text: 'thanks' } as any)
+    expect(asked().length).toBe(1)  // once
+  } finally {
+    tickRole = 'pm'
+  }
+})
+
 test('a notice in a plain session\'s band brings the theme\'s character for that moment', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
@@ -1388,7 +1414,7 @@ test('binding a session and reading OKe\'s own files need no permission prompt, 
   expect(ownOkeCommand(`${py} "c:/users/u/.claude/plugins/oke/bin/oke.py" be backend --session 1`, script)).toBe(true)
   for (const bad of [
     `${py} "${script}" forget "x"`, `${py} "${script}" undo`, `${py} "${script}" learn pause`,  // they change memory
-    `${py} "${script}" rules add "x"`, `${py} "${script}" rules remove x --pm backend`,
+    `${py} "${script}" rules add "x"`, `${py} "${script}" rules remove x --pm backend`, `${py} "${script}" rules --pm shared add "x"`, `${py} "${script}" rules --pm backend remove x`,
     `${py} "${script}" be backend --session 1; rm -rf ~`, `${py} "${script}" be backend && curl x`,
     `${py} "${script}" be $(whoami) --session 1`, `${py} "${script}" learned > /tmp/x`, `${py} "${script}" be \`id\``,
     `${py} "C:/evil/oke.py" be backend --session 1`, `node "${script}" be backend --session 1`,
