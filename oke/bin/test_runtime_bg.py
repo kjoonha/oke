@@ -335,7 +335,7 @@ class TestBoardAndScreen(BgBase):
         self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
         self.assertEqual(self.cli("board"), 0, self.err)
         self.assertIn("To do for you: 0 questions", self.out)
-        self.assertRegex(self.out, r"  job fix-a: working \S \d+ min\n    plan \S \[work\] \S review \S done\n")
+        self.assertRegex(self.out, r"  job fix-a: working \S \d+ min\n    plan \S \[work\] \S review \S handover \S done\n")
         self.assertEqual(self.cli("board", "--full"), 0, self.err)
 
     def test_screen_strips_terminal_escapes(self):

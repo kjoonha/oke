@@ -170,13 +170,36 @@ class TestBoardWords(S3Base):
         self.job("fix-a", "planning")
         info = oke.load_state()["jobs"]["fix-a"]
         self.assertEqual(oke.job_step("fix-a", info), "planning")
-        self.assertEqual(oke.job_steps("planning"), (["plan", "work", "review", "done"], 0))
-        self.assertEqual(oke.job_steps("done"), (["plan", "work", "review", "done"], 3))
+        self.assertEqual(oke.job_steps("planning"), (["plan", "work", "review", "handover", "done"], 0))
+        self.assertEqual(oke.job_steps("done"), (["plan", "work", "review", "handover", "done"], 4))
         self.assertEqual(oke.job_steps("done", answer=True), (["plan", "answer", "done"], 2))
+        # the steps the user meets: a design when the job has one, no review for a small job
+        self.assertEqual(oke.job_steps("design", design=True),
+                         (["design", "plan", "work", "review", "handover", "done"], 0))
+        self.assertEqual(oke.job_steps("taking the request", design=True)[1], 1)
+        self.assertEqual(oke.job_steps("working", small=True), (["plan", "work", "handover", "done"], 1))
+        self.assertEqual(oke.job_steps("reviewing", small=True)[1], 1)  # no review step: it shows on work
+        # a done job waiting for (or put off) its handover stands on handover, not on done
+        self.assertEqual(oke.job_steps("done", handover="waiting")[1], 3)
+        self.assertEqual(oke.job_steps("done", handover="later")[1], 3)
+        # carrying out the user's handover choice (a merge): on handover, not back on work; a revise goes back
+        self.assertEqual(oke.job_steps("working", handover="merge")[1], 3)
+        self.assertEqual(oke.job_steps("working", handover="revise")[1], 1)
+        self.assertEqual(oke.job_steps("done", handover="merge")[1], 4)
         info = dict(info, phase="working")
         self.assertEqual(oke.job_step("fix-a", info), "working")
         self.assertEqual(oke.job_step("fix-a", dict(info, phase="reviewing")), "reviewing")  # `job review` sets it
         self.assertEqual(oke.job_steps("reviewing")[1], 2)
+        self.assertEqual(oke.job_later(dict(info, phase="planning", plan_waits=1.0, plan_later=2.0)), "plan")
+        self.assertEqual(oke.job_later(dict(info, phase="intake", design_waits=1.0, design_later=2.0)), "design")
+        self.assertEqual(oke.job_later(dict(info, phase="done", handover="later")), "handover")
+        self.assertIsNone(oke.job_later(dict(info, phase="planning", plan_waits=1.0)))  # asked: not put off
+        rows = [{"id": "b", "type": "oke:reviewer", "started": 20, "ended": None},
+                {"id": "x", "type": "Explore", "started": 5, "ended": None},
+                {"id": "a", "type": "oke:worker", "started": 10, "ended": 15}]
+        self.assertEqual(oke.crew({"subagents": rows}), [
+            {"role": "worker", "running": False, "started": 10, "ended": 15, "task": None, "now": None},
+            {"role": "reviewer", "running": True, "started": 20, "ended": None, "task": None, "now": None}])
         self.assertEqual(oke.job_step("fix-a", dict(info, answer=True)), "answering")
         self.assertEqual(oke.job_steps("answering"), (["plan", "answer", "done"], 1))
         self.intake("fix-a", "x y")
