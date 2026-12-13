@@ -2218,16 +2218,16 @@ REPORT_N = re.compile(r"^report-(\d+)\.md$")
 def work_reports(folder):
     """The worker reports in `folder` (a job's <job>-w, open or archived) since the last `job work`, as paths in
     the order they were written: report-<n>.md, one per `job worked` (parallel workers each leave their own).
-    A job from before them has report.md alone."""
+    None yet right after a `job work`: report.md is still the earlier work's then. A job from before the
+    numbered reports has report.md alone."""
     since = file_time(os.path.join(folder, WORK_STAMP)) - FS_CLOCK_SLACK
     try:
         names = os.listdir(folder)
     except OSError:
         return []
-    found = sorted((int(m.group(1)), os.path.join(folder, n)) for n, m in ((n, REPORT_N.match(n)) for n in names)
-                   if m and file_time(os.path.join(folder, n)) >= since)
-    if found:
-        return [p for _, p in found]
+    numbered = [(int(m.group(1)), os.path.join(folder, n)) for n, m in ((n, REPORT_N.match(n)) for n in names) if m]
+    if numbered:
+        return [p for _, p in sorted(numbered) if file_time(p) >= since]
     last = os.path.join(folder, "report.md")
     return [last] if os.path.isfile(last) else []
 
@@ -4376,11 +4376,11 @@ def review_pointers(job, cwd, diff_args, base=None, prefix=""):
     if diff_args is not None:
         out.append(u"- New files are not in the diff: `git -C %s status --short` lists them (`??`); read each "
                    u"whole." % shlex.quote(cwd))
-    # every report of this work (parallel workers each wrote one); report.md alone before any is written
-    work = [p.replace("\\", "/") for p in work_reports(child_folder(job, "worker"))] or [
-        os.path.join(child_folder(job, "worker"), "report.md").replace("\\", "/")]
+    # every report of this work (parallel workers each wrote one); before any is written, where they go
+    work = u", ".join(p.replace("\\", "/") for p in work_reports(child_folder(job, "worker"))) or (
+        u"the report-<n>.md files this work's workers write in %s" % child_folder(job, "worker").replace("\\", "/"))
     out.append(u"- The workers' Test output: `## Test output` in %s once it is written, else what the worker "
-               u"tells you it ran." % u", ".join(work))
+               u"tells you it ran." % work)
     if base and diff_args is not None:
         rels = ([prefix + "REVIEW.md"] if prefix else []) + ["REVIEW.md"]
         out.append(u"- Review rules: `git -C %s show %s:<file>` for %s, the first that exists (none is fine). "

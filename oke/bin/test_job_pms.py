@@ -601,12 +601,13 @@ class TestParallelWorkers(JobPmBase):
         self.assertIn("report-1.md", pointers)
         self.assertIn("report-2.md", pointers)
         self.assertIn("reports: ", oke.CONTINUE_TEXT % ("fix-a", oke.reports_named("fix-a")))
-        # the next work starts over: the earlier reports are not this work's
+        # the next work starts over: the earlier reports are not this work's, report.md (the last of them) neither
         old = time.time() - 10
-        for name in ("report-1.md", "report-2.md"):
+        for name in ("report-1.md", "report-2.md", "report.md"):
             os.utime(os.path.join(folder, name), (old, old))
         self.assertEqual(self.run_cli("job", "work", "fix-a")[0], 0, self.err)
-        self.assertEqual([os.path.basename(p) for p in oke.work_reports(folder)], ["report.md"])
+        self.assertEqual(oke.work_reports(folder), [])
+        self.assertNotIn("report.md", "\n".join(oke.review_pointers("fix-a", self.repo, None)))
         code, out = self.worked("type: done\n---\nagain\n")
         self.assertTrue(out["report"].endswith("/report-1.md"))
         self.assertEqual([os.path.basename(p) for p in oke.work_reports(folder)], ["report-1.md"])
