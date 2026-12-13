@@ -61,7 +61,8 @@
     ],
     "target": [
      "memory",
-     "page"
+     "page",
+     "rules"
     ],
     "evidence": "user"
    },

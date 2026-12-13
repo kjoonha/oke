@@ -58,12 +58,16 @@ There is nothing to run. Work as you always do.
 | Keep a folder private | `/oke:memory exclude` |
 | Stop learning for a while | `/oke:memory pause`, then `resume` |
 | Make a PM yourself | `/oke:hire <role>` |
+| Search what OKe knows, and what past sessions did | `/oke:memory search <words>` |
+| Give a PM a rule every session follows | `/oke:memory pin <rule>` (see them: `/oke:memory rules`) |
+| Start a PM from a repository's commit messages | `oke pm import --from-git <repo>` |
+| Give the PM to Codex, Cursor and other agents | `oke pm export <pm> --agents-md -o AGENTS.md` |
 
 ## Privacy and cost
 
 - Everything OKe keeps is plain markdown in `~/.oke`, on your machine.
 - Learning uses your own Claude account. It costs about two cents a session and stops for the day at $2.
-- Passwords, tokens and keys are never stored.
+- Passwords, tokens and keys are never stored, and are blanked before a session reaches the learner. Wrap anything else in `<private>...</private>` and OKe never reads it.
 
 ## Does it help?
 

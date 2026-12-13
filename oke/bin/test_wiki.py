@@ -134,16 +134,22 @@ class TestWiki(SpawnBase):
         self.assertEqual(self.text(self.dir, "memory.md"),
                          "# Facts\n- the tests need a running redis\na note of the user's\n")
 
-    def test_a_remove_from_a_file_filled_past_its_cap_by_hand_is_allowed(self):
-        self.write(os.path.join(self.dir, "memory.md"),
+    def test_memory_has_no_cap(self):
+        for i in range(40):
+            self.assertEqual(self.memory("add", "--target", "memory", "--text", "fact %02d %s" % (i, "y" * 60),
+                                         "--dup-ok"), 0, self.err)
+        self.assertGreater(len(self.text(self.dir, "memory.md")), wiki.RULES_CHARS)
+
+    def test_a_remove_from_rules_filled_past_its_cap_by_hand_is_allowed(self):
+        self.write(os.path.join(self.dir, "rules.md"),
                    "".join("- fact %02d %s\n" % (i, "y" * 60) for i in range(40)))
-        self.assertEqual(self.memory("add", "--target", "memory", "--text", "one more", "--dup-ok"), 1)
+        self.assertEqual(self.memory("add", "--target", "rules", "--text", "one more", "--dup-ok"), 1)
         self.assertIn("over its cap", self.err)
-        self.assertEqual(self.memory("remove", "--target", "memory", "--old", "fact 03"), 0, self.err)
-        self.assertEqual(self.memory("patch", "--target", "memory", "--old", "fact 04", "--text", "short"), 0,
+        self.assertEqual(self.memory("remove", "--target", "rules", "--old", "fact 03"), 0, self.err)
+        self.assertEqual(self.memory("patch", "--target", "rules", "--old", "fact 04", "--text", "short"), 0,
                          self.err)
-        self.assertEqual(self.memory("patch", "--target", "memory", "--old", "short", "--text", "z" * 200), 1)
-        self.assertNotIn("fact 03", self.text(self.dir, "memory.md"))
+        self.assertEqual(self.memory("patch", "--target", "rules", "--old", "short", "--text", "z" * 200), 1)
+        self.assertNotIn("fact 03", self.text(self.dir, "rules.md"))
 
     def test_table_separators_and_code_fences_are_no_duplicates(self):
         self.assertEqual(self.page("a.md", "when: x\n| command | what it does | when |\n| --- | --- | --- | --- |\n"
@@ -167,13 +173,13 @@ class TestWiki(SpawnBase):
                          0, self.err)
         self.assertEqual(self.text(oke.shared_wiki(), "user.md"), "- prefers short answers\n")
 
-    def test_memory_over_its_cap_is_refused_with_the_entries_listed(self):
+    def test_rules_over_their_cap_are_refused_with_the_entries_listed(self):
         for i in range(60):
-            if self.memory("add", "--target", "memory", "--text", "fact %02d %s" % (i, "y" * 60), "--dup-ok"):
+            if self.memory("add", "--target", "rules", "--text", "fact %02d %s" % (i, "y" * 60), "--dup-ok"):
                 break
         self.assertIn("over its cap of 2200", self.err)
         self.assertIn("  1. fact 00", self.err)
-        self.assertLessEqual(len(self.text(self.dir, "memory.md")), wiki.MEMORY_CHARS)
+        self.assertLessEqual(len(self.text(self.dir, "rules.md")), wiki.RULES_CHARS)
         for i in range(60):
             if self.memory("add", "--target", "user", "--text", "pref %02d %s" % (i, "z" * 60), "--dup-ok",
                            wiki="shared"):

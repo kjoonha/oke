@@ -14,12 +14,18 @@
 - **`/oke:memory`.** 최근 사실과 학습이 켜져 있는지 보여 준다. `/oke:memory forget <글>`, `undo`, `why <글>`, `pause`, `resume`, `exclude [폴더]`, `include [폴더]`, `status` 는 아래 명령과 같다.
 - **멈춤, 제외, 상한.** `oke learn pause` 는 `oke learn resume` 까지 아무것도 배우지 않는다. `oke learn exclude [<폴더>]` (기본: 지금 폴더. `--remove` 로 되돌린다) 는 그 폴더와 그 아래의 세션을 절대 읽지 않는다 (고객사 저장소처럼). `learn.daily_usd` (기본 2.00) 는 그날 추출 비용이 그만큼 되면 그날은 더 추출하지 않으며, 띠가 한 번 알려 준다. `oke learn status` 는 이 모두와 오늘 비용을 보여 준다.
 - **되돌리기와 잊기.** `oke undo [--pm <pm>]` 은 가장 최근 추출이 쓴 것을 되돌린다 (그 뒤 파일이 바뀌었으면 거절한다). `oke forget "<글>" [--pm <pm>]` 은 그 글을 담은 memory 항목이나 page 한 줄을 지운다. 펼친 띠에서 사실 옆의 ✕ 는 `oke forget` 과 같다.
+- **일지와 검색.** 추출할 때마다 그 부분에서 세션이 한 일과 남은 일을 한 줄에서 세 줄로 `~/.oke/journal/<pm>/<YYYY-MM>.md` 에 남긴다 (PM 에 묶이지 않은 세션은 `_unbound`). wiki 가 아니다: 어느 세션도 이것을 안고 시작하지 않으며, 작업의 진행 상황을 담아도 된다. 달별 파일은 `learn.journal_days` 가 지나면 지운다. curator 가 거절할 글 (인젝션, 비밀) 은 버린다. `oke recall <단어> [--pm <pm>] [--no-journal] [--limit N] [--json]` 은 모든 PM 의 memory 와 page 줄, 공유 wiki, 일지를 찾아 (BM25, 한글은 두 글자씩) 맞는 순서로 보여 준다. 읽기만 한다. 세션은 snapshot 으로 답이 안 될 때 이것을 쓰라는 안내를 받고, OKe 의 mod 가 권한 확인 없이 허락한다.
+- **규칙과 사실.** PM 의 wiki 는 두 종류의 줄을 둔다. `rules.md` 는 사용자가 준 상시 규칙 ("main 에 바로 push 하지 마") 이다. 그 PM 의 모든 세션이 통째로 보므로 2,200자 상한이 있고, 차면 새 규칙은 `memory.md` 에 사실로 남기고 띠가 사용자에게 규칙을 정리해 달라고 알린다 (`oke rules [add <글> | remove <조각>] [--pm <pm>]`, `/oke:memory rules`, `pin`, `unpin`. `--pm shared` 는 모든 PM 의 규칙). `memory.md` 는 OKe 가 배운 사실이며 상한이 없다. 세션의 snapshot 은 그 세션의 저장소에서 배운 사실을 먼저, 그다음 최신 것을 2,200자 안에서 보여 주고, 몇 개를 뺐는지 말한다. 세션의 첫 프롬프트에서 mod 가 그 프롬프트로 PM 의 wiki 를 찾아, snapshot 에 없던 맞는 줄을 덧붙인다 (1,500자 이하, 세션마다 한 번). 추출기는 긴 `memory.md` 를 일부만 본다: snapshot 이 보여 주는 줄과 그 세션에 맞는 줄. 업그레이드하면 한 번, 사용자가 말한 `memory.md` 항목 (기록의 evidence 가 `user`) 을 `rules.md` 로 옮긴다. 먼저 파일을 `~/.oke/backup/` 에 복사하며, `oke learn migrate --undo` 가 되돌린다.
+- **시간으로 찾기.** `oke recall --since 7d` (`12h`, 날짜도 된다. `--until` 도 같다) 는 그 기간에 배우거나 한 일만 본다. 단어 없이 부르면 최신 것부터 보여 준다. 찾는 단어는 wiki 의 단어다. 세션은 wiki 가 쓰는 말 (식별자, 명령, 영어로 쓰인 wiki 면 영어 용어) 로 찾으라는 안내를 받으므로, 질문은 세션이 스스로 옮긴다.
+- **비공개 글.** 학습 모델이 세션을 읽기 전에 OKe 는 `<private>...</private>` (닫지 않으면 그 메시지 끝까지) 와 curator 가 거절하는 비밀 값 (토큰, 키, 비밀번호) 을 지운다.
 - **사실의 출처.** wiki 폴더마다 markdown 옆에 `.meta.json` 이 있다: page 별 사용 횟수, 그리고 curator 가 쓴 줄마다 언제 어느 세션에서 배웠는지, 사용자가 말한 것인지 세션이 본 것인지, 어느 repo 와 파일에 관한 것인지. 진실의 원천은 markdown 이고, `.meta.json` 을 지우면 횟수와 출처만 사라진다. `oke why "<글>" [--pm <pm>] [--json]` 은 그 기록과 파일이 아직 맞는지 보여 준다. 세션이 시작될 때 OKe 가 배운 뒤 파일이 바뀌었거나 없어졌거나 symbol 이 사라진 줄은 snapshot 에서 `[verify first: ...]` 가 붙는다 (page 줄은 짧은 `Verify first` 블록에). 검사는 파일을 읽기만 하며, 기록이 없는 줄과 import 한 줄은 표시하지 않는다. `oke pm export --no-provenance` 는 묶음에서 출처 기록을 뺀다.
 - **`/oke:hire <역할>`.** 역할에 맞는 PM 을 찾는다: 그대로 쓰거나, 이름을 바꾸거나 (soul 도 고친다), 새로 만든다 (`oke pm add <name> --about "<soul>"`). 그리고 이 세션이 그 PM 으로 일할지 묻는다.
 - **다른 PM 을 subagent 로.** PM 에 묶인 세션에서 요청에 다른 PM 의 이름을 말하면, 세션이 `oke be <pm> --subagent` 가 찍는 머리글 (soul 과 snapshot) 을 붙여 그 PM 을 subagent 로 돌린다. 그 subagent 가 배운 것은 그 PM 에 쌓인다.
 - **다른 PM 의 페이지.** PM 에 묶인 세션은 다른 PM 마다 soul 한 줄과 페이지 목차를 받고 시작한다. 요청이 다른 PM 의 영역에 걸치면 맞는 페이지를 읽고 (`oke wiki read <page> --wiki <pm>`, 읽기만), 어느 PM 의 페이지를 읽었는지 한 줄로 알려 준다.
+- **git 으로 시작하기.** `oke pm import --from-git <repo> [--since "90 days ago"] [--as <name>] [--about "<soul>"] [--dry-run]` 은 저장소의 커밋 메시지 (diff 와 merge 는 빼고, 최신부터 최대 400개, 기본 최근 180일) 를 읽고 그 안에 적힌 규칙, 함정, 명령만 담는다. 커밋 메시지는 사용자의 말이 아니므로 `user` 사실을 만들지 않는다.
+- **AGENTS.md.** `oke pm export <pm> --agents-md [-o AGENTS.md]` 는 PM 의 soul, memory, page 를 AGENTS.md 형식 markdown 으로 쓴다. Codex, Cursor 처럼 AGENTS.md 를 읽는 에이전트용이다.
 - **PM 공유.** `oke pm export <pm> [-o FILE]` 은 soul, memory, page 를 JSON 묶음 하나로 쓴다. `oke pm import <file|-> [--as <name>]` 은 묶음으로 PM 을 만들거나 보탠다. `oke pm import --from <CLAUDE.md|AGENTS.md|memory 폴더> [--as <name>] [--about "<soul>"] [--dry-run]` 은 기존 노트로 PM 을 시작시킨다: 모델이 오래 갈 사실만 골라 담고, `--dry-run` 은 쓰지 않고 골라낸 것만 보여 준다.
-- **wiki.** `~/.oke/wiki` (`wiki_path`). PM 마다 `soul.md` (200자 이하), `memory.md` (짧은 사실, 2,200자 이하), `pages/<name>.md` (주제 하나씩, 6,000자 이하, `when:` 줄로 시작). 모든 PM 이 공유하는 `user.md` (사용자의 선호, 1,375자 이하). import 한 번에 page 50개, 항목 100개까지.
+- **wiki.** `~/.oke/wiki` (`wiki_path`). PM 마다 `soul.md` (200자 이하), `rules.md` (상시 규칙, 2,200자 이하), `memory.md` (짧은 사실, 상한 없음), `pages/<name>.md` (주제 하나씩, 6,000자 이하, `when:` 줄로 시작). 모든 PM 이 공유하는 `user.md` (사용자의 선호, 1,375자 이하). import 한 번에 page 50개, 항목 100개까지.
 - **권한 guard 없음.** 기본 모드는 guard 를 더하지 않는다: 사용자의 권한 모드가 그대로 적용되고, OKe 는 세션에서 아무것도 거절하지 않는다.
 
 ## 예약 실행: `/oke:automate`
@@ -41,7 +47,7 @@
   "theme": "disco",
   "statusline": true,
   "learn": {"model": "sonnet", "every_kb": 200, "first_kb": 50, "min_chars": 150, "daily_usd": 2.0,
-            "enabled": true, "exclude": []}
+            "enabled": true, "exclude": [], "journal_days": 90}
 }
 ```
 
@@ -49,6 +55,7 @@
 - `learn.every_kb`: Stop hook 이 세션 도중에 추출하기까지 대화 기록이 늘어야 하는 KB (기본 `200`). `learn.first_kb` 는 세션의 첫 추출에 쓰는 같은 값 (기본 `50`, `0` 이면 `every_kb`). PreCompact 와 SessionEnd 는 항상 추출한다.
 - `learn.min_chars`: 요약한 세션이 이보다 짧으면 모델을 부르지 않는다 (기본 `150`).
 - `learn.daily_usd`: 오늘 추출 비용이 이만큼 되면 더 추출하지 않는다 (기본 `2.0`, `0` 이면 상한 없음).
+- `learn.journal_days`: 일지의 달별 파일을 두는 기간 (기본 `90`, `0` 이면 일지 없음).
 - `learn.enabled`: `false` 면 학습을 멈춘다 (`oke learn pause`). `learn.exclude`: OKe 가 세션을 읽지 않는 폴더 (`oke learn exclude`).
 - `wiki_path`: wiki 를 두는 곳.
 - `theme`: 프롬프트 위 띠의 캐릭터: `disco` (기본), `slime`, `mushroom`, `cute-dog`, `cute-cat`, `claude`, 여러 동물과 색 구성 (`tokyo-night`, `dracula`, `nord`, ...). 모르는 이름은 `disco` 가 된다. 색 구성 theme 은 보드 색도 바꾼다.
@@ -87,4 +94,4 @@ claude plugin test oke                                     # mod (띠, board, wa
 python bench/memory/eval.py outcome --dry-run              # 기억 bench (--dry-run 없으면 유료)
 ```
 
-`oke/bin/oke.py` 가 명령줄이다. 기본 모드 명령은 `core.py`, `basic.py`, `learn.py` 만으로 돌고, team mode 는 `team.py` 에 있다. Python 은 표준 라이브러리만 쓴다.
+`oke/bin/oke.py` 가 명령줄이다. 기본 모드 명령은 `core.py`, `basic.py`, `learn.py` 만으로 돌고, team mode 는 `team.py` 에 있다.

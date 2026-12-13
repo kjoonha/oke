@@ -90,6 +90,7 @@ def run_case(P, case, root, model, ledger, dry=False):
         return row
     ledger.settle(ctx["home"])
     row["cost_usd"] = round(common.cost_log_total(ctx["home"]), 4)
+    row["journal"] = answer.get("journal") or []  # read by hand: the journal has no expected answer
     finish(P, case, ctx, row, before, answer.get("pm"), answer["items"])
     return row
 

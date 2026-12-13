@@ -58,12 +58,16 @@ Claude Code 2.1.322 이상, Python 3.8 이상, git 이 필요하다.
 | 이 폴더는 읽지 않기 | `/oke:memory exclude` |
 | 잠시 학습 멈추기 | `/oke:memory pause`, 다시 켤 때 `resume` |
 | PM 직접 만들기 | `/oke:hire <역할>` |
+| OKe 가 아는 것과 지난 세션이 한 일 찾기 | `/oke:memory search <단어>` |
+| PM 의 모든 세션이 따를 규칙 정하기 | `/oke:memory pin <규칙>` (보기: `/oke:memory rules`) |
+| 저장소의 커밋 메시지로 PM 시작하기 | `oke pm import --from-git <repo>` |
+| PM 을 Codex, Cursor 같은 다른 에이전트에 주기 | `oke pm export <pm> --agents-md -o AGENTS.md` |
 
 ## 개인정보와 비용
 
 - OKe 가 보관하는 것은 모두 내 컴퓨터의 `~/.oke` 에 있는 평범한 markdown 이다.
 - 학습은 내 Claude 계정으로 돌린다. 세션당 2센트 정도이고, 하루 $2 를 넘으면 그날은 멈춘다.
-- 비밀번호, 토큰, 키는 저장하지 않는다.
+- 비밀번호, 토큰, 키는 저장하지 않고, 학습 모델에 넘기기 전에 지운다. 그 밖에 읽히고 싶지 않은 것은 `<private>...</private>` 로 감싸면 OKe 가 읽지 않는다.
 
 ## 효과가 있나?
 

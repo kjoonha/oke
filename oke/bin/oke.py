@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""OKe's command line. Python 3.8 or later, standard library only.
+"""OKe's command line. Python 3.8 or later.
 
-Basic mode's commands (`hook`, `be`, `learn`, `learned`, `forget`, `undo`, `why`) run on core.py and basic.py
+Basic mode's commands (`hook`, `be`, `learn`, `learned`, `forget`, `undo`, `why`, `recall`) run on core.py and basic.py
 alone, so a hook or a session binding itself loads no team-mode code. Every other command (team mode, `pm`,
 `wiki`, `board`, `automate`, ...) runs in team.py.
 """
 import io
 import sys
 
-BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why")  # core.BASIC_COMMANDS
+BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why", "recall", "rules")  # core.BASIC_COMMANDS
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:2] == ["setup", "embeddings"]:  # the optional local embeddings (setup_embed.py)
+        import setup_embed
+        return setup_embed.main(argv[2:])
     if argv and argv[0] in BASIC_COMMANDS:
         import core
         return core.main_basic(argv)

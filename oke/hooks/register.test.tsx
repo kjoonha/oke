@@ -547,7 +547,7 @@ test('a plain session bound to a PM shows what it learned today, opening to its 
   }
 })
 
-test('a plain session gets its PM\'s news beside the prompt, and a prompt with no news runs no python', async ($, on) => {
+test('a plain session searches its PM\'s wikis with its first prompt once, gets its PM\'s news beside a prompt, and a later prompt with no news runs no python', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1', OKE_HOME: 'C:/oke' })
   tickRole = null as any
@@ -567,19 +567,22 @@ test('a plain session gets its PM\'s news beside the prompt, and a prompt with n
   const hooks = () => runs.filter(r => r.argv[2] === 'hook')
   try {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await $.prompt.submit({ text: 'go' } as any)  // seen is the log's size: nothing new, no python
-    expect(hooks().length).toBe(0)
+    await $.prompt.submit({ text: 'go' } as any)  // the first prompt: one search of the PM's wikis
+    expect(hooks().map(h => h.argv.slice(2))).toEqual([['hook', 'first-prompt']])
+    expect(JSON.parse(String(hooks()[0]!.init?.stdin))).toEqual({ session_id: 'sid-1', prompt: 'go' })
     expect(contexts.at(-1) ?? []).toEqual([])
+    await $.prompt.submit({ text: 'again' } as any)  // seen is the log's size: nothing new, no python
+    expect(hooks().length).toBe(1)
     seen = '80\n'
     promptHookOut = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'OKe: your PM toy learned this in another session:\n- use pnpm' } }
     await $.prompt.submit({ text: 'go on' } as any)
-    expect(hooks().length).toBe(1)
-    expect(hooks()[0]!.argv.slice(2)).toEqual(['hook', 'prompt'])
-    expect(JSON.parse(String(hooks()[0]!.init?.stdin))).toEqual({ session_id: 'sid-1' })
+    expect(hooks().length).toBe(2)
+    expect(hooks()[1]!.argv.slice(2)).toEqual(['hook', 'prompt'])
+    expect(JSON.parse(String(hooks()[1]!.init?.stdin))).toEqual({ session_id: 'sid-1' })
     expect(contexts.at(-1)).toEqual(['OKe: your PM toy learned this in another session:\n- use pnpm'])
     record = '{"pm": null}'  // unbound: never asked
     await $.prompt.submit({ text: 'and more' } as any)
-    expect(hooks().length).toBe(1)
+    expect(hooks().length).toBe(2)
   } finally {
     learnedOut = { pm: null, today: 0, lines: [] }
     promptHookOut = {}
@@ -1313,6 +1316,7 @@ test('binding a session and reading OKe\'s own files need no permission prompt, 
   const script = 'C:/Users/u/.claude/plugins/oke/bin/oke.py'
   const py = '"C:/Program Files/Python313/python.exe"'
   for (const args of ['be backend --session 1a2b', 'learned --session s1 --limit 10', 'why "SHOP_ENV"', 'learn status',
+    'recall "deploy order" --pm backend', 'rules', 'rules --pm backend', 'rules list --pm backend',
     'pm list --json', 'wiki read tests.md --wiki backend']) {
     expect(ownOkeCommand(`${py} "${script}" ${args}`, script)).toBe(true)
     expect(ownOkeCommand(`python3 ${script} ${args}`, script)).toBe(true)
@@ -1320,6 +1324,7 @@ test('binding a session and reading OKe\'s own files need no permission prompt, 
   expect(ownOkeCommand(`${py} "c:/users/u/.claude/plugins/oke/bin/oke.py" be backend --session 1`, script)).toBe(true)
   for (const bad of [
     `${py} "${script}" forget "x"`, `${py} "${script}" undo`, `${py} "${script}" learn pause`,  // they change memory
+    `${py} "${script}" rules add "x"`, `${py} "${script}" rules remove x --pm backend`,
     `${py} "${script}" be backend --session 1; rm -rf ~`, `${py} "${script}" be backend && curl x`,
     `${py} "${script}" be $(whoami) --session 1`, `${py} "${script}" learned > /tmp/x`, `${py} "${script}" be \`id\``,
     `${py} "C:/evil/oke.py" be backend --session 1`, `node "${script}" be backend --session 1`,

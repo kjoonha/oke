@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Memory benchmark runner.  eval.py {extract,pick,fresh,latency,outcome,all,compare,build-cases} [options]
 Dev-only (not shipped in oke/). Imports the product from oke/bin with OKE_HOME pointed at a temp folder.
-Python 3.6+ stdlib only. Model calls go through learn.run_model, so every call is in learn/cost.log and capped by --budget-usd."""
+Python 3.6+. Model calls go through learn.run_model, so every call is in learn/cost.log and capped by --budget-usd."""
 import argparse
 import glob
 import json
@@ -185,6 +185,63 @@ def flat(d, prefix=""):
     return out
 
 
+def cmd_recall(args, P=None):
+    """Free: `oke recall`'s scorer (the product's recall.hybrid over learn.recall_docs: BM25, fused with the local
+    embeddings when they are installed and --embed is not off) against the naive BM25 reference, recall@3 by
+    language, on the pick queries and corpus. No model call. The embeddings are looked for in $OKE_EMBED_HOME
+    (the run's OKE_HOME is a temp folder)."""
+    P = P or common.Product()
+    rec = P.learn.recall
+    if args.embed == "off":
+        os.environ["OKE_EMBED"] = "0"
+    import embed
+    embed.reset()
+    if args.center is not None:
+        rec.CENTER = args.center == "on"
+    root = common.temp_root()
+    _, everything = pick_queries(args)
+    try:
+        _, folder, _ = pick_eval.setup_wiki(P, root, "haiku", large=args.large, stress=args.stress)
+        docs = P.learn.recall_docs(["shop"], journal=False)
+        keyed = []
+        for d in docs:
+            wiki, rel = d.rel.split(" ", 1)
+            if wiki != "shop":
+                keyed.append(None)
+            elif rel == "memory.md":
+                keyed.append("memory.md#" + arms.memory_id(d.text))
+            else:
+                keyed.append(rel)
+        use = embed.available()
+        if args.embed == "on" and not use:
+            raise SystemExit("--embed on: no embeddings here (set OKE_EMBED_HOME to where `oke setup embeddings` put them)")
+        rows = []
+        started = time.time()
+        for q in everything:
+            top, seen = [], set()
+            for i, c in rec.hybrid(docs, q["q"], 50):
+                if keyed[i] and keyed[i] not in seen:
+                    seen.add(keyed[i])
+                    top.append([keyed[i], c])
+                if len(top) == 3:
+                    break
+            rows.append({"id": q["id"], "lang": q["lang"], "need": q["need"], "split": q["split"], "top": top})
+        test = [r for r in rows if args.split == "all" or r["split"] == args.split]
+        res = {"corpus": "stress" if args.stress else "large" if args.large else "normal",
+               "split": args.split, "product": metrics.score_lexical(test),
+               "reference": pick_eval.lexical_report(everything, folder)[args.split]["no_threshold"],
+               "embeddings": use, "center": rec.CENTER if use else None, "docs": len(docs),
+               "seconds": round(time.time() - started, 2)}
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    print("%-10s %-22s %-22s" % ("language", "oke recall recall@3", "naive BM25 recall@3"))
+    for lang in sorted(res["product"]):
+        print("%-10s %-22s %-22s" % (lang, res["product"][lang].get("recall_at_3"), (res["reference"].get(lang) or {}).get("recall_at_3")))
+    if args.out:
+        common.write_json(args.out, res)
+    return 0
+
+
 def cmd_compare(args):
     if len(args.files) != 2:
         print("compare takes two result files: baseline then new")
@@ -198,7 +255,7 @@ def cmd_compare(args):
 
 def parser():
     p = argparse.ArgumentParser(prog="eval.py", description=__doc__)
-    p.add_argument("what", choices=["extract", "pick", "fresh", "latency", "outcome", "all", "compare", "build-cases"])
+    p.add_argument("what", choices=["extract", "pick", "fresh", "latency", "outcome", "all", "compare", "build-cases", "recall", "gitseed"])
     p.add_argument("files", nargs="*", help="compare: baseline and new result files")
     p.add_argument("--model", help="extract and outcome default sonnet, pick default haiku")
     p.add_argument("--budget-usd", type=float, default=3.0)
@@ -207,6 +264,7 @@ def parser():
     p.add_argument("--tasks", help="outcome: comma separated task ids or prefixes (default all)")
     p.add_argument("--max-turns", type=int, default=outcome.MAX_TURNS, help="outcome: --max-turns of each session")
     p.add_argument("--arms", default="1")
+    p.add_argument("--outcome-arms", default="cold,warm", help="outcome: comma separated cold, warm, git")
     p.add_argument("--split", default="test", choices=["dev", "test", "all"])
     p.add_argument("--positives", type=int, default=60)
     p.add_argument("--negatives", type=int, default=20)
@@ -219,13 +277,18 @@ def parser():
     p.add_argument("--make-keys", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="print prompt sizes and the estimated cost; call no model")
     p.add_argument("--out")
+    p.add_argument("--gitseed-pm", help="gitseed: a PM of your own OKe home (the truth)")
+    p.add_argument("--gitseed-repo", help="gitseed: the repository its sessions worked in")
+    p.add_argument("--embed", default="auto", choices=["auto", "on", "off"], help="recall: the local embeddings")
+    p.add_argument("--center", choices=["on", "off"], help="recall: mean-center the vectors (default recall.CENTER)")
     return p
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     fn = {"extract": cmd_extract, "pick": cmd_pick, "fresh": cmd_fresh, "latency": cmd_latency, "outcome": cmd_outcome, "all": cmd_all,
-          "compare": cmd_compare, "build-cases": cmd_build_cases}[args.what]
+          "compare": cmd_compare, "build-cases": cmd_build_cases, "recall": cmd_recall,
+          "gitseed": lambda a: __import__("gitseed").cmd_gitseed(a, save)}[args.what]
     return fn(args)
 
 

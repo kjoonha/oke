@@ -3,12 +3,13 @@
 Your wiki (`wiki` in your assignment) holds:
 
 - `soul.md`: who you are, in the user's words. OKe writes it (`pm add`, `pm soul`); never change it.
-- `memory.md`: short facts every session of yours should know, one entry per line (at most 2,200 characters in all).
+- `rules.md`: standing rules the user gave, one per line (at most 2,200 characters in all): every session is shown them whole.
+- `memory.md`: short facts sessions of yours should know, one entry per line (no cap: a session is shown those learned in its repository first, then the newest, within 2,200 characters).
 - `pages/<name>.md`: one topic each (at most 6,000 characters), for facts the next worker needs and cannot see quickly in the code: build and test commands, conventions, traps. A page starts with one line `when: <when to read it, the trigger first>` (at most 120 characters), e.g. `when: before running the tests: the commands and their traps`. Names are lower case: letters, digits and `-`.
 - `index.md`: one line per page, `- <page>.md: <its when: line>`. OKe rebuilds it on every page write and archive.
 - `log.md`: one line per change; `$OKE wiki` writes it.
 
-Every session's assignment (yours, and your worker and general-purpose subagents' prompts; never a reviewer's) ends with `## Memory snapshot`: `shared/user.md`, your `memory.md` and `index.md`, and the shared wiki's `memory.md` and `index.md`, as they were when the session started (an empty one is left out). Open a page when its `when:` line fits.
+Every session's assignment (yours, and your worker and general-purpose subagents' prompts; never a reviewer's) ends with `## Memory snapshot`: `shared/user.md`, your `rules.md`, part of your `memory.md` and your `index.md`, and the shared wiki's `rules.md`, part of its `memory.md` and its `index.md`, as they were when the session started (an empty one is left out). Open a page when its `when:` line fits.
 
 Change the wiki only through `$OKE wiki` (never Edit or Write on its files), each command with `--job <job>`:
 

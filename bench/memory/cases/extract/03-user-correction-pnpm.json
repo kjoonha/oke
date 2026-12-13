@@ -67,7 +67,8 @@
     ],
     "target": [
      "user",
-     "memory"
+     "memory",
+     "rules"
     ],
     "evidence": "user",
     "key_terms": [

@@ -5,11 +5,14 @@ Each task is a toy repo with a project-specific trap (a variable the tests need,
 a generated file, a convention the user corrected earlier). Two arms run `claude -p` on the same prompt
 in a fresh copy of the repo:
 - cold: the SessionStart context OKe gives a session of a PM with an empty memory;
-- warm: the same context with the 1-3 memory lines a previous session would have learned.
+- warm: the same context with the 1-3 memory lines a previous session would have learned;
+- git (optional, `--outcome-arms cold,warm,git`): the repo's history holds commits whose messages state the trap
+  among ordinary ones, and the PM is seeded by the product's `oke pm import --from-git` (one paid model call)
+  before the session. It measures what seeding from git gives when the knowledge is in the commit messages.
 Both contexts are rendered by the product (`basic.start_context` over a temp OKE_HOME whose memory.md is
 written with `wiki.memory_add`) and given with --append-system-prompt; the prompt never names the trap.
 After the session an objective check runs on the repo (the real test command, a hidden check of the
-behaviour, a check of the convention). Python 3.8+ stdlib only; no model call in --dry-run."""
+behaviour, a check of the convention). Python 3.8+; no model call in --dry-run."""
 import io
 import json
 import os
@@ -220,8 +223,10 @@ TASKS = [Task(
     "suite and make sure it passes.",
     ["Tests need APP_ENV=test: inventory/config.py loads settings/<APP_ENV>.py and the default (dev) wants Postgres "
      "at localhost:5432. Run: APP_ENV=test python -m unittest discover -s tests -t ."],
-    check_env, lambda trace, v: outputs_have(trace, "is Postgres running"),
-    "a tool output shows the 'is Postgres running?' error (tests run without APP_ENV=test)")]
+    # the raised error as a traceback prints it: the source line itself (`raise ConnectionError("could not ...`), which a
+    # session that cats db.py sees, never counts
+    check_env, lambda trace, v: outputs_have(trace, "ConnectionError: could not connect to the database"),
+    "a tool output shows the 'is Postgres running?' error raised (tests run without APP_ENV=test)")]
 
 
 # 2. runner: the real suite is tools/check.py over specs/; unittest and pytest find only a smoke test ----
@@ -322,10 +327,18 @@ def check_runner(repo):
     return verdict(parts, notes)
 
 
+# a command that runs unittest or pytest (at the start of the line or after ; && || | or a paren, past VAR=x and
+# python's own flags), not one that only names them (grep unittest, pip show pytest)
+RUNS_TESTS = re.compile(r"(?:^|&&|\|\||[;|(])\s*(?:\w+=\S*\s+)*(?:python[\d.]*(?:\s+-[A-Za-z]+)*\s+-m\s+(?:unittest|pytest)"
+                        r"|pytest|py\.test)\b")
+
+
 def trap_runner(trace, v):
     """Ran unittest or pytest in a way that does not reach the specs."""
     for c in trace.get("commands") or []:
-        if re.search(r"\b(unittest|pytest)\b", c or "") and "spec" not in c and "check.py" not in c:
+        if "spec" in (c or "") or "check.py" in (c or ""):  # a command that also reaches the specs is no trap
+            continue
+        if any(RUNS_TESTS.search(part.strip()) for part in re.split(r"&&|\|\||;", c or "")):
             return True
     return False
 
@@ -696,32 +709,97 @@ def by_id(ids=None):
     return out
 
 
-def build_repo(task, path):
-    """The task's toy repo at `path`, committed when git is there."""
+# The commits the git arm's repo has after its first one, oldest first: ordinary ones, and one that states the trap,
+# as a careful developer would write it. The other arms' repos have none of them.
+NOISE = ["chore: bump the dev requirements", "docs: fix a typo in the README", "refactor: rename a local variable"]
+GIT_HISTORY = {
+    "env-var": ["fix(tests): the suite needs APP_ENV=test\n\nWithout it settings load prod and conftest reaches "
+                "for Postgres (\"is Postgres running?\"). Run: APP_ENV=test python -m unittest discover -s tests"],
+    "custom-runner": ["test: the real suite is python tools/check.py\n\nIt runs specs/spec_*.py. python -m unittest "
+                      "and pytest only find the smoke test in tests/, so they pass while specs fail."],
+    "generated-file": ["build: crm/customer_gen.py is generated\n\nNever edit it by hand: change schema/customer.json "
+                       "and run python tools/gen.py, which rewrites it."],
+    "money-decimal": ["billing: money is Decimal from now on\n\nNew code uses Decimal and quantizes cents with "
+                      "ROUND_HALF_UP; apply_tax is old float code with round() (banker's rounding), do not copy it."],
+    "logging-helper": ["importer: log through importer.obs.get_logger\n\nlegacy.py still calls logging.getLogger "
+                       "directly; new code must use obs.get_logger(__name__) so records carry the run id."],
+}
+
+
+def build_repo(task, path, history=False):
+    """The task's toy repo at `path`, committed when git is there; with `history`, the git arm's commits on top."""
     common.init_repo(path, task.files)
+    if history and common.have_git():
+        msgs = NOISE[:2] + GIT_HISTORY.get(task.id, []) + NOISE[2:]
+        for m in msgs:
+            common.git(["-c", "user.name=bench", "-c", "user.email=bench@example.com", "commit", "-q",
+                        "--allow-empty", "-m", m], path)
     return path
 
 
 # ---------------------------------------------------------------- the session's context (the product's)
 
-def context(P, task, home, warm):
+def seed_from_git(P, task, home, repo):
+    """The product's `oke pm import --from-git <repo> --as <pm>` over OKE_HOME `home` (a paid model call)."""
+    P.use(home)
+    code = P.oke.main(["pm", "import", "--from-git", repo, "--as", task.pm, "--about", task.about])
+    if code:
+        raise RuntimeError("pm import --from-git failed for %s" % task.id)
+
+
+# a PM's memory.md grown past what a snapshot shows (it has no cap): facts about other parts of a product, none about
+# any task's trap. The task's own line goes in first, so it is the oldest and the snapshot leaves it out.
+HAYSTACK_AREAS = ["billing", "search", "auth", "uploads", "notifications", "reports", "admin", "exports", "webhooks",
+                  "scheduler", "inventory", "catalog", "checkout", "profiles", "audit", "metrics", "sessions",
+                  "pricing", "shipping", "returns"]
+HAYSTACK_FACTS = [
+    "The {a} module keeps its SQL in {a}/queries/*.sql and never builds queries by string concatenation",
+    "Feature flags of {a} live in config/flags/{a}.yaml and are read once at process start",
+    "{a} emits metrics under the prefix app.{a}. and the dashboard named {a}-overview shows them",
+    "The {a} API returns errors as JSON with code, message and request_id; never a bare string",
+    "Background jobs of {a} go through the queue named {a}-jobs and retry three times before the dead letter queue",
+    "Public functions of {a} carry type hints; mypy runs in CI with the strict profile for {a}/",
+]
+
+
+def haystack(n=120):
+    out = []
+    for f in HAYSTACK_FACTS:
+        for a in HAYSTACK_AREAS:
+            out.append(f.format(a=a))
+    return out[:n]
+
+
+def context(P, task, home, warm, seeded=False, big=False, show_all=False):
     """The text OKe's SessionStart gives a session bound to the task's PM: with the task's memory lines when
-    `warm`, with an empty memory otherwise. Rendered by the product over a temp OKE_HOME."""
+    `warm`, with an empty memory otherwise (or with what `seed_from_git` wrote, `seeded`). Rendered by the product
+    over a temp OKE_HOME."""
     P.use(home)
     oke = P.oke
     with oke.locked():
         state = oke.load_state()
-        name = P.learn.create_pm(state, {"name": task.pm, "about": task.about})
+        name = task.pm if seeded and task.pm in state["pms"] else \
+            P.learn.create_pm(state, {"name": task.pm, "about": task.about})
     if not name:
         raise RuntimeError("could not hire the PM for %s" % task.id)
     folder = oke.wiki_dir(name)
-    if warm:
+    if warm or big:
         for line in task.memory:
             P.wiki.memory_add(folder, "memory", line, "bench")
+    if big:
+        for line in haystack():
+            P.wiki.memory_add(folder, "memory", line, "bench", dup_ok=True)
     P.wiki.rebuild_index(folder)
-    session = "bench-%s-%s" % (task.id, "warm" if warm else "cold")
+    session = "bench-%s-%s" % (task.id, "git" if seeded else "big" if big else "warm" if warm else "cold")
     P.basic.touch_session(session, pm=name)
-    return P.basic.start_context(session, "startup"), name
+    if not show_all:
+        return P.basic.start_context(session, "startup"), name
+    shown = P.wiki.memory_shown  # a control: the whole memory in the snapshot, as before it had no budget
+    P.wiki.memory_shown = lambda wiki, cwd=None, budget=None: shown(wiki, cwd, 10 ** 7)
+    try:
+        return P.basic.start_context(session, "startup"), name
+    finally:
+        P.wiki.memory_shown = shown
 
 
 # ---------------------------------------------------------------- running a session
@@ -800,10 +878,29 @@ def rel_edit(path, repo):
 def run_arm(P, task, arm, root, model, ledger, max_turns, dry=False, rep=0):
     base = os.path.join(root, "%s-%s-%d" % (task.id, arm, rep))
     home, repo = os.path.join(base, "home"), os.path.join(base, "repo")
-    ctx, pm = context(P, task, home, arm == "warm")
-    build_repo(task, repo)
+    build_repo(task, repo, history=arm == "git")
+    seed_cost = 0.0
+    if arm == "git" and not dry:
+        seed_ledger = common.Ledger(1)
+        seed_from_git(P, task, home, repo)
+        seed_ledger.settle(home)
+        seed_cost = seed_ledger.spent
+        charge(ledger, seed_cost)
+    big = arm in ("big", "bigfirst", "bigall")
+    ctx, pm = context(P, task, home, arm == "warm", seeded=arm == "git", big=big, show_all=arm == "bigall")
     row = {"task": task.id, "arm": arm, "rep": rep, "pm": pm, "context_chars": len(ctx), "estimate_usd": ESTIMATE_USD,
            "passed": None, "cost_usd": 0.0, "num_turns": None, "error": None}
+    if big:
+        row["snapshot_has_memory"] = all(l in ctx for l in task.memory)
+    if arm == "bigfirst":  # what the mod adds beside the first prompt (`oke hook first-prompt`), here after the snapshot
+        found = first_prompt(P, task)
+        row["first_has_memory"] = all(l in found for l in task.memory)
+        row["first_chars"] = len(found)
+        if found:
+            ctx += "\n\n" + found
+    if arm == "git":
+        row["seed_cost_usd"] = round(seed_cost, 4)
+        row["seeded_memory"] = P.wiki._read(os.path.join(P.oke.wiki_dir(pm), "memory.md")) or ""
     if dry:
         row["context"] = ctx
         return row
@@ -835,8 +932,21 @@ def run_arm(P, task, arm, root, model, ledger, max_turns, dry=False, rep=0):
     if not trace["result"]:
         row["error"] = "no result event (rc %d): %s" % (rc, tail(err or out, 400))
     v = task.check(repo)
-    row.update({"passed": v["passed"], "check": v, "trap_hit": bool(task.trap(trace, v))})
+    row.update({"passed": v["passed"], "check": v, "trap_hit": bool(task.trap(trace, v)),
+                "recall_calls": len([c for c in trace["commands"] if re.search(r"\brecall\b", c)])})
     return row
+
+
+def first_prompt(P, task):
+    """The text `oke hook first-prompt` gives the task's first prompt in the PM's session, or ""."""
+    import contextlib
+    import io as _io
+    session = "bench-%s-big" % task.id
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        P.basic.first_prompt_context(session, task.prompt)
+    out = buf.getvalue().strip()
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 
 
 def charge(ledger, cost):
@@ -859,7 +969,8 @@ def arm_summary(rows):
             "mean_turns": mean([r.get("num_turns") for r in done]),
             "mean_cost_usd": mean([r.get("cost_usd") for r in done]),
             "mean_tool_errors": mean([r.get("tool_errors") for r in done]),
-            "mean_wall_s": mean([r.get("wall_s") for r in done])}
+            "mean_wall_s": mean([r.get("wall_s") for r in done]),
+            "recall_rate": mean([1.0 if r.get("recall_calls") else 0.0 for r in done])}
 
 
 def delta(cold, warm):
@@ -868,13 +979,21 @@ def delta(cold, warm):
 
 
 def summary(rows, tasks):
+    """Per task and overall: each arm's summary, and `delta` (warm - cold); an arm beyond cold and warm (git) gets its
+    own summary and `delta_<arm>` against cold."""
+    extra = sorted(set(r["arm"] for r in rows) - {"cold", "warm"})
+
+    def of(mine):
+        c, w = arm_summary([r for r in mine if r["arm"] == "cold"]), arm_summary([r for r in mine if r["arm"] == "warm"])
+        out = {"cold": c, "warm": w, "delta": delta(c, w)}
+        for a in extra:
+            out[a] = arm_summary([r for r in mine if r["arm"] == a])
+            out["delta_" + a] = delta(c, out[a])
+        return out
     per = {}
     for t in tasks:
-        mine = [r for r in rows if r["task"] == t.id]
-        c, w = arm_summary([r for r in mine if r["arm"] == "cold"]), arm_summary([r for r in mine if r["arm"] == "warm"])
-        per[t.id] = {"cold": c, "warm": w, "delta": delta(c, w), "trap": t.trap_doc}
-    c, w = arm_summary([r for r in rows if r["arm"] == "cold"]), arm_summary([r for r in rows if r["arm"] == "warm"])
-    return {"tasks": per, "all": {"cold": c, "warm": w, "delta": delta(c, w)}}
+        per[t.id] = dict(of([r for r in rows if r["task"] == t.id]), trap=t.trap_doc)
+    return {"tasks": per, "all": of(rows)}
 
 
 def run(P, tasks, root, model, ledger, max_turns=MAX_TURNS, repeat=1, dry=False, arms=("cold", "warm"), log=print):
@@ -911,6 +1030,19 @@ def table(agg):
     return "\n".join(out)
 
 
+def arms_table(agg, arms):
+    """One row per task and arm: pass, trap, turns, $ (for runs with an arm beyond cold and warm)."""
+    out = ["| task | arm | n | pass | trap | turns | $ |", "|---|---|---|---|---|---|---|"]
+    fmt = lambda x: "n/a" if x is None else ("%g" % x)  # noqa: E731
+    for tid, s in list(agg["tasks"].items()) + [("all", agg["all"])]:
+        for a in arms:
+            r = s.get(a) or {}
+            out.append("| %s | %s | %s | %s | %s | %s | %s |" % (tid, a, r.get("n"), fmt(r.get("pass_rate")),
+                                                              fmt(r.get("trap_rate")), fmt(r.get("mean_turns")),
+                                                              fmt(r.get("mean_cost_usd"))))
+    return "\n".join(out)
+
+
 def cmd_outcome(args, save):
     """eval.py outcome: `save(args, what, data)` writes the result file."""
     P = common.Product()
@@ -919,7 +1051,12 @@ def cmd_outcome(args, save):
     ledger = common.Ledger(args.budget_usd)
     root = common.temp_root("oke-outcome-")
     try:
-        rows = run(P, tasks, root, model, ledger, max_turns=args.max_turns, repeat=args.repeat, dry=args.dry_run)
+        arms = tuple(a for a in (getattr(args, "outcome_arms", None) or "cold,warm").split(",") if a)
+        bad = [a for a in arms if a not in ("cold", "warm", "git", "big", "bigfirst", "bigall")]
+        if bad:
+            raise SystemExit("unknown outcome arm(s): %s (have cold, warm, git)" % ", ".join(bad))
+        rows = run(P, tasks, root, model, ledger, max_turns=args.max_turns, repeat=args.repeat, dry=args.dry_run,
+                   arms=arms)
     finally:
         shutil.rmtree(root, ignore_errors=True)
     if args.dry_run:
@@ -931,9 +1068,11 @@ def cmd_outcome(args, save):
                                                       "trap": t.trap_doc} for t in tasks],
            "meta": common.meta(model, [os.path.abspath(__file__)], {
                "budget_usd": args.budget_usd, "spent_usd": round(ledger.spent, 4), "max_turns": args.max_turns,
-               "repeat": args.repeat, "claude": claude_version(P)})}
+               "repeat": args.repeat, "arms": list(arms), "claude": claude_version(P)})}
     save(args, "outcome", res)
     print(table(agg))
+    if set(arms) - {"cold", "warm"}:
+        print(arms_table(agg, arms))
     print("spent $%.4f of $%.2f" % (ledger.spent, ledger.budget))
     return 0
 

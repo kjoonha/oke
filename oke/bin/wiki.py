@@ -17,7 +17,8 @@ import time
 from files import write_text_atomic
 
 PAGE_CHARS = 6000
-MEMORY_CHARS = 2200
+RULES_CHARS = 2200  # rules.md: the standing rules every session of the PM is shown whole
+MEMORY_SHOWN = 2200  # of memory.md (no cap: it holds every fact learned), what a session's snapshot shows
 USER_CHARS = 1375
 SOUL_CHARS = 200
 WHEN_CHARS = 120
@@ -27,8 +28,9 @@ DUP_RATIO = 0.85
 DUP_MIN = 25  # shorter lines (headings, "- none") are not facts worth comparing
 DAY = 86400
 PAGE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.md$")
-TOP = ("index.md", "log.md", "memory.md", "user.md", "soul.md")  # files beside pages/, never a page name
-CAPS = {"memory": MEMORY_CHARS, "user": USER_CHARS}
+TOP = ("index.md", "log.md", "memory.md", "rules.md", "user.md", "soul.md")  # files beside pages/, never a page name
+CAPS = {"rules": RULES_CHARS, "user": USER_CHARS}  # the files shown whole: capped. memory.md is not
+TARGETS = ("memory", "rules", "user")
 WHEN = re.compile(r"^when:\s*(\S.*)$")
 SNAPSHOT_HEAD = "## Memory snapshot"
 
@@ -200,17 +202,18 @@ def pages(wiki):
         return []
 
 
-def known_lines(wiki, skip_page=None, skip_target=None, merging=()):
-    """(where, line) for every fact the wiki holds outside `skip_page` / `skip_target`."""
+def known_lines(wiki, skip_page=None, skip_target=None, merging=(), short=False):
+    """(where, line) for every fact the wiki holds outside `skip_page` / `skip_target`. `short`: memory and user
+    entries under DUP_MIN characters too (an equal line still names them)."""
     out = []
     for page in pages(wiki):
         if page == skip_page or page in merging:
             continue
         out += [("pages/" + page, l) for l in facts(_read(page_path(wiki, page)))]
-    for target in CAPS:
+    for target in TARGETS:
         if target != skip_target:
             out += [(target + ".md", e) for e in entries_of(_read(os.path.join(wiki, target + ".md")))
-                    if len(e) >= DUP_MIN]
+                    if short or len(e) >= DUP_MIN]
     return out
 
 
@@ -346,8 +349,8 @@ def patch(wiki, page, old_text, new_text, label, note=None, dup_ok=False, now=No
 # ---------------------------------------------------------------- memory.md and user.md
 
 def memory_path(wiki, target):
-    if target not in CAPS:
-        raise WikiError("--target is memory or user")
+    if target not in TARGETS:
+        raise WikiError("--target is memory, rules or user")
     return os.path.join(wiki, target + ".md")
 
 
@@ -369,6 +372,16 @@ def _lines(wiki, target):
     """memory.md or user.md as its lines: the entries (`- ` lines) and any other line a person
     wrote there by hand, which every change keeps where it stands."""
     return (_read(memory_path(wiki, target)) or "").splitlines()
+
+
+def read_text(path):
+    """The text of a wiki file at `path`, or None when it is missing."""
+    return _read(path)
+
+
+def memory_entries(wiki, target="memory"):
+    """The entries (`- ` lines, text only) of memory.md or user.md, in order."""
+    return [e for _, e in _rows(_lines(wiki, target))]
 
 
 def _rows(lines):
@@ -396,11 +409,12 @@ def _save_memory(wiki, target, old_lines, lines, label, note, now):
     """Write `lines`. Over the cap it is refused, unless it shrinks a file a person filled past it."""
     text = "".join(l + "\n" for l in lines)
     before = len("".join(l + "\n" for l in old_lines))
-    if len(text) > CAPS[target] and len(text) >= before:
+    cap = CAPS.get(target)
+    if cap and len(text) > cap and len(text) >= before:
         raise over_memory(target, len(text), [e for _, e in _rows(old_lines)])
     _write(memory_path(wiki, target), text)
     log(wiki, label, "%s.md: %s" % (target, note), now)
-    return {"target": target + ".md", "entries": len(_rows(lines)), "chars": len(text), "cap": CAPS[target]}
+    return {"target": target + ".md", "entries": len(_rows(lines)), "chars": len(text), "cap": cap}
 
 
 def memory_add(wiki, target, text, label, dup_ok=False, now=None):
@@ -668,8 +682,8 @@ def status(wiki, now=None):
                     "wrong_why": u.get("wrong_why"), "pinned": bool(u.get("pinned")),
                     "state": "pinned" if u.get("pinned") else
                     "archive_due" if idle >= ARCHIVE_DAYS else "stale" if idle >= STALE_DAYS else "active"})
-    files = dict((t + ".md", {"chars": len(_read(memory_path(wiki, t)) or ""), "cap": CAPS[t]})
-                 for t in CAPS if t != "user" or os.path.exists(memory_path(wiki, t)))
+    files = dict((t + ".md", {"chars": len(_read(memory_path(wiki, t)) or ""), "cap": CAPS.get(t)})
+                 for t in TARGETS if t == "memory" or os.path.exists(memory_path(wiki, t)))
     return {"wiki": wiki.replace("\\", "/"), "pages": out, "files": files}
 
 
@@ -777,11 +791,69 @@ def pm_wikis_block(pms, limit=PM_INDEX_LINES):
     return _block("The PMs' wikis (each PM's soul line and page index)", "\n\n".join(out) or "no PMs yet")
 
 
-def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None):
+def _in_repo(rec, cwd):
+    """Whether the record's repository (its checkout, or the main checkout of a worktree) holds `cwd`."""
+    repo = rec.get("repo") if isinstance(rec.get("repo"), dict) else {}
+    here = slash_path(cwd or "").rstrip("/").lower()
+    for root in (repo.get("root"), repo.get("main_root")):
+        root = slash_path(str(root or "")).rstrip("/").lower()
+        if here and root and (here == root or here.startswith(root + "/")):
+            return True
+    return False
+
+
+def memory_shown(wiki, cwd=None, budget=MEMORY_SHOWN):
+    """(the memory.md lines a snapshot shows, how many it leaves out). memory.md has no cap: it shows the entries
+    learned in the repository at `cwd` first, then the rest, each group newest first (an entry with no record,
+    written by hand, counts as newest), as many as fit in `budget` characters; an entry that does not fit is
+    passed over for shorter ones after it. The lines keep their file order."""
+    rows = _rows(_lines(wiki, "memory"))
+    if not rows:
+        return [], 0
+    try:
+        import prov
+        recs = prov.lines(wiki)
+        keys = [prov.key("memory.md", "- " + e) for _, e in rows]
+    except Exception as e:  # noqa: BLE001 - no records: file order, newest (last) first
+        _problem("memory records unread: %s: %s" % (type(e).__name__, e))
+        recs, keys = {}, [None] * len(rows)
+
+    def rank(k):
+        rec = recs.get(keys[k]) if keys[k] else None
+        rec = rec if isinstance(rec, dict) else {}
+        when = str(rec.get("said") or rec.get("learned") or "9999")  # when it was said; stamps sort as text
+        return (0 if rec and _in_repo(rec, cwd) else 1, _neg(when), -k)
+    chosen, used = set(), 0
+    for k in sorted(range(len(rows)), key=rank):
+        size = len(rows[k][1]) + 3
+        if used + size <= budget:
+            chosen.add(k)
+            used += size
+    return ["- " + rows[k][1] for k in sorted(chosen)], len(rows) - len(chosen)
+
+
+def _neg(text):
+    """A key that sorts `text` (a stamp) newest first."""
+    return tuple(-ord(c) for c in text)
+
+
+def rules_block(shared, pm_wiki=None):
+    """The user's standing rules as the last thing a session's start text says (measured: in a snapshot's
+    middle, under a file's name, sessions followed them far less often than as a plain list), or ""."""
+    rows = [e for folder in ([pm_wiki] if pm_wiki else []) + [shared]
+            for e in entries_of(_read(os.path.join(folder, "rules.md")))]
+    if not rows:
+        return ""
+    return ("## Rules the user set\nFollow every one of them in all you write and do in this session, unless the "
+            "user says otherwise now:\n" + "\n".join("- " + r for r in rows) + "\n")
+
+
+def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None, cwd=None, rules=True):
     """What a session gets in its assignment, frozen for that session: the PM's soul.md (for
     the PM), the user's profile, and the memory and page index of its PM's wiki and the
     shared wiki. Pages are opened on demand. A line whose files changed since OKe learned it
-    carries `[verify first: ...]`; with no provenance the text is what it always was."""
+    carries `[verify first: ...]`; with no provenance the text is what it always was. `rules` False leaves the
+    rules out (a session's start text puts them last, as `rules_block` writes them)."""
     slash = lambda p: p.replace("\\", "/")  # noqa: E731
     marks, flagged_pages = _flags([pm_wiki, shared])
     # an empty file is left out, not shown as "none": a fresh PM's snapshot was mostly empty blocks
@@ -791,15 +863,25 @@ def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None):
     blocks.append(("user.md (the user: preferences and corrections)",
                    _marked(shared, "user.md", _read(os.path.join(shared, "user.md")), marks)))
     pages = []  # the wikis whose index lists a page: only then does the snapshot say where pages live
+    hidden = 0  # memory.md entries the snapshot leaves out
+
+    def learned(folder, title):
+        lines, left = memory_shown(folder, cwd)
+        blocks.append((title, _marked(folder, "memory.md", "\n".join(lines), marks)))
+        return left
+    if pm_wiki and rules:
+        blocks.append(("rules.md of PM %s (standing rules: always follow them)" % pm,
+                       _marked(pm_wiki, "rules.md", _read(os.path.join(pm_wiki, "rules.md")), marks)))
     if pm_wiki:
-        blocks.append(("memory.md of PM %s" % pm,
-                       _marked(pm_wiki, "memory.md", _read(os.path.join(pm_wiki, "memory.md")), marks)))
+        hidden += learned(pm_wiki, "memory.md of PM %s (facts learned in its sessions)" % pm)
         index = _read(os.path.join(pm_wiki, "index.md"))
         blocks.append(("index.md of PM %s (pages in `%s/pages/`)" % (pm, slash(pm_wiki)), index))
         if (index or "").strip():
             pages.append(pm_wiki)
-    blocks.append(("memory.md of the shared wiki",
-                   _marked(shared, "memory.md", _read(os.path.join(shared, "memory.md")), marks)))
+    if rules:
+        blocks.append(("rules.md of the shared wiki (standing rules: always follow them)",
+                       _marked(shared, "rules.md", _read(os.path.join(shared, "rules.md")), marks)))
+    hidden += learned(shared, "memory.md of the shared wiki")
     index = _read(os.path.join(shared, "index.md"))
     blocks.append(("index.md of the shared wiki (pages in `%s/pages/`)" % slash(shared), index))
     if (index or "").strip():
@@ -807,6 +889,9 @@ def snapshot(shared, pm_wiki=None, pm=None, soul=False, pms=None):
     head = "OKe wrote this from the wikis when this session started; it stays as it is for this session."
     if pages:
         head += " Open a page when its `when:` line fits (read it with any file tool)."
+    if hidden:
+        head += (" %d more learned fact%s are kept beyond this snapshot: search them with OKe's `recall` command."
+                 % (hidden, "" if hidden == 1 else "s"))
     if marks or flagged_pages:
         head += " A line marked `[verify first: ...]` names a file that changed since OKe learned it: check it before relying on it."
     parts = [SNAPSHOT_HEAD, head, ""]
