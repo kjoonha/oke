@@ -13,7 +13,7 @@ import re
 import subprocess
 import time
 
-from core import TIMED_OUT, child_env, claude_argv, read_json, run_timed
+from core import child_env, claude_argv, read_json, run_timed, timed_out
 from files import write_private
 from runtime_herdr import HerdrError, git, git_worktree_add, text_of
 
@@ -51,7 +51,7 @@ def run_claude(args, cwd=None):
                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env())
     except (OSError, ValueError) as e:
         raise HerdrError("herdr_unavailable", "claude: %s" % e)
-    if p.returncode == TIMED_OUT:
+    if timed_out(p):
         raise HerdrError("herdr_unavailable", "claude %s did not answer in %d s"
                          % (" ".join(args[:1]), CLAUDE_TIMEOUT))
     out, err = text_of(p.stdout), text_of(p.stderr)
@@ -231,7 +231,7 @@ class BgRuntime(object):
 
     def place_for_job_pm(self, job, near=None):
         """A job PM's background session runs in the folder its job works in (`job`: {"name", "cwd", "folder",
-        "git"}; team.pm_home: its worktree once it has one, else its path), else in its role's folder: never the
+        "git"}; team.job_cwd: its worktree once it has one, else its path), else in its role's folder: never the
         job's own PM folder, which `job archive` moves (Windows refuses to move a folder a process runs in)."""
         cwd = job.get("cwd")
         return cwd if cwd and os.path.isdir(cwd) else job["folder"]

@@ -350,7 +350,7 @@ def run_model(prompt, session=None):
                           stderr=subprocess.PIPE, cwd=learn_dir(), env=env, **kw)
     except OSError as e:
         raise NotStarted("cannot run claude: %s" % e)
-    if p.returncode == core.TIMED_OUT:
+    if core.timed_out(p):
         # an extraction takes seconds (measured: 2 to 6): one that hangs this long waits on something else,
         # so say what it printed before it was stopped (seen live: only "took more than 300 s", no cause)
         said = first_line(p.stderr.decode("utf-8", "replace")) or first_line(p.stdout.decode("utf-8", "replace"))
@@ -1483,7 +1483,11 @@ def cmd_undo(args):
         found = None
         for n in reversed(names):
             rec = core.user_json(os.path.join(undo_dir(), n))
-            if rec.get("pm") == pm and isinstance(rec.get("files"), dict):
+            if not isinstance(rec.get("files"), dict):
+                # whose it was cannot be told: undoing an older one in its place would keep the newest change
+                return core.fail("the undo record %s is damaged: delete it (%s), then undo again"
+                                 % (n, os.path.join(undo_dir(), n)))
+            if rec.get("pm") == pm:
                 found = (n, rec)
                 break
         if not found:

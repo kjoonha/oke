@@ -555,7 +555,28 @@ class TestRunTimed(unittest.TestCase):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.assertLess(time.time() - start, 15)
         self.assertEqual(r.returncode, oke.TIMED_OUT)
-        self.assertEqual(r.stdout.strip(), b"a")  # what it printed, as it printed it: the exit code says it was stopped
+        self.assertTrue(oke.timed_out(r))
+        self.assertEqual(r.stdout.strip(), b"a")  # what it printed, as it printed it
+        # a command's own exit 124 is no timeout
+        own = oke.run_timed([sys.executable, "-c", "raise SystemExit(124)"], 30)
+        self.assertEqual((own.returncode, oke.timed_out(own)), (124, False))
+
+    def test_a_stopped_git_says_why(self):
+        import runtime_herdr
+        stopped = subprocess.CompletedProcess(["git"], oke.TIMED_OUT, b"", b"")
+        stopped.timed_out = True
+        real = runtime_herdr.run_timed
+        runtime_herdr.run_timed = lambda *a, **k: stopped
+        try:
+            code, out, err = runtime_herdr.git("branch", "-d", "oke/x")
+        finally:
+            runtime_herdr.run_timed = real
+        self.assertEqual(code, oke.TIMED_OUT)
+        self.assertIn("git branch -d did not answer", err)
+
+    def test_cancelling_a_job_archived_meanwhile_is_refused_not_a_traceback(self):
+        with oke.locked():
+            self.assertEqual(oke.cancel_locked(oke.load_state(), "no-such-job"), "no open job no-such-job")
 
     def test_input_and_output(self):
         r = oke.run_timed([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"],

@@ -670,6 +670,7 @@ class TestCurator(LearnBase):
         # seen live: only "claude -p took more than 300 s", with nothing to find the cause by
         import subprocess
         hung = subprocess.CompletedProcess([], oke.TIMED_OUT, b"", b"Waiting for login...\n")
+        hung.timed_out = True
         with mock.patch.object(core, "run_timed", return_value=hung):
             with self.assertRaises(RuntimeError) as got:
                 learn.run_model("hi")
@@ -677,10 +678,18 @@ class TestCurator(LearnBase):
         self.assertIn("model sonnet", str(got.exception))
         self.assertIn("it printed: Waiting for login...", str(got.exception))
         silent = subprocess.CompletedProcess([], oke.TIMED_OUT, b"", b"")
+        silent.timed_out = True
         with mock.patch.object(core, "run_timed", return_value=silent):
             with self.assertRaises(RuntimeError) as got:
                 learn.run_model("hi")
         self.assertIn("printing nothing", str(got.exception))
+        # claude's own exit 124 is a failure of its own, not OKe's time limit
+        own = subprocess.CompletedProcess([], oke.TIMED_OUT, b"", b"bad flag\n")
+        own.timed_out = False
+        with mock.patch.object(core, "run_timed", return_value=own):
+            with self.assertRaises(Exception) as got:
+                learn.run_model("hi")
+        self.assertNotIn("took more than", str(got.exception))
 
     def test_the_learner_has_no_herdr_env_and_no_hooks(self):
         self.say(result=json.dumps({"pm": None, "items": []}))
@@ -857,6 +866,22 @@ class TestTrust(LearnBase):
         self.assertNotIn("Old fact", self.memory("backend"))
         self.assertEqual(self.cli("undo", "--pm", "backend"), 1)
         self.assertIn("nothing to undo", self.err)
+
+    def test_a_damaged_undo_record_stops_the_undo(self):
+        # undoing an older extraction in place of the damaged newest one would keep the newest change
+        self.soul_page()
+        self.queue_up("s1", None, {"target": "memory", "text": "Older fact"})
+        self.apply()
+        self.queue_up("s1", None, {"target": "memory", "text": "Newest fact"})
+        self.apply()
+        folder = learn.undo_dir()
+        newest = sorted(n for n in os.listdir(folder) if n.endswith(".json"))[-1]
+        with io.open(os.path.join(folder, newest), "w", encoding="utf-8") as f:
+            f.write("{torn")
+        self.assertEqual(self.cli("undo", "--pm", "backend"), 1)
+        self.assertIn("%s is damaged" % newest, self.err)
+        self.assertIn("Older fact", self.memory("backend"))
+        self.assertIn("Newest fact", self.memory("backend"))
 
     def test_undo_refuses_when_the_wiki_changed_since(self):
         self.soul_page()

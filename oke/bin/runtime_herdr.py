@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 
-from core import GIT_TIMEOUT, TIMED_OUT, run_timed
+from core import GIT_TIMEOUT, run_timed, timed_out
 
 # herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
 # worktree workspaces; an older herdr is named by `oke status` (missing_commands)
@@ -46,7 +46,7 @@ def run_herdr(args):
                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except (OSError, ValueError) as e:
         raise HerdrError("herdr_unavailable", str(e))
-    if p.returncode == TIMED_OUT:
+    if timed_out(p):
         raise HerdrError("herdr_unavailable", "herdr %s did not answer in %d s"
                          % (" ".join(args[:2]), HERDR_TIMEOUT))
     return p.returncode, text_of(p.stdout), text_of(p.stderr)
@@ -59,10 +59,15 @@ def text_of(data):
 
 def git(*args, **kw):
     """(exit code, stdout, stderr) of `git <args>`, stopped after GIT_TIMEOUT: a git that hangs (a
-    credential prompt, a lock) must not freeze OKe. TIMED_OUT when it was stopped."""
-    p = run_timed(["git"] + list(args), kw.pop("timeout", GIT_TIMEOUT), stdin=subprocess.DEVNULL,
+    credential prompt, a lock) must not freeze OKe. One that was stopped says so in its stderr."""
+    timeout = kw.pop("timeout", GIT_TIMEOUT)
+    p = run_timed(["git"] + list(args), timeout, stdin=subprocess.DEVNULL,
                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
-    return p.returncode, text_of(p.stdout), text_of(p.stderr)
+    err = text_of(p.stderr)
+    if timed_out(p):
+        err = (err.rstrip() + "\n" if err.strip() else "") + "git %s did not answer in %d s: OKe stopped it" % (
+            " ".join(args[:2]), timeout)
+    return p.returncode, text_of(p.stdout), err
 
 
 def parse_json(text):
@@ -509,8 +514,9 @@ def remove_checkout(path, repo, force):
             try:
                 os.rmdir(path)
             except OSError:
-                pass
-            continue
+                continue  # Windows still holds it: again
+            forget_worktree(repo, path)
+            return
         if not os.path.exists(os.path.join(path, ".git")):
             if not (attempt or force or was_registered):
                 # not git's leftover from a try here: files nobody said to throw away

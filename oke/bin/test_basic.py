@@ -86,6 +86,15 @@ class TestBasic(SpawnBase):
         self.assertEqual(out["hookEventName"], "SessionStart")
         return out["additionalContext"]
 
+    def test_a_rebind_without_a_transcript_logs_no_failure(self):
+        # an old resumed session whose transcript Claude Code's cleanup took: nothing to extract, nothing wrong
+        self.two_pms()
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0, self.err)
+        basic.touch_session("s1", transcript=os.path.join(self.home, "gone.jsonl"))
+        self.assertEqual(self.cli("be", "design", "--session", "s1"), 0, self.err)
+        self.assertEqual(self.session("s1")["pm"], "design")
+        self.assertFalse([e for e in oke.read_feedback() if "PM switch" in e.get("text", "")])
+
     def test_a_hook_reads_state_json_once(self):
         # every session runs these hooks (the prompt one before every prompt): state.json is read once a run
         self.two_pms()

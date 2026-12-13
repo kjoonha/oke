@@ -520,8 +520,8 @@ def child_env():
 
 def run_timed(argv, timeout=GIT_TIMEOUT, input=None, **kw):
     """subprocess.run with a time limit: a command still running then is killed with everything it
-    started and gets exit TIMED_OUT, with what it printed so far (the exit code alone says it was stopped:
-    its output is left as the command printed it, for callers that parse it). Output goes through temporary
+    started and gets exit TIMED_OUT and `timed_out` True (a command's own exit 124 is no timeout), with what it
+    printed so far, left as the command printed it for callers that parse it. Output goes through temporary
     files, not pipes: a process the command left running that holds them cannot stall OKe."""
     files = {}
     for name in ("stdout", "stderr"):
@@ -535,20 +535,28 @@ def run_timed(argv, timeout=GIT_TIMEOUT, input=None, **kw):
         kw.setdefault("start_new_session", True)  # its own process group: kill_tree stops it, not OKe
     try:
         p = subprocess.Popen(argv, **kw)
+        stopped = False
         try:
             code = p.wait(timeout)
         except subprocess.TimeoutExpired:
             kill_tree(p)
-            code = TIMED_OUT
+            code, stopped = TIMED_OUT, True
         out = {}
         for name in ("stdout", "stderr"):
             if name in files:
                 files[name].seek(0)
                 out[name] = files[name].read()
-        return subprocess.CompletedProcess(argv, code, out.get("stdout"), out.get("stderr"))
+        done = subprocess.CompletedProcess(argv, code, out.get("stdout"), out.get("stderr"))
+        done.timed_out = stopped
+        return done
     finally:
         for f in files.values():
             f.close()
+
+
+def timed_out(p):
+    """Was the command of run_timed's result `p` stopped at its time limit?"""
+    return bool(getattr(p, "timed_out", False))
 
 
 def call_timed(argv, timeout=GIT_TIMEOUT, **kw):

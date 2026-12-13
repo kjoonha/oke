@@ -21,7 +21,7 @@ import time
 
 from core import (  # noqa: F401 (shared with basic mode; tests and team code use them as oke.X)
     CURRENT_COMMAND, EMPTY_STATE, ICON_SETS, PM_NAME, ORCH_NAME,
-    GIT_TIMEOUT, TIMED_OUT, FEEDBACK_REPEAT, fail, native_path,
+    GIT_TIMEOUT, TIMED_OUT, timed_out, FEEDBACK_REPEAT, fail, native_path,
     normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json, read_text, read_feedback,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,
@@ -113,7 +113,7 @@ def repo_key(path):
     except (OSError, ValueError):
         raise ValueError("not a folder: %s" % path)  # git missing, or no such folder
     out, err = p.stdout, p.stderr
-    if p.returncode == TIMED_OUT:
+    if timed_out(p):
         raise ValueError("git did not answer about %s" % path)
     if p.returncode != 0:
         if not os.path.isdir(cwd):
@@ -5124,6 +5124,8 @@ def set_phase(job, phase):
 
 def cancel_locked(state, job):
     """Mark job `job` cancelled (failed) in `state` and save it; the caller holds the lock. Returns why not, or None."""
+    if job not in state["jobs"]:
+        return "no open job %s" % job  # archived meanwhile
     info = state["jobs"][job]
     if info.get("phase") == "done":
         return "job %s is done: nothing to cancel" % job

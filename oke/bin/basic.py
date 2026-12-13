@@ -117,9 +117,13 @@ def file_before_switch(session, rec):
     is bound to another PM, so the old PM's wiki gets it. An extraction of the session that runs
     already is waited for (up to LOCK_WAIT seconds), then this one runs under its lock: what the old
     PM learned is never filed under the new one. A failure leaves the offset: not fatal."""
+    try:
+        size = os.path.getsize(rec.get("transcript") or "")
+    except OSError:
+        return  # no transcript (never one, or Claude Code's cleanup took it): nothing to extract
     held = False
     try:
-        if os.path.getsize(rec.get("transcript") or "") <= int(rec.get("offset") or 0):
+        if size <= int(rec.get("offset") or 0):
             return
         import learn  # imports this module: not at the top
         name = "learn-" + session

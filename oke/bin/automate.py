@@ -20,7 +20,7 @@ import sys
 import time
 
 import runtime_bg
-from core import TIMED_OUT, claude_argv, find_claude, run_timed
+from core import claude_argv, find_claude, run_timed, timed_out
 from files import write_private
 from runtime_herdr import HerdrError
 
@@ -135,7 +135,7 @@ def run_cmd(argv, stdin=None):
                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as e:
         raise AutomateError("%s: %s" % (argv[0], e))
-    if p.returncode == TIMED_OUT:
+    if timed_out(p):
         raise AutomateError("%s did not answer in %d s" % (argv[0], SCHEDULER_TIMEOUT))
     enc = locale.getpreferredencoding(False) if windows() else "utf-8"  # schtasks speaks the code page
     dec = lambda b: b.decode(enc, "replace").replace("\r\n", "\n")
