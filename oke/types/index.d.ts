@@ -2,7 +2,6 @@ export type BoardNode = {
   agent: string
   role: string
   status: string
-  pane: string | null
   board: string
   /** US dollars the agent's session has cost, from its usage.json; null before its first turn. */
   cost?: number | null

@@ -1464,7 +1464,7 @@ test('only a job PM starts a worker or a reviewer, each for its job; a reviewer 
   }
   // a PM with no open job, or (an older tick) several
   expect(spawnDenied('pm', {}, 'oke:worker', 'Job fix-a: x')).toMatch(/none open/)
-  expect(spawnDenied('pm', { ...info, 'fix-b': { cwd: null, phase: 'working' } }, 'oke:worker', 'Job fix-a: x')).toMatch(/none open/)
+  expect(spawnDenied('pm', { ...info, 'fix-b': { phase: 'working' } }, 'oke:worker', 'Job fix-a: x')).toMatch(/none open/)
   // any other subagent is the PM's own business
   for (const type of ['general-purpose', 'Explore', 'fork', 'oke:researcher']) {
     expect(spawnDenied('pm', info, type, 'look around')).toBeNull()

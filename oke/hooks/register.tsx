@@ -67,9 +67,8 @@ let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
 let inTurn: boolean | null = null
-// a job PM's one open job (tick): where it works, its phase, the review round `job review` last opened and the
-// reviewer's prompt it printed for that round
-export type JobInfo = { cwd: string | null, phase: string, review_round?: number | null, reviewer_prompt?: string | null }
+// a job PM's one open job (tick): its phase, and the reviewer's prompt `job review` printed for its current round
+export type JobInfo = { phase: string, reviewer_prompt?: string | null }
 let jobInfo: Record<string, JobInfo> = {}
 // the role whose wiki a job PM's worker subagents get (the tick's `pm`, else the board row that holds its job)
 let wikiName: string | null = null
