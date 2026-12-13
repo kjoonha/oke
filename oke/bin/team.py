@@ -1096,11 +1096,10 @@ def cancel_for_pm(name, jobs):
     """Cancel `jobs` of PM `name` (the user confirmed). Returns the jobs that could not be, each with why."""
     refused = []
     for job in jobs:
-        out = io.StringIO()
-        with contextlib.redirect_stderr(out), locked():
-            code = job_locked(argparse.Namespace(action="cancel", slug=job))
-        if code:
-            refused.append("%s (%s)" % (job, out.getvalue().strip()))
+        with locked():
+            problem = cancel_locked(load_state(), job)
+        if problem:
+            refused.append("%s (%s)" % (job, problem))
     return refused
 
 
@@ -3112,22 +3111,15 @@ def calling_agent(state):
         return None
 
 
-JOB_COMMANDS = {}  # actions with a function of their own (filled after their definitions)
-
-
 def cmd_job(args):
-    if args.action in JOB_COMMANDS:
-        return JOB_COMMANDS[args.action](args)
-    if args.action == "tell":
-        return cmd_job_tell(args)
-    if args.action == "handover":
-        return cmd_job_handover(args)
-    if args.action in ("work", "review", "verdict", "worked", "subagent", "subagents", "background"):
-        return {"work": cmd_job_work, "review": cmd_job_review, "verdict": cmd_job_verdict,
-                "worked": cmd_job_worked, "subagent": cmd_job_subagent, "subagents": cmd_job_subagents,
-                "background": cmd_job_background}[args.action](args)
-    if args.action == "dismiss":  # the user's click on the board's X
-        return dismiss_job(args.slug)
+    own = {"give": cmd_give, "finish": cmd_finish, "planned": cmd_planned, "reopen": cmd_job_reopen,
+           "revive": cmd_job_revive, "auto": cmd_job_auto, "design": cmd_job_design, "approve": cmd_job_approve,
+           "decided": cmd_job_decided, "note": cmd_note, "tell": cmd_job_tell, "handover": cmd_job_handover,
+           "work": cmd_job_work, "review": cmd_job_review, "verdict": cmd_job_verdict, "worked": cmd_job_worked,
+           "subagent": cmd_job_subagent, "subagents": cmd_job_subagents, "background": cmd_job_background,
+           "dismiss": lambda a: dismiss_job(a.slug)}  # dismiss: the user's click on the board's X
+    if args.action in own:
+        return own[args.action](args)
     if args.action == "new" and getattr(args, "intake", None):
         return new_with_intake(args)
     if args.action == "cancel":
@@ -3176,17 +3168,13 @@ def move_job(args):
     if args.action == "clean":  # runtime and git, and only a finished job: no state lock
         if pm_holds_worktree(args.slug, wait=not own_pm_calls(args.slug)):
             return defer_clean(args.slug, args.force)
-        if not left:
-            return clean_job(args.slug, args.force)
-        code, text = quietly(lambda _: clean_job(args.slug, args.force), None)
-        try:
-            out = json.loads(text)
+        error, out = clean_result(args.slug, args.force)
+        if error:
+            return fail(error)
+        if left:
             out["not_closed"] = [left]
-            text = json.dumps(out, ensure_ascii=False) + "\n"
-        except ValueError:
-            pass  # a refusal: it said why on stderr
-        sys.stdout.write(text)
-        return code
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
     with locked():
         return job_locked(args)
 
@@ -3222,12 +3210,40 @@ def worktree_outcome(job, info, state):
         wt, job_branch(job), why_kept, job)}
 
 
+def queue_put(state, key, job, **fields):
+    """Queue job `job` in state[key] (`archives`, `cleans`: work that waits until its job PM is gone), once: an
+    entry of the same job is replaced. The caller saves `state`."""
+    kept = [q for q in state.get(key) or [] if isinstance(q, dict) and q.get("job") != job]
+    state[key] = kept + [dict(fields, job=job, at=time.time())]
+
+
+def queue_mark(key, job, field, value):
+    """Set `field` on job `job`'s entry of state[key] (what a later look must not say again)."""
+    with locked():
+        state = load_state()
+        for q in state.get(key) or []:
+            if isinstance(q, dict) and q.get("job") == job:
+                q[field] = value
+        save_state(state)
+
+
+def queue_drop(key, done):
+    """Take the entries in `done` off state[key]; an empty queue goes."""
+    with locked():
+        state = load_state()
+        left = [q for q in state.get(key) or [] if q not in done]
+        if left:
+            state[key] = left
+        else:
+            state.pop(key, None)
+        save_state(state)
+
+
 def defer_archive(job, left):
     """Queue job `job`'s archive for once its PM is gone (archive_later). Says what becomes of its worktree."""
     with locked():
         state = load_state()
-        queue = [a for a in state.get("archives") or [] if isinstance(a, dict) and a.get("job") != job]
-        state["archives"] = queue + [{"job": job, "at": time.time()}]
+        queue_put(state, "archives", job)
         info = state["jobs"].get(job)
         out = dict(worktree_outcome(job, info, state) if info else {}, job=job, deferred=True)
         save_state(state)  # with the clean worktree_outcome queued (goes_with_pm)
@@ -3261,24 +3277,14 @@ def archive_later():
             if not a.get("held"):  # said once: OKe tries again at each look
                 log_event("job %s: not archived yet: a process holds its folder %s" % (
                     job, os.path.join(oke_home(), "jobs", job).replace("\\", "/")))
-                with locked():
-                    state = load_state()
-                    for q in state.get("archives") or []:
-                        if isinstance(q, dict) and q.get("job") == job:
-                            q["held"] = True
-                    save_state(state)
+                queue_mark("archives", job, "held", True)
             continue
         if res.get("error") and (os.path.isdir(os.path.join(oke_home(), "jobs", job))
                                  or job in load_state()["jobs"]):
             # not a race another look won: it stays queued, said once, and `status` lists it (archive_failed)
             if not a.get("failed"):
                 log_event("job %s: not archived: %s" % (job, res["error"]))
-                with locked():
-                    state = load_state()
-                    for q in state.get("archives") or []:
-                        if isinstance(q, dict) and q.get("job") == job:
-                            q["failed"] = res["error"]
-                    save_state(state)
+                queue_mark("archives", job, "failed", res["error"])
             state = load_state()
             continue
         done.append(a)
@@ -3286,14 +3292,7 @@ def archive_later():
             stays = res.get("kept_worktree") or res.get("worktree_closing")
             log_event("job %s: archived%s" % (job, "; worktree " + stays if stays else ""))
         state = load_state()
-    with locked():
-        state = load_state()
-        left = [a for a in state.get("archives") or [] if a not in done]
-        if left:
-            state["archives"] = left
-        else:
-            state.pop("archives", None)
-        save_state(state)
+    queue_drop("archives", done)
 
 
 def print_archive(res):
@@ -3375,8 +3374,7 @@ def defer_clean(job, force):
         return fail("could not remove it: %s" % refusal)
     with locked():
         state = load_state()
-        cleans = [c for c in state.get("cleans") or [] if isinstance(c, dict) and c.get("job") != job]
-        state["cleans"] = cleans + [{"job": job, "force": bool(force), "at": time.time()}]
+        queue_put(state, "cleans", job, force=bool(force))
         save_state(state)
     print(json.dumps({"job": job, "result": "deferred",
                       "note": "its PM runs in the worktree, and Windows cannot delete a folder a process runs in: "
@@ -3393,19 +3391,9 @@ def clean_later():
     if not due:
         return
     for c in due:
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code, text = quietly(lambda _: clean_job(c["job"], c.get("force")), None)
-        log_event("job %s: worktree %s" % (c["job"], "removed" if not code else
-                                             "not removed: " + err.getvalue().strip()[:300]))
-    with locked():
-        state = load_state()
-        left = [c for c in state.get("cleans") or [] if c not in due]
-        if left:
-            state["cleans"] = left
-        else:
-            state.pop("cleans", None)
-        save_state(state)
+        error = clean_result(c["job"], c.get("force"))[0]
+        log_event("job %s: worktree %s" % (c["job"], "not removed: " + error[:300] if error else "removed"))
+    queue_drop("cleans", due)
 
 
 # ---------------------------------------------------------------- routine steps in one command
@@ -3732,10 +3720,9 @@ def give_job_locked(job, kind, text):
         return fail("job %s (phase %s) takes %s now, not `kind: %s`: nothing written" % (
             job, info.get("phase"), " or ".join("`kind: %s`" % k for k in kinds if k) or "no assignment", kind))
     if phase and info.get("phase") != phase:
-        with locked():
-            code = job_locked(argparse.Namespace(action="phase", slug=job, phase=phase))
-        if code:
-            return code  # refused (the reason is on stderr): nothing written
+        problem = set_phase(job, phase)
+        if problem:
+            return fail(problem)  # refused: nothing written
     waits = PLAN_WAITS + (DESIGN_WAITS if kind in ("plan", "design") else ())
     if any(info.get(k) for k in waits):  # a new step: the plan (the design) waits no more
         with locked():
@@ -3781,9 +3768,9 @@ def cmd_finish(args):
     code in git waits for the user's handover choice instead (`job handover`); once the change it was given
     back for is delivered (a PR, a merge, a commit), it is archived."""
     info = load_state()["jobs"].get(args.slug) or {}
-    code = cmd_job(argparse.Namespace(action="phase", slug=args.slug, phase="done"))
-    if code:
-        return code
+    problem = set_phase(args.slug, "done")
+    if problem:
+        return fail(problem)
     kind = info.get("handover")
     if kind == "close" and any(isinstance(a, dict) and a.get("job") == args.slug
                                for a in load_state().get("archives") or []):
@@ -3961,7 +3948,7 @@ def below_cwd(cwd, names):
 
 def uncommitted_words(st):
     names = st.get("changed") or []
-    shown = ", ".join(names[:3]) + (" and %d more" % (len(names) - 3) if len(names) > 3 else "")
+    shown = names_list(names)
     return "uncommitted changes (%s)" % shown if names else "uncommitted changes"
 
 
@@ -3972,7 +3959,7 @@ def handover_line(st):
         others = st.get("others") or []
         if others:
             line += "; uncommitted there, not this job's: %s" % (
-                ", ".join(others[:3]) + (" and %d more" % (len(others) - 3) if len(others) > 3 else ""))
+                names_list(others))
         return line
     if st["pr"]:
         return "branch %s: pull request open (%s)" % (st["branch"], st["pr"])
@@ -4060,7 +4047,7 @@ def cmd_job_handover(args):
             save_state(state)
         try:
             res = archive_job(args.slug)
-        except Exception as e:  # any failure gives the user's choice back (a held state lock: StateError)
+        except (IOError, OSError, StateError) as e:  # the user's choice goes back (StateError: a held lock)
             res = {"job": args.slug, "error": str(e)}
         if res.get("error"):
             with locked():
@@ -4118,11 +4105,9 @@ def finish_by_code(job):
     """A done job's `job finish`, run by OKe for the orchestrator: (True, the report's text) or
     (False, why). Only for an answer job."""
     body = report_body(os.path.join(pm_job_dir(job), "report.md")).strip()
-    err = io.StringIO()
-    with contextlib.redirect_stderr(err):
-        code, _ = quietly(move_job, argparse.Namespace(action="phase", slug=job, phase="done"))
-    if code:
-        return False, err.getvalue().strip() or "refused"
+    problem = set_phase(job, "done")
+    if problem:
+        return False, problem
     res = archive_job(job)  # its PM, which just answered, still runs: archived once it is closed
     return (False, res["error"]) if res.get("error") else (True, body)
 
@@ -4205,22 +4190,19 @@ def cmd_planned(args):
                          ensure_ascii=False))
         return 0
     go = bool(state["jobs"][args.slug].get("auto"))  # off auto, the user approves every plan
-    err = io.StringIO()
-    with contextlib.redirect_stderr(err):
-        with locked():
-            code = 0
-            if (load_state()["jobs"].get(args.slug) or {}).get("phase") == "intake":
-                code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="planning"))
-            if code == 0 and go:
-                code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="working"))
-            elif code == 0:
-                current = load_state()
-                current["jobs"][args.slug]["plan_waits"] = time.time()  # the user approves it first
-                current["jobs"][args.slug].pop("plan_later", None)
-                save_state(current)
-    if code:
-        sys.stderr.write(err.getvalue())
-        return code
+    with locked():
+        problem = None
+        if (load_state()["jobs"].get(args.slug) or {}).get("phase") == "intake":
+            problem = phase_locked(load_state(), args.slug, "planning")
+        if not problem and go:
+            problem = phase_locked(load_state(), args.slug, "working")
+        elif not problem:
+            current = load_state()
+            current["jobs"][args.slug]["plan_waits"] = time.time()  # the user approves it first
+            current["jobs"][args.slug].pop("plan_later", None)
+            save_state(current)
+    if problem:
+        return fail(problem)
     if not go:
         print(json.dumps({"job": args.slug, "phase": "planning", "size": size, "waits": "approval",
                           "next": "the user approves the plan first: report done (`## Summary`: the plan in one or two "
@@ -4309,9 +4291,9 @@ def cmd_job_approve(args):
         print(json.dumps({"job": args.slug, "later": True}))
         return 0
     with locked():
-        code = job_locked(argparse.Namespace(action="phase", slug=args.slug, phase="working"))
-        if code:
-            return code
+        problem = phase_locked(load_state(), args.slug, "working")
+        if problem:
+            return fail(problem)
         state = load_state()
         j = state["jobs"][args.slug]
         j.pop("plan_waits", None)
@@ -4555,11 +4537,6 @@ def cmd_job_reopen(args):
     return 0
 
 
-JOB_COMMANDS.update(give=cmd_give, finish=cmd_finish, planned=cmd_planned, reopen=cmd_job_reopen,
-                    revive=cmd_job_revive,
-                    auto=cmd_job_auto, design=cmd_job_design, approve=cmd_job_approve, decided=cmd_job_decided)
-
-
 NOTE_CAP = 300  # characters of a user's note that become an acceptance criterion
 
 
@@ -4605,9 +4582,6 @@ def cmd_note(args):
         log_event("note on %s: %s" % (args.slug, first[:80]))
     print(json.dumps({"job": args.slug, "noted": True, "reopened": reopened}, ensure_ascii=False))
     return 0
-
-
-JOB_COMMANDS.update(note=cmd_note)
 
 
 # a file's mtime comes from the kernel's coarse clock (Linux: a few ms behind time.time(), seen in CI): a report
@@ -4698,15 +4672,20 @@ def job_branch(job):
     return "oke/" + job
 
 
-def job_record(job):
+def job_record(job, state=None):
     """(info, archive folder) of a job: its state entry (folder None), else the job.json of its
-    newest archive; (None, None) when OKe knows no such job."""
-    info = load_state()["jobs"].get(job)
+    newest archive; (None, None) when OKe knows no such job. `state`: loaded already."""
+    info = (state or load_state())["jobs"].get(job)
     if info is not None:
         return info, None
     folder = archived_dir(job)
     kept = read_json(os.path.join(folder, "job.json"), None) if folder else None
     return (kept, folder) if isinstance(kept, dict) and kept else (None, None)
+
+
+def names_list(names, n=3):
+    """The first `n` of `names`, "and N more" for the rest."""
+    return ", ".join(names[:n]) + (" and %d more" % (len(names) - n) if len(names) > n else "")
 
 
 def plan_section(job, name):
@@ -4833,9 +4812,8 @@ def kept_files_error(wt, files):
     """Why a worktree stays: the files in it that are in no commit, for the user to decide on."""
     if files is None:
         return "git cannot read %s: it stays" % wt
-    shown = files[:20] + (["... %d more" % (len(files) - 20)] if len(files) > 20 else [])
     return ("%s holds files that are in no commit, so it stays: %s. Commit them, move them out, or delete "
-            "them (`--force` deletes them with the worktree)" % (wt, ", ".join(shown)))
+            "them (`--force` deletes them with the worktree)" % (wt, names_list(files, 20)))
 
 
 def remove_kept_worktree(job, kept, force, branch_force=False):
@@ -4886,14 +4864,15 @@ def remove_kept_worktree(job, kept, force, branch_force=False):
     return True, branch if left else None, err.decode("utf-8", "replace").strip() if left else ""
 
 
-def clean_job(job, force=False):
+def clean_result(job, force=False):
     """`job clean <job>`: remove a finished job's worktree and branch (the user said so), by
     git's own rules: `git worktree remove` and `git branch -d` refuse a changed worktree and an
     unmerged branch, and git's message goes to the caller. --force maps to git's --force and -D.
-    What the user removed already counts as clean."""
+    What the user removed already counts as clean. Returns (why not, None) or (None, what was done); a branch
+    git kept after the worktree went is (why, what was done)."""
     info, folder = job_record(job)
     if info is None:
-        return fail("job %s is no job OKe knows" % job)
+        return "job %s is no job OKe knows" % job, None
     for d in reversed(archived_dirs(job) if folder else []):  # the newest archive of that name that had a worktree
         kept = read_json(os.path.join(d, "job.json"), None)
         if isinstance(kept, dict) and (kept.get("worktree") or {}).get("path"):
@@ -4901,12 +4880,12 @@ def clean_job(job, force=False):
             break
     if folder is None and info.get("phase") not in DONE_PHASES and info.get("handover") not in DELIVERIES:
         # a job open again to deliver the user's handover choice: its PM cleans up before it reports done
-        return fail("job %s is %s: clean only a finished job" % (job, info.get("phase")))
+        return "job %s is %s: clean only a finished job" % (job, info.get("phase")), None
     if not info.get("git_key") or info.get("direct") or is_answer(info):
-        return fail("job %s has no worktree or branch" % job)
+        return "job %s has no worktree or branch" % job, None
     main = repo_dir(info["git_key"])
     if not main or not os.path.isdir(native_path(main)):
-        return fail("the checkout of job %s is gone" % job)
+        return "the checkout of job %s is gone" % job, None
     main = native_path(main)
     wt = (info.get("worktree") or {}).get("path")
     branch = job_branch(job)
@@ -4925,7 +4904,7 @@ def clean_job(job, force=False):
         squashed = has_branch and squash_merged(main, job_base(info, main), branch)
         removed, branch_left, refusal = remove_kept_worktree(job, info, force=force, branch_force=squashed)
         if not removed:
-            return fail("could not remove %s: %s" % (wt, refusal or "close what still runs in it, then run this again"))
+            return "could not remove %s: %s" % (wt, refusal or "close what still runs in it, then run this again"), None
         out.update(result="removed", worktree=wt if has_dir else None, branch=branch if has_branch else None)
         if branch_left:
             out["branch_left"] = branch_left
@@ -4939,7 +4918,15 @@ def clean_job(job, force=False):
                 state["jobs"][job]["worktree_removed"] = True
                 save_state(state)
     if refusal:  # the worktree is gone; git kept the branch
-        return fail("branch %s stays: %s" % (branch, refusal))
+        return "branch %s stays: %s" % (branch, refusal), out
+    return None, out
+
+
+def clean_job(job, force=False):
+    """`job clean <job>` (clean_result), printed."""
+    error, out = clean_result(job, force)
+    if error:
+        return fail(error)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -4973,10 +4960,10 @@ def goes_with_pm(job, info, state):
         # changes nobody committed, and ignored files (a .env): `git worktree remove` would delete them
         code, names = status_names(wt, each_file=False, ignored=True)
         if code != 0 or names:
-            shown = ", ".join(names[:3]) + (" and %d more" % (len(names) - 3) if len(names) > 3 else "")
+            shown = names_list(names)
             return "merged into %s; the worktree holds files in no commit (%s): the user's to keep or delete" % (
                 base, shown or "git could not say which")
-    state["cleans"] = (state.get("cleans") or []) + [{"job": job, "force": False, "at": time.time()}]
+    queue_put(state, "cleans", job, force=False)
     return None
 
 
@@ -5119,52 +5106,71 @@ def job_locked(args):
                          ensure_ascii=False))
         return 0
     if args.action == "phase":
-        if args.phase not in PHASES:
-            return fail("bad phase %r: one of %s" % (args.phase, ", ".join(PHASES)))
-        now = state["jobs"][args.slug].get("phase")
-        allowed = PHASE_FROM.get(args.phase)
-        info = state["jobs"][args.slug]
-        if is_answer(info) and args.phase == "done":
-            allowed = allowed + ("intake", "planning")  # the PM answered before any plan or work
-        if is_answer(info) and args.phase in ("working", "reviewing"):
-            return fail("job %s is an answer: it has no work or review (`job answer %s --undo` while it plans, "
-                        "if it needs a change after all)" % (args.slug, args.slug))
-        if allowed is not None and now not in allowed:
-            return fail("job %s cannot go from %s to %s: allowed only from %s"
-                        % (args.slug, now, args.phase, ", ".join(allowed)))
-        if args.phase == "working" and not is_answer(info) and no_path(args.slug, info):
-            return fail(no_path(args.slug, info))
-        if args.phase == "working" and not changes_now(info) and not is_answer(info) \
-                and info.get("path"):
-            # it read only so far: from now on it changes its path, so no other job may change the
-            # same files, and its branch must be its own
-            problem = path_clash(state, args.slug, info["path"], bool(info.get("direct")), branch_taken=(
-                "branch oke/%(job)s already exists in %(checkout)s (an earlier job): ask the user: delete that "
-                "branch, or cancel this job and start it under another name"))
-            if problem:
-                return fail(problem)
-        if args.phase == "done" and note_block(args.slug, info):
-            return fail(note_block(args.slug, info))
-        if args.phase == "done" and not is_answer(info) and review_block(args.slug):
-            # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
-            return fail(review_block(args.slug))
-        state["jobs"][args.slug].update(phase=args.phase, phase_at=time.time())
-        if args.phase == "working":
-            info["worked"] = True  # a later re-plan does not undo the edits already made
-        if args.phase not in ("intake", "planning", "failed"):
-            info["approved"] = True  # past planning once: its path stays
-        save_state(state)
-        return 0
+        problem = phase_locked(state, args.slug, args.phase)
+        return fail(problem) if problem else 0
     if args.action == "answer":
         return answer_job(state, args.slug, undo=args.undo)
     if args.action == "cancel":
-        info = state["jobs"][args.slug]
-        if info.get("phase") == "done":
-            return fail("job %s is done: nothing to cancel" % args.slug)
-        info.update(phase="failed", phase_at=time.time(), cancelled=True)
-        save_state(state)  # nothing may start for this job from here on
-        return 0
+        problem = cancel_locked(state, args.slug)
+        return fail(problem) if problem else 0
     return fail("unknown action")
+
+
+def phase_locked(state, job, phase):
+    """Move job `job` to `phase` in `state` and save it, under the state lock (the caller holds it). Returns why
+    not, or None."""
+    if phase not in PHASES:
+        return "bad phase %r: one of %s" % (phase, ", ".join(PHASES))
+    if job not in state["jobs"]:
+        return "no open job %s" % job
+    info = state["jobs"][job]
+    now = info.get("phase")
+    allowed = PHASE_FROM.get(phase)
+    if is_answer(info) and phase == "done":
+        allowed = allowed + ("intake", "planning")  # the PM answered before any plan or work
+    if is_answer(info) and phase in ("working", "reviewing"):
+        return ("job %s is an answer: it has no work or review (`job answer %s --undo` while it plans, if it needs "
+                "a change after all)" % (job, job))
+    if allowed is not None and now not in allowed:
+        return "job %s cannot go from %s to %s: allowed only from %s" % (job, now, phase, ", ".join(allowed))
+    if phase == "working" and not is_answer(info) and no_path(job, info):
+        return no_path(job, info)
+    if phase == "working" and not changes_now(info) and not is_answer(info) and info.get("path"):
+        # it read only so far: from now on it changes its path, so no other job may change the
+        # same files, and its branch must be its own
+        problem = path_clash(state, job, info["path"], bool(info.get("direct")), branch_taken=(
+            "branch oke/%(job)s already exists in %(checkout)s (an earlier job): ask the user: delete that "
+            "branch, or cancel this job and start it under another name"))
+        if problem:
+            return problem
+    if phase == "done" and note_block(job, info):
+        return note_block(job, info)
+    if phase == "done" and not is_answer(info) and review_block(job):
+        # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
+        return review_block(job)
+    info.update(phase=phase, phase_at=time.time())
+    if phase == "working":
+        info["worked"] = True  # a later re-plan does not undo the edits already made
+    if phase not in ("intake", "planning", "failed"):
+        info["approved"] = True  # past planning once: its path stays
+    save_state(state)
+    return None
+
+
+def set_phase(job, phase):
+    """phase_locked under the state lock."""
+    with locked():
+        return phase_locked(load_state(), job, phase)
+
+
+def cancel_locked(state, job):
+    """Mark job `job` cancelled (failed) in `state` and save it; the caller holds the lock. Returns why not, or None."""
+    info = state["jobs"][job]
+    if info.get("phase") == "done":
+        return "job %s is done: nothing to cancel" % job
+    info.update(phase="failed", phase_at=time.time(), cancelled=True)
+    save_state(state)  # nothing may start for this job from here on
+    return None
 
 
 def clean_wikis(names, now=None):
@@ -5311,21 +5317,6 @@ def answered_by_report(info, job):
     return bool(plans) and all(no_change_plan(p) for p in plans)
 
 
-def archived_job(job):
-    """The record `job archive` kept of `job` (its job.json in the newest archive folder), or None."""
-    folder = archived_dir(job)
-    info = read_json(os.path.join(folder, "job.json"), None) if folder else None
-    return info if isinstance(info, dict) else None
-
-
-def wiki_job(state, job):
-    """(record, open) of `job` for a wiki write: an open job, or one archived meanwhile (a PM may
-    write after the orchestrator archived the job)."""
-    if job in state["jobs"]:
-        return state["jobs"][job], True
-    return archived_job(job), False
-
-
 def cmd_wiki(args):
     if args.action == "snapshot":
         return wiki_snapshot(args)
@@ -5352,7 +5343,8 @@ def wiki_locked(args):
     state = load_state()
     label, info = "oke", None
     if getattr(args, "job", None):
-        info, _ = wiki_job(state, args.job)
+        # an open job, or one archived meanwhile (a PM may write after the orchestrator archived the job)
+        info = job_record(args.job, state)[0]
         if info is None:
             return fail("unknown job: %s" % args.job)
         label = args.job

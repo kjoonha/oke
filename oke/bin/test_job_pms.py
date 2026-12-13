@@ -721,9 +721,9 @@ class TestCleanAfterItsPm(JobPmBase):
         self.record(session="s-me", cwd=wt)
         self.rt.live = [("fix-a", "s-me")]
         self.cleaned = []
-        was = oke.clean_job
-        self.addCleanup(setattr, oke, "clean_job", was)
-        oke.clean_job = lambda job, force=False: self.cleaned.append((job, force)) or 0
+        was = oke.clean_result
+        self.addCleanup(setattr, oke, "clean_result", was)
+        oke.clean_result = lambda job, force=False: self.cleaned.append((job, force)) or (None, {"job": job})
 
     def test_the_pms_own_clean_waits_until_it_is_closed(self):
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s-me"
