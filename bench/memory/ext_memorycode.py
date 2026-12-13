@@ -205,11 +205,15 @@ TASK = ("Write a {query}. Do not provide example usage. You must follow all the 
         "your mentor {mentor}, including any possible updates.")
 
 
-def generate(P, prompt, system, ledger):
-    """(text, cost) of one sonnet call, the learner's isolation (no tools, no user settings)."""
-    cmd = P.core.claude_argv() + ["-p", "--model", "sonnet", "--output-format", "json", "--tools", "",
-                                  "--no-session-persistence", "--disable-slash-commands",
-                                  "--append-system-prompt", system]
+def generate(P, prompt, system, ledger, recall=False):
+    """(text, cost) of one sonnet call, the learner's isolation (no tools, no user settings). `recall`: the
+    session may run OKe's read-only `recall` command and nothing else, as OKe's start text tells it to (with
+    no tools at all a session that searches answers with the tool call alone, which scores 0)."""
+    tools = ["--tools", ""]
+    if recall:
+        tools = ["--tools", "Bash", "--allowedTools", "Bash(%s recall:*)" % P.basic.oke_command(), "--max-turns", "6"]
+    cmd = P.core.claude_argv() + ["-p", "--model", "sonnet", "--output-format", "json"] + tools + [
+        "--no-session-persistence", "--disable-slash-commands", "--append-system-prompt", system]
     lean = P.learn.learner_settings()
     if lean:
         cmd += ["--setting-sources", "project", "--settings", lean]
@@ -406,6 +410,10 @@ def run(args):
                         start, first = oke_context(P, did, pm, repo, q, k)
                         text, _ = generate(P, CONTEXT_USER.format(context=start + ("\n\n" + first if first else "")) +
                                            TASK.format(query=q, mentor=ctx["mentor"]), sys_mentee, ledger)
+                    elif arm == "oke_recall":  # as oke_user, and the session may search with `oke recall`
+                        start, first = oke_context(P, did, pm, repo, q, k)
+                        text, _ = generate(P, CONTEXT_USER.format(context=start + ("\n\n" + first if first else "")) +
+                                           TASK.format(query=q, mentor=ctx["mentor"]), sys_mentee, ledger, recall=True)
                     elif arm == "okerules_user":  # the rules as OKe's start text ends with them, nothing else
                         text, _ = generate(P, P.core.rules_block(pm) + "\n" + TASK.format(query=q, mentor=ctx["mentor"]),
                                            sys_mentee, ledger)

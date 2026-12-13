@@ -334,9 +334,7 @@ FIRST_QUERY = 2000  # characters of the prompt searched with
 def first_prompt_context(session, prompt):
     """On a bound session's first prompt, print the lines of its PM's wiki (and the shared wiki) that fit the
     prompt and that its snapshot did not show: memory.md has no cap, so the snapshot shows only part of it,
-    and agents seldom search by themselves. Once per session (its record keeps `first_recall`). The user's rules
-    come first, next to the request: measured on MemoryCode, sessions kept rules given beside the task far more
-    often than the same rules given only in the session's start text."""
+    and agents seldom search by themselves. Once per session (its record keeps `first_recall`)."""
     import learn  # imports this module: not at the top
     rec = read_session(session) or {}
     pm = rec.get("pm")
@@ -369,13 +367,10 @@ def first_prompt_context(session, prompt):
             continue
         lines.append(line)
         used += len(line) + 1
-    parts = [core.rules_block(pm)] if core.rules_block(pm) else []
     if lines:
-        parts.append("OKe: lines of PM %s's wikis that may fit this request, beyond the snapshot (a page whole: "
-                     "`wiki read <page> --wiki <pm>`):\n%s" % (pm, "\n".join(lines)))
-    if parts:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                                 "additionalContext": "\n".join(parts)}}, ensure_ascii=False))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            "OKe: lines of PM %s's wikis that may fit this request, beyond the snapshot (a page whole: "
+            "`wiki read <page> --wiki <pm>`):\n%s" % (pm, "\n".join(lines)))}}, ensure_ascii=False))
 
 
 def subagent_pm(path):

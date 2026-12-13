@@ -838,8 +838,8 @@ def _neg(text):
 
 
 def rules_block(shared, pm_wiki=None):
-    """The user's standing rules as the last thing a session's start text says (measured: in a snapshot's
-    middle, under a file's name, sessions followed them far less often than as a plain list), or ""."""
+    """The user's standing rules as the last thing a session's start text says, under a heading of their own
+    and apart from the learned facts, or ""."""
     rows = [e for folder in ([pm_wiki] if pm_wiki else []) + [shared]
             for e in entries_of(_read(os.path.join(folder, "rules.md")))]
     if not rows:

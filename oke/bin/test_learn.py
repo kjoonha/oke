@@ -2094,17 +2094,6 @@ class TestRecallJournalConfirm(LearnBase):
             basic.first_prompt_context("s1", "add a migration to the orders table: which partition?")
         self.assertEqual(again.getvalue(), "")  # once per session
 
-    def test_the_first_prompt_puts_the_users_rules_beside_the_request(self):
-        self.add_pm("backend", "the API")
-        self.bind("s1", pm="backend")
-        self.assertEqual(self.cli("rules", "add", "Never push to main", "--pm", "backend"), 0, self.err)
-        out = io.StringIO()
-        with mock.patch("sys.stdout", out):
-            basic.first_prompt_context("s1", "rename the login handler")  # no line fits: the rules alone
-        got = json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
-        self.assertTrue(got.startswith("## Rules the user set"), got)
-        self.assertIn("- Never push to main", got)
-
     def test_the_extractor_sees_a_long_memory_in_part_and_an_agents_note_whole(self):
         self.add_pm("backend", "the API")
         folder = oke.wiki_dir("backend")
