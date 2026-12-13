@@ -216,11 +216,11 @@ class TestClean(DoneBase):
         card = [j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"] if j["job"] == "fix-a"]
         self.assertEqual(len(card), 1)
         self.assertEqual((card[0]["phase"], card[0]["archived"]), ("done", True))
-        self.assertEqual((card[0]["steps"], card[0]["at"]), (["plan", "work", "review", "done"], 3))
+        self.assertEqual((card[0]["steps"], card[0]["at"]), (["plan", "work", "review", "handover", "done"], 4))
         lines = [t for _, t in oke.board_lines(oke.board_tree(oke.load_state(), []))]
         self.assertIn("PM %s" % key, lines)
         self.assertIn("job fix-a: done", lines)
-        self.assertIn(u"plan › work › review › [done]", lines)
+        self.assertIn(u"plan › work › review › handover › [done]", lines)
         self.assertEqual(self.cli("job", "dismiss", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out), {"dismissed": "fix-a"})
         self.assertFalse([j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"]])

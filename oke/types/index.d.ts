@@ -29,7 +29,8 @@ export type BoardJob = {
   now?: string
   /** A done job's result: the `## Summary` of its PM's done report. */
   result?: string
-  /** All its steps (plan, work, review; an answer: plan, answer). */
+  /** All its steps, in the order the user meets them: design (when it has one), plan, work, review (not a small
+   * job), handover, done; an answer: plan, answer, done. */
   steps: string[]
   /** The index in `steps` of the one it is on. */
   at: number
@@ -43,6 +44,12 @@ export type BoardJob = {
   since?: number | null
   /** Its PM is blocked by an OKe rule (`rule:` in its report), not by a dialog. */
   oke_rule?: boolean
+  /** Its PM's worker and reviewer subagents, running or ended, oldest first (`started`, `ended`: epoch seconds). */
+  crew?: { role: string, running: boolean, started?: number | null, ended?: number | null,
+    /** what it was given to do (its Agent call's description), and what it does now (its task in progress) */
+    task?: string | null, now?: string | null }[]
+  /** What the user put off for it ("later"): design, plan or handover; OKe asks it no more. */
+  later?: string | null
   /** How many subagents its job PM runs now (workers, a reviewer, research), from its job's rows in OKe (`job subagent`). */
   subagents?: number
   /** A done job's handover: waiting (the user is asked), later (they decide later), or the choice in progress. */

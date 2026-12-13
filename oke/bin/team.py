@@ -2037,9 +2037,10 @@ def subagent_rows(info):
 
 
 def cmd_job_subagent(args):
-    """`job subagent <job> <id> --type T [--key H]` (started, or resumed) or `--ended`: the job PM's mod reports
-    its subagent, and OKe keeps the row in the job. `key`: the sha256 of the secret the mod gave it (subagent_problem).
-    Rows that ended over a day ago go."""
+    """`job subagent <job> <id> --type T [--key H] [--task D]` (started, or resumed), `--ended`, or `--now N`: the job
+    PM's mod reports its subagent, and OKe keeps the row in the job. `key`: the sha256 of the secret the mod gave it
+    (subagent_problem); `task`: what it was given (the board shows it); `now`: its task in progress. Rows that ended
+    over a day ago go."""
     now = int(time.time())
     with locked():
         state = load_state()
@@ -2055,10 +2056,16 @@ def cmd_job_subagent(args):
             row = {"ended": None}
             if args.key:
                 row["key"] = args.key
+            if args.task:
+                row["task"] = args.task[:200]
             rows = rows + [dict(row, id=args.id, type=args.type, started=now)] if at is None else \
                 [dict(r, **row) if i == at else r for i, r in enumerate(rows)]
+        elif args.now is not None:
+            if at is None:
+                return 0  # a row not reported yet: nothing to show it on
+            rows[at] = dict(rows[at], now=args.now[:200])
         else:
-            return fail("give --type (started) or --ended")
+            return fail("give --type (started), --ended or --now")
         info["subagents"] = [r for r in rows if r.get("ended") is None or now - r["ended"] < SUBAGENT_KEPT]
         save_state(state)
     return 0
@@ -2461,19 +2468,42 @@ def job_now(job, pm):
     return ""
 
 
-# the steps of a job, as the board shows them, and the one each plain step is on
-STEPS = ["plan", "work", "review", "done"]
+# the steps of a job, as the board shows them, in the order the user meets them: design and handover are theirs
+STEPS = ["plan", "work", "review", "handover", "done"]
 ANSWER_STEPS = ["plan", "answer", "done"]
-STEP_AT = {"taking the request": 0, "planning": 0, "working": 1, "reviewing": 2}
+STEP_AT = {"taking the request": "plan", "design": "design", "planning": "plan", "working": "work",
+           "reviewing": "review", "answering": "answer", "done": "done"}
 
 
-def job_steps(step, answer=False):
-    """([the job's steps], the index of the one it is on) for a plain step of job_step;
-    `answer`: a job that ends with its PM's answer."""
-    if step == "answering":
-        return list(ANSWER_STEPS), 1
-    steps = list(ANSWER_STEPS if answer else STEPS)
-    return steps, len(steps) - 1 if step == "done" else STEP_AT.get(step, 0)
+def job_steps(step, answer=False, design=False, small=False, handover=None):
+    """([the job's steps], the index of the one it is on) for a plain step of job_step. `answer`: a job that ends
+    with its PM's answer (no work, review or handover); `design`: the job has a design step; `small`: no review;
+    `handover`: the job's handover: waiting or later on a done job, or the one it carries out now (merge, PR,
+    commit: DELIVERIES): it stands on that step, not on done or work."""
+    steps = (["design"] if design else []) + list(ANSWER_STEPS if answer or step == "answering" else STEPS)
+    if small and "review" in steps:
+        steps.remove("review")
+    name = STEP_AT.get(step, "plan")
+    if "handover" in steps and (handover in ("waiting", "later") if step == "done" else handover in DELIVERIES):
+        name = "handover"
+    if name not in steps:  # a small job's review (none), a design the job never had
+        name = {"review": "work", "design": "plan"}.get(name, steps[0])
+    return steps, steps.index(name)
+
+
+def job_later(info):
+    """What the user put off for the job ("later"): design, plan or handover, else None. OKe asks it no more, so the
+    board keeps it in sight."""
+    if info.get("design_waits") and info.get("design_later"):
+        return "design"
+    if info.get("plan_waits") and info.get("plan_later"):
+        return "plan"
+    return "handover" if info.get("phase") == "done" and info.get("handover") == "later" else None
+
+
+def has_design(folder, info):
+    """Whether the job has a design step: its design.md, or one waiting for the user's approval."""
+    return os.path.isfile(os.path.join(folder, "design.md")) or bool(info.get("design_waits"))
 
 
 def job_step(job, info):
@@ -2521,6 +2551,17 @@ def board_node(job, record, agents, state=None):
                       for t in todos]}
 
 
+CREW_TYPES = {"oke:worker": "worker", "oke:reviewer": "reviewer"}
+
+
+def crew(info):
+    """Job `info`'s worker and reviewer subagents for the board: [{role, running, started, ended, task, now}],
+    oldest first. `task`: what it was given; `now`: its task in progress (both as its PM's mod reported them)."""
+    return [{"role": CREW_TYPES[r.get("type")], "running": r.get("ended") is None,
+             "started": r.get("started"), "ended": r.get("ended"), "task": r.get("task"), "now": r.get("now")}
+            for r in sorted(subagent_rows(info), key=lambda r: r.get("started") or 0) if r.get("type") in CREW_TYPES]
+
+
 def running_subagents(job, state=None):
     """How many of job `job`'s PM's subagents run now: its rows (`job subagent`) with no `ended`."""
     return len([r for r in subagent_rows((state or load_state())["jobs"].get(job)) if not r.get("ended")])
@@ -2560,7 +2601,10 @@ def board_tree(state, agents, only_key=None, only_job=None):
                 node["status"] = "off"  # its job is done: nothing for it to do, not stuck
             waiting = (pending_items(job, info) or [None])[0]
             step = job_step(job, info)
-            steps, at = job_steps(step, is_answer(info))
+            folder = os.path.join(oke_home(), "jobs", job)
+            steps, at = job_steps(step, is_answer(info), has_design(folder, info), info.get("size") == "small",
+                                  info.get("handover") if info.get("phase") == "done" or info.get("handover") in DELIVERIES
+                                  else None)
             notes = job_notes(job)
             now = "" if info.get("phase") in DONE_PHASES else job_now(job, node)
             jobs.append({"since": info.get("phase_at"),
@@ -2573,6 +2617,9 @@ def board_tree(state, agents, only_key=None, only_job=None):
                          "size": info.get("size"), "direct": bool(info.get("direct")),
                          "auto": bool(info.get("auto")),
                          "subagents": node["subagents"],
+                         # each worker or reviewer subagent of its PM, running or ended, oldest first
+                         "crew": crew(info),
+                         "later": job_later(info),
                          "handover": info.get("handover") if info.get("phase") == "done" else None,
                          "pending": waiting["kind"] if waiting else None,
                          "note": info.get("note_at"),
@@ -2606,7 +2653,7 @@ def board_done_jobs(key, live, done):
             continue
         info = read_json(os.path.join(folder, "job.json"), {})
         info = info if isinstance(info, dict) else {}
-        steps, at = job_steps("done", is_answer(info))
+        steps, at = job_steps("done", is_answer(info), has_design(folder, info), info.get("size") == "small")
         out.append({"since": None, "job": job, "phase": "done",
                     "agents": [],
                     "words": users_words(folder), "step": "done", "summary": job_summary(folder),
@@ -2713,6 +2760,8 @@ def board_lines(tree, full=False, learned=None):
                 now += ", waiting for your handover choice (merge, PR, close or later)"
             elif job.get("handover") == "later":
                 now += ", handover later: its change waits for you to say what to do with it"
+            elif job.get("later") in ("design", "plan"):
+                now += ", its %s waits for your approval (later)" % job["later"]
             out.append((1, "job %s: %s" % (job["job"], now)))
             if job.get("summary"):
                 out.append((2, job["summary"]))
@@ -5623,6 +5672,8 @@ def build_parser():
     jsa.add_argument("--type")
     jsa.add_argument("--key")
     jsa.add_argument("--ended", action="store_true")
+    jsa.add_argument("--task", help="what it was given to do (the Agent call's description)")
+    jsa.add_argument("--now", help="what it does now (its task list's item in progress)")
     job_sub.add_parser("subagents", help="a job PM's subagents (id, type, started, ended)").add_argument("slug")
     jbg = job_sub.add_parser("background", help=argparse.SUPPRESS)  # the job PM's mod: its turn's background work
     jbg.add_argument("slug")

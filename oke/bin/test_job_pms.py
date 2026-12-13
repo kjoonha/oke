@@ -474,6 +474,12 @@ class TestTickAndWatch(JobPmBase):
         self.assertEqual(self.cli("job", "subagents", "fix-a"), 0, self.err)
         self.assertNotIn("h1", self.out)  # never a key's hash out
         self.assertEqual(self.cli("job", "subagent", "nope", "w-1", "--type", "x"), 1)
+        # its task, given at its start, and what it does now, as its task list changes; a row not there yet: nothing
+        self.assertEqual(self.cli("job", "subagent", "fix-a", "w-2", "--type", "oke:worker", "--task", "add the cache"), 0)
+        self.assertEqual(self.cli("job", "subagent", "fix-a", "w-2", "--now", "writing tests"), 0, self.err)
+        self.assertEqual(self.cli("job", "subagent", "fix-a", "w-9", "--now", "x"), 0, self.err)
+        self.assertEqual([(r["id"], r.get("task"), r.get("now")) for r in self.rows()],
+                         [("w-1", None, None), ("w-2", "add the cache", "writing tests")])
         # an ended row a day old goes with the next report
         rows = self.rows()
         rows[0].update(ended=int(time.time()) - oke.SUBAGENT_KEPT - 5)

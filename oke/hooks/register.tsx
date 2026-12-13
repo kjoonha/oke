@@ -23,7 +23,6 @@ const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as bool
 // what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
 const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
 // done jobs whose sparks fly on the board, by when they stop ($.clock ms): set as a tick sees a job finish
-const cheer = atom({ plugin: 'oke', key: 'cheer' } as const, {} as Record<string, number>, { shape: 'cheer-1' })
 const learnedOpen = atom({ plugin: 'oke', key: 'learnedOpen' } as const, false as boolean, { shape: 'learned-open-1' })
 // the PM's learned lines the open band lists
 const LEARNED_SHOWN = 5
@@ -521,19 +520,6 @@ async function tick($: any, fresh = false) {
         }
         return next
       })
-      // a job that finished since the last look: its card shows sparks for a moment
-      const before = new Map((await read($, board)).flatMap(r => r.jobs).map(j => [j.job, j.phase]))
-      const finished = (out.board as BoardPm[]).flatMap(r => r.jobs)
-        .filter(j => j.phase === 'done' && before.has(j.job) && before.get(j.job) !== 'done').map(j => j.job)
-      if (finished.length) {
-        const until = (await $.clock.now()) + CHEER_MS
-        await update($, cheer, old => ({ ...old, ...Object.fromEntries(finished.map(j => [j, until])) }))
-        // then the card is drawn again without them
-        $.clock.after(CHEER_MS, async () => {
-          const at = await $.clock.now()
-          await update($, cheer, old => Object.fromEntries(Object.entries(old).filter(([, t]) => t > at)))
-        })
-      }
       await update($, board, () => out.board)
       if (role === 'orchestrator') await notifyAsks($, out.board)
     }
@@ -661,13 +647,30 @@ async function keepType($: any, id: string, type: string): Promise<void> {
 
 /** A job PM's subagent started (`type` given: new, or resumed) or ended: OKe keeps its row in the job (`job
  * subagent`), with `hash`, the sha256 of the key the mod gave it. */
-function noteSubagent($: any, id: string, type?: string, hash?: string): Promise<void> {
+function noteSubagent($: any, id: string, type?: string, hash?: string, task?: string): Promise<void> {
   const job = myJob()
   if (!job) return okeQueue
   const args = ['job', 'subagent', job, id]
   if (type === undefined) args.push('--ended')
-  else args.push('--type', type, ...(hash ? ['--key', hash] : []))
+  else args.push('--type', type, ...(hash ? ['--key', hash] : []), ...(task ? ['--task', task] : []))
   return okeInOrder($, args)
+}
+
+// a job PM's subagents' own task lists, by id: what each does now goes to its row on the board
+const subTodos = new Map<string, Todo[]>()
+const subNow = new Map<string, string>()
+
+/** A job PM's subagent changed its task list: its item in progress, when it changed, goes to OKe (`job subagent
+ * --now`), for the board's row under it. */
+function noteSubagentNow($: any, id: string, tool: string, input: any, result: any): Promise<void> | void {
+  const job = myJob()
+  if (!job) return
+  const list = applyTask(subTodos.get(id) ?? [], tool, input, result)
+  subTodos.set(id, list)
+  const now = list.find(t => t.status === 'in_progress')?.content ?? ''
+  if ((subNow.get(id) ?? '') === now) return
+  subNow.set(id, now)
+  return okeInOrder($, ['job', 'subagent', job, id, '--now', now])
 }
 
 // Queue items still there when the orchestrator's turn ended: a popup would have held the turn, so
@@ -942,17 +945,6 @@ export function promptRole(text: string): { role: string, folder: string } | nul
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
 }
 
-/** A job's own PM: its node, named after the job (none before it starts). */
-export function jobPm(j: BoardJob): BoardNode | null {
-  return j.agents[0] ?? null
-}
-
-/** A job PM's running subagents, as the board counts them (`job.subagents`): `2 subagents`, or '' for none. */
-export function subagentsLine(j: BoardJob): string {
-  const k = Math.max(0, Math.floor(Number(j.subagents) || 0))
-  return k ? `${k} subagent${k === 1 ? '' : 's'}` : ''
-}
-
 function nodes(tree: BoardPm[]): BoardNode[] {
   const out: BoardNode[] = []
   for (const repo of tree) {
@@ -1142,66 +1134,108 @@ export function pmActive(r: BoardPm): boolean {
   return r.jobs.some(j => jobActive(j))
 }
 
-// the board's spinners: one-cell Rasters the clock repaints, so the board itself is not drawn again
-const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-let boardId: string | null = null
-let spinKeys: string[] = []
-let spinAt = 0
-let spinTimer: { cancel: () => void } | null = null
+/** The widest progress bar, in columns: every job's bar is this wide, its steps share it. */
+/** The board's own calm palette, the mockup's, whatever the theme: one accent, the rest by brightness. */
+const BOARD: Ink = {
+  pink: '#c3b4ff', lavender: '#c3b4ff', cyan: '#c3b4ff', green: '#86c99a', yellow: '#e3b968',
+  red: '#ef8a8a', magenta: '#d79be8', white: '#d4d1dc', dim: '#6c6979', ink: '#15141b',
+}
+const BAR_MAX = 58  // six steps of nine columns: `handover` and a gap fit, as in the mockup's 60 columns
+/** The board's own width: a role row and its underline, a job's row and its bar under it. */
+const BOARD_MAX = BAR_MAX + 2
+/** The column the state of a job's PM, worker and reviewer starts at. */
+const CREW_PAD = 10
+/** The inside width of the Show Status button's frame: its label and a column each side. */
+const STATUS_LABEL = ' ▸ Show Status '.length
+/** What the user put off ("later"), as they read it. */
+const LATER_WORDS: Record<string, string> = {
+  design: 'approve the design', plan: 'approve the plan', handover: 'choose the handover',
+}
+/** What a job waits on the person for, as its tag reads: the thing to do, not the queue's word. */
+const ASK_WORDS: Record<string, string> = {
+  ...LATER_WORDS, question: 'answer the PM', blocked: 'PM is blocked', failed: 'PM reports a failure',
+}
+/** `a` hex color mixed toward `b` by `t` (0..1). */
+const hexMix = (a: string, b: string, t: number) =>
+  `#${mix(parseInt(a.slice(1), 16), parseInt(b.slice(1), 16), t).toString(16).padStart(6, '0')}`
+/** The board's quietest ink: a future step, the rule under a role. */
+const faint = () => hexMix(BOARD.dim, BOARD.ink, 0.45)
 
-// the neon strip's width (the pane's body), and the done jobs whose sparks still fly, by when they stop
-let neonWidth = 1
-let cheering: Record<string, number> = {}
-/** How long a job that just finished shows its sparks. */
-const CHEER_MS = 3000
+/** The short tag on a job's first row, right: what waits on the person, what they put off, or the step and how
+ * long it runs. */
+export function jobTag(job: BoardJob, asking: boolean, hurt: boolean): [string, string] {
+  if (hurt) return ['✗ stuck', BOARD.red]
+  if (asking) return [`● ${job.pending === 'blocked' && job.oke_rule ? pendingWords(job) : ASK_WORDS[job.pending as string] ?? pendingWords(job)}`, BOARD.yellow]
+  // put off by the user: its bar says so (a dull yellow step), the row needs no word
+  if (job.later) return ['', BOARD.dim]
+  if (job.phase === 'done') return ['✓ done', BOARD.green]
+  if (job.phase === 'failed') return ['✗ stopped', BOARD.red]
+  const step = job.steps[job.at] ?? job.phase
+  return [job.since ? `${step} · ${elapsed(Date.now() - job.since * 1000)}` : step, BOARD.lavender]
+}
 
-/** The board's moving parts (spinners, the neon strip, a finished job's sparks) move on a timer that runs
- * only while a render drew some: stopped when the next render draws none, or when the board is gone (a
- * blit refused). */
-function spinTo($: any, keys: string[]) {
-  spinKeys = keys
-  if (!keys.length) {
-    spinTimer?.cancel()
-    spinTimer = null
-    return
-  }
-  if (spinTimer) return
-  spinTimer = $.clock.every(120, () => {
-    if (!boardId || !spinKeys.length) return spinTo($, [])
-    spinAt += 1
-    for (const key of spinKeys) {
-      const cells = key === 'neon' ? neonCells(spinAt, neonWidth) : key.startsWith('spark-') ? sparkCells(spinAt) : spinCells(spinAt)
-      void $.ui.blit({ requestId: boardId, key, cells })
-        .then((r: any) => { if (r?.deny) spinTo($, []) }, () => spinTo($, []))
-    }
+/** A job's steps as one bar `width` columns wide: each step's name over its cell. Done steps green, the one it is
+ * on yellow when it waits on the person (dashed when they put it off) or cyan while it runs, the rest thin. */
+export function stepCells(job: BoardJob, asking: boolean, width: number): { name: string, bar: string, color: string, barColor: string, bold: boolean }[] {
+  const n = Math.max(1, job.steps.length)
+  const cell = Math.max(2, Math.floor(width / n))
+  const done = job.phase === 'done' && !job.later && job.handover !== 'waiting'
+  return job.steps.map((name, i) => {
+    const past = i < job.at || (done && i === job.at)
+    const here = i === job.at && !past
+    const color = past ? BOARD.green : !here ? faint() : asking || job.handover === 'waiting' || job.later ? BOARD.yellow : BOARD.lavender
+    // a step put off: its bar in a dull yellow, its name still yellow
+    const bar = here && job.later ? hexMix(BOARD.yellow, BOARD.ink, 0.55) : color
+    // a short bar with soft ends, as the mockup's rounded ones: ╺━━━╸
+    const line = cell >= 4 ? `╺${'━'.repeat(cell - 3)}╸` : '━'.repeat(Math.max(1, cell - 1))
+    return { name: name.padEnd(cell), bar: `${line} `, color, barColor: bar, bold: here }
   })
 }
 
-const rgb = (color: string) => parseInt(color.slice(1), 16)
-const toCells = (words: number[]) => (new Uint8Array(Uint32Array.from(words).buffer) as any).toBase64()
-
-function spinCells(i: number): string {
-  return toCells([SPIN.codePointAt(i % SPIN.length)!, rgb(INK.green), DEFAULT])
+/** The names over a bar of `cells`: every step's when each fits its cell, else (a narrow pane) only the name of
+ * the step it is on, from its own cell on: a name cut to two letters reads as nothing. */
+export function stepLabels(cells: { name: string, bold: boolean }[], at: number): { text: string, bold: boolean }[] {
+  const cell = cells[0]?.name.length ?? 0
+  if (cells.every(c => c.name.trimEnd().length < cell)) return cells.map(c => ({ text: c.name, bold: c.bold }))
+  at = Math.max(0, Math.min(at, cells.length - 1))
+  const room = cell * cells.length - at * cell
+  return [{ text: ' '.repeat(at * cell), bold: false }, { text: (cells[at]?.name.trimEnd() ?? '').slice(0, room), bold: !!cells[at]?.bold }]
 }
 
-/** The neon strip at frame `i`: a thin line of half blocks, pink to lavender to cyan and back, flowing left. */
-export function neonCells(i: number, width: number): string {
-  const stops = [INK.pink, INK.lavender, INK.cyan, INK.lavender, INK.pink].map(rgb)
-  const words: number[] = []
-  for (let x = 0; x < width; x++) {
-    const t = (((x / Math.max(width, 24)) + i / 90) % 1) * (stops.length - 1)
-    const at = Math.floor(t)
-    words.push(0x2580, mix(stops[at]!, stops[Math.min(at + 1, stops.length - 1)]!, t - at), rgb(INK.ink))
+function stepBar(Text: any, job: BoardJob, asking: boolean, width: number) {
+  const cells = stepCells(job, asking, width)
+  const here = cells[job.at]?.color ?? BOARD.dim
+  return [
+    // all the names: the one it is on in its color; only that one (a narrow pane): in its color too
+    <Text>{stepLabels(cells, job.at).map((l, i, all) => {
+      // a past step's name dim, the one it is on in its color, the ones to come faint
+      const k = all.length === cells.length ? i : job.at
+      const color = l.bold || (all.length === 2 && i === 1) ? here : k < job.at ? BOARD.dim : faint()
+      return <Text color={color} bold={l.bold}>{l.text}</Text>
+    })}</Text>,
+    <Text>{cells.map(c => <Text color={c.barColor}>{c.bar}</Text>)}</Text>,
+  ]
+}
+
+/** A job's worker and reviewer subagents as rows: [who, mark, what it does, color, its task, what it does now].
+ * A reviewer to come shows waiting while the work runs. */
+export function crewRows(job: BoardJob): [string, string, string, string, string, string][] {
+  const crew = job.crew ?? []
+  const count: Record<string, number> = {}
+  const rows: [string, string, string, string, string, string][] = crew.map(c => {
+    count[c.role] = (count[c.role] ?? 0) + 1
+    const who = count[c.role]! > 1 ? `${c.role} ${count[c.role]}` : c.role
+    if (!c.running) return [who, '✓', 'done', BOARD.green, c.task ?? '', '']
+    const since = c.started ? ` · ${elapsed(Date.now() - c.started * 1000)}` : ''
+    return [who, '●', `${c.role === 'reviewer' ? 'reviewing' : 'working'}${since}`, BOARD.green, c.task ?? '', c.now ?? '']
+  })
+  const working = crew.some(c => c.role === 'worker' && c.running)
+  if (working && !crew.some(c => c.role === 'reviewer') && job.steps.includes('review')) {
+    rows.push(['reviewer', '○', 'waiting for worker', BOARD.dim, '', ''])
   }
-  return toCells(words)
+  return rows
 }
 
-const SPARK = ['✦', '✧', '+', '✧']
-/** A finished job's three sparks at frame `i`, twinkling in turn. */
-export function sparkCells(i: number): string {
-  const colors = [INK.yellow, INK.pink, INK.cyan].map(rgb)
-  return toCells([0, 1, 2].flatMap(k => [SPARK[(i + k) % SPARK.length]!.codePointAt(0)!, colors[(i + k) % 3]!, DEFAULT]))
-}
 /** More open jobs than this fold under one row the person clicks open. */
 const FOLD_AT = 3
 
@@ -1747,7 +1781,7 @@ async function statusOf($: any): Promise<StatusBits | null> {
 async function openBoard($: any) {
   // the board's own dark ground: its neon colors read the same on a light terminal
   // wide enough for a card's name, step and go on one row (seen live: the default share was 23 columns)
-  return $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: INK.ink, columns: 44 })
+  return $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: BOARD.ink, columns: BOARD_MAX + 4 })
 }
 
 /** Tell OKe the background work a job PM's turn ended with (`e`: Stop's input), or none (`e` null: a turn started,
@@ -1901,7 +1935,11 @@ export const register: Register = on => {
       // so look right after its oke call instead of leaving the band dark for up to a minute
       if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
       const tool: string = e.tool
-      // a subagent's tasks are its own: only the agent's main loop fills its board
+      // a subagent's tasks are its own: only the agent's main loop fills its board; a job PM's subagent's item in
+      // progress goes to its row on the OKe board
+      if (sub && role === 'pm' && TASK_TOOLS.includes(tool) && ran.deny === undefined && !ran.isError) {
+        await noteSubagentNow($, String(sub), tool, e, ran.result)
+      }
       if (!pane || !TASK_TOOLS.includes(tool) || sub || ran.deny !== undefined || ran.isError) return ran
       const list = await update($, todos, old => applyTask(old, tool, e, ran.result))
       if (folder) {
@@ -2062,7 +2100,8 @@ export const register: Register = on => {
           }
           hash = await sha256(key)
         }
-        await noteSubagent($, id, e.resume ? (kind ?? type) || 'general-purpose' : type || 'general-purpose', hash)
+        await noteSubagent($, id, e.resume ? (kind ?? type) || 'general-purpose' : type || 'general-purpose', hash,
+          e.resume ? undefined : String(e.description ?? '').trim() || undefined)
       }
     } finally {
       rowIn()
@@ -2179,33 +2218,26 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
-    boardId = e.requestId
+    const { Box, Text, Button } = $.ui.resolve(e) as any
     boardShown = true  // drawn, so open: also after a reload cleared the flag
     retint(theme)
-    const spins: string[] = []
-    const spinner = (key: string) => {
-      spins.push(key)
-      return <Raster key={key} columns={1} rows={1} cells={spinCells(spinAt)} />
-    }
     const tree = await read($, board)
     const open = await read($, expanded)
     const shut = await read($, folded)
     const times = await read($, since)
-    cheering = await read($, cheer)
-    // an entry whose timer was lost (a reload within its moment) is past its time all the same
-    const clockNow = await $.clock.now()
-    // the orchestrator's own task list: the person watches this session most of the time
-    const mine = role === 'orchestrator' ? await read($, todos) : []
+    // the orchestrator's own task list stays off the board: its chat shows it, and it asks nothing of the person
     const now = Date.now()
-    if (tree.length === 0 && mine.length === 0) {
-      spinTo($, [])
-      return <Text color={INK.dim}>No OKe work yet.</Text>
+    if (tree.length === 0) {
+      return <Text color={BOARD.dim}>No OKe work yet.</Text>
     }
-    // the neon strip across the top: it flows while someone works, and stands still otherwise
-    neonWidth = Math.max(1, Math.min(512, e.props.bodyColumns || 1))
-    if (tree.some(pmActive)) spins.push('neon')
-    const neon = <Raster key="neon" columns={neonWidth} rows={1} cells={neonCells(spinAt, neonWidth)} />
+    // the progress bar's width: the same for every job, whatever its number of steps
+    const columns = e.props.bodyColumns || BOARD_MAX
+    // one column of air inside the pane's frame, on each side
+    const width = Math.max(7, Math.min(BOARD_MAX, columns - 2))
+    const barWidth = width - 2
+    // a pane too narrow for a job's name, size and tag on one row puts the tag on a row of its own
+    const narrow = (job: BoardJob, tag: string) =>
+      job.job.length + (job.size ? job.size.length + 2 : 0) + cellWidth(tag) + 2 > width
 
     // in progress first, each with how it goes (board.md's Now), then planned, then done
     const todoRows = (list: Todo[], now: string[] = []) => TODO_ORDER.flatMap(status =>
@@ -2216,27 +2248,23 @@ export const register: Register = on => {
             {`${tm} ${t.content}`}
           </Text>,
           ...(status === 'in_progress' ? now : []).map((line, i) => (
-            <Text color={INK.cyan} italic>{`  ${i ? '  ' : '└ '}${line}`}</Text>
+            <Text color={BOARD.cyan} italic>{`  ${i ? '  ' : '└ '}${line}`}</Text>
           )),
         ]
       }))
     // a label chip on its own color, then the line: scanned by color, read in plain text
-    const chip = (label: string, color: string) => <Text backgroundColor={color} color={INK.ink} bold>{` ${label} `}</Text>
-    const progress = (list: Todo[]) => {
-      const done = list.filter(t => t.status === 'completed').length
-      const bar = '▰'.repeat(done) + '▱'.repeat(Math.max(0, list.length - done))
-      return <Text color={INK.green}>{` ${bar.length <= 12 ? bar : ''} ${done}/${list.length}`}</Text>
-    }
+    const chip = (label: string, color: string) => <Text backgroundColor={color} color={BOARD.ink} bold>{` ${label} `}</Text>
 
     // a job's notes, as oke.py's job_notes read them from its PM's board.md and its subagents' reports
-    const noteRows = (notes: [string, string, string][], wrap: 'wrap' | 'truncate-end', max: number) => notes.slice(0, max).map(([kind, text]) => {
-      const [mark, noteColor] = NOTES[kind] ?? ['!', INK.magenta]
-      return <Text wrap={wrap}>{chip(`${mark} ${kind}`, noteColor)}<Text color={INK.white}>{` ${text}`}</Text></Text>
+    const noteRows = (notes: [string, string, string][]) => notes.map(([kind, text]) => {
+      const [mark] = NOTES[kind] ?? ['!']
+      const noteColor = /decide/.test(kind) ? BOARD.yellow : /block/.test(kind) ? BOARD.red : BOARD.magenta
+      return <Text wrap="wrap">{chip(`${mark} ${kind}`, noteColor)}<Text color={BOARD.white}>{` ${text}`}</Text></Text>
     })
 
     const toggle = (agent: string) =>
       void update($, expanded, list => (list.includes(agent) ? list.filter(a => a !== agent) : [...list, agent]))
-    // a role's section folds or opens: from its node in the org chart or its own row
+    // a role's section folds or opens from its own row
     const fold = (name: string) =>
       void update($, folded, list => (list.includes(name) ? list.filter(n => n !== name) : [...list, name]))
     // the X of a finished job's card: it leaves the board, its archive stays
@@ -2257,218 +2285,129 @@ export const register: Register = on => {
       if (out?.hint) $.ui.toast(`OKe: ${out.hint}`)
     }
 
-    // One row per agent, the row itself toggles it open: a second row of buttons per
-    // agent doubled the height, and buttons beside text squeezed it away (seen live).
+    // A job's PM: its state, then what it does (its todo in progress) and how that goes (board.md's Now)
     const agentBlock = (n: BoardNode, name: string) => {
-      const t = times[n.agent]
-      const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, INK.dim]
-      const isOpen = open.includes(n.agent)
+      const [mark, word] = STATUS[n.status] ?? (n.status === 'done' ? ['✓', 'done'] : ['·', n.status])
+      const color = { '●': BOARD.green, '✓': BOARD.green, '!': BOARD.yellow, '✗': BOARD.red }[mark] ?? BOARD.dim
+      const doing = (n.todos ?? []).find(t => t.status === 'in_progress')?.content
+      const now = section(n.board, 'Now', 1)[0]
       return (
-        <Box flexDirection="column" marginTop={1}>
-          <Button key={`open-${n.agent}`} plain onPress={() => toggle(n.agent)}>
-            <Text color={color}>{`${mark} `}</Text>
-            <Text bold color={INK.white}>{name}</Text>
-            <Text color={color}>{` ${word}`}</Text>
-            <Text color={INK.dim}>{t ? ` ${elapsed(now - t.at)}` : ''}</Text>
-            <Text color={INK.dim}>{isOpen ? '  ▾' : '  ▸'}</Text>
-          </Button>
-          <Box flexDirection="column" paddingLeft={2}>
-            {/* its notes are its job's: the card above lists them (job.notes) */}
-            {todoRows(n.todos ?? [], section(n.board, 'Now', 3))}
-            {isOpen
-              ? [
-                  <Box flexDirection="row" marginTop={1}>
-                    <Button key={`go-${n.agent}`} label="go" onPress={() => void focus(n.agent)} />
-                  </Box>,
-                  <Box flexDirection="column" borderStyle="single" borderColor={INK.dim} paddingX={1}>
-                    {(n.board || '(no board.md)').split('\n').map(line => (
-                      <Text color={line.startsWith('##') ? INK.lavender : INK.dim} bold={line.startsWith('##')}>
-                        {line || ' '}
-                      </Text>
-                    ))}
-                  </Box>,
-                ]
-              : []}
-          </Box>
+        <Box flexDirection="column">
+          <Text><Text color={BOARD.white}>{name.padEnd(CREW_PAD)}</Text><Text color={color}>{`${mark} ${word}`}</Text></Text>
+          {doing ? <Text wrap="truncate-end">{' '.repeat(CREW_PAD + 2)}<Text color={BOARD.lavender}>›</Text><Text color={BOARD.white}>{` ${doing}`}</Text></Text> : ''}
+          {now ? <Text color={BOARD.dim} italic wrap="truncate-end">{`${' '.repeat(doing ? CREW_PAD + 4 : CREW_PAD + 2)}${now}`}</Text> : ''}
         </Box>
       )
     }
 
-    // the org chart on top: the orchestrator, each role, each role's open jobs. A job's node is its job PM and goes
-    // to it; the pointer on any node of a role lights that role's whole branch (one hover scope per role)
-    const orgNode = (key: string, label: string, color: string, go: () => void, scope?: string) => (
-      <Box key={`org-${key}`} hover={{ backgroundColor: INK_HOVER, ...(scope ? { scope } : {}) }}>
-        <Button key={`goto-${key}`} plain onPress={go}><Text bold color={color}>{` ${label} `}</Text></Button>
-      </Box>
-    )
-    const org = (
-      <Box flexDirection="column" borderStyle="round" borderColor={INK.dim} paddingX={1}>
-        <Box flexDirection="row">
-          {role === 'orchestrator'
-            ? orgNode('orch', '◆ orchestrator', INK.lavender, () => void focus(ORCH_AGENT))
-            : <Text bold color={INK.lavender}>{' ◆ you '}</Text>}
-        </Box>
-        {tree.map((repo, i) => {
-          const scope = `oke-org-${repo.name}`
-          const own = pmInk(tree, repo.name)
-          // a role has no session of its own: its mark says whether any of its jobs works now
-          const [mark] = STATUS[pmActive(repo) ? 'working' : 'idle'] ?? ['·']
-          // a role's node folds or opens its section below
-          const goRole = () => fold(repo.name)
-          // open jobs, and done ones still waiting for (or delivering) the user's handover choice
-          const live = repo.jobs.filter(j => isOpen(j) || (!!j.handover && !j.archived))
-          return (
-            <Box flexDirection="row" flexWrap="wrap">
-              <Text color={INK.dim}>{i === tree.length - 1 ? ' └' : ' ├'}</Text>
-              {orgNode(`pm-${repo.name}`, `${mark} ${repo.name}`, own, goRole, scope)}
-              {live.length ? <Text color={INK.dim}>─</Text> : ''}
-              {live.map(j => {
-                // its job PM's status (dead: dimmed), and how many subagents it runs now
-                const jpm = jobPm(j)
-                const [jmark] = jpm ? STATUS[jpm.status] ?? ['·'] : ['']
-                const subs = j.subagents ? ` +${j.subagents}` : ''
-                const color = j.handover === 'waiting' ? INK.yellow : jpm?.status === 'dead' ? INK.dim : INK.white
-                return orgNode(`job-${j.job}`,
-                  `${j.handover === 'waiting' || j.handover === 'later' ? '⇢ ' : ''}${jmark ? `${jmark} ` : ''}${j.job}${subs}`,
-                  color, () => void focus(j.job), scope)
-              })}
-            </Box>
-          )
-        })}
-      </Box>
-    )
-
-    const cards = [org]
-    // a done job waiting for its handover choice is open for the person: it waits on them
-    const openJobs = tree.flatMap(repo => repo.jobs.filter(j => isOpen(j) || j.handover === 'waiting'))
+    const cards = []
+    const allJobs = tree.flatMap(repo => repo.jobs)
     // only what the person decides: the orchestrator handles the other queue items itself
     const asks = (j: BoardJob) => !!j.pending && QUESTIONS.includes(j.pending)
-    const waiting = openJobs.filter(asks)
-    // only while something waits on the person: an empty count is noise
-    if (waiting.length) {
-      cards.push(
-        <Box flexDirection="column" borderStyle="round" borderColor={INK.yellow} paddingX={1} marginTop={1}>
-          <Text bold color={INK.yellow}>{`✦ ${todoLine(openJobs)}`}</Text>
-          {waiting.map(j => <Text color={INK.white} wrap="truncate-end">{`▸ ${j.job}: ${j.now || pendingWords(j)}`}</Text>)}
-        </Box>,
-      )
-    }
-    if (mine.length) {
-      const done = mine.filter(t => t.status === 'completed').length
-      cards.push(
-        <Box flexDirection="column" borderStyle="round" borderColor={INK.lavender} paddingX={1} marginTop={cards.length ? 1 : 0}>
-          <Text><Text bold color={INK.lavender}>{`OKe todo ${done}/${mine.length}`}</Text>{progress(mine)}</Text>
-          {todoRows(mine)}
-        </Box>,
-      )
-    }
+    // the jobs not over for the person: open, waiting for their handover choice, or put off by them
+    const live = allJobs.filter(j => isOpen(j) || j.handover === 'waiting' || !!j.later)
+    const waitingNow = live.filter(asks).length
+    cards.push(
+      <Text wrap="truncate-end">
+        <Text bold color={BOARD.white}>OKe</Text>
+        <Text color={BOARD.dim}>{`   ${live.length} job${live.length === 1 ? '' : 's'}`}</Text>
+        {waitingNow ? <Text color={BOARD.yellow}>{` · ${waitingNow} waiting on you`}</Text> : ''}
+      </Text>,
+    )
+    const finished: any[] = []
     for (const repo of tree) {
-      const running = repo.jobs.filter(isOpen)
-      // what waits on the person first, then the rest; a done job keeps its card until the user clears it
-      const jobs = [...running.filter(asks), ...running.filter(j => !asks(j)), ...repo.jobs.filter(j => j.phase === 'done')]
-      const own = pmInk(tree, repo.name)
+      const running = repo.jobs.filter(j => isOpen(j) || j.handover === 'waiting' || !!j.later)
+      // what waits on the person first, then the rest
+      const jobs = [...running.filter(asks), ...running.filter(j => !asks(j))]
       const isShut = shut.includes(repo.name)
       const busy = running.filter(j => jobActive(j)).length
-      const waits = running.filter(asks).length + repo.jobs.filter(j => j.handover === 'waiting').length
+      // a finished job: one quiet row at the bottom of the board, with its X
+      for (const job of repo.jobs.filter(j => !running.includes(j) && j.phase === 'done')) {
+        finished.push(
+          <Box flexDirection="row" width={width}>
+            <Text color={faint()} wrap="truncate-end">{`✓ ${job.job}  done`}</Text>
+            {job.archived ? [<Text> </Text>, <Button key={`clear-job:${job.job}`} label="✕" onPress={() => void dismiss(job.job)} />] : ''}
+          </Box>,
+        )
+      }
+      if (!jobs.length) continue
       cards.push(
-        <Box flexDirection="column" marginTop={1}>
-          <Box flexDirection="row">
+        <Box flexDirection="column" marginTop={1} width={width}>
+          <Box flexDirection="row" justifyContent="space-between">
             <Button key={`fold-${repo.name}`} plain onPress={() => fold(repo.name)}>
-              <Text color={INK.dim}>{isShut ? '▸ ' : '▾ '}</Text>
-              <Text bold color={own}>{`▍${repo.name}`}</Text>
+              <Text bold color={BOARD.white}>{`${isShut ? '▸ ' : ''}${repo.name}`}</Text>
             </Button>
-            <Text wrap="truncate-end">
-              <Text color={INK.dim}>{`  ${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${busy} working`}</Text>
-              {waits ? <Text color={INK.yellow}>{` · ${waits} wait${waits === 1 ? 's' : ''} for you`}</Text> : ''}
-            </Text>
-            {pmActive(repo) ? [<Text> </Text>, spinner(`spin-pm-${repo.name}`)] : []}
+            <Text color={BOARD.dim} wrap="truncate-end">{`${jobs.length} job${jobs.length === 1 ? '' : 's'} · ${busy} working`}</Text>
           </Box>
+          <Text color={faint()}>{'─'.repeat(width)}</Text>
         </Box>,
       )
       if (isShut) continue
       for (const job of jobs) {
         const key = `job:${job.job}`
-        const saidKey = `said:${job.job}`
+        const notesKey = `notes:${job.job}`
         const isOpenJob = open.includes(key)
-        const isOpenSaid = open.includes(saidKey)
-        const { steps, at } = job
         const done = job.phase === 'done'
         const hurt = !done && job.agents.some(n => n.status === 'dead')
-        const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)
-        const cheers = done && (cheering[job.job] ?? 0) > clockNow
-        if (cheers) spins.push(`spark-${job.job}`)
-        // the one step it is on, with where that is among its steps
-        // no-break spaces: a narrow card wraps around the chip, never through it
-        const chip = done ? ' ✓\u00a0done ' : ` ${steps[at] ?? job.phase}\u00a0${Math.min(at + 1, steps.length)}/${steps.length} `
-        const chipColor = asks(job) ? INK.yellow : done ? INK.green : INK.cyan
-        const wrap = isOpenJob ? 'wrap' : 'truncate-end'
-        // the one line that matters now: what it asks, what it does, or what it came to
-        const result = job.result ? (isOpenJob ? job.result : job.result.split('\n').find(l => l.trim())?.trim() ?? '') : ''
-        const focusLine = asks(job)
-          ? <Text color={INK.yellow} wrap={wrap}>{`? ${job.now || pendingWords(job)}`}</Text>
-          : done
-            ? (result ? <Text color={INK.green} wrap={wrap}>{`✓ ${result}`}</Text> : '')
-            : job.now ? <Text color={INK.white} wrap={wrap}>{`▸ ${job.now}`}</Text> : ''
+        const [tag, tagColor] = jobTag(job, asks(job), hurt)
+        const notes = job.notes ?? []
+        const tight = narrow(job, tag)
         cards.push(
-          <Box flexDirection="column" borderStyle="round" borderColor={asks(job) ? INK.yellow : hurt ? INK.red : done ? INK.green : own} paddingX={1} marginTop={1}>
-            <Box flexDirection="row" justifyContent="space-between">
+          <Box flexDirection="column" marginTop={1} width={width}>
+            <Box flexDirection={tight ? 'column' : 'row'} justifyContent="space-between">
               <Box flexDirection="row" flexShrink={1}>
-                {jobActive(job) ? [spinner(`spin-job-${job.job}`), <Text> </Text>] : []}
-                <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
-                  <Text bold color={own}>{job.job}</Text>
-                  <Text> </Text>
-                  <Text color={INK.ink} backgroundColor={chipColor} bold>{chip}</Text>
-                  {job.since && !done ? <Text color={INK.dim}>{` ${elapsed(Date.now() - job.since * 1000)}`}</Text> : ''}
-                  {/* its job PM's subagents at work now (workers, a reviewer): they have no pane to show */}
-                  {subagentsLine(job) && !done ? <Text color={INK.cyan}>{` · ${subagentsLine(job)}`}</Text> : ''}
-                  {hurt ? <Text color={INK.red}>{'  ✗ stuck'}</Text> : ''}
-                  <Text color={INK.dim}>{isOpenJob ? '  ▾' : '  ▸'}</Text>
-                </Button>
-                {cheers ? [<Text> </Text>, <Raster key={`spark-${job.job}`} columns={3} rows={1} cells={sparkCells(spinAt)} />] : []}
+                <Text bold color={BOARD.white} wrap="truncate-end">{job.job}</Text>
+                {job.size && !tight ? <Text color={BOARD.dim}>{`  ${job.size}`}</Text> : ''}
               </Box>
-              <Box flexDirection="row" flexShrink={0}>
-                {/* auto or not, and the switch: shown on every open job */}
-                {!done ? <Button key={`auto-${key}`} label={job.auto ? 'auto' : 'ask'}
-                  onPress={() => void toggleAuto(job.job, !job.auto)} /> : ''}
-                {/* to the session that works the job: its job PM, named after it */}
-                {!job.archived ? <Button key={`go-${key}`} label="go" onPress={() => void focus(job.job)} /> : ''}
-                {/* the X of a finished job's card, on its top right */}
-                {done && job.archived ? <Button key={`clear-${key}`} label="✕" onPress={() => void dismiss(job.job)} /> : ''}
-              </Box>
+              <Text color={tagColor} bold={asks(job)} wrap="truncate-end">{tag}</Text>
             </Box>
-            {focusLine}
-            {noteRows(job.notes ?? [], wrap, isOpenJob ? 20 : 3)}
-            {isOpenJob
-              ? [
-                  job.summary ? <Text color={INK.white} wrap="wrap">{job.summary}</Text> : '',
-                  job.words
-                    ? <Button key={`open-${saidKey}`} plain onPress={() => toggle(saidKey)}>
-                        <Text color={INK.dim} wrap={isOpenSaid ? 'wrap' : 'truncate-end'}>
-                          {isOpenSaid ? `▾ ${SAID}${job.words}` : `▸ ${SAID.trimEnd().replace(/:$/, '')}`}
-                        </Text>
-                      </Button>
-                    : '',
-                  <Text>
-                    {steps.flatMap((name, i) => [
-                      i ? <Text color={INK.dim}>{' › '}</Text> : '',
-                      i === at
-                        ? <Text color={INK.ink} backgroundColor={chipColor} bold>{` ${name} `}</Text>
-                        : <Text color={i < at ? INK.green : INK.dim}>{name}</Text>,
+            <Box flexDirection="column" paddingLeft={2}>
+              {stepBar(Text, job, asks(job), barWidth)}
+              <Box flexDirection="row" marginTop={1}>
+                {/* a framed button, as the mockup draws it: the frame is part of what the pointer presses */}
+                <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
+                  <Box flexDirection="column">
+                    <Text color={BOARD.dim}>{`╭${'─'.repeat(STATUS_LABEL)}╮`}</Text>
+                    <Text><Text color={BOARD.dim}>│</Text><Text color={BOARD.white}>{` ${isOpenJob ? '▾ Hide Status' : '▸ Show Status'} `}</Text><Text color={BOARD.dim}>│</Text></Text>
+                    <Text color={BOARD.dim}>{`╰${'─'.repeat(STATUS_LABEL)}╯`}</Text>
+                  </Box>
+                </Button>
+              </Box>
+              {isOpenJob
+                ? <Box flexDirection="column" marginTop={1}>
+                    {job.agents.map(n => agentBlock(n, 'PM'))}
+                    {crewRows(job).flatMap(([who, mark, word, color, task, now]) => [
+                      <Text>
+                        <Text color={BOARD.white}>{who.padEnd(CREW_PAD)}</Text>
+                        <Text color={color}>{mark}</Text>
+                        <Text color={mark === '●' ? BOARD.white : BOARD.dim}>{` ${word}`}</Text>
+                      </Text>,
+                      // what it was given, then (while it runs) what it does now: its history, one row each
+                      task ? <Text wrap="truncate-end">{' '.repeat(CREW_PAD + 2)}<Text color={BOARD.lavender}>›</Text>
+                        <Text color={mark === '●' ? BOARD.white : BOARD.dim}>{` ${task}`}</Text></Text> : '',
+                      now ? <Text color={BOARD.dim} italic wrap="truncate-end">{`${' '.repeat(CREW_PAD + 4)}${now}`}</Text> : '',
                     ])}
-                  </Text>,
-                  <Text>
-                    {job.size ? <Text color={INK.dim}>{job.size}</Text> : ''}
-                    {cost ? <Text color={INK.dim}>{`  ${usd(cost)}`}</Text> : ''}
-                  </Text>,
-                  job.path ? <Text color={INK.dim} wrap="wrap">{job.path}</Text> : '',
-                  ...job.agents.map(n => agentBlock(n, 'PM')),
-                ]
-              : []}
+                    {notes.length
+                      ? <Button key={`open-${notesKey}`} plain onPress={() => toggle(notesKey)}>
+                          <Text color={BOARD.dim}>{`${open.includes(notesKey) ? '▾' : '▸'} notes ${notes.length}`}</Text>
+                        </Button>
+                      : ''}
+                    {notes.length && open.includes(notesKey) ? noteRows(notes) : []}
+                    <Box flexDirection="row">
+                      {/* to the session that works the job: its job PM, named after it */}
+                      {!job.archived ? <Button key={`go-${key}`} label="go" onPress={() => void focus(job.job)} /> : ''}
+                      {/* auto or not, and the switch */}
+                      {!done ? <Button key={`auto-${key}`} label={job.auto ? 'auto' : 'ask'}
+                        onPress={() => void toggleAuto(job.job, !job.auto)} /> : ''}
+                    </Box>
+                  </Box>
+                : ''}
+            </Box>
           </Box>,
         )
       }
     }
-    spinTo($, spins)
-    return <Box flexDirection="column">{neon}{cards}</Box>
+    if (finished.length) cards.push(<Box flexDirection="column" marginTop={1}>{finished}</Box>)
+    return <Box flexDirection="column" paddingX={1}>{cards}</Box>
   })
 }
