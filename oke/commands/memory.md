@@ -4,7 +4,7 @@ disable-model-invocation: true
 argument-hint: "[forget <text> | undo | why <text> | pause | resume | exclude [folder] | include [folder] | status]"
 ---
 
-`OKE='python3 "${CLAUDE_PLUGIN_ROOT}/bin/oke.py"'` (use `python` if `python3 -c 1` fails). The session id is in the SessionStart context ("session id ...", "OKe session id: ..." or "This session (id ...)"). The PM is the one this session works as; with none, `--pm` is left out (OKe picks the only PM) unless the user named one.
+`OKE='sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"'` (it picks python3 or python itself). The session id is in the SessionStart context ("session id ...", "OKe session id: ..." or "This session (id ...)"). The PM is the one this session works as; with none, `--pm` is left out (OKe picks the only PM) unless the user named one.
 
 Do what `$ARGUMENTS` asks, then show the result in a few lines, in the user's language. Change nothing else.
 

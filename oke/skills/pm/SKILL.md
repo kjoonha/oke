@@ -14,7 +14,7 @@ A person may type in this pane. Treat what they type as the user's own words (a 
 ## Tool
 
 ```
-OKE='python3 "${CLAUDE_PLUGIN_ROOT}/bin/oke.py"'     # use python if `python3 -c 1` fails (missing, or the Windows Store stub)
+OKE='sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"'     # it picks python3 or python itself
 ```
 
 ## Files

@@ -8,7 +8,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-start"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook session-start"
           }
         ]
       }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook pre-compact"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook pre-compact"
           }
         ]
       }
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook stop"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook stop"
           }
         ]
       }
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook session-end"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook session-end"
           }
         ]
       }
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "p=python3; case \"$(command -v python3 2>/dev/null)\" in \"\"|*WindowsApps*) p=python;; esac; \"$p\" \"${CLAUDE_PLUGIN_ROOT}/bin/oke.py\" hook subagent-stop"
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook subagent-stop"
           }
         ]
       }

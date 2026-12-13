@@ -1,6 +1,8 @@
 """Basic mode's learning: the extractor (with a fake claude), the curator, and the hooks that start them."""
 import io
 import json
+import shutil
+import subprocess
 import os
 import sys
 import time
@@ -1347,18 +1349,30 @@ class TestHooks(LearnBase):
         self.assertEqual(self.hook("subagent-stop", agent_id="a1", agent_transcript_path=ghost).call_count, 0)
         self.assertEqual(self.hook("subagent-stop").call_count, 0)  # no agent fields
 
+    def test_the_launcher_picks_the_python_without_starting_one(self):
+        # python3, else python, picked by a PATH lookup that starts no process (the Windows Store's python3
+        # stub took a second to fail on every hook); exec, never both (a failed hook ran again with its stdin used up)
+        with io.open(os.path.join(oke.plugin_root(), "bin", "oke"), encoding="utf-8", newline="") as f:
+            text = f.read()
+        self.assertNotIn("\r", text)  # .gitattributes keeps it LF: sh cannot run a CRLF script
+        self.assertIn('case "$(command -v python3 2>/dev/null)" in ""|*WindowsApps*) p=python;; esac', text)
+        self.assertIn('exec "$p" "$(dirname "$0")/oke.py" "$@"', text)
+        self.assertNotIn("||", text)
+        sh = shutil.which("sh")
+        if sh:
+            p = subprocess.run([sh, os.path.join(oke.plugin_root(), "bin", "oke"), "why", "--help"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(b"usage: oke why", p.stdout)
+
     def test_hooks_json_wires_both(self):
         with io.open(os.path.join(oke.plugin_root(), "hooks", "hooks.json"), encoding="utf-8") as f:
             hooks = json.load(f)["hooks"]
         for event, arg in (("SessionStart", "session-start"), ("PreCompact", "pre-compact"),
                            ("SessionEnd", "session-end"), ("Stop", "stop"), ("SubagentStop", "subagent-stop")):
             cmd = hooks[event][0]["hooks"][0]["command"]
-            self.assertIn("hook " + arg, cmd)
-            # python3, else python, picked by a PATH lookup that starts no process (the Windows Store's python3
-            # stub took a second to fail on every hook); never both (a failed hook ran again with its stdin used up)
-            self.assertIn('p=python3; case "$(command -v python3 2>/dev/null)" in ""|*WindowsApps*) p=python;; esac; ', cmd)
-            self.assertIn('"$p" "${CLAUDE_PLUGIN_ROOT}/bin/oke.py" hook ', cmd)
-            self.assertNotIn("||", cmd)
+            # every hook goes through the one launcher, which picks the Python
+            self.assertEqual(cmd, 'sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" hook ' + arg)
         # the mod hands a prompt its PM's news (learnedNews): no Python starts on every prompt
         self.assertNotIn("UserPromptSubmit", hooks)
 

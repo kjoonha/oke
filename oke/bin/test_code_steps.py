@@ -82,7 +82,7 @@ class TestPmStart(SpawnBase):
         self.assertIn(u"# OKe PM", system)  # the skill, without its frontmatter
         self.assertNotIn(u"name: pm", system.split(u"# OKe PM")[0])
         self.assertNotIn(u"${CLAUDE_PLUGIN_ROOT}", system)
-        self.assertIn(oke.plugin_root().replace("\\", "/") + u"/bin/oke.py", system)
+        self.assertIn(oke.plugin_root().replace("\\", "/") + u"/bin/oke", system)
         self.assertIn(u"agent: %s" % oke.repo_key(self.repo), system)  # its role's standing assignment
         self.assertIn(u"You are the PM of job pm-toy", system)
         self.assertNotIn(u"Call the Skill tool", prompt)
