@@ -21,7 +21,7 @@ import time
 
 from core import (  # noqa: F401 (shared with basic mode; tests and team code use them as oke.X)
     CURRENT_COMMAND, EMPTY_STATE, ICON_SETS, PM_NAME, ORCH_NAME,
-    GIT_TIMEOUT, TIMED_OUT, FEEDBACK_REPEAT, _lock_fds, fail, native_path,
+    GIT_TIMEOUT, TIMED_OUT, FEEDBACK_REPEAT, fail, native_path,
     normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,

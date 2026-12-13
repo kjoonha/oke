@@ -329,11 +329,9 @@ def learner_settings():
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", OKE_TEAM="1", OKE_LEARNER="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     path = os.path.join(learn_dir(), "learner-settings.json")
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    try:
-        os.makedirs(learn_dir(), exist_ok=True)
-        files.write_private(tmp, json.dumps({"env": env}, ensure_ascii=False, indent=2, sort_keys=True) + NL)
-        files.replace_file(tmp, path)  # atomic; the file may hold the user's keys, so owner-only
+    try:  # the file may hold the user's keys, so owner-only
+        files.write_text_atomic(path, json.dumps({"env": env}, ensure_ascii=False, indent=2, sort_keys=True) + NL,
+                                private=True)
     except (IOError, OSError):
         return None
     return path
@@ -617,7 +615,7 @@ UNDO_KEEP = 20  # undo records kept per PM
 def use_lock():
     """Let the sidecar's writers take the records lock unless this process holds it."""
     def lock():
-        return None if core.lock_path("records") in core._lock_fds else core.locked()
+        return None if core.holds("records") else core.locked()
     core.wiki.LOCK = lock
     core.wiki.PROBLEM = lambda text: note(text)
 
@@ -729,17 +727,16 @@ def _apply_item(pm, item, out=None):
             try:
                 r = w.memory_patch(folder, target, replaces, fragment_text(w, folder, target, replaces, text), "learn")
             except w.WikiError as e:
-                if "matches 0 entries" not in str(e):
+                if e.kind != "no_match":
                     raise
                 r = w.memory_add(folder, target, text, "learn")
         else:
             r = w.memory_add(folder, target, text, "learn")
-        return None if "no duplicate added" in str(r.get("note", "")) else target
+        return None if r.get("duplicate") else target
     except w.WikiError as e:
-        msg = str(e)
-        if "repeat what the wiki holds" in msg:
+        if e.kind == "dup":
             return None
-        if "over its cap" in msg and target != "page":  # the topic gets a page instead
+        if e.kind == "memory_cap":  # the topic gets a page instead
             put_page(folder, slug_page(text),
                      "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text, None, out)
             return "page"
@@ -1352,13 +1349,9 @@ def rename_pm_in_log(old, new, wait=10):
     appends to the log, and atomic. Best effort: it returns False when it could not. The byte offsets
     in sessions/*.seen are left alone: the names differ in length, so a session may show a line it
     showed before once (an offset inside a line skips that fragment; one past the end restarts at the end)."""
-    deadline = time.time() + wait
     held = False
     try:
-        held = core.try_lock("learn-apply")
-        while not held and time.time() < deadline:
-            time.sleep(0.2)
-            held = core.try_lock("learn-apply")
+        held = core.wait_lock("learn-apply", wait)
         if not held:
             return False
         if not os.path.exists(learned_path()):
@@ -1376,11 +1369,7 @@ def rename_pm_in_log(old, new, wait=10):
                 chunk, changed = json.dumps(rec, ensure_ascii=False).encode("utf-8"), True
             out.append(chunk)
         if changed:
-            path = learned_path()
-            tmp = "%s.%d.tmp" % (path, os.getpid())
-            with io.open(tmp, "wb") as f:
-                f.write(b"\n".join(out))
-            files.replace_file(tmp, path)
+            files.write_text_atomic(learned_path(), b"\n".join(out))
         return True
     except Exception as e:  # noqa: BLE001 - the caller reports it
         core.log_crash("renaming the PM in learned.log", e)

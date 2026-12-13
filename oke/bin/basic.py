@@ -127,11 +127,7 @@ def file_before_switch(session, rec):
             return
         import learn  # imports this module: not at the top
         name = "learn-" + session
-        deadline = time.time() + LOCK_WAIT
-        held = core.try_lock(name)
-        while not held and time.time() < deadline:
-            time.sleep(0.2)
-            held = core.try_lock(name)
+        held = core.wait_lock(name, LOCK_WAIT)
         if held:
             learn.extract_locked(session)
     except Exception as e:  # noqa: BLE001 - the rebind goes on; the failure is kept as feedback

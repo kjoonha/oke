@@ -34,7 +34,11 @@ SNAPSHOT_HEAD = "## Memory snapshot"
 
 
 class WikiError(Exception):
-    pass
+    """A refused wiki change. `kind` names the refusals a caller acts on: "dup" (lines that repeat the wiki),
+    "page_cap" / "memory_cap" (over a size cap), "no_match" (a patch's piece is in no entry); else None."""
+    def __init__(self, message, kind=None):
+        Exception.__init__(self, message)
+        self.kind = kind
 
 
 def check_name(page):
@@ -218,7 +222,7 @@ def near(new, known):
 def dup_error(dups):
     return WikiError("these lines repeat what the wiki holds; strengthen that line instead, or pass --dup-ok "
                      "if they really differ:\n" + "\n".join(
-                         "  %r ~ %s: %r" % (d["new"], d["where"], d["line"]) for d in dups))
+                         "  %r ~ %s: %r" % (d["new"], d["where"], d["line"]) for d in dups), "dup")
 
 
 # ---------------------------------------------------------------- log and index
@@ -278,7 +282,7 @@ def over_page(wiki, page, text):
                                             _when_or(_read(page_path(wiki, p)))) for p in pages(wiki)]
     return WikiError("pages/%s would be %d characters, over its cap of %d: merge or drop lines, or move some to "
                      "another page, and write it again. The pages now:\n%s"
-                     % (page, len(text), PAGE_CHARS, "\n".join(listed) or "  (none)"))
+                     % (page, len(text), PAGE_CHARS, "\n".join(listed) or "  (none)"), "page_cap")
 
 
 def _when_or(text):
@@ -351,7 +355,7 @@ def over_memory(target, size, entries):
     return WikiError("%s.md would be %d characters, over its cap of %d: merge or remove entries in one go "
                      "(`oke wiki memory patch` / `remove`), then add again. Its entries now:\n%s"
                      % (target, size, CAPS[target], "\n".join("  %d. %s" % (i + 1, e) for i, e in enumerate(entries))
-                        or "  (none)"))
+                        or "  (none)"), "memory_cap")
 
 
 def _entry(text):
@@ -384,7 +388,7 @@ def _unique(rows, old, target):
     if len(hits) != 1:
         raise WikiError("--old matches %d entries of %s.md: give a piece that only one holds. Its entries now:\n%s"
                         % (len(hits), target, "\n".join("  %d. %s" % (k + 1, e) for k, (_, e) in enumerate(rows))
-                           or "  (none)"))
+                           or "  (none)"), "no_match" if not hits else None)
     return hits[0]
 
 
@@ -404,7 +408,8 @@ def memory_add(wiki, target, text, label, dup_ok=False, now=None):
     entries = [e for _, e in _rows(lines)]
     entry = _entry(text)
     if entry in [" ".join(e.split()) for e in entries]:
-        return {"target": target + ".md", "entries": len(entries), "note": "no duplicate added: the entry is there"}
+        return {"target": target + ".md", "entries": len(entries), "duplicate": True,
+                "note": "no duplicate added: the entry is there"}
     scan(entry)
     if not dup_ok and len(entry) >= DUP_MIN:
         dups = near([entry], [(target + ".md", e) for e in entries if len(e) >= DUP_MIN] + known_lines(wiki, skip_target=target))

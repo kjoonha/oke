@@ -215,6 +215,21 @@ def try_lock(name):
     return True
 
 
+def holds(name):
+    """True when this process holds lock `name`."""
+    return lock_path(name) in _lock_fds
+
+
+def wait_lock(name, timeout):
+    """try_lock `name` until it is taken or `timeout` seconds passed: True when taken."""
+    deadline = time.time() + timeout
+    while not try_lock(name):
+        if time.time() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def unlock(name):
     """Only our own lock; the file stays."""
     fd = _lock_fds.pop(lock_path(name), None)
@@ -237,11 +252,8 @@ class locked(object):
         self.name, self.timeout = name, timeout
 
     def __enter__(self):
-        deadline = time.time() + self.timeout
-        while not try_lock(self.name):
-            if time.time() > deadline:
-                raise StateError("lock %s is held by another OKe process" % self.name)
-            time.sleep(0.05)
+        if not wait_lock(self.name, self.timeout):
+            raise StateError("lock %s is held by another OKe process" % self.name)
 
     def __exit__(self, *exc):
         unlock(self.name)
