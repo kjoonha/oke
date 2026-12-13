@@ -86,6 +86,26 @@ class TestBasic(SpawnBase):
         self.assertEqual(out["hookEventName"], "SessionStart")
         return out["additionalContext"]
 
+    def test_a_hook_reads_state_json_once(self):
+        # every session runs these hooks (the prompt one before every prompt): state.json is read once a run
+        self.two_pms()
+        self.assertEqual(self.cli("be", "backend", "--session", "s1"), 0, self.err)
+        import core
+        reads = []
+        real = core.load_state
+        core.load_state = lambda *a, **k: reads.append(1) or real(*a, **k)
+        self.addCleanup(setattr, core, "load_state", real)
+        self.assertIn("backend", self.hook())
+        self.assertEqual(len(reads), 1)
+        del reads[:]
+        old = sys.stdin
+        sys.stdin = io.StringIO(json.dumps({"session_id": "s1", "cwd": "/w"}))
+        try:
+            self.assertEqual(self.cli("hook", "prompt"), 0, self.err)
+        finally:
+            sys.stdin = old
+        self.assertEqual(len(reads), 1)
+
     # ---- oke be
 
     def test_be_binds_and_prints_the_snapshot(self):

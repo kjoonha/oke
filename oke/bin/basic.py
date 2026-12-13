@@ -158,35 +158,35 @@ def cmd_be(args):
     return 0
 
 
-def is_team_agent(session):
+def is_team_agent(session, state=None):
     """A session OKe started with a role. Its settings carry OKE_TEAM; the sessions in state.json
-    (the orchestrator, the PMs) count too, for a launch without those settings."""
+    (the orchestrator, the PMs) count too, for a launch without those settings. `state`: read already."""
     if os.environ.get(TEAM_ENV):
         return True
-    state = core.load_state()
+    state = state or core.load_state()
     return any(rec.get("session") == session for _, _, _, rec in core.records(state) if session)
 
 
-def is_orchestrator(session):
+def is_orchestrator(session, state=None):
     """Whether `session` is the team's orchestrator (state.json's record)."""
-    orch = core.load_state().get("orchestrator") or {}
+    orch = (state or core.load_state()).get("orchestrator") or {}
     return bool(session) and (orch.get("session") == session or orch.get("pane") == "session:" + session)
 
 
-def team_pm(session):
+def team_pm(session, state=None):
     """The PM (the role) a team-mode session belongs to: a job PM's session (`jobs[job]["session"]`) learns
     into its job's role; its worker and reviewer subagents share the session id and never learn. None for
     the orchestrator and for a session state does not know."""
-    state = core.load_state()
+    state = state or core.load_state()
     for role, _, key, rec in core.records(state):
         if role == "pm" and key in state["pms"] and rec.get("session") == session:
             return key
     return None
 
 
-def start_context(session, source):
+def start_context(session, source, state=None):
     """The text a session starts with, or None."""
-    state = core.load_state()
+    state = state or core.load_state()
     bound = (read_session(session) or {}).get("pm")
     rows = roster(state)
     command = oke_command()
@@ -275,7 +275,10 @@ def prompt_context(session):
     import learn  # imports this module: not at the top
     rec = read_session(session) or {}
     pm = rec.get("pm")
-    if not pm or is_team_agent(session) or pm not in core.load_state()["pms"]:
+    if not pm:
+        return
+    state = core.load_state()  # once: a prompt hook runs before every prompt
+    if is_team_agent(session, state) or pm not in state["pms"]:
         return
     seen, size = read_seen(session), learn.learned_size()
     if seen is None or seen > size:  # not looked yet, or the log was cut: start at its end
@@ -325,7 +328,7 @@ def subagent_pm(path):
     return None
 
 
-def subagent_stop(session, data, team=None):
+def subagent_stop(session, data, team=None, state=None):
     """A subagent that worked as a PM learns into that PM, under a session record of its own.
     `team`: the PM whose session the subagent belongs to in team mode."""
     path, agent = data.get("agent_transcript_path"), data.get("agent_id")
@@ -334,7 +337,7 @@ def subagent_stop(session, data, team=None):
     if team:  # in team mode no subagent learns (a job PM's workers and reviewers): the job PM's own session does
         return
     pm = subagent_pm(path)
-    if not pm or pm not in core.load_state()["pms"]:
+    if not pm or pm not in (state or core.load_state())["pms"]:
         return
     sub = "%s-agent-%s" % (session, agent)
     touch_session(sub, pm=pm, agent=True)
@@ -360,12 +363,13 @@ def cmd_hook(args):
         if args.event == "prompt":  # every prompt of every session: the cheap checks first, in there
             prompt_context(session)
             return 0
-        team = is_team_agent(session)
+        state = core.load_state()  # read once: nothing below writes it (touch_session writes the session's own file)
+        team = is_team_agent(session, state)
         pm = None
         own = read_session(session) or {}
         if cwd and not team and own.get("cwd") != cwd:
             own = touch_session(session, cwd=cwd)  # where it works: learn.exclude reads it
-        orch = is_orchestrator(session)
+        orch = is_orchestrator(session, state)
         if orch:
             # it learns into the shared wiki, also when this session worked as a PM before /oke:team
             if not own.get("orchestrator") or own.get("pm") or own.get("agent"):
@@ -374,7 +378,7 @@ def cmd_hook(args):
             touch_session(session, orchestrator=False)  # no longer the orchestrator: it learns as any session
         if team and not orch:
             # a PM stopped by `pm rename` is gone from state's records; its own record still names it
-            pm = team_pm(session) or (own.get("pm") if own.get("pm") in core.load_state()["pms"] else None)
+            pm = team_pm(session, state) or (own.get("pm") if own.get("pm") in state["pms"] else None)
             if pm and (own.get("pm") != pm or not own.get("agent")):
                 touch_session(session, pm=pm, agent=True)  # the PM's own session learns into that PM
         if orch and args.event in ("session-start", "subagent-stop"):
@@ -382,7 +386,7 @@ def cmd_hook(args):
         if team and not orch and (pm is None or args.event == "session-start"):
             return 0  # no roster for a team agent
         if args.event == "subagent-stop":
-            subagent_stop(session, data, pm)
+            subagent_stop(session, data, pm, state)
             return 0
         if args.event != "session-start":  # pre-compact, session-end, stop
             if isinstance(data.get("transcript_path"), str):
@@ -394,7 +398,7 @@ def cmd_hook(args):
                 spawn_extract(session)
             return 0
         set_transcript(session, data.get("transcript_path"))
-        text = start_context(session, str(data.get("source") or ""))
+        text = start_context(session, str(data.get("source") or ""), state)
         if text:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                                      "additionalContext": text}}, ensure_ascii=False))
