@@ -16,8 +16,10 @@ Every question to the user goes through `AskUserQuestion`, never in plain chat: 
 ## Tool
 
 ```
-OKE='sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"'     # it picks python3 or python itself
+sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" <command>     # it picks python3 or python itself
 ```
+
+`$OKE` below stands for `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"`: write it out in each command, never as `OKE=...` then `$OKE` (a variable set in one command is gone in the next, and one that holds quotes splits wrong).
 
 Batch what does not depend on each other: several tool calls in one response, or one Bash call with the commands joined by `&&`. Every response costs a turn. For example: `$OKE pm add ...`, `$OKE job new ...` and `$OKE job give <job> design --text -` (the code facts brainstorming needs) for a new job in one Bash call; the shared wiki's update together with the command that answers the item.
 

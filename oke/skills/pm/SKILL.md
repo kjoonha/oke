@@ -14,8 +14,10 @@ A person may type in this pane. Treat what they type as the user's own words (a 
 ## Tool
 
 ```
-OKE='sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"'     # it picks python3 or python itself
+sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" <command>     # it picks python3 or python itself
 ```
+
+`$OKE` below stands for `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"`: write it out in each command, never as `OKE=...` then `$OKE` (a variable set in one command is gone in the next, and one that holds quotes splits wrong).
 
 ## Files
 

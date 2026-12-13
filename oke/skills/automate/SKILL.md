@@ -8,8 +8,10 @@ description: Use when the user runs /oke:automate or wants Claude Code to run a 
 ## Tool
 
 ```
-OKE='sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"'     # it picks python3 or python itself
+sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" <command>     # it picks python3 or python itself
 ```
+
+`$OKE` below stands for `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke"`: write it out in each command, never as `OKE=...` then `$OKE` (a variable set in one command is gone in the next, and one that holds quotes splits wrong).
 
 `$OKE_HOME` is OKe's home folder (`~/.oke` when the variable is not set). Each automation has its own folder, `$OKE_HOME/automations/<name>/` (`automation.json`, `prompt.md`, and `run.log` with one line per run, manual ones included); `add` and `list` print it as `folder`. Below, the *work folder* is where the session runs; the *automation folder* is this one. Never edit its files by hand: run `$OKE automate add` again to change one.
 
