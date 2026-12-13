@@ -3,16 +3,20 @@ import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenie
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
+// a job's step as oke.py's board_tree sends it: its plain step, all its steps and the index of the one it is on
+const stepOf = (step: string) =>
+  ({ step, steps: ['plan', 'work', 'review', 'done'], at: ({ reviewing: 2, working: 1, done: 3 } as Record<string, number>)[step] ?? 0 })
+
 const BOARD = [{
   name: 'toy', key: 'toy', pm: null,
   jobs: [{ job: 'calc-sub', phase: 'reviewing', pending: 'question', size: 'small',
-    words: 'add a subtract button to the calculator', summary: 'a subtract button', step: 'reviewing',
-    steps: ['plan', 'work', 'review'], at: 2, subagents: 2, agents: [{
+    words: 'add a subtract button to the calculator', summary: 'a subtract button', ...stepOf('reviewing'),
+    subagents: 2, agents: [{
     agent: 'calc-sub', role: 'pm', status: 'working', pane: 'w7:p9', report: null,
     board: '## Now\nwriting sub', cost: 0.4, todos: [
       { content: 'write sub', status: 'completed' }, { content: 'test sub', status: 'in_progress' },
       { content: 'docs', status: 'pending' }] }] },
-  { job: 'calc-add', phase: 'done', pending: null, agents: [{
+  { job: 'calc-add', phase: 'done', pending: null, ...stepOf('done'), agents: [{
     agent: 'calc-add', role: 'pm', status: 'idle', pane: 'w7:p8', report: 'done',
     board: '', todos: [] }] }],
 }]
@@ -256,7 +260,7 @@ test('a PM section folds to one line, stays folded, and its spinners show while 
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ ...BOARD[0], jobs: [{ ...BOARD[0]!.jobs[0]!, pending: null }, BOARD[0]!.jobs[1]!,
-    { job: 'calc-round', phase: 'planning', pending: 'question', agents: [] }] }]
+    { job: 'calc-round', phase: 'planning', pending: 'question', ...stepOf('planning'), agents: [] }] }]
   engine(on, [], [])
   try {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -287,9 +291,9 @@ test('the org chart shows each job PM with its subagents, and a done job waiting
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ ...BOARD[0], pm: null,
-    jobs: [{ job: 'calc-neg', phase: 'reviewing', pending: null, subagents: 1,
+    jobs: [{ job: 'calc-neg', phase: 'reviewing', pending: null, ...stepOf('reviewing'), subagents: 1,
       agents: [{ agent: 'calc-neg', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '', todos: [] }] },
-    { job: 'calc-pow', phase: 'done', pending: 'handover', handover: 'waiting', agents: [] }] }] as any
+    { job: 'calc-pow', phase: 'done', pending: 'handover', handover: 'waiting', ...stepOf('done'), agents: [] }] }] as any
   const runs: Run[] = []
   engine(on, runs, [])
   try {
@@ -323,8 +327,8 @@ test('the board puts what waits on the user first, then a card per job', async (
   const long = 'make the calculator round every result to two decimals, also for division and the square root, and show it'
   tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'idle', pane: 'w7:p2', report: null, board: '' },
     jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'planning',
-    pending: 'question', words: long, summary: 'results rounded to two decimals', step: 'planning',
-    steps: ['plan', 'work', 'review'], at: 0, agents: [] }] }] as any
+    pending: 'question', words: long, summary: 'results rounded to two decimals',
+    ...stepOf('planning'), agents: [] }] }] as any
   const runs: Run[] = []
   engine(on, runs, [])
 
@@ -345,7 +349,7 @@ test('the board puts what waits on the user first, then a card per job', async (
   // a folded card: its name with the step it is on, then the one line that matters now
   const name = at(/^calc-sub$/)
   expect(name).toBeGreaterThan(0)
-  expect(await ui.find({ type: 'Text', text: ' review\u00a03/3 ' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: ' review\u00a03/4 ' })).toBeTruthy()
   expect(texts.slice(name).find((t: string) => t === '? PM asks')).toBeTruthy()
   // goal, the user's words, every step, size, cost, PM and agents only once a job is open
   expect(texts.includes('a subtract button')).toBe(false)
@@ -359,7 +363,7 @@ test('the board puts what waits on the user first, then a card per job', async (
   const opened = at(/^calc-sub$/)
   expect(texts.slice(opened).find((t: string) => t === 'a subtract button')).toBeTruthy()
   expect(texts.slice(opened).find((t: string) => t.startsWith('▸ You said'))).toBe('▸ You said')
-  expect(await ui.find({ type: 'Text', text: /^plan › work ›\s+review\s*$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^plan › work ›\s+review\s+› done$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeTruthy()
   expect(await ui.find({ key: 'open-calc-sub' })).toBeTruthy()
   // the user's words open whole on their own line
@@ -409,8 +413,8 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-old', phase: 'done', pending: null, archived: true, step: 'done', summary: 'an old fix',
-      steps: ['plan', 'work', 'review', 'done'], at: 3, agents: [] }] }]
+    { job: 'calc-old', phase: 'done', pending: null, archived: true, ...stepOf('done'), summary: 'an old fix',
+      agents: [] }] }]
   const runs: Run[] = []
   engine(on, runs, [])
 
@@ -432,7 +436,7 @@ test('the step line says how long the step runs', async ($, on) => {
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-sub', phase: 'planning', pending: null, step: 'planning',
+    { job: 'calc-sub', phase: 'planning', pending: null, ...stepOf('planning'),
       since: Date.now() / 1000 - 12 * 60, agents: [] }] }]
   engine(on, [], [])
 
@@ -824,7 +828,7 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
-  const job = (name: string) => ({ job: name, phase: 'working', pending: null, agents: [{
+  const job = (name: string) => ({ job: name, phase: 'working', pending: null, ...stepOf('working'), agents: [{
     agent: name, role: 'pm', status: 'working', pane: null, report: null, board: '', todos: [] }] })
   // e: its PM's background subagent works on it, with no pane of its own; f: nobody works on it
   const quiet = (name: string, subagents: number) => ({ ...job(name), agents: [], subagents })
@@ -838,9 +842,9 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   expect(await ui.find({ type: 'Text', text: /├ a work/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /^toy$/ })).toBeTruthy()  // the repo row stays
   await ui.press({ key: 'jobs' })
-  expect(await ui.find({ type: 'Text', text: /├ a work PM●/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /├ d work/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /└ f work/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /├ a working PM●/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /├ d working/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /└ f working/ })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
   tickRole = 'pm'
@@ -1111,7 +1115,7 @@ test('the orchestrator notifies once when a new item waits on the person', async
     return { value: { isSent: true as const, channel: 'terminal_bell' as const } }
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const plan = (b: any) => [{ ...b[0], jobs: [b[0].jobs[0], { ...b[0].jobs[1], phase: 'working', pending: 'failed' }] }]
+  const plan = (b: any) => [{ ...b[0], jobs: [b[0].jobs[0], { ...b[0].jobs[1], phase: 'working', ...stepOf('working'), pending: 'failed' }] }]
   tickBoard = plan(BOARD)
   await clock.advance(10_000)
   await clock.advance(10_000)  // still waiting: no second notification
@@ -1299,7 +1303,7 @@ test('the board names each PM and each job its path', async ($, on) => {
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'backend', key: 'backend', pm: null, jobs: [
-    { job: 'fix-a', phase: 'planning', pending: null, path: 'c:/work/api', agents: [] }] }]
+    { job: 'fix-a', phase: 'planning', pending: null, ...stepOf('planning'), path: 'c:/work/api', agents: [] }] }]
   engine(on, [], [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1823,7 +1827,7 @@ test('a job that finishes shows sparks on its card for a moment', async ($, on) 
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ key: 'spark-calc-sub' })).toBeFalsy()
-    tickBoard = [{ ...BOARD[0], jobs: [{ ...working, phase: 'done', archived: true }] }]
+    tickBoard = [{ ...BOARD[0], jobs: [{ ...working, phase: 'done', ...stepOf('done'), archived: true }] }]
     await clock.advance(10_000)
     expect(await ui.find({ key: 'spark-calc-sub' })).toBeTruthy()
     await clock.advance(4_000)

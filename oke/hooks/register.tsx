@@ -947,16 +947,6 @@ export function promptRole(text: string): { role: string, folder: string } | nul
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
 }
 
-const STEPS = ['plan', 'work', 'review', 'done']
-const PHASE_STEP: Record<string, number> = {
-  intake: 0, planning: 0, working: 1, reviewing: 2, done: 3,
-}
-
-/** The step a job is on. */
-function step(job: BoardJob): number {
-  return PHASE_STEP[job.phase] ?? 0
-}
-
 /** A job's own PM: its node, named after the job (none before it starts). */
 export function jobPm(j: BoardJob): BoardNode | null {
   return j.agents[0] ?? null
@@ -1983,7 +1973,7 @@ export const register: Register = on => {
         <Text wrap="truncate-end">
           <Text dimColor>{role === 'orchestrator' ? (r.last ? '└ ' : '├ ') : '• '}</Text>
           {job.job}
-          <Text color={job.pending ? 'yellow' : 'cyan'}>{` ${job.pending ? 'waiting' : job.step ?? STEPS[step(job)] ?? 'done'}`}</Text>
+          <Text color={job.pending ? 'yellow' : 'cyan'}>{` ${job.pending ? 'waiting' : job.step}`}</Text>
           {job.pending === 'note' && job.note ? <Text dimColor>{` user note ${hhmm(job.note)}`}</Text> : ''}
           {cost ? <Text dimColor>{` ${usd(cost)}`}</Text> : ''}
           {agentDots(job)}
@@ -2406,8 +2396,7 @@ export const register: Register = on => {
         const saidKey = `said:${job.job}`
         const isOpenJob = open.includes(key)
         const isOpenSaid = open.includes(saidKey)
-        const steps = job.steps ?? STEPS
-        const at = job.at ?? step(job)
+        const { steps, at } = job
         const done = job.phase === 'done'
         const hurt = !done && job.agents.some(n => n.status === 'dead')
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)

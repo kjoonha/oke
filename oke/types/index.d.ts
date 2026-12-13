@@ -23,7 +23,7 @@ export type BoardJob = {
   /** The `## User's words` of the job's intake.md, on one line. */
   words?: string
   /** Where the job is, in plain words: planning, working, ... */
-  step?: string
+  step: string
   /** The first line of its intake.md `## Desired result`. */
   summary?: string
   /** What an open job does now, on one line: its PM's task in progress, or its `## Now` line. */
@@ -31,9 +31,9 @@ export type BoardJob = {
   /** A done job's result: the `## Summary` of its PM's done report. */
   result?: string
   /** All its steps (plan, work, review; an answer: plan, answer). */
-  steps?: string[]
+  steps: string[]
   /** The index in `steps` of the one it is on. */
-  at?: number
+  at: number
   /** What the job waits on the user for (`oke pending` kind), null when nothing. */
   pending: string | null
   /** A done job OKe archived: its card stays until the user clears it (`oke job dismiss`). */
