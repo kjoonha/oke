@@ -112,3 +112,11 @@
 - SubagentStop: 위에 더해 `agent_transcript_path` (`<부모 기록 폴더>/<session_id>/subagents/agent-<agent_id>.jsonl`), `last_assistant_message`, `permission_mode`, `stop_hook_active`, `background_tasks`.
 - 같은 서브에이전트가 이어서 불리면 SubagentStart 와 SubagentStop 이 다시 오고, `agent_id` 와 `agent_transcript_path` 는 같다.
 - 결정: 다른 PM 을 부른 서브에이전트의 학습은 SubagentStop 에서 `agent_transcript_path` 를 읽어서 한다. 그 PM 인지는 기록의 첫 user 메시지가 `oke be --subagent` 머리말로 시작하는지로 안다.
+
+## start_agent 의 첫 프롬프트 복구 단계
+
+2026-12-13, Windows 11, herdr 0.9.5 (헤드리스 `herdr server`), Claude Code 2.1.346. `runtime_herdr.start_agent` 를 그대로 5번 불렀다: 임시 폴더, `--model haiku --setting-sources project --strict-mcp-config`, 한 줄 프롬프트. herdr 호출을 모두 기록했다.
+
+- 5번 모두 첫 `agent prompt --wait` 한 번에 프롬프트가 화면에 떴다 (시작부터 4.6~5.1초). Enter 다시 보내기와 다시 입력하기는 한 번도 돌지 않았다.
+- 결정: 복구 단계는 둔다. 기록된 실패는 긴 세션을 이어 받거나 플러그인을 싣는 느린 시작에서 났고, 이 가벼운 실험은 그 조건이 아니다. 놓친 때가 아니면 아무것도 하지 않으니 비용이 없다.
+- herdr 0.9.0 부터 `agent prompt --wait` 가 실제 working/blocked 를 볼 때까지 기다린다 (herdr CHANGELOG). OKe 는 0.9.0 이상을 요구하고, 모자란 명령은 `oke status` 가 이름을 댄다 (`REQUIRED_COMMANDS`).

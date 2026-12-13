@@ -22,7 +22,7 @@ Nothing else is refused. By convention, and as the skills and agent files say, t
 
 ## Start and manage
 
-Start Claude Code in a herdr pane or a plain terminal, and run `/oke:team`. That session becomes the orchestrator. Tell it what you want done.
+Start Claude Code in a herdr pane (herdr 0.9.0 or later: `oke status` names the commands an older one lacks) or a plain terminal, and run `/oke:team`. That session becomes the orchestrator. Tell it what you want done.
 
 `oke status` prints JSON whose top-level keys are always there (`herdr`, `state_recovered`, `orchestrator_conflict`, `pms`, `jobs`, `kept_worktrees`; empty or null when there is nothing).
 

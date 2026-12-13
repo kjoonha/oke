@@ -158,27 +158,16 @@ class TestRuntimeCommands(SpawnBase):
                    "tab create": [J({"tab": {"tab_id": "w5:t2"}, "root_pane": {"pane_id": "w5:p4"}})]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out)["id"], "w5:t2")
-        self.assertEqual(self.argv_of("worktree", "open"), [["worktree", "open", "--help"]])
         # herdr opened it between the list and the open: a tab there too
         self.fake({"workspace list": [self.root_ws()], "worktree list": [J({"worktrees": []})],
-                   "worktree open --help": [OK],
                    "worktree open": [J({"already_open": True, "workspace": {"workspace_id": "w5"},
                                         "root_pane": {"pane_id": "w5:p1"}})],
                    "tab create": [J({"tab": {"tab_id": "w5:t3"}, "root_pane": {"pane_id": "w5:p6"}})]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out)["id"], "w5:t3")
-        # an older herdr client (no worktree commands: plain text, exit 2): a tab in the repository's workspace
-        self.fake({"workspace list": [self.root_ws()],
-                   "worktree": [{"stderr": "unknown command: worktree\n", "exit": 2}],
-                   "tab create": [J({"tab": {"tab_id": "w3:t2"}, "root_pane": {"pane_id": "w3:p2"}})]})
-        self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
-        made = self.argv_of("tab", "create")[0]
-        self.assertEqual(made[made.index("--workspace") + 1], "w3")
-        self.assertEqual(json.loads(self.out)["id"], "w3:t2")
-        self.assertFalse(self.argv_of("worktree", "list"))
         # herdr refuses to open it there (a JSON error): a tab in the repository's workspace too
         self.fake({"workspace list": [self.root_ws()], "worktree list": [J({"worktrees": []})],
-                   "worktree open --help": [OK], "worktree open": [E("worktree_not_found")],
+                   "worktree open": [E("worktree_not_found")],
                    "tab create": [J({"tab": {"tab_id": "w3:t2"}, "root_pane": {"pane_id": "w3:p2"}})]})
         self.assertEqual(self.cli("worktree", "fix-a"), 0, self.err)
         self.assertEqual(json.loads(self.out)["id"], "w3:t2")

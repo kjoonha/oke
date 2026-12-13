@@ -544,8 +544,10 @@ class TestHerdr(Base):
         self.fake({"agent start --help": [OK], "agent prompt --help": [OK],
                    "agent wait --help": [{"stdout": "", "exit": 2}], "agent read --help": [OK],
                    "agent send-keys --help": [OK], "pane split --help": [OK],
-                   "tab create --help": [OK]})
-        self.assertEqual(runtime_herdr.missing_commands(), ["agent wait"])
+                   "tab create --help": [OK], "worktree list --help": [OK],
+                   "worktree open --help": [{"stderr": "unknown command: worktree", "exit": 2}]})
+        # an older herdr: no `agent wait`, no worktree workspaces
+        self.assertEqual(runtime_herdr.missing_commands(), ["agent wait", "worktree open"])
 
 
 def AG(name="a", status="idle", pane="w1:p9", session="s-1", cwd=None):

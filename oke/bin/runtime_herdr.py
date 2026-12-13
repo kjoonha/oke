@@ -15,8 +15,10 @@ import time
 
 from core import GIT_TIMEOUT, TIMED_OUT, run_timed
 
+# herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
+# worktree workspaces; an older herdr is named by `oke status` (missing_commands)
 REQUIRED_COMMANDS = ("agent start", "agent prompt", "agent wait", "agent read",
-                     "agent send-keys", "pane split", "tab create")
+                     "agent send-keys", "pane split", "tab create", "worktree list", "worktree open")
 
 
 class HerdrError(Exception):
@@ -387,12 +389,6 @@ def toplevel(path):
     return os.path.normpath(out) if code == 0 and out else path
 
 
-def has_worktrees():
-    """Whether this herdr has worktree workspaces (`herdr worktree open`): an older client answers
-    an unknown command with plain text, which reads as herdr being unavailable."""
-    return run_herdr(["worktree", "open", "--help"])[0] == 0
-
-
 def reply_field(reply, *keys):
     """reply[keys[0]][keys[1]]..., or a HerdrError naming what herdr left out."""
     out = reply
@@ -704,7 +700,7 @@ class HerdrRuntime(object):
         """Show the linked worktree at `path` of the repository at `root` under the repository's workspace:
         a new tab named `label` in the workspace already showing it (the user's, maybe: `worktree open`
         would rename it), else its own worktree workspace named `label`, which herdr shows under the
-        repository's. A herdr without worktree workspaces: a tab in the repository's workspace.
+        repository's. A worktree herdr will not open there: a tab in the repository's workspace.
         Returns id (that tab or workspace: what OKe closes with the job), place (its first pane), and spare:
         the shell pane of a repository workspace opened for it, which OKe closes with the job (close_spare)."""
         workspaces = herdr("workspace", "list").get("workspaces", [])
@@ -715,7 +711,7 @@ class HerdrRuntime(object):
         open_ws = next((w["workspace_id"] for w in workspaces
                         if (w.get("worktree") or {}).get("checkout_path")
                         and norm_path(w["worktree"]["checkout_path"]) == want), None)
-        if not open_ws and has_worktrees():
+        if not open_ws:
             try:
                 listed = herdr("worktree", "list", "--workspace", ws).get("worktrees", [])
             except HerdrError as e:
