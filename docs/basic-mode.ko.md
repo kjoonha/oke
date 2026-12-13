@@ -17,7 +17,7 @@
 - **일지와 검색.** 추출할 때마다 그 부분에서 세션이 한 일과 남은 일을 한 줄에서 세 줄로 `~/.oke/journal/<pm>/<YYYY-MM>.md` 에 남긴다 (PM 에 묶이지 않은 세션은 `_unbound`). wiki 가 아니다: 어느 세션도 이것을 안고 시작하지 않으며, 작업의 진행 상황을 담아도 된다. 달별 파일은 `learn.journal_days` 가 지나면 지운다. curator 가 거절할 글 (인젝션, 비밀) 은 버린다. `oke recall <단어> [--pm <pm>] [--no-journal] [--limit N] [--json]` 은 모든 PM 의 memory 와 page 줄, 공유 wiki, 일지를 찾아 (BM25, 한글은 두 글자씩) 맞는 순서로 보여 준다. 읽기만 한다. 세션은 snapshot 으로 답이 안 될 때 이것을 쓰라는 안내를 받고, OKe 의 mod 가 권한 확인 없이 허락한다.
 - **확인 횟수.** 나중 세션이 wiki 에 이미 있는 줄을 다시 제안하면 curator 는 아무것도 쓰지 않고 그 줄의 기록에 확인을 하나 센다 (`confirmed`, `last_seen`. 한 세션은 한 번만, 자기가 쓴 줄은 세지 않는다). `oke why` 가 보여 준다.
 - **memory 가 찼을 때.** 새 사실이 `memory.md` 에 들어가지 않으면, curator 는 가장 식은 항목을 고정된 page `earlier-memory.md` 로 옮기고 (기록도 함께) 새 사실을 memory 에 둔다 (사실 하나에 최대 3개). 가장 식은 항목은 OKe 가 배운 지 (확인됐으면 마지막 확인으로부터) 30일 넘은 항목 중 사용자가 말하지 않은 것에서, 확인이 가장 적고 그다음 가장 오래된 것이다. 옮길 항목이 없으면 새 사실은 예전처럼 자기 page 로 간다. `oke undo` 는 둘 다 되돌린다.
-- **시간으로, 한국어로 찾기.** `oke recall --since 7d` (`12h`, 날짜도 된다. `--until` 도 같다) 는 그 기간에 배우거나 한 일만 본다. 단어 없이 부르면 최신 것부터 보여 준다. 질문의 한국어 단어는 내장된 개발 용어 표의 영어 단어로도 찾는다 (테스트: test, 배포: deploy release, ...). 그래서 영어로 쓰인 wiki 의 줄을 한국어 질문으로 찾는다.
+- **시간으로 찾기.** `oke recall --since 7d` (`12h`, 날짜도 된다. `--until` 도 같다) 는 그 기간에 배우거나 한 일만 본다. 단어 없이 부르면 최신 것부터 보여 준다. 찾는 단어는 wiki 의 단어다. 세션은 wiki 가 쓰는 말 (식별자, 명령, 영어로 쓰인 wiki 면 영어 용어) 로 찾으라는 안내를 받으므로, 질문은 세션이 스스로 옮긴다.
 - **비공개 글.** 학습 모델이 세션을 읽기 전에 OKe 는 `<private>...</private>` (닫지 않으면 그 메시지 끝까지) 와 curator 가 거절하는 비밀 값 (토큰, 키, 비밀번호) 을 지운다.
 - **사실의 출처.** wiki 폴더마다 markdown 옆에 `.meta.json` 이 있다: page 별 사용 횟수, 그리고 curator 가 쓴 줄마다 언제 어느 세션에서 배웠는지, 사용자가 말한 것인지 세션이 본 것인지, 어느 repo 와 파일에 관한 것인지. 진실의 원천은 markdown 이고, `.meta.json` 을 지우면 횟수와 출처만 사라진다. `oke why "<글>" [--pm <pm>] [--json]` 은 그 기록과 파일이 아직 맞는지 보여 준다. 세션이 시작될 때 OKe 가 배운 뒤 파일이 바뀌었거나 없어졌거나 symbol 이 사라진 줄은 snapshot 에서 `[verify first: ...]` 가 붙는다 (page 줄은 짧은 `Verify first` 블록에). 검사는 파일을 읽기만 하며, 기록이 없는 줄과 import 한 줄은 표시하지 않는다. `oke pm export --no-provenance` 는 묶음에서 출처 기록을 뺀다.
 - **`/oke:hire <역할>`.** 역할에 맞는 PM 을 찾는다: 그대로 쓰거나, 이름을 바꾸거나 (soul 도 고친다), 새로 만든다 (`oke pm add <name> --about "<soul>"`). 그리고 이 세션이 그 PM 으로 일할지 묻는다.
@@ -95,4 +95,4 @@ claude plugin test oke                                     # mod (띠, board, wa
 python bench/memory/eval.py outcome --dry-run              # 기억 bench (--dry-run 없으면 유료)
 ```
 
-`oke/bin/oke.py` 가 명령줄이다. 기본 모드 명령은 `core.py`, `basic.py`, `learn.py` 만으로 돌고, team mode 는 `team.py` 에 있다. Python 은 표준 라이브러리만 쓴다.
+`oke/bin/oke.py` 가 명령줄이다. 기본 모드 명령은 `core.py`, `basic.py`, `learn.py` 만으로 돌고, team mode 는 `team.py` 에 있다.

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Memory benchmark runner.  eval.py {extract,pick,fresh,latency,outcome,all,compare,build-cases} [options]
 Dev-only (not shipped in oke/). Imports the product from oke/bin with OKE_HOME pointed at a temp folder.
-Python 3.6+ stdlib only. Model calls go through learn.run_model, so every call is in learn/cost.log and capped by --budget-usd."""
+Python 3.6+. Model calls go through learn.run_model, so every call is in learn/cost.log and capped by --budget-usd."""
 import argparse
 import glob
 import json

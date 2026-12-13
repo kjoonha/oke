@@ -2065,15 +2065,6 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(self.cli("recall", "--since", "yesterday"), 1)
         self.assertEqual(self.cli("recall"), 1)
 
-    def test_recall_finds_an_english_line_for_korean_words(self):
-        self.add_pm("backend", "the API")
-        self.bind("s1", pm="backend")
-        self.queue_up("s1", None, [{"target": "memory", "text": "Deploy to staging before prod with make ship"},
-                                   {"target": "memory", "text": "Money is Decimal, rounded half up"}])
-        self.apply()
-        self.assertEqual(self.cli("recall", "배포는", "어떻게", "해?"), 0, self.err)
-        self.assertTrue(self.out.startswith("backend memory.md: Deploy to staging"), self.out)
-
     def test_export_as_agents_md(self):
         self.add_pm("backend", "the API and its database")
         self.bind("s1", pm="backend")

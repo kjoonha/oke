@@ -2,7 +2,7 @@
 manage PMs and wikis (`pm`, `wiki`). oke.py sends every command but basic mode's here. What basic mode
 shares (paths, config, state, locks, wikis' folders) lives in core.py and is imported below.
 
-Python 3.8 or later, standard library only.
+Python 3.8 or later.
 """
 import argparse
 import contextlib

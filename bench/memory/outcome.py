@@ -12,7 +12,7 @@ in a fresh copy of the repo:
 Both contexts are rendered by the product (`basic.start_context` over a temp OKE_HOME whose memory.md is
 written with `wiki.memory_add`) and given with --append-system-prompt; the prompt never names the trap.
 After the session an objective check runs on the repo (the real test command, a hidden check of the
-behaviour, a check of the convention). Python 3.8+ stdlib only; no model call in --dry-run."""
+behaviour, a check of the convention). Python 3.8+; no model call in --dry-run."""
 import io
 import json
 import os

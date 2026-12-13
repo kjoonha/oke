@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OKe's command line. Python 3.8 or later, standard library only.
+"""OKe's command line. Python 3.8 or later.
 
 Basic mode's commands (`hook`, `be`, `learn`, `learned`, `forget`, `undo`, `why`, `recall`) run on core.py and basic.py
 alone, so a hook or a session binding itself loads no team-mode code. Every other command (team mode, `pm`,
