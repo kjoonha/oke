@@ -855,15 +855,16 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   tickRole = 'orchestrator'
   const job = (name: string) => ({ job: name, phase: 'working', pending: null, ...stepOf('working'), agents: [{
     agent: name, role: 'pm', status: 'working', pane: null, report: null, board: '', todos: [] }] })
-  // e: its PM's background subagent works on it, with no pane of its own; f: nobody works on it
+  // e: its PM's background subagent works on it, with no pane of its own; f: nobody works on it; g: it waits on the user
+  // (as the status line counts: no one works on it now)
   const quiet = (name: string, subagents: number) => ({ ...job(name), agents: [], subagents })
   tickBoard = [{ name: 'toy', key: 'toy',
-    jobs: [...['a', 'b', 'c', 'd'].map(job), quiet('e', 1), quiet('f', 0)] }]
+    jobs: [{ ...job('g'), pending: 'question' }, ...['a', 'b', 'c', 'd'].map(job), quiet('e', 1), quiet('f', 0)] }]
   engine(on, [], [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(BAND)
-  expect(await ui.find({ type: 'Text', text: '▸ 6 jobs · 5 working' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '▸ 7 jobs · 5 working' })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /├ a work/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /^toy$/ })).toBeTruthy()  // the repo row stays
   await ui.press({ key: 'jobs' })

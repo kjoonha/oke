@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
+import type { BoardJob, BoardNode, BoardPm, Learned, Memory, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -21,10 +21,6 @@ const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { sha
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
 // what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
-type Learned = { pm: string, today: number, cost: number, notice: string, lines: { text: string, forget: string, removed: boolean }[],
-  memory?: Memory | null }
-/** A PM's memory.md: its characters and its cap. */
-type Memory = { chars: number, cap: number }
 const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
 // done jobs whose sparks fly on the board, by when they stop ($.clock ms): set as a tick sees a job finish
 const cheer = atom({ plugin: 'oke', key: 'cheer' } as const, {} as Record<string, number>, { shape: 'cheer-1' })
@@ -1711,7 +1707,7 @@ function moodOf(tree: BoardPm[], working: boolean): Mood {
   const jobs = tree.flatMap(r => r.jobs)
   if (jobs.some(j => j.pending)) return 'wave'
   const all = nodes(tree)
-  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed')
+  const open = jobs.filter(isOpen)
   if (open.some(j => j.agents.some(n => n.status === 'dead'))) return 'stop'
   return working || all.some(n => n.status === 'working') ? 'conduct' : 'rest'
 }
@@ -1981,9 +1977,8 @@ export const register: Register = on => {
         </Text>
       )
     })
-    // a job PM's subagents work without a pane of their own
-    const working = org.filter(r => r.job && ((r.job.subagents ?? 0) > 0
-      || r.job.agents.some(n => n.status === 'working'))).length
+    // as the status line counts them: a job PM's subagents too, a job that waits on the user not
+    const working = org.filter(r => r.job && jobActive(r.job)).length
     const toggle = jobCount > FOLD_AT
       ? [<Button key="jobs" plain onPress={() => void update($, bandOpen, v => !v)}>
           <Text dimColor>{`${unfolded ? '▾' : '▸'} ${jobCount} jobs · ${working} working`}</Text>
@@ -2234,6 +2229,9 @@ export const register: Register = on => {
 
     const toggle = (agent: string) =>
       void update($, expanded, list => (list.includes(agent) ? list.filter(a => a !== agent) : [...list, agent]))
+    // a role's section folds or opens: from its node in the org chart or its own row
+    const fold = (name: string) =>
+      void update($, folded, list => (list.includes(name) ? list.filter(n => n !== name) : [...list, name]))
     // the X of a finished job's card: it leaves the board, its archive stays
     const dismiss = async (job: string) => {
       if (!(await oke($, ['job', 'dismiss', job]))) return $.ui.status(`OKe: could not clear job ${job}`)
@@ -2309,7 +2307,7 @@ export const register: Register = on => {
           // a role has no session of its own: its mark says whether any of its jobs works now
           const [mark] = STATUS[pmActive(repo) ? 'working' : 'idle'] ?? ['·']
           // a role's node folds or opens its section below
-          const goRole = () => void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))
+          const goRole = () => fold(repo.name)
           // open jobs, and done ones still waiting for (or delivering) the user's handover choice
           const live = repo.jobs.filter(j => isOpen(j) || (!!j.handover && !j.archived))
           return (
@@ -2368,8 +2366,7 @@ export const register: Register = on => {
       cards.push(
         <Box flexDirection="column" marginTop={1}>
           <Box flexDirection="row">
-            <Button key={`fold-${repo.name}`} plain onPress={() =>
-              void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))}>
+            <Button key={`fold-${repo.name}`} plain onPress={() => fold(repo.name)}>
               <Text color={INK.dim}>{isShut ? '▸ ' : '▾ '}</Text>
               <Text bold color={own}>{`▍${repo.name}`}</Text>
             </Button>
