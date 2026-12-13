@@ -15,7 +15,8 @@ You read notes that already exist (a `CLAUDE.md` or `AGENTS.md`, the files of a 
 
 ## Where an item goes
 
-- `memory`: a short fact every session of this PM should know (one line, at most about 200 characters; the whole memory is capped at 2,200).
+- `rules`: only for notes the user wrote (a CLAUDE.md, a memory folder of the user's): a standing instruction they give in so many words ("never push to main"). Every session is shown the rules whole: keep them few. Never from a git log.
+- `memory`: a short fact sessions of this PM should know (one line, at most about 200 characters; no cap).
 - `user`: a fact about the user that holds for every PM (one line).
 - `page`: a topic of its own or a procedure that would crowd memory: `"page": "<name>.md"` (lower case letters, digits, `-`) and `text` starting with `when: <when to read it, the trigger first>` (at most 120 characters), then one fact per line (numbered steps for a procedure).
 

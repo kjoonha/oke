@@ -118,7 +118,7 @@ def oke_command():
 
 
 def preamble(pm):
-    return (PREAMBLE % pm) + " " + NO_WIKI_EDITS + "\n\n" + core.memory_snapshot(pm, soul=True)
+    return (PREAMBLE % pm) + " " + NO_WIKI_EDITS + "\n\n" + core.memory_snapshot(pm, soul=True, cwd=os.getcwd())
 
 
 def file_before_switch(session, rec):
@@ -167,7 +167,8 @@ def cmd_be(args):
         file_before_switch(args.session, rec)
     touch_session(args.session, pm=args.pm)
     print(json.dumps({"session": args.session, "pm": args.pm, "note": bound_note(oke_command()),
-                      "snapshot": core.memory_snapshot(args.pm, soul=True)}, ensure_ascii=False))
+                      "snapshot": core.memory_snapshot(args.pm, soul=True, cwd=rec.get("cwd") or os.getcwd())},
+                     ensure_ascii=False))
     return 0
 
 
@@ -213,7 +214,8 @@ def start_context(session, source, state=None):
                 "OKe PMs:\n%s%s\n\n"
                 "When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` prints "
                 "a preamble to put at the top of the Agent prompt. %s" % (
-                    bound, session, source, core.memory_snapshot(bound, soul=True), roster_text(rows), peek,
+                    bound, session, source, core.memory_snapshot(bound, soul=True, cwd=(read_session(session) or {}).get("cwd")),
+                    roster_text(rows), peek,
                     command, recall_note(command)))
     if not rows:
         return "OKe session id: %s" % session
@@ -320,6 +322,56 @@ def prompt_context(session):
                                                  "additionalContext": text}}, ensure_ascii=False))
 
 
+FIRST_CHARS = 1500  # of the wiki lines a session's first prompt brings beside it
+FIRST_LINES = 8
+FIRST_MIN = 0.3  # words alone: a line's confidence (recall.Lexical) below this is not brought
+FIRST_MIN_FUSED = 0.5  # with embeddings: only a line both rankings found (first in one alone is 0.5)
+FIRST_UNCACHED = 0.1  # with more of the lines than this not encoded yet, the first prompt uses words alone
+FIRST_QUERY = 2000  # characters of the prompt searched with
+
+
+def first_prompt_context(session, prompt):
+    """On a bound session's first prompt, print the lines of its PM's wiki (and the shared wiki) that fit the
+    prompt and that its snapshot did not show: memory.md has no cap, so the snapshot shows only part of it,
+    and agents seldom search by themselves. Once per session (its record keeps `first_recall`)."""
+    import learn  # imports this module: not at the top
+    rec = read_session(session) or {}
+    pm = rec.get("pm")
+    text = " ".join(str(prompt or "").split())[:FIRST_QUERY]
+    if not pm or rec.get("first_recall") or not text:
+        return
+    state = core.load_state()
+    if is_team_agent(session, state) or pm not in state["pms"]:
+        return
+    touch_session(session, first_recall=True)
+    w = core.wiki
+    shown = set()
+    for folder in (core.pm_wiki_path(pm), core.shared_wiki()):
+        shown.update(" ".join(l[2:].split()) for l in w.memory_shown(folder, rec.get("cwd"))[0])
+    docs = [d for d in learn.recall_docs([pm], journal=False, standing=False) if d.text not in shown]
+    import recall  # the prompt waits for this hook: encoding the wiki here would hold it for seconds
+    fused = False
+    try:
+        import embed
+        fused = embed.available() and embed.uncached([recall.passage_text(d) for d in docs]) <= FIRST_UNCACHED * len(docs)
+    except Exception as e:  # noqa: BLE001 - words alone then
+        core.log_crash("first prompt: embeddings", e)
+    words_only = (lambda texts, kind: None) if not fused else None
+    lines, used = [], 0
+    for i, conf in (recall.hybrid(docs, text, FIRST_LINES, encoder=words_only) if docs else []):
+        if conf <= FIRST_MIN_FUSED if fused else conf < FIRST_MIN:
+            continue
+        line = "- %s: %s" % (docs[i].rel, docs[i].text)
+        if used + len(line) > FIRST_CHARS:
+            continue
+        lines.append(line)
+        used += len(line) + 1
+    if lines:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            "OKe: lines of PM %s's wikis that may fit this request, beyond the snapshot (a page whole: "
+            "`wiki read <page> --wiki <pm>`):\n%s" % (pm, "\n".join(lines)))}}, ensure_ascii=False))
+
+
 def subagent_pm(path):
     """The PM a subagent works as: named by the `oke be --subagent` preamble opening its first prompt."""
     try:
@@ -376,6 +428,9 @@ def cmd_hook(args):
         if args.event == "prompt":  # every prompt of every session: the cheap checks first, in there
             prompt_context(session)
             return 0
+        if args.event == "first-prompt":  # the mod calls it once per bound session, with the prompt's text
+            first_prompt_context(session, data.get("prompt"))
+            return 0
         state = core.load_state()  # read once: nothing below writes it (touch_session writes the session's own file)
         team = is_team_agent(session, state)
         pm = None
@@ -411,6 +466,8 @@ def cmd_hook(args):
                 spawn_extract(session)
             return 0
         set_transcript(session, data.get("transcript_path"))
+        import learn  # imports this module: not at the top
+        learn.migrate_quietly(state)  # once: the user's own memory.md entries become rules.md
         text = start_context(session, str(data.get("source") or ""), state)
         if text:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
@@ -428,7 +485,7 @@ def add_parser(sub):
     be.add_argument("--subagent", action="store_true", help="print the preamble to run the PM as a subagent")
     be.set_defaults(func=lambda args: cmd_be(args))
     hook = sub.add_parser("hook", help="plugin hooks (basic mode)")
-    hook.add_argument("event", choices=["session-start", "pre-compact", "session-end", "stop", "prompt", "subagent-stop"])
+    hook.add_argument("event", choices=["session-start", "pre-compact", "session-end", "stop", "prompt", "first-prompt", "subagent-stop"])
     hook.set_defaults(func=lambda args: cmd_hook(args))
     import learn  # imports this module: not at the top
     learn.add_parser(sub)

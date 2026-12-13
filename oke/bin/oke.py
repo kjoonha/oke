@@ -8,7 +8,7 @@ alone, so a hook or a session binding itself loads no team-mode code. Every othe
 import io
 import sys
 
-BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why", "recall")  # core.BASIC_COMMANDS
+BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why", "recall", "rules")  # core.BASIC_COMMANDS
 
 
 def main(argv=None):

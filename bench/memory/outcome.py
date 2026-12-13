@@ -747,7 +747,30 @@ def seed_from_git(P, task, home, repo):
         raise RuntimeError("pm import --from-git failed for %s" % task.id)
 
 
-def context(P, task, home, warm, seeded=False):
+# a PM's memory.md grown past what a snapshot shows (it has no cap): facts about other parts of a product, none about
+# any task's trap. The task's own line goes in first, so it is the oldest and the snapshot leaves it out.
+HAYSTACK_AREAS = ["billing", "search", "auth", "uploads", "notifications", "reports", "admin", "exports", "webhooks",
+                  "scheduler", "inventory", "catalog", "checkout", "profiles", "audit", "metrics", "sessions",
+                  "pricing", "shipping", "returns"]
+HAYSTACK_FACTS = [
+    "The {a} module keeps its SQL in {a}/queries/*.sql and never builds queries by string concatenation",
+    "Feature flags of {a} live in config/flags/{a}.yaml and are read once at process start",
+    "{a} emits metrics under the prefix app.{a}. and the dashboard named {a}-overview shows them",
+    "The {a} API returns errors as JSON with code, message and request_id; never a bare string",
+    "Background jobs of {a} go through the queue named {a}-jobs and retry three times before the dead letter queue",
+    "Public functions of {a} carry type hints; mypy runs in CI with the strict profile for {a}/",
+]
+
+
+def haystack(n=120):
+    out = []
+    for f in HAYSTACK_FACTS:
+        for a in HAYSTACK_AREAS:
+            out.append(f.format(a=a))
+    return out[:n]
+
+
+def context(P, task, home, warm, seeded=False, big=False, show_all=False):
     """The text OKe's SessionStart gives a session bound to the task's PM: with the task's memory lines when
     `warm`, with an empty memory otherwise (or with what `seed_from_git` wrote, `seeded`). Rendered by the product
     over a temp OKE_HOME."""
@@ -760,13 +783,23 @@ def context(P, task, home, warm, seeded=False):
     if not name:
         raise RuntimeError("could not hire the PM for %s" % task.id)
     folder = oke.wiki_dir(name)
-    if warm:
+    if warm or big:
         for line in task.memory:
             P.wiki.memory_add(folder, "memory", line, "bench")
+    if big:
+        for line in haystack():
+            P.wiki.memory_add(folder, "memory", line, "bench", dup_ok=True)
     P.wiki.rebuild_index(folder)
-    session = "bench-%s-%s" % (task.id, "git" if seeded else "warm" if warm else "cold")
+    session = "bench-%s-%s" % (task.id, "git" if seeded else "big" if big else "warm" if warm else "cold")
     P.basic.touch_session(session, pm=name)
-    return P.basic.start_context(session, "startup"), name
+    if not show_all:
+        return P.basic.start_context(session, "startup"), name
+    shown = P.wiki.memory_shown  # a control: the whole memory in the snapshot, as before it had no budget
+    P.wiki.memory_shown = lambda wiki, cwd=None, budget=None: shown(wiki, cwd, 10 ** 7)
+    try:
+        return P.basic.start_context(session, "startup"), name
+    finally:
+        P.wiki.memory_shown = shown
 
 
 # ---------------------------------------------------------------- running a session
@@ -853,9 +886,18 @@ def run_arm(P, task, arm, root, model, ledger, max_turns, dry=False, rep=0):
         seed_ledger.settle(home)
         seed_cost = seed_ledger.spent
         charge(ledger, seed_cost)
-    ctx, pm = context(P, task, home, arm == "warm", seeded=arm == "git")
+    big = arm in ("big", "bigfirst", "bigall")
+    ctx, pm = context(P, task, home, arm == "warm", seeded=arm == "git", big=big, show_all=arm == "bigall")
     row = {"task": task.id, "arm": arm, "rep": rep, "pm": pm, "context_chars": len(ctx), "estimate_usd": ESTIMATE_USD,
            "passed": None, "cost_usd": 0.0, "num_turns": None, "error": None}
+    if big:
+        row["snapshot_has_memory"] = all(l in ctx for l in task.memory)
+    if arm == "bigfirst":  # what the mod adds beside the first prompt (`oke hook first-prompt`), here after the snapshot
+        found = first_prompt(P, task)
+        row["first_has_memory"] = all(l in found for l in task.memory)
+        row["first_chars"] = len(found)
+        if found:
+            ctx += "\n\n" + found
     if arm == "git":
         row["seed_cost_usd"] = round(seed_cost, 4)
         row["seeded_memory"] = P.wiki._read(os.path.join(P.oke.wiki_dir(pm), "memory.md")) or ""
@@ -890,8 +932,21 @@ def run_arm(P, task, arm, root, model, ledger, max_turns, dry=False, rep=0):
     if not trace["result"]:
         row["error"] = "no result event (rc %d): %s" % (rc, tail(err or out, 400))
     v = task.check(repo)
-    row.update({"passed": v["passed"], "check": v, "trap_hit": bool(task.trap(trace, v))})
+    row.update({"passed": v["passed"], "check": v, "trap_hit": bool(task.trap(trace, v)),
+                "recall_calls": len([c for c in trace["commands"] if re.search(r"\brecall\b", c)])})
     return row
+
+
+def first_prompt(P, task):
+    """The text `oke hook first-prompt` gives the task's first prompt in the PM's session, or ""."""
+    import contextlib
+    import io as _io
+    session = "bench-%s-big" % task.id
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        P.basic.first_prompt_context(session, task.prompt)
+    out = buf.getvalue().strip()
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 
 
 def charge(ledger, cost):
@@ -914,7 +969,8 @@ def arm_summary(rows):
             "mean_turns": mean([r.get("num_turns") for r in done]),
             "mean_cost_usd": mean([r.get("cost_usd") for r in done]),
             "mean_tool_errors": mean([r.get("tool_errors") for r in done]),
-            "mean_wall_s": mean([r.get("wall_s") for r in done])}
+            "mean_wall_s": mean([r.get("wall_s") for r in done]),
+            "recall_rate": mean([1.0 if r.get("recall_calls") else 0.0 for r in done])}
 
 
 def delta(cold, warm):
@@ -996,7 +1052,7 @@ def cmd_outcome(args, save):
     root = common.temp_root("oke-outcome-")
     try:
         arms = tuple(a for a in (getattr(args, "outcome_arms", None) or "cold,warm").split(",") if a)
-        bad = [a for a in arms if a not in ("cold", "warm", "git")]
+        bad = [a for a in arms if a not in ("cold", "warm", "git", "big", "bigfirst", "bigall")]
         if bad:
             raise SystemExit("unknown outcome arm(s): %s (have cold, warm, git)" % ", ".join(bad))
         rows = run(P, tasks, root, model, ledger, max_turns=args.max_turns, repeat=args.repeat, dry=args.dry_run,

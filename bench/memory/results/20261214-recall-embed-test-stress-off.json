@@ -8,19 +8,19 @@
       "false_injection": 0.4,
       "n_neg": 20,
       "n_pos": 60,
-      "recall_at_3": 0.5667
+      "recall_at_3": 0.6333
     },
     "en": {
       "false_injection": 0.7,
       "n_neg": 10,
       "n_pos": 20,
-      "recall_at_3": 0.75
+      "recall_at_3": 0.9
     },
     "ko_mixed": {
       "false_injection": null,
       "n_neg": 0,
       "n_pos": 20,
-      "recall_at_3": 0.95
+      "recall_at_3": 1.0
     },
     "ko_pure": {
       "false_injection": 0.1,
@@ -55,6 +55,6 @@
       "recall_at_3": 0.0
     }
   },
-  "seconds": 56.01,
+  "seconds": 63.97,
   "split": "test"
 }

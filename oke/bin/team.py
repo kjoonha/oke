@@ -5658,7 +5658,7 @@ def build_parser():
         p.add_argument("--wiki", help="`shared`, or a PM's name; without it the wiki of --job's PM")
         p.add_argument("--job", help="the job the lines come from (refused until its work is checked)")
         if name == "memory":
-            p.add_argument("--target", required=True, choices=["memory", "user"],
+            p.add_argument("--target", required=True, choices=["memory", "rules", "user"],
                            help="memory.md, or user.md (only in the shared wiki)")
             p.add_argument("--text", help="add: the entry; patch: the new entry")
             p.add_argument("--old", help="patch, remove: a piece of text only that entry holds")

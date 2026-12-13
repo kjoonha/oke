@@ -304,7 +304,7 @@ class TestSnapshot(Base):
             "OKe wrote this from the wikis when this session started; it stays as it is for this session. "
             "Open a page when its `when:` line fits (read it with any file tool).", "",
             "### user.md (the user: preferences and corrections)\n- short answers\n",
-            "### memory.md of PM shop\n- run make check\n",
+            "### memory.md of PM shop (facts learned in its sessions)\n- run make check\n",
             "### index.md of PM shop (pages in `%s/pages/`)\n- release.md: when: before a release\n" % w])
         self.assertEqual(wiki.snapshot(shared, self.wiki, "shop"), want)
         # empty files are left out: nothing at all learned is one line, not a page of "none"

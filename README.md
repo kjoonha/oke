@@ -59,6 +59,7 @@ There is nothing to run. Work as you always do.
 | Stop learning for a while | `/oke:memory pause`, then `resume` |
 | Make a PM yourself | `/oke:hire <role>` |
 | Search what OKe knows, and what past sessions did | `/oke:memory search <words>` |
+| Give a PM a rule every session follows | `/oke:memory pin <rule>` (see them: `/oke:memory rules`) |
 | Start a PM from a repository's commit messages | `oke pm import --from-git <repo>` |
 | Give the PM to Codex, Cursor and other agents | `oke pm export <pm> --agents-md -o AGENTS.md` |
 

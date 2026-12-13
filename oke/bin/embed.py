@@ -287,6 +287,17 @@ def encode(texts, kind):
         return None
 
 
+def uncached(texts):
+    """How many of the passages `texts` have no cached vector (all of them when the cache cannot be read)."""
+    texts = [str(t or "") for t in texts]
+    try:
+        have = _cached([_key(t) for t in texts])
+    except Exception as e:  # noqa: BLE001
+        _log("uncached", e)
+        return len(texts)
+    return len([t for t in texts if _key(t) not in have])
+
+
 def cache_stats():
     """(vectors, bytes) in the cache, or None."""
     try:

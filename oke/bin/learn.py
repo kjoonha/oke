@@ -116,11 +116,20 @@ def unshared(text):
     return text
 
 
+# a note an agent writes for its future self (Claude Code's auto memory, a memory/ folder): its text is kept
+NOTE_PATH = re.compile(r"(^|[\\/])(memory|memories)[\\/]|(^|[\\/])MEMORY\.md$", re.I)
+NOTE_CHARS = 1500
+
+
 def tool_line(block):
     args = block.get("input") if isinstance(block.get("input"), dict) else {}
     for key in ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt"):
         if args.get(key):
-            return "tool: %s %s" % (block.get("name", "?"), first_line(unshared(args[key])))
+            line = "tool: %s %s" % (block.get("name", "?"), first_line(unshared(args[key])))
+            note_text = args.get("content") or args.get("new_string")
+            if key == "file_path" and isinstance(note_text, str) and NOTE_PATH.search(str(args[key])):
+                line += " -> " + " ".join(unshared(note_text).split())[:NOTE_CHARS]
+            return line
     return "tool: %s" % block.get("name", "?")
 
 
@@ -257,7 +266,8 @@ def pm_pages(pm, text, skip=()):
     bodies = [(n, b) for n, b in bodies if b.strip()]
     if not bodies:
         return ""
-    if len(core.wiki._read(os.path.join(w, "memory.md")) or "") + sum(len(b) for _, b in bodies) <= EXTRACT_WIKI_CHARS:
+    if min(len(core.wiki._read(os.path.join(w, "memory.md")) or ""), EXTRACT_MEMORY_CHARS) + \
+            sum(len(b) for _, b in bodies) <= EXTRACT_WIKI_CHARS:
         return "## The PM's pages\n\n%s\n\n" % (NL + NL).join("### %s%s%s%s" % (n, NL, NL, b.strip()) for n, b in bodies)
     docs = []
     for n, b in bodies:
@@ -272,7 +282,7 @@ def pm_pages(pm, text, skip=()):
                 docs.append(recall.Doc("%s#%d" % (n, len(docs)), n, l.strip(), "%s %s" % (n, when)))
     if not docs:
         return ""
-    ranked = recall.Lexical().fit(docs).rank(session_query(text), NEIGHBOUR_LINES)
+    ranked = rank_docs(docs, session_query(text), NEIGHBOUR_LINES)
     chosen, used = [], 0
     for i, _ in ranked:
         if used + len(docs[i].text) > NEIGHBOUR_CHARS:
@@ -288,6 +298,30 @@ def pm_pages(pm, text, skip=()):
     return "## The PM's page lines that fit this session\n\n%s\n\n" % (NL + NL).join(parts)
 
 
+EXTRACT_MEMORY_CHARS = 6000  # of memory.md the extractor sees: all of it up to this, else what fits the session
+
+
+def memory_for_prompt(folder, text, cwd=None):
+    """memory.md of `folder` for the extractor: whole when it is short; else the entries a session's snapshot shows
+    and those that best fit the session (so it sees what the session may repeat or contradict), in file order."""
+    w = core.wiki
+    entries = w.memory_entries(folder, "memory")
+    if not entries:
+        return "(empty)"
+    if sum(len(e) + 3 for e in entries) <= EXTRACT_MEMORY_CHARS:
+        return NL.join("- " + e for e in entries)
+    keep = set(l[2:] for l in w.memory_shown(folder, cwd)[0])
+    used = sum(len(e) + 3 for e in keep)
+    docs = [recall.Doc(str(i), "memory.md", e, "memory") for i, e in enumerate(entries)]
+    for i, _ in rank_docs(docs, session_query(text), 60):
+        if entries[i] not in keep and used + len(entries[i]) + 3 <= EXTRACT_MEMORY_CHARS:
+            keep.add(entries[i])
+            used += len(entries[i]) + 3
+    left = len(entries) - len(keep)
+    return NL.join("- " + e for e in entries if e in keep) + (
+        "%s(%d more entries that do not seem to bear on this session are left out)" % (NL, left) if left else "")
+
+
 def build_prompt(rec, text):
     state = core.load_state()
     pm = rec.get("pm") if rec.get("pm") in state["pms"] else None
@@ -298,15 +332,17 @@ def build_prompt(rec, text):
         pm = None  # no PM's pages: the PMs learn their own areas
         who = ("The OKe orchestrator's session: it talks with the user about every PM's work. Its `memory` and "
                "`page` items go to the shared wiki (see \"The orchestrator\" above).\n\nThe PMs:\n%s\n\n"
-               "The shared wiki's memory.md:\n%s\n\nindex.md (its pages):\n%s" % (
+               "The shared wiki's rules.md:\n%s\n\nThe shared wiki's memory.md:\n%s\n\nindex.md (its pages):\n%s" % (
                    basic.roster_text(basic.roster(state)) or "(none yet)",
-                   core.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
+                   core.wiki.read_text(os.path.join(w, "rules.md")) or "(empty)",
+                   memory_for_prompt(w, text, rec.get("cwd")),
                    core.wiki._read(os.path.join(w, "index.md")) or "(no pages)"))
     elif pm:
         w = core.pm_wiki_path(pm)
-        who = "Bound to PM %s.\n\nsoul.md:\n%s\n\nmemory.md:\n%s\n\nindex.md (the pages):\n%s" % (
+        who = "Bound to PM %s.\n\nsoul.md:\n%s\n\nrules.md:\n%s\n\nmemory.md:\n%s\n\nindex.md (the pages):\n%s" % (
             pm, core.wiki._read(os.path.join(w, "soul.md")) or "(none)",
-            core.wiki._read(os.path.join(w, "memory.md")) or "(empty)",
+            core.wiki.read_text(os.path.join(w, "rules.md")) or "(empty)",
+            memory_for_prompt(w, text, rec.get("cwd")),
             core.wiki._read(os.path.join(w, "index.md")) or "(no pages)")
     else:
         who = "Bound to no PM. The PMs:\n%s" % (basic.roster_text(basic.roster(state)) or "(none yet)")
@@ -709,49 +745,16 @@ def wiki_folder(pm, target):
     return core.shared_wiki() if target == "user" or pm == SHARED else core.wiki_dir(pm)
 
 
+ITEM_TARGETS = ("memory", "rules", "user", "page")
+
+
 def apply_item(pm, item, out=None, info=None):
-    """One item into the wiki. Returns the target written, or None when it was said already: then the
-    line that says it counts one more confirmation (`confirm`).
-    `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it, and `_key`
-    of the line's record. `info` is what the records say (prov.record)."""
+    """One item into the wiki. Returns the target written, or None when it was said already.
+    `out` (a dict OKe owns) gets `_summary` for a page: the line learned.log shows for it, `_key`
+    of the line's record, and `_rules_full` when a rule went to memory.md because rules.md is full.
+    `info` is what the records say (prov.record)."""
     folder = wiki_folder(pm, item.get("target"))
-    done = tracked(folder, info, lambda: _apply_item(pm, item, out), out)
-    if done is None:
-        try:
-            confirm(folder, item, (info or {}).get("session"))
-        except Exception as e:  # noqa: BLE001 - a count never stops the curator
-            note("confirmation not counted in %s: %s" % (folder, e))
-    return done
-
-
-def confirm(folder, item, session, now=None):
-    """Another session proposed what the wiki says already: each line of `folder` that says it (equal, or as close
-    as the curator's duplicate check) gets `confirmed` +1, `last_seen` and `last_session` in its record. A session
-    confirms a line once, and never one it wrote itself. Returns the keys counted."""
-    w = core.wiki
-    text = str(item.get("text") or "")
-    new = [" ".join(BULLET.sub("", l, 1).split()) for l in (w.facts(text) if item.get("target") == "page" else [text])]
-    new = [n for n in new if n]
-    if not new or not session:
-        return []
-    known = w.known_lines(folder, short=True)  # a short entry still counts when equal
-    same = [(where, l) for where, l in known if prov.norm(l) in new]
-    hits = same or [(d["where"], d["line"]) for d in w.near(new, [(wh, l) for wh, l in known if len(l) >= w.DUP_MIN])]
-    keys = sorted(set(prov.key(where, l) for where, l in hits))
-    counted = []
-
-    def go(meta):
-        for k in keys:
-            rec = meta["lines"].get(k)
-            if not isinstance(rec, dict) or session in (rec.get("session"), rec.get("last_session")):
-                continue
-            rec["confirmed"] = int(rec.get("confirmed") or 0) + 1
-            rec["last_seen"] = w.stamp(now)
-            rec["last_session"] = str(session)[:80]
-            counted.append(k)
-    if keys:
-        w.meta_update(folder, go)
-    return counted
+    return tracked(folder, info, lambda: _apply_item(pm, item, out), out)
 
 
 def _apply_item(pm, item, out=None):
@@ -760,7 +763,7 @@ def _apply_item(pm, item, out=None):
     text = str(item.get("text") or "").strip()
     if target != "page":
         text = " ".join(text.split())
-    if target not in ("memory", "user", "page") or not text:
+    if target not in ITEM_TARGETS or not text:
         raise w.WikiError("an item with target %r and text %r" % (target, text[:40]))
     folder = wiki_folder(pm, target)
     replaces = item.get("replaces") if isinstance(item.get("replaces"), str) and item.get("replaces") else None
@@ -781,26 +784,16 @@ def _apply_item(pm, item, out=None):
     except w.WikiError as e:
         if e.kind == "dup":
             return None
-        if e.kind == "memory_cap" and target == "memory":  # room by moving cold entries out, at most 3
-            for _ in range(3):
-                if not demote_coldest(folder):
-                    break
-                try:
-                    w.memory_add(folder, target, text, "learn")
-                    return target
-                except w.WikiError as again:
-                    if again.kind != "memory_cap":
-                        raise
-        if e.kind == "memory_cap":  # the topic gets a page instead
+        if e.kind == "memory_cap" and target == "rules":  # rules.md is the user's to tidy: the rule is kept as a fact
+            r = w.memory_add(folder, "memory", text, "learn")
+            if out is not None:
+                out["_rules_full"] = True
+            return None if r.get("duplicate") else "memory"
+        if e.kind == "memory_cap":  # user.md full: the topic gets a page instead
             put_page(folder, slug_page(text),
                      "when: notes on %s" % " ".join(text.split()[:4]) + NL + "- " + text, None, out)
             return "page"
         raise
-
-
-COLD_DAYS = 30  # a memory entry neither learned nor confirmed for this long may leave a full memory.md
-OVERFLOW_PAGE = "earlier-memory.md"
-OVERFLOW_WHEN = "when: an older fact may apply: entries moved out of memory.md when it was full"
 
 
 def parse_stamp(text):
@@ -809,42 +802,6 @@ def parse_stamp(text):
         return calendar.timegm(time.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ"))
     except (TypeError, ValueError):
         return None
-
-
-def coldest_entry(folder, now=None):
-    """The memory entry of `folder` to move out when memory.md is full, or None. Only an entry OKe learned (it has a
-    record), that the user did not say, learned or last confirmed COLD_DAYS or more ago; of those the least confirmed,
-    then the oldest."""
-    now = time.time() if now is None else now
-    recs, picks = prov.lines(folder), []
-    text = core.wiki.read_text(os.path.join(folder, "memory.md")) or ""
-    for k, line in prov.lines_of("memory.md", text).items():
-        rec = recs.get(k)
-        if not isinstance(rec, dict) or rec.get("evidence") == "user" or rec.get("source") == "import":
-            continue
-        seen = parse_stamp(rec.get("last_seen")) or parse_stamp(rec.get("learned"))
-        if seen is None or now - seen < COLD_DAYS * 86400:
-            continue
-        picks.append((int(rec.get("confirmed") or 0), seen, line, k))
-    return min(picks)[2:] if picks else None
-
-
-def demote_coldest(folder, now=None):
-    """Move the coldest memory entry (`coldest_entry`) to the pinned page OVERFLOW_PAGE, its record with it, so
-    `oke recall` still finds it. Returns the entry moved, or None when no entry may go."""
-    w = core.wiki
-    got = coldest_entry(folder, now)
-    if not got:
-        return None
-    line, key = got
-    rec = dict(prov.lines(folder).get(key) or {}, moved_from="memory.md", moved=w.stamp(now))
-    w.memory_remove(folder, "memory", line, "learn")
-    put_page(folder, OVERFLOW_PAGE, ("" if w.read(folder, OVERFLOW_PAGE)["text"] else OVERFLOW_WHEN + NL) + "- " + line)
-    w.pin(folder, OVERFLOW_PAGE, True)  # never archived: recall reads it
-    new = prov.key("pages/" + OVERFLOW_PAGE, "- " + line)
-    w.meta_update(folder, lambda m: m["lines"].__setitem__(new, dict(rec, text=line)))
-    note("memory.md of %s full: moved to %s: %s" % (folder, OVERFLOW_PAGE, line[:120]))
-    return line
 
 
 def snapshot(pm):
@@ -984,7 +941,7 @@ def apply_entry(entry):
         meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
         repo = prov.git_info(meta["cwd"]) if isinstance(meta.get("cwd"), str) and meta["cwd"] else None
         agent = (basic.read_session(entry.get("session")) or {}).get("agent")
-        removals = 0
+        removals, rules_full = 0, False
         for item in entry.get("items") or []:
             if not isinstance(item, dict):
                 continue
@@ -1009,7 +966,7 @@ def apply_entry(entry):
             extra = {}
             try:
                 if removing:
-                    if item.get("target") not in ("memory", "user", "page"):
+                    if item.get("target") not in ITEM_TARGETS:
                         raise core.wiki.WikiError("a removal with target %r" % item.get("target"))
                     folder = wiki_folder(pm, item.get("target"))
                     gone = remove_item(folder, item)
@@ -1024,6 +981,8 @@ def apply_entry(entry):
             except Exception as e:  # one bad item never stops the rest
                 note("failed for %s: %s: %s" % (who, e, json.dumps(item, ensure_ascii=False)[:200]))
                 continue
+            if extra.get("_rules_full"):
+                rules_full = True
             if done:
                 os.makedirs(learn_dir(), exist_ok=True)
                 with io.open(os.path.join(learn_dir(), "learned.log"), "a", encoding="utf-8", newline="\n") as f:
@@ -1055,8 +1014,13 @@ def apply_entry(entry):
                 undo_meta[folder] = {"added": added, "removed": removed}
         save_undo(pm, session, before, snapshot(pm), facts, undo_meta)
         write_journal(pm, entry)
+        if facts:
+            warm_vectors(pm)
         rec = basic.read_session(session) if session else None
-        if rec and pm and pm != SHARED:  # the band says it once: a new PM, else the session's first fact
+        if rec and rules_full:
+            set_notice(session, "rules.md of %s is full (%d characters): a new rule was kept in memory.md. "
+                                "Tidy the rules with /oke:memory rules" % (pm or "the shared wiki", core.wiki.RULES_CHARS))
+        elif rec and pm and pm != SHARED:  # the band says it once: a new PM, else the session's first fact
             created = pm not in known
             if created or (facts and not os.path.exists(notice_path(session, "noticed"))):
                 notice = ("new PM %s: %s" % (pm, core.wiki.soul_about(core.pm_wiki_path(pm)) or "") if created
@@ -1156,6 +1120,169 @@ def journal_entries(pm):
     return out
 
 
+# ---------------------------------------------------------------- rules.md: the one-time move out of memory.md
+
+def cmd_rules(args):
+    """`oke rules [add <text> | remove <piece>] [--pm <pm>]`: the rules every session of the PM is shown whole
+    (`--pm shared`: the shared wiki's, for every PM)."""
+    pm = pick_pm(args.pm)
+    if not pm:
+        return 1
+    folder = wiki_folder(pm, "rules")
+    w = core.wiki
+    if args.action in ("add", "remove"):
+        text = " ".join(" ".join(args.text).split())
+        if not text:
+            return core.fail("say the rule: oke rules %s \"<text>\"" % args.action)
+        use_lock()
+        try:
+            with core.locked():
+                if args.action == "add":
+                    done = tracked(folder, {"source": "extract", "evidence": "user"},
+                                   lambda: w.memory_add(folder, "rules", text, "user", dup_ok=True))
+                else:
+                    done = tracked(folder, None, lambda: w.memory_remove(folder, "rules", text, "user"))
+        except w.WikiError as e:
+            return core.fail(str(e))
+        if args.action == "add" and done.get("duplicate"):
+            print("that rule is there already")
+    entries = w.memory_entries(folder, "rules")
+    size = len(w.read_text(w.memory_path(folder, "rules")) or "")
+    print(json.dumps({"pm": pm, "rules": entries, "chars": size, "cap": w.RULES_CHARS}, ensure_ascii=False))
+    return 0
+
+
+def migration_path():
+    return os.path.join(learn_dir(), "rules-migration.json")
+
+
+def all_wiki_folders(state=None):
+    """[(name, folder)] of every PM's wiki and the shared wiki."""
+    return [(n, core.pm_wiki_path(n)) for n in sorted((state or core.load_state())["pms"])] + \
+        [("shared", core.shared_wiki())]
+
+
+def _sha_file(path):
+    text = core.wiki.read_text(path)
+    return None if text is None else core.wiki.sha(text)
+
+
+def migrate_rules(dry_run=False, state=None):
+    """Once: memory.md had a cap and held the user's own instructions among the facts; now rules.md holds what a
+    session is shown whole and memory.md has no cap. Each wiki's memory.md entries the user said (their record's
+    evidence is "user") move to rules.md, their records with them, while rules.md stays within its cap (the rest
+    stay facts). memory.md, rules.md and .meta.json are copied first under ~/.oke/backup/; `oke learn migrate
+    --undo` puts them back. Returns {"moved": {wiki: [entries]}, "backup": folder} or None when it ran before."""
+    if os.path.exists(migration_path()):
+        return None
+    w = core.wiki
+    moved, stamp = {}, time.strftime("%Y%m%dT%H%M%S")
+    backup = os.path.join(core.oke_home(), "backup", "rules-migration-" + stamp)
+    manifest = {"time": w.stamp(), "backup": backup, "wikis": {}}
+    for name, folder in all_wiki_folders(state):
+        entries = w.memory_entries(folder, "memory") if os.path.isdir(folder) else []
+        recs = prov.lines(folder) if entries else {}
+        said = [e for e in entries
+                if (recs.get(prov.key("memory.md", "- " + e)) or {}).get("evidence") == "user"]
+        if not said:
+            continue
+        room = w.RULES_CHARS - len(w.read_text(w.memory_path(folder, "rules")) or "")
+        take = []
+        for e in said:
+            if len(e) + 3 <= room:
+                take.append(e)
+                room -= len(e) + 3
+        if not take:
+            continue
+        moved[name] = take
+        if dry_run:
+            continue
+        keep = os.path.join(backup, name)
+        os.makedirs(keep, exist_ok=True)
+        for f in ("memory.md", "rules.md", ".meta.json"):
+            text = w.read_text(os.path.join(folder, f))
+            if text is not None:
+                files.write_text_atomic(os.path.join(keep, f), text)
+        for e in take:
+            w.memory_remove(folder, "memory", e, "migrate")
+            w.memory_add(folder, "rules", e, "migrate", dup_ok=True)
+
+        def move(meta, take=take):
+            for e in take:
+                rec = meta["lines"].pop(prov.key("memory.md", "- " + e), None)
+                if isinstance(rec, dict):
+                    meta["lines"][prov.key("rules.md", "- " + e)] = rec
+        w.meta_update(folder, move)
+        manifest["wikis"][name] = {"folder": folder, "moved": take,
+                                   "after": dict((f, _sha_file(os.path.join(folder, f))) for f in ("memory.md", "rules.md"))}
+    if not dry_run:
+        os.makedirs(learn_dir(), exist_ok=True)
+        core.write_json_atomic(migration_path(), manifest)
+        if moved:
+            note("rules.md: moved the user's own entries out of memory.md (%s); backup in %s"
+                 % (", ".join("%s %d" % (n, len(v)) for n, v in sorted(moved.items())), backup))
+    return {"moved": moved, "backup": backup if moved and not dry_run else None}
+
+
+def undo_migration(force=False):
+    """Put memory.md, rules.md and .meta.json of each migrated wiki back from the backup, when they are as the
+    migration left them (or with `force`). Returns the wikis restored; raises RuntimeError when it cannot."""
+    try:
+        with io.open(migration_path(), encoding="utf-8") as f:
+            manifest = json.load(f)
+    except (IOError, OSError, ValueError):
+        raise RuntimeError("no rules migration to undo")
+    changed = [n for n, m in manifest.get("wikis", {}).items()
+               if any(_sha_file(os.path.join(m["folder"], f)) != sha for f, sha in m.get("after", {}).items())]
+    if changed and not force:
+        raise RuntimeError("memory.md or rules.md changed since the migration in %s: undo with --force to put the "
+                           "backup back anyway (the changes since are lost)" % ", ".join(sorted(changed)))
+    done = []
+    for name, m in sorted(manifest.get("wikis", {}).items()):
+        keep = os.path.join(manifest["backup"], name)
+        for f in ("memory.md", "rules.md", ".meta.json"):
+            src, dst = os.path.join(keep, f), os.path.join(m["folder"], f)
+            if os.path.exists(src):
+                files.write_text_atomic(dst, core.wiki.read_text(src))
+            elif f == "rules.md" and os.path.exists(dst):
+                os.remove(dst)
+        done.append(name)
+    os.rename(migration_path(), migration_path() + ".undone-" + time.strftime("%Y%m%dT%H%M%S"))
+    return done
+
+
+def migrate_quietly(state=None):
+    """The migration at a hook (`state`: the one it read): under the curator's lock, never in its way, never
+    failing the hook."""
+    if os.path.exists(migration_path()) or not core.try_lock("learn-apply"):
+        return
+    try:
+        migrate_rules(state=state)
+    except Exception as e:  # noqa: BLE001 - a session starts anyway; the next one tries again
+        note("rules migration failed: %s: %s" % (type(e).__name__, e))
+    finally:
+        core.unlock("learn-apply")
+
+
+def cmd_migrate(args):
+    if not core.try_lock("learn-apply"):
+        return core.fail("the curator is writing the wikis now: run this again in a moment")
+    try:
+        if args.undo:
+            try:
+                done = undo_migration(args.force)
+            except RuntimeError as e:
+                return core.fail(str(e))
+            print(json.dumps({"undone": done}, ensure_ascii=False))
+            return 0
+        got = migrate_rules(dry_run=args.dry_run)
+    finally:
+        core.unlock("learn-apply")
+    print(json.dumps(got or {"note": "ran before (%s); `--undo` takes it back" % migration_path().replace("\\", "/")},
+                     ensure_ascii=False))
+    return 0
+
+
 def apply_queue():
     """Every queued extraction, oldest first, under one curator lock. A held lock leaves the files
     to the curator that holds it, which lists the queue again once it unlocks: a file written
@@ -1165,6 +1292,8 @@ def apply_queue():
         if not core.try_lock("learn-apply"):
             return 0
         try:
+            if not os.path.exists(migration_path()):
+                migrate_rules()
             apply_files(skipped)
         finally:
             core.unlock("learn-apply")
@@ -1231,12 +1360,12 @@ def cmd_export(args):
     if getattr(args, "agents_md", False):
         return export_agents_md(args, folder)
     bundle = {"format": BUNDLE, "version": 2, "name": args.name, "soul": w.soul_about(folder) or "",
-              "memory": [e for _, e in w._rows(w._lines(folder, "memory"))],
+              "memory": w.memory_entries(folder, "memory"), "rules": w.memory_entries(folder, "rules"),
               "pages": dict((n, w.read(folder, n)["text"]) for n in w.pages(folder))}
     if not getattr(args, "no_provenance", False):
         bundle["provenance"] = bundle_provenance(folder)
     text = json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + NL
-    if not bundle["soul"] and not bundle["memory"] and not bundle["pages"]:
+    if not bundle["soul"] and not bundle["memory"] and not bundle["rules"] and not bundle["pages"]:
         sys.stderr.write("warning: PM %s's wiki at %s is empty: the bundle holds nothing\n"
                          % (args.name, folder.replace("\\", "/")))
     if not args.output:
@@ -1258,9 +1387,11 @@ def export_agents_md(args, folder):
     w = core.wiki
     parts = ["# %s" % args.name, "", w.soul_about(folder) or "", "",
              "Kept by OKe (role memory for coding agents). Edit it in OKe, not here: a new export replaces this file.", ""]
-    memory = w.memory_entries(folder, "memory")
+    rules, memory = w.memory_entries(folder, "rules"), w.memory_entries(folder, "memory")
+    if rules:
+        parts += ["## Rules (always follow)", ""] + ["- " + " ".join(e.split()) for e in rules] + [""]
     if memory:
-        parts += ["## Always", ""] + ["- " + " ".join(e.split()) for e in memory] + [""]
+        parts += ["## Facts", ""] + ["- " + " ".join(e.split()) for e in memory] + [""]
     for n in w.pages(folder):
         body = (w.read(folder, n)["text"] or "").strip()
         if body:
@@ -1292,7 +1423,7 @@ def bundle_provenance(folder):
         for k, line in prov.lines_of(rel, text).items():
             rec = have.get(k)
             if isinstance(rec, dict):
-                where = {"target": "memory"} if rel == "memory.md" else {"target": "page", "page": rel[6:]}
+                where = {"target": rel[:-3]} if rel in ("memory.md", "rules.md") else {"target": "page", "page": rel[6:]}
                 out.append(dict(prov.exported(rec), text=line, **where))
     return out
 
@@ -1304,8 +1435,8 @@ def bundle_provenance_items(bundle):
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict) or not isinstance(r.get("text"), str) or not r["text"].strip():
             continue
-        if r.get("target") == "memory":
-            out.append(("memory.md", r["text"], r))
+        if r.get("target") in ("memory", "rules"):
+            out.append((r["target"] + ".md", r["text"], r))
         elif r.get("target") == "page" and isinstance(r.get("page"), str):
             name = r["page"] if r["page"].endswith(".md") else r["page"] + ".md"
             if W_PAGE.match(name):
@@ -1341,9 +1472,11 @@ def read_bundle(path):
 
 def bundle_items(bundle):
     """The curator's items for a bundle's memory entries and pages; whatever is not a string is dropped."""
-    memory = bundle.get("memory")
-    items = [{"target": "memory", "text": e} for e in memory if isinstance(e, str) and e.strip()] \
-        if isinstance(memory, list) else []
+    items = []
+    for target in ("rules", "memory"):  # a bundle from before rules.md has none
+        got = bundle.get(target)
+        items += [{"target": target, "text": e} for e in got if isinstance(e, str) and e.strip()] \
+            if isinstance(got, list) else []
     pages = bundle.get("pages")
     for name, text in sorted(pages.items()) if isinstance(pages, dict) else []:
         if isinstance(text, str) and text.strip():
@@ -1554,6 +1687,9 @@ def cmd_import_seed(args):
                     "item": " ".join(str(i.get("text") or "").split())[:100]}
                    for i in items if i.get("target") == "user"]
         items = [i for i in items if i.get("target") != "user"]
+        for i in items:  # nor a rule of the user's: it is kept as a fact
+            if isinstance(i, dict) and i.get("target") == "rules":
+                i["target"] = "memory"
     if args.dry_run:
         print(json.dumps({"dry_run": True, "pm": want, "items": items, "refused": refused,
                           "source_notes": notes}, ensure_ascii=False))
@@ -1686,9 +1822,10 @@ def same_local_day(stamp, day):
 
 
 def memory_use(pm):
-    """PM `pm`'s memory.md: its characters and its cap (the status line shows how full it is)."""
-    text = core.wiki._read(core.wiki.memory_path(core.pm_wiki_path(pm), "memory")) or ""
-    return {"chars": len(text), "cap": core.wiki.MEMORY_CHARS}
+    """PM `pm`'s rules.md, the one file of its own a session is shown whole: its characters and its cap (the status
+    line shows how full it is; memory.md has no cap)."""
+    text = core.wiki.read_text(core.wiki.memory_path(core.pm_wiki_path(pm), "rules")) or ""
+    return {"chars": len(text), "cap": core.wiki.RULES_CHARS}
 
 
 def learned_today(pm):
@@ -1821,7 +1958,7 @@ def locate(pm, piece):
     w = core.wiki
     shared, hits = core.shared_wiki(), []
     mine = shared if pm == SHARED else core.wiki_dir(pm)
-    for target, folder in (("memory", mine), ("user", shared)):
+    for target, folder in (("memory", mine), ("rules", mine), ("user", shared)):
         hits += [({"target": target}, folder, " ".join(e.split()) == piece)
                  for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
     for folder in ((mine,) if mine == shared else (mine, shared)):
@@ -1843,8 +1980,7 @@ def why_line(pm, piece):
     if problem:
         return None, problem
     item, folder = hit
-    rel = "memory.md" if item["target"] == "memory" else "user.md" if item["target"] == "user" \
-        else "pages/" + item["page"]
+    rel = item["target"] + ".md" if item["target"] in ("memory", "rules", "user") else "pages/" + item["page"]
     text = (core.wiki._read(os.path.join(folder, *rel.split("/"))) or "")
     mine = [l for l in text.splitlines() if piece in " ".join(l.split()) and prov._eligible(rel, l)]
     line = prov.norm(mine[0]) if len(mine) == 1 else piece
@@ -1886,9 +2022,6 @@ def cmd_why(args):
         print(u"command %s" % c)
     detail = " (%s%s)" % (fresh["path"], ", " + fresh["symbol"] if fresh.get("symbol") else "") if fresh.get("path") \
         and fresh["status"] != "fresh" else ""
-    if rec.get("confirmed"):
-        print(u"confirmed by %d later session%s, last %s" % (rec["confirmed"], "" if rec["confirmed"] == 1 else "s",
-                                                           rec.get("last_seen") or "?"))
     print(u"now: %s%s" % (fresh["status"], detail))
     return 0
 
@@ -1922,9 +2055,35 @@ def cmd_forget(args):
 RECALL_LIMIT = 8
 
 
-def recall_docs(pms, journal=True, times=None):
+def warm_vectors(pm):
+    """Encode the lines `oke recall` and a session's first prompt search (the PM's wikis and journal) that have no
+    vector yet, so no hook waits for it. The curator runs apart from any session; nothing when embeddings are not
+    installed, and a failure only logs."""
+    try:
+        import embed
+        if not embed.available():
+            return
+        docs = recall_docs([pm] if pm and pm != SHARED else [])
+        texts = [recall.passage_text(d) for d in docs]
+        if embed.uncached(texts):
+            embed.encode(texts, "passage")
+    except Exception as e:  # noqa: BLE001 - the vectors are extra: recall works without them
+        note("vectors not warmed for %s: %s: %s" % (pm, type(e).__name__, e))
+
+
+def rank_docs(docs, query, k):
+    """[(doc index, confidence)] of `docs` that fit `query`, best first: recall.hybrid (words and, when installed,
+    meaning) when there is one, else words alone."""
+    if not docs:
+        return []
+    hybrid = getattr(recall, "hybrid", None)
+    return hybrid(docs, query, k) if hybrid else recall.Lexical().fit(docs).rank(query, k)
+
+
+def recall_docs(pms, journal=True, times=None, standing=True):
     """recall.Doc for every memory entry and page line of the PMs `pms` and of the shared wiki (user.md too), and,
-    with `journal`, every journal entry of those PMs. `rel` is "<wiki> <file>", which `oke recall` prints. `times`
+    with `journal`, every journal entry of those PMs; with `standing`, the rules.md and user.md entries too (a
+    session is shown those whole). `rel` is "<wiki> <file>", which `oke recall` prints. `times`
     (a list) gets each doc's time in seconds: when its line was learned (its record), when its journal entry was
     written, or None (a line written by hand)."""
     w, docs = core.wiki, []
@@ -1939,7 +2098,8 @@ def recall_docs(pms, journal=True, times=None):
         def learned(rel, line):
             rec = recs.get(prov.key(rel, line)) or {}
             return parse_stamp(rec.get("learned"))
-        for target in ("memory", "user") if name == "shared" else ("memory",):
+        for target in (("memory", "rules", "user") if name == "shared" else ("memory", "rules")) if standing \
+                else ("memory",):
             for e in w.memory_entries(folder, target):
                 add("%s %s.md" % (name, target), " ".join(e.split()), target, learned(target + ".md", e))
         for page in w.pages(folder):
@@ -1994,7 +2154,7 @@ def cmd_recall(args):
         times[i] is not None and (since is None or times[i] >= since) and (until is None or times[i] < until))]
     if query:
         sub = [docs[i] for i in keep]
-        hits = [(keep[j], c) for j, c in recall.Lexical().fit(sub).rank(query, limit)] if sub else []
+        hits = [(keep[j], c) for j, c in rank_docs(sub, query, limit)]
     else:
         hits = [(i, 1.0) for i in sorted(keep, key=lambda i: -times[i])[:limit]]
     rows = [{"where": docs[i].rel, "text": docs[i].text, "score": round(c, 3)} for i, c in hits]
@@ -2099,5 +2259,15 @@ def add_parser(sub):
     lx.add_argument("folder", nargs="?", default=".", help="default: the current folder")
     lx.add_argument("--remove", action="store_true")
     lx.set_defaults(func=lambda args: cmd_learn_set("include" if args.remove else "exclude", args.folder))
+    ru = sub.add_parser("rules", help="the rules every session of a PM is shown whole: list, add, remove (basic mode)")
+    ru.add_argument("action", nargs="?", choices=["list", "add", "remove"], default="list")
+    ru.add_argument("text", nargs="*")
+    ru.add_argument("--pm", help="the PM (`shared`: the rules for every PM); the only one when there is just one")
+    ru.set_defaults(func=lambda args: cmd_rules(args))
+    mg = ls.add_parser("migrate", help="move the user's own entries from memory.md to rules.md (once; OKe does it itself)")
+    mg.add_argument("--dry-run", action="store_true", help="say what would move, change nothing")
+    mg.add_argument("--undo", action="store_true", help="put memory.md and rules.md back from the backup")
+    mg.add_argument("--force", action="store_true", help="with --undo: even when they changed since")
+    mg.set_defaults(func=lambda args: cmd_migrate(args))
     ls.add_parser("status", help="whether learning is on, the excluded folders and today's cost") \
         .set_defaults(func=lambda args: cmd_learn_set("status", None))

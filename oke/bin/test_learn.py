@@ -478,7 +478,7 @@ class TestCurator(LearnBase):
         self.assertEqual(self.memory("backend").count("make migrate"), 1)
         self.assertEqual(len(self.learned()), 1)
 
-    def test_over_the_cap_the_item_goes_to_a_page(self):
+    def test_memory_has_no_cap(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
         filler = "".join("- fact number %02d is %s\n" % (i, "w" * 70) for i in range(27))
@@ -487,14 +487,8 @@ class TestCurator(LearnBase):
         self.assertGreater(len(filler), 2100)
         self.queue_up("s1", None, {"target": "memory", "text": "Deploy with make ship to staging first"})
         self.apply()
-        self.assertEqual(self.memory("backend"), filler)
-        pages = oke.wiki.pages(oke.pm_wiki_path("backend"))
-        self.assertEqual(len(pages), 1)
-        text = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "pages", pages[0]))
-        self.assertTrue(text.startswith("when:"))
-        self.assertIn("make ship", text)
-        self.assertEqual(self.learned()[0]["target"], "page")
-
+        self.assertEqual(self.memory("backend"), filler + "- Deploy with make ship to staging first\n")
+        self.assertEqual(oke.wiki.pages(oke.pm_wiki_path("backend")), [])
     def test_replaces_swaps_the_entry(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
@@ -1879,8 +1873,8 @@ FULL_MEMORY_FACTS = [  # distinct engineering facts, enough to fill memory.md pa
 
 
 class TestRecallJournalConfirm(LearnBase):
-    """The journal an extraction leaves, `oke recall` over the wikis and the journal, the count of a line
-    later sessions confirmed, and <private> text kept from the extractor."""
+    """The journal an extraction leaves, `oke recall` over the wikis and the journal, rules.md, memory.md with no
+    cap and what a session is shown of it, and <private> text kept from the extractor."""
 
     def queue_up(self, sid, pm, items, journal=None, meta=None):
         os.makedirs(os.path.join(self.home, "learn", "queue"), exist_ok=True)
@@ -1958,26 +1952,6 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(self.cli("recall", "zzzqqq"), 0, self.err)
         self.assertIn("nothing OKe keeps matches", self.out)
 
-    def test_a_line_another_session_proposes_again_counts_a_confirmation(self):
-        self.add_pm("backend", "the API")
-        item = {"target": "memory", "text": "Migrations run with make migrate"}
-        self.bind("s1", pm="backend")
-        self.queue_up("s1", None, [item])
-        self.apply()
-        self.queue_up("s1", None, [item])  # its own session: no confirmation
-        self.bind("s2", pm="backend")
-        self.queue_up("s2", None, [{"target": "memory", "text": "Migrations run with make migrate!"}])  # near
-        self.queue_up("s2", None, [item])  # the same session again: counted once
-        self.bind("s3", pm="backend")
-        self.queue_up("s3", None, [item])
-        self.apply()
-        self.assertEqual(self.memory("backend").count("make migrate"), 1)
-        self.assertEqual(self.cli("why", "make migrate", "--json"), 0, self.err)
-        rec = json.loads(self.out)["record"]
-        self.assertEqual((rec["confirmed"], rec["last_session"], rec["session"]), (2, "s3", "s1"))
-        self.assertEqual(self.cli("why", "make migrate"), 0, self.err)
-        self.assertIn("confirmed by 2 later sessions", self.out)
-
     def test_private_text_and_secret_values_never_reach_the_extractor(self):
         self.add_pm("backend", "the API")
         self.append(line("user", "deploy with <private>the vault code is 4242</private> the usual flow"),
@@ -2018,48 +1992,136 @@ class TestRecallJournalConfirm(LearnBase):
             self.queue_up(sid, None, [item])
         self.apply()
 
-    def test_a_full_memory_moves_its_coldest_entry_to_a_page_and_keeps_the_new_one(self):
-        self.add_pm("backend", "the API")
-        self.bind("s1", pm="backend")
-        self.fill("backend", "s1", 27)
-        self.assertGreater(len(self.memory("backend")), 2000)
-        self.age("backend", 40)
-        self.age("backend", 50, only="orders table")  # the oldest
-        self.age("backend", 60, only="payments webhook")  # older still, but a later session confirmed it
-        folder = oke.wiki_dir("backend")
-        oke.wiki.meta_update(folder, lambda m: [r.__setitem__("confirmed", 1) for r in m["lines"].values()
-                                                if "payments webhook" in r.get("text", "")])
-        self.bind("s9", pm="backend")
-        self.queue_up("s9", None, [{"target": "memory", "text": "Deploy with make ship to staging first, then prod"}])
-        self.apply()
-        mem = self.memory("backend")
-        self.assertIn("make ship", mem)
-        self.assertNotIn("orders table", mem)
-        self.assertIn("payments webhook", mem)
-        page = oke.wiki._read(os.path.join(folder, "pages", learn.OVERFLOW_PAGE))
-        self.assertTrue(page.startswith(learn.OVERFLOW_WHEN))
-        self.assertIn("orders table", page)
-        self.assertTrue(oke.wiki.load_meta(folder)["pages"][learn.OVERFLOW_PAGE]["pinned"])
-        self.assertEqual(self.cli("why", "orders table is partitioned", "--json"), 0, self.err)
-        rec = json.loads(self.out)["record"]
-        self.assertEqual((rec["session"], rec["moved_from"]), ("s1", "memory.md"))
-        self.assertEqual(self.cli("recall", "orders", "partitioned", "migration"), 0, self.err)
-        self.assertIn("backend pages/earlier-memory.md: - The orders table is partitioned", self.out)
-        self.assertEqual(self.cli("undo", "--pm", "backend"), 0, self.err)  # undo puts both back
-        self.assertIn("orders table", self.memory("backend"))
-        self.assertNotIn("make ship", self.memory("backend"))
+    def ages(self, pm, days_by_piece, repo=None):
+        """Set the records of the PM's memory lines: `learned` some days ago per piece of text, and, for the pieces
+        in `repo` ({piece: root}), the repository they were learned in."""
+        def go(meta):
+            for k, rec in meta["lines"].items():
+                if not k.startswith("memory.md#"):
+                    continue
+                for piece, days in days_by_piece.items():
+                    if piece in rec.get("text", ""):
+                        rec["learned"] = oke.wiki.stamp(time.time() - days * 86400)
+                for piece, root in (repo or {}).items():
+                    if piece in rec.get("text", ""):
+                        rec["repo"] = {"name": "shop", "root": root}
+        oke.wiki.meta_update(oke.wiki_dir(pm), go)
 
-    def test_a_full_memory_of_recent_or_user_facts_sends_the_new_one_to_a_page(self):
+    def test_the_snapshot_shows_the_repositorys_facts_first_then_the_newest_within_its_budget(self):
         self.add_pm("backend", "the API")
         self.bind("s1", pm="backend")
-        self.fill("backend", "s1", 27, evidence="user")
-        self.age("backend", 40)  # old, but the user said them
-        self.bind("s9", pm="backend")
-        self.queue_up("s9", None, [{"target": "memory", "text": "Deploy with make ship to staging first, then prod"}])
+        self.fill("backend", "s1", 30)
+        self.assertGreater(len(self.memory("backend")), 2400)  # no cap: every fact is kept
+        self.ages("backend", dict((f[:30], 100 - i) for i, f in enumerate(FULL_MEMORY_FACTS[:30])),
+                  repo={"orders table": "C:/work/shop"})
+        folder = oke.wiki_dir("backend")
+        shown, left = oke.wiki.memory_shown(folder, "C:/work/shop/api")
+        text = "\n".join(shown)
+        self.assertIn("orders table", text)  # old, but learned in this repository
+        self.assertIn(FULL_MEMORY_FACTS[29][:30], text)  # the newest
+        self.assertNotIn(FULL_MEMORY_FACTS[0][:30], text)  # the oldest of another repository
+        self.assertLessEqual(len(text), oke.wiki.MEMORY_SHOWN)
+        self.assertEqual(left, 30 - len(shown))
+        self.assertGreater(left, 0)
+        snap = oke.memory_snapshot("backend", soul=True, cwd="C:/work/shop/api")
+        self.assertIn("%d more learned facts" % left, snap)
+        self.assertIn("orders table", snap)
+        self.assertNotIn(FULL_MEMORY_FACTS[0][:30], snap)
+        elsewhere, _ = oke.wiki.memory_shown(folder, "C:/work/other")
+        self.assertNotIn("orders table", "\n".join(elsewhere))
+
+    def test_a_rule_goes_to_rules_md_and_a_full_rules_md_keeps_the_new_rule_as_a_fact(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.queue_up("s1", None, [{"target": "rules", "text": "Never push to main; open a pull request",
+                                    "evidence": "user"}])
         self.apply()
-        self.assertNotIn("make ship", self.memory("backend"))
-        self.assertEqual(self.learned()[-1]["target"], "page")
-        self.assertNotIn(learn.OVERFLOW_PAGE, oke.wiki.pages(oke.wiki_dir("backend")))
+        rules = oke.wiki._read(os.path.join(oke.wiki_dir("backend"), "rules.md"))
+        self.assertIn("Never push to main", rules)
+        self.assertIn("rules.md of PM backend (standing rules", oke.memory_snapshot("backend", soul=True))
+        with io.open(os.path.join(oke.wiki_dir("backend"), "rules.md"), "a", encoding="utf-8") as f:
+            f.write("".join("- %s\n" % t for t in FULL_MEMORY_FACTS[:26]))
+        self.bind("s2", pm="backend")
+        self.queue_up("s2", None, [{"target": "rules", "text": "Always run ruff check before committing",
+                                    "evidence": "user"}])
+        self.apply()
+        self.assertNotIn("ruff check before committing", oke.wiki._read(os.path.join(oke.wiki_dir("backend"), "rules.md")))
+        self.assertIn("ruff check before committing", self.memory("backend"))
+        self.assertIn("rules.md of backend is full", learn.take_notice("s2"))
+        self.assertEqual(learn.memory_use("backend")["cap"], oke.wiki.RULES_CHARS)
+
+    def test_the_first_prompt_brings_the_wiki_lines_that_fit_it_once(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        self.fill("backend", "s1", 30)
+        self.ages("backend", dict((f[:30], 100 - i) for i, f in enumerate(FULL_MEMORY_FACTS[:30])))
+        folder = oke.wiki_dir("backend")
+        shown = "\n".join(oke.wiki.memory_shown(folder)[0])
+        self.assertNotIn("orders table", shown)  # old: the snapshot leaves it out
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            basic.first_prompt_context("s1", "add a migration to the orders table: which partition?")
+        got = json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("backend memory.md: The orders table is partitioned by month", got)
+        for line in got.splitlines()[1:]:
+            self.assertNotIn(line.split(": ", 1)[1], shown)  # nothing the snapshot showed
+        again = io.StringIO()
+        with mock.patch("sys.stdout", again):
+            basic.first_prompt_context("s1", "add a migration to the orders table: which partition?")
+        self.assertEqual(again.getvalue(), "")  # once per session
+
+    def test_the_extractor_sees_a_long_memory_in_part_and_an_agents_note_whole(self):
+        self.add_pm("backend", "the API")
+        folder = oke.wiki_dir("backend")
+        lines = ["- service %03d answers on port %d and logs to /var/log/svc%03d.log" % (i, 8000 + i, i) for i in range(150)]
+        lines.append("- The orders table is partitioned by month; a migration must touch every partition")
+        with io.open(os.path.join(folder, "memory.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        text = learn.memory_for_prompt(folder, "user: add a column to the orders table partition")
+        self.assertIn("orders table is partitioned", text)
+        self.assertLessEqual(len(text), learn.EXTRACT_MEMORY_CHARS + 200)
+        self.assertIn("more entries that do not seem to bear on this session are left out", text)
+        note = learn.tool_line({"name": "Write", "input": {"file_path": "C:/u/.claude/projects/p/memory/MEMORY.md",
+                                                          "content": "- tests need APP_ENV=test"}})
+        self.assertEqual(note, "tool: Write C:/u/.claude/projects/p/memory/MEMORY.md -> - tests need APP_ENV=test")
+
+    def test_the_user_lists_adds_and_removes_rules(self):
+        self.add_pm("backend", "the API")
+        self.assertEqual(self.cli("rules", "add", "Never push to main", "--pm", "backend"), 0, self.err)
+        self.assertEqual(self.cli("rules", "--pm", "backend"), 0, self.err)
+        got = json.loads(self.out)
+        self.assertEqual((got["rules"], got["cap"]), (["Never push to main"], oke.wiki.RULES_CHARS))
+        self.assertEqual(self.cli("why", "Never push to main", "--json"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["record"]["evidence"], "user")
+        self.assertEqual(self.cli("rules", "add", "Answer in Korean", "--pm", "shared"), 0, self.err)
+        self.assertIn("Answer in Korean", oke.wiki._read(os.path.join(oke.shared_wiki(), "rules.md")))
+        self.assertEqual(self.cli("rules", "remove", "push to main", "--pm", "backend"), 0, self.err)
+        self.assertEqual(json.loads(self.out.strip().splitlines()[-1])["rules"], [])
+        self.assertEqual(self.cli("pm", "export", "backend", "--agents-md"), 0, self.err)
+
+    def test_the_users_own_memory_entries_move_to_rules_once_with_a_backup_and_an_undo(self):
+        self.add_pm("backend", "the API")
+        self.bind("s1", pm="backend")
+        os.remove(learn.migration_path()) if os.path.exists(learn.migration_path()) else None
+        self.queue_up("s1", None, [{"target": "memory", "text": "Never push to main; open a pull request", "evidence": "user"},
+                                   {"target": "memory", "text": "The orders table is partitioned by month", "evidence": "observed"}])
+        self.apply()  # the curator ran the migration first (nothing to move then), then wrote these
+        os.remove(learn.migration_path())
+        folder = oke.wiki_dir("backend")
+        self.assertEqual(self.cli("learn", "migrate", "--dry-run"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["moved"], {"backend": ["Never push to main; open a pull request"]})
+        self.assertIn("Never push", self.memory("backend"))  # a dry run changes nothing
+        self.assertEqual(self.cli("learn", "migrate"), 0, self.err)
+        self.assertNotIn("Never push", self.memory("backend"))
+        self.assertIn("orders table", self.memory("backend"))
+        self.assertIn("Never push", oke.wiki._read(os.path.join(folder, "rules.md")))
+        self.assertEqual(self.cli("why", "Never push to main", "--json"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["record"]["evidence"], "user")  # its record moved with it
+        self.assertEqual(self.cli("learn", "migrate"), 0, self.err)
+        self.assertIn("ran before", self.out)
+        self.assertEqual(self.cli("learn", "migrate", "--undo"), 0, self.err)
+        self.assertIn("Never push", self.memory("backend"))
+        self.assertFalse(os.path.exists(os.path.join(folder, "rules.md")))
 
     def test_a_pm_seeded_from_git_reads_commit_messages_and_no_user_facts(self):
         import testutil
@@ -2127,6 +2189,6 @@ class TestRecallJournalConfirm(LearnBase):
         with io.open(out, encoding="utf-8") as f:
             text = f.read()
         self.assertTrue(text.startswith("# backend\n\nthe API and its database\n"), text)
-        self.assertIn("## Always\n\n- Run the tests with SHOP_ENV=test pytest -q\n", text)
+        self.assertIn("## Facts\n\n- Run the tests with SHOP_ENV=test pytest -q\n", text)
         self.assertIn("## release\n\nRead when: before a release\n\n1. make tag\n2. make ship\n", text)
         self.assertNotIn("{", text)

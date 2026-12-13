@@ -221,3 +221,68 @@ Without the table ko_pure was 0.00 for the product's scorer too: the queries sha
 ### Latency (`results/20261213-latency.json`, free)
 
 session-start and prompt hooks p50 about 88 ms, as on main the same day. build_prompt at 600 and 1000 wiki lines is 41 and 70 ms p50, the same on main (29af1a5) measured right after: not this branch's, but well above the 5 to 8 ms of 2026-12-04; worth a look.
+
+## No memory cap, rules.md, first-prompt search, embeddings (2026-12-14)
+
+The design: `memory.md` has no cap; a session's snapshot shows the facts learned in its repository first, then the newest, within 2,200 characters, and says how many it left out. `rules.md` (capped at 2,200) holds the user's standing rules and is always shown whole. On a session's first prompt the mod searches the PM's wikis with the prompt and adds the lines that fit (at most 1,500 characters, once). Search (`oke recall`, the first prompt, the extractor's neighbouring lines) fuses BM25 with local embeddings when they are installed (`oke setup embeddings`, optional). Spent this round: $4.74.
+
+### Outcome with a memory past the snapshot (`results/20261214-outcome-big-r3.json`, `-big-money-r3.json`, `-bigall-money.json`, sonnet)
+
+New arms: `big` puts the task's line first in memory.md, then 120 lines about other parts of a product (`outcome.haystack`), so the line is the oldest and the snapshot leaves it out (checked: in 0 of 30 sessions was it in the snapshot); `bigfirst` adds what `oke hook first-prompt` gives the task's prompt (it held the task's line in 15 of 15); `bigall` is a control: the same memory, shown whole. No embeddings in these homes: words only.
+
+| arm | pass | trap hit | recall calls | turns | $ / session |
+|---|---|---|---|---|---|
+| cold | 12/15 | 4/15 | 5/15 | 5.9 | 0.054 |
+| warm | 15/15 | 0/15 | 0/15 | 4.1 | 0.042 |
+| big | 14/15 | 1/15 | 7/15 | 6.4 | 0.054 |
+| bigfirst | 13/15 | 2/15 | 0/15 | 4.4 | 0.043 |
+
+All misses of big and bigfirst are money-decimal. Three more runs there, and the control:
+
+| money-decimal, 6 runs | warm | big | bigfirst | bigall |
+|---|---|---|---|---|
+| pass | 6/6 | 2/6 | 1/6 | 0/6 |
+
+- Every failing session said it followed the Decimal rule and then wrote `percent / 100` (a float when `percent` is an int); the hidden check raised TypeError. They had the rule and slipped on it.
+- `bigall` shows the rule in the snapshot every time and fails 6 of 6: the misses come from the 120 other lines in the context, not from where the rule was shown. A big memory shown whole is worse here than a small one; that is the case for the snapshot's budget, not against it. Which line does it is not measured (a guess: "public functions carry type hints; mypy runs ... strict" invites a typed `percent` and a float division).
+- So this bench does not tell the old and the new way apart on money-decimal. On the other four tasks every arm passes.
+- Without the line in the snapshot, sessions searched by themselves: 7 of 15 `big` sessions ran `oke recall` (cold: 5 of 15, with nothing to find). With the first-prompt lines, none did.
+- Cost: bigfirst is as cheap as warm (fewer turns than big).
+
+### Extractor, branch vs main (`results/20261214-extract-branch.json`, sonnet, 15 cases, 1 run each, $0.80)
+
+`--repeat` does not apply to `extract` (one run each, not five as planned).
+
+| | main (29af1a5) | branch |
+|---|---|---|
+| facts found | 10/11 | 10/11 |
+| precision (strict) | 1.00 | 0.91 |
+| target accuracy | 1.00 | 0.90, 1.00 rescored |
+| evidence accuracy | 0.80 | 0.80 |
+| replace | 1.00 | 1.00 |
+
+- The branch put two lines in `rules`: "Never push the branch before the tag." (release-procedure: the user's own sentence, an extra item, so strict precision counts it as unmatched) and the --offline Android build (korean-gradle: the user said "앞으로 ... 항상 ... 해줘"). Both are what the rules target asks for. Cases 03 (pnpm: "Never use npm in this repo"), 08 (gradle) and 13 (vpn: "every time") now accept `rules`; the cases predate it. Rescored with no model call: target accuracy 1.00.
+
+### Seed from git, against what sessions learned (`results/20261214-gitseed-*.json`, $0.36)
+
+`eval.py gitseed --gitseed-pm <pm> --gitseed-repo <repo>`: seeds a scratch PM from the repository's real commit history (`oke pm import --from-git`, last 180 days) and asks a model, for each line the user's real PM learned in that repository's sessions, whether the seeded lines give it. The result keeps counts only.
+
+| repository | commits (180 days) | learned lines | seeded lines | covered |
+|---|---|---|---|---|
+| oke | 707 | 18 | 20 | 0 (0.00) |
+| a second project | 907 | 141 | 15 | 2 (0.01) |
+
+The judge was checked first: given half the learned lines as "seeded", it found exactly that half (9 of 9, none else). Commit messages say what changed; what sessions learn (traps, commands, how to run things here) is mostly not in them. The toy-repository git arm (15/15 above) wrote the trap into a commit message; it is left out of the headline figures.
+
+### Recall with embeddings (`results/20261214-recall-embed-*.json`, free, recall@3)
+
+multilingual-e5-small (ONNX, CPU), fused with BM25 by RRF; measured after plain English plurals were folded ("tests" meets "test"), which moved BM25's English recall from 0.75 to 0.95 (test split).
+
+| corpus, split | en off → on | ko_mixed off → on | ko_pure off → on |
+|---|---|---|---|
+| normal, dev | 1.00 → 1.00 | 0.95 → 1.00 | 0.00 → 0.65 |
+| normal, test | 0.95 → 1.00 | 1.00 → 1.00 | 0.00 → 0.55 |
+| stress, dev | 0.90 → 1.00 | 0.95 → 1.00 | 0.00 → 0.65 |
+| stress, test | 0.90 → 1.00 | 1.00 → 1.00 | 0.00 → 0.60 |
+
+ko_pure is a Korean question against an English wiki with no shared word: embeddings find it 55 to 65 % of the time, words never. Nothing here was fitted to the queries. Similarity is no relevance score ("오늘 날씨" scored above "배포는 어떻게 해?"), so the first prompt brings an embedding-only hit only when BM25 agrees (fused confidence above 0.5), and only when the wiki's vectors are cached: the curator encodes new lines after each extraction, and `oke setup embeddings` encodes all of them once (a first load costs about 3 s; a hook never pays it).

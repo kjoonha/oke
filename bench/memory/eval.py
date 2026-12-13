@@ -255,7 +255,7 @@ def cmd_compare(args):
 
 def parser():
     p = argparse.ArgumentParser(prog="eval.py", description=__doc__)
-    p.add_argument("what", choices=["extract", "pick", "fresh", "latency", "outcome", "all", "compare", "build-cases", "recall"])
+    p.add_argument("what", choices=["extract", "pick", "fresh", "latency", "outcome", "all", "compare", "build-cases", "recall", "gitseed"])
     p.add_argument("files", nargs="*", help="compare: baseline and new result files")
     p.add_argument("--model", help="extract and outcome default sonnet, pick default haiku")
     p.add_argument("--budget-usd", type=float, default=3.0)
@@ -277,6 +277,8 @@ def parser():
     p.add_argument("--make-keys", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="print prompt sizes and the estimated cost; call no model")
     p.add_argument("--out")
+    p.add_argument("--gitseed-pm", help="gitseed: a PM of your own OKe home (the truth)")
+    p.add_argument("--gitseed-repo", help="gitseed: the repository its sessions worked in")
     p.add_argument("--embed", default="auto", choices=["auto", "on", "off"], help="recall: the local embeddings")
     p.add_argument("--center", choices=["on", "off"], help="recall: mean-center the vectors (default recall.CENTER)")
     return p
@@ -285,7 +287,8 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     fn = {"extract": cmd_extract, "pick": cmd_pick, "fresh": cmd_fresh, "latency": cmd_latency, "outcome": cmd_outcome, "all": cmd_all,
-          "compare": cmd_compare, "build-cases": cmd_build_cases, "recall": cmd_recall}[args.what]
+          "compare": cmd_compare, "build-cases": cmd_build_cases, "recall": cmd_recall,
+          "gitseed": lambda a: __import__("gitseed").cmd_gitseed(a, save)}[args.what]
     return fn(args)
 
 

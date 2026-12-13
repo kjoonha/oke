@@ -181,7 +181,22 @@ def finish():
     if not ok:
         return 1
     say("Embeddings are on: `oke recall` and OKe's search now match by meaning as well as by words.")
+    warm_all()
     return 0
+
+
+def warm_all():
+    """Encode every wiki line once now, so no session's first prompt waits for it."""
+    import time
+    try:
+        import core
+        import learn
+        start = time.time()
+        for pm in sorted(core.load_state()["pms"]) or [None]:
+            learn.warm_vectors(pm)
+        say("Encoded the wikis' lines for search in %.0fs." % (time.time() - start))
+    except Exception as e:  # noqa: BLE001 - the curator encodes them later anyway
+        say("Could not encode the wikis now (%s); OKe does it after the next sessions." % e)
 
 
 def bundle(folder, platform, python):

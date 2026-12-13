@@ -27,6 +27,15 @@ _CHUNK = re.compile(u"[^\\s,;()\\[\\]{}\"'`<>|!?]+")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
+def singular(word):
+    """The singular of a plain English plural ("tests": "test", "queries": "query"), else None: a query's word and
+    a line's then meet whichever of them is plural. Never for a short word or one ending in ss, us or is."""
+    if len(word) < 4 or not word.isalpha() or not word.isascii() or not word.endswith("s") \
+            or word.endswith(("ss", "us", "is")):
+        return None
+    return word[:-3] + "y" if word.endswith("ies") and len(word) > 4 else word[:-1]
+
+
 def _ident(word, out):
     """An identifier: whole, plus the parts of snake_case, kebab-case, dotted and camelCase."""
     w = word.strip(".-_:")
@@ -34,6 +43,9 @@ def _ident(word, out):
         return
     if len(w) > 1 and w.lower() not in STOP:
         out.append(w.lower())
+        single = singular(w.lower())
+        if single:
+            out.append(single)
     parts = [p for p in re.split(r"[_.\-:]+", w) if p]
     pieces = []
     for p in parts:

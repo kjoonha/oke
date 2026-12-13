@@ -39,12 +39,15 @@ def key(rel, line):
     return rel + "#" + hashlib.sha1((rel + "\n" + norm(line)).encode("utf-8")).hexdigest()[:12]
 
 
+ENTRY_FILES = ("memory.md", "rules.md", "user.md")  # files of `- ` entries
+
+
 def _eligible(rel, line):
     s = line.strip()
     if not s or W.WHEN.match(s) or s.startswith(("```", "~~~", "#")) \
             or set(s) <= set("|-: \t"):
         return False
-    return line.startswith("- ") if rel in ("memory.md", "user.md") else True
+    return line.startswith("- ") if rel in ENTRY_FILES else True
 
 
 def eligible(rel, line):
@@ -62,7 +65,7 @@ def lines_of(rel, text):
 
 
 def rels(folder):
-    return [r for r in ("memory.md", "user.md") if os.path.isfile(os.path.join(folder, r))] + \
+    return [r for r in ENTRY_FILES if os.path.isfile(os.path.join(folder, r))] + \
            ["pages/" + p for p in W.pages(folder)]
 
 

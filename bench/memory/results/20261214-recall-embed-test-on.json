@@ -8,13 +8,13 @@
       "false_injection": 1.0,
       "n_neg": 20,
       "n_pos": 60,
-      "recall_at_3": 0.8333
+      "recall_at_3": 0.85
     },
     "en": {
       "false_injection": 1.0,
       "n_neg": 10,
       "n_pos": 20,
-      "recall_at_3": 0.95
+      "recall_at_3": 1.0
     },
     "ko_mixed": {
       "false_injection": null,
@@ -55,6 +55,6 @@
       "recall_at_3": 0.0
     }
   },
-  "seconds": 23.17,
+  "seconds": 26.04,
   "split": "test"
 }
