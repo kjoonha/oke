@@ -8,6 +8,7 @@ import unittest
 
 from test_oke import SpawnBase
 import team as oke
+import core
 import runtime_bg
 import runtime_herdr
 
@@ -139,16 +140,16 @@ class TestBgRuntime(BgBase):
             f.write('@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe")\r\n'
                     '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n')
         io.open(os.path.join(bin_dir, "node.exe"), "w").close()
-        old = runtime_bg.shutil.which
-        runtime_bg.shutil.which = lambda name: shim
+        old = core.shutil.which
+        core.shutil.which = lambda name: shim
         try:
-            self.assertEqual(runtime_bg.find_claude(), exe)
+            self.assertEqual(core.find_claude(), exe)
             os.remove(exe)
-            self.assertEqual(runtime_bg.find_claude(), shim)  # the shim names nothing there: run it
-            runtime_bg.shutil.which = lambda name: None
-            self.assertEqual(runtime_bg.find_claude(), "claude")
+            self.assertEqual(core.find_claude(), shim)  # the shim names nothing there: run it
+            core.shutil.which = lambda name: None
+            self.assertEqual(core.find_claude(), "claude")
         finally:
-            runtime_bg.shutil.which = old
+            core.shutil.which = old
 
     def test_child_env_drops_nesting_variables(self):
         saved = dict(os.environ)
@@ -157,7 +158,7 @@ class TestBgRuntime(BgBase):
                            "CLAUDE_CONFIG_DIR": "/c", "PATH_KEEP_ME": "y",
                            "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t",
                            "CLAUDE_CODE_SESSION_ID": "s"})
-        env = runtime_bg.child_env()
+        env = core.child_env()
         self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "1")  # the user's provider and login stay
         self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "t")
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", env)

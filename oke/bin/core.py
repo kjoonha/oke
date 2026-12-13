@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -451,6 +452,45 @@ GIT_TIMEOUT = 300  # seconds for one git command OKe runs itself
 
 
 TIMED_OUT = 124  # the exit code OKe gives a command it stopped at its time limit
+
+
+def find_claude(name="claude"):
+    """The program to start for `name`: a full path, or `name` when not found. An npm
+    install on Windows is only claude.cmd, which Popen finds by full path only and runs
+    through cmd.exe (which re-parses & % ^ | in arguments and survives a kill): start the
+    claude.exe the shim names instead."""
+    found = shutil.which(name)
+    if not found or not found.lower().endswith(".cmd"):
+        return found or name
+    try:
+        with io.open(found, encoding="utf-8", errors="replace") as f:
+            m = re.search(r'"%dp0%\\([^"]*claude\.exe)"', f.read(), re.I)
+    except (IOError, OSError):
+        m = None
+    # the shim writes Windows separators: split on them, so the path holds on any system
+    exe = os.path.join(os.path.dirname(found), *m.group(1).split("\\")) if m else None
+    return exe if exe and os.path.isfile(exe) else found
+
+
+def claude_argv():
+    """The claude to start: OKE_CLAUDE (a JSON list, or one program; tests point it at a fake), else `claude`,
+    found by find_claude."""
+    value = os.environ.get("OKE_CLAUDE") or "claude"
+    if value.lstrip().startswith("["):
+        return [str(x) for x in json.loads(value)]
+    return [find_claude(value)]
+
+
+def child_env():
+    """The caller's environment without the variables that make claude think it runs
+    nested inside the caller's session (or inside the caller's host)."""
+    # the user's own settings (provider, login, shell) stay; the rest of the prefix goes
+    keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GIT_BASH_PATH",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS")
+    keep_prefix = ("CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_", "CLAUDE_CODE_DISABLE_")
+    return dict((k, v) for k, v in os.environ.items()
+                if k != "OKE_FOLDER" and (k in keep or k.startswith(keep_prefix)
+                                          or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT"))))
 
 
 def run_timed(argv, timeout=GIT_TIMEOUT, input=None, **kw):

@@ -69,7 +69,7 @@ def setup_wiki(P, root, model, large=False, lines=None, stress=False):
     oke = P.oke
     with oke.locked():
         state = oke.load_state()
-        P.learn.create_pm(oke, state, {"name": "shop", "about": "the shop service: its tests, builds and releases"})
+        P.learn.create_pm(state, {"name": "shop", "about": "the shop service: its tests, builds and releases"})
     folder, shared = oke.wiki_dir("shop"), oke.shared_wiki()
     corpus.build(folder, shared, large=large, lines=lines, rebuild_index=P.wiki.rebuild_index, stress=stress)
     return home, folder, shared
@@ -114,7 +114,7 @@ def make_keys(P, folder, ledger, home, workers=3):
                 blocks.append("### %s\n%s" % (n, "\n".join(f.read().splitlines()[:6])))
         prompt = ("Each page below is a page of a PM's wiki. For each page give its `keys`.\n\n%s\n\n%s\n\n"
                   'Answer JSON only: {"keys": {"<page>.md": ["term", ...], ...}}' % (rule, "\n\n".join(blocks)))
-        answer = P.learn.run_model(P.oke, prompt, "make-keys")
+        answer = P.learn.run_model(prompt, "make-keys")
         ledger.settle(home)
         return answer.get("keys") if isinstance(answer.get("keys"), dict) else {}
     out = {}
@@ -155,7 +155,7 @@ def run_arm(P, arm, queries, ledger, home, workers=4, repeat=1, dry=False):
                 row["error"] = "budget"
                 return row
         try:
-            answer = P.learn.run_model(P.oke, prompt, "pick-" + q["id"])
+            answer = P.learn.run_model(prompt, "pick-" + q["id"])
             row["open"] = normalize_open(answer.get("open"))
         except RuntimeError as e:
             row["error"] = str(e)[:200]

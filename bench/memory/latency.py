@@ -61,13 +61,13 @@ def run(P, root, warm=3, timed=30, sizes=SIZES, anchors=0):
         oke = P.oke
         with oke.locked():
             state = oke.load_state()
-            P.learn.create_pm(oke, state, {"name": "shop", "about": "the shop service"})
+            P.learn.create_pm(state, {"name": "shop", "about": "the shop service"})
         folder, shared = oke.wiki_dir("shop"), oke.shared_wiki()
         info = corpus.build(folder, shared, lines=size, rebuild_index=P.wiki.rebuild_index)
         if anchors:
             anchor(P, root, folder, anchors)
         session = "s-lat"
-        P.basic.touch_session(oke, session, pm="shop", transcript=os.path.join(home, "t.jsonl"))
+        P.basic.touch_session(session, pm="shop", transcript=os.path.join(home, "t.jsonl"))
         common.write_text(os.path.join(home, "t.jsonl"), "")
         row = {"lines": info["lines"], "pages": info["pages"]}
         start = hook("session-start", home, session, {"session_id": session, "source": "startup"})
@@ -78,9 +78,9 @@ def run(P, root, warm=3, timed=30, sizes=SIZES, anchors=0):
             row[label] = metrics.percentiles(clock(fn, timed))
         row["session_start_prints_snapshot"] = b"Memory snapshot" in start()
         row["snapshot_ms"] = metrics.percentiles(clock(lambda: oke.memory_snapshot("shop", soul=True), timed))
-        rec = P.basic.read_session(oke, session)
+        rec = P.basic.read_session(session)
         text = "user: run the tests\ntool: Bash pytest -q -> error: SystemExit: set SHOP_ENV=test"
-        row["build_prompt_ms"] = metrics.percentiles(clock(lambda: P.learn.build_prompt(oke, rec, text), timed))
+        row["build_prompt_ms"] = metrics.percentiles(clock(lambda: P.learn.build_prompt(rec, text), timed))
         row["snapshot_chars"] = len(oke.memory_snapshot("shop", soul=True))
         out["sizes"][str(size)] = row
     return out

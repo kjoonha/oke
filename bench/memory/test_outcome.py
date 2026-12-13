@@ -220,11 +220,11 @@ class TestSession(unittest.TestCase):
         self.assertEqual(outcome.rel_edit("C:\\R\\x.py", "c:\\r"), "x.py")
 
     def test_command_isolates_and_appends_the_context(self):
-        class L(object):
+        class C(object):
             @staticmethod
-            def claude_command():
+            def claude_argv():
                 return ["claude"]
-        P = type("P", (), {"learn": L})()
+        P = type("P", (), {"core": C})()
         cmd = outcome.session_command(P, "sonnet", 12, 0.5, "CTX", "lean.json")
         self.assertEqual(cmd[cmd.index("--max-turns") + 1], "12")
         self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "CTX")

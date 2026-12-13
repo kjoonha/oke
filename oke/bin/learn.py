@@ -15,7 +15,6 @@ import core
 import files
 import prov
 import recall
-import runtime_bg
 
 OPENED_CHARS = 12000  # of the pages the session opened that one extraction shows
 OPENED_TOOLS = ("Read", "Bash", "PowerShell")
@@ -195,16 +194,6 @@ def read_new(path, offset):
 
 # ---------------------------------------------------------------- the model call
 
-def claude_command():
-    """OKE_CLAUDE_BIN (a JSON list or one path; tests point it at fake/claude.py), else `claude`, found as
-    the bg runtime finds it (npm's claude.cmd shim resolved to claude.exe, so a kill at the time limit
-    reaches the model call and no cmd.exe re-parses its arguments)."""
-    raw = os.environ.get("OKE_CLAUDE_BIN") or "claude"
-    if raw.startswith("["):
-        return [str(x) for x in json.loads(raw)]
-    return [runtime_bg.find_claude(raw)]
-
-
 def opened_pages(pm, text, cap=OPENED_CHARS):
     """`## Pages the session opened`: the current text of the PM's own pages (the ones the curator can
     change; the shared wiki is the orchestrator's) that a Read or shell `tool:` line of `text` names, cut at `cap` characters. "" when there are none."""
@@ -345,13 +334,13 @@ def run_model(prompt, session=None):
     """The model's answer as a dict; raises RuntimeError with the reason when there is none."""
     cfg = settings()
     os.makedirs(learn_dir(), exist_ok=True)
-    cmd = claude_command() + ["-p", "--model", str(cfg["model"]), "--output-format", "json",
+    cmd = core.claude_argv() + ["-p", "--model", str(cfg["model"]), "--output-format", "json",
                               "--tools", "", "--no-session-persistence", "--disable-slash-commands"]
     lean = learner_settings()
     if lean:  # the user's plugins and hooks stay out; `project` is the empty learn/ folder
         cmd += ["--setting-sources", "project", "--settings", lean]
     # no Claude session variables (the learner is not nested in this session), no herdr, no plugin dirs
-    env = dict((k, v) for k, v in runtime_bg.child_env().items() if not k.startswith("HERDR_"))
+    env = dict((k, v) for k, v in core.child_env().items() if not k.startswith("HERDR_"))
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     env["OKE_LEARNER"] = "1"
     # a detached parent's child gets no console window on Windows

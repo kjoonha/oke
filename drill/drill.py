@@ -29,7 +29,7 @@ PLUGIN = os.path.join(REPO, "oke")
 OKE = os.path.join(PLUGIN, "bin", "oke.py")
 sys.path.insert(0, os.path.join(PLUGIN, "bin"))
 # an npm install on Windows is only claude.cmd, which a bare "claude" never starts: OKe's own finder
-from runtime_bg import find_claude  # noqa: E402
+from core import find_claude  # noqa: E402
 SESSION = "oke-drill"
 ORCH_NAME = "oke-orch"
 PARTS = {

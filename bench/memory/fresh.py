@@ -52,7 +52,7 @@ def status(policy, rec, root):
     if policy == "baseline":
         return False
     if policy == "product":
-        got = prov.status(rec["prov"])
+        got = prov.check(rec["prov"])["status"]
         return "unknown" if got == "unknown" else got != "fresh"
     if not os.path.isdir(rec["root"]) or not os.path.isdir(root):
         return "unknown"

@@ -34,8 +34,8 @@ class LearnBase(SpawnBase):
         self.fake_dir = self.path("fakeclaude")
         os.makedirs(self.fake_dir)
         os.environ["FAKE_CLAUDE_DIR"] = self.fake_dir
-        os.environ["OKE_CLAUDE_BIN"] = json.dumps([sys.executable, os.path.join(HERE, "fake", "claude.py")])
-        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("FAKE_CLAUDE_DIR", "OKE_CLAUDE_BIN")])
+        os.environ["OKE_CLAUDE"] = json.dumps([sys.executable, os.path.join(HERE, "fake", "claude.py")])
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("FAKE_CLAUDE_DIR", "OKE_CLAUDE")])
 
     def add_pm(self, name, about):
         st = oke.load_state()
@@ -166,7 +166,7 @@ class TestExtract(LearnBase):
         self.assertIsNone(basic.read_session("s1")["failed_at"])
         # claude cannot start: no money spent, no mark
         self.append(line("user", "more words"))
-        os.environ["OKE_CLAUDE_BIN"] = os.path.join(self.home, "no-such-claude")
+        os.environ["OKE_CLAUDE"] = os.path.join(self.home, "no-such-claude")
         self.assertEqual(self.extract(), 1)
         self.assertIsNone(basic.read_session("s1")["failed_at"])
 

@@ -237,8 +237,8 @@ class TestDryRun(TmpCase):
         fake = os.path.join(self.tmp, "claude.py")
         with io.open(fake, "w") as f:
             f.write("import sys\nopen(%r, 'w').write('x')\nsys.exit(9)\n" % marker)
-        old = os.environ.get("OKE_CLAUDE_BIN")
-        os.environ["OKE_CLAUDE_BIN"] = json.dumps([sys.executable, fake])
+        old = os.environ.get("OKE_CLAUDE")
+        os.environ["OKE_CLAUDE"] = json.dumps([sys.executable, fake])
         old_home = os.environ.get("OKE_HOME")
         try:
             out = io.StringIO()
@@ -249,7 +249,7 @@ class TestDryRun(TmpCase):
             finally:
                 sys.stdout = real
         finally:
-            for k, v in (("OKE_CLAUDE_BIN", old), ("OKE_HOME", old_home)):
+            for k, v in (("OKE_CLAUDE", old), ("OKE_HOME", old_home)):
                 if v is None:
                     os.environ.pop(k, None)
                 else:

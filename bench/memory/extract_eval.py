@@ -41,7 +41,7 @@ def setup(P, case, root, model):
     oke, spec = P.oke, case["pm"]
     with oke.locked():
         state = oke.load_state()
-        name = P.learn.create_pm(oke, state, {"name": spec["name"], "about": spec["about"]})
+        name = P.learn.create_pm(state, {"name": spec["name"], "about": spec["about"]})
     folder, shared = oke.wiki_dir(name), oke.shared_wiki()
     if spec.get("corpus") == "large":
         corpus.build(folder, shared, large=True)
@@ -57,16 +57,16 @@ def setup(P, case, root, model):
     common.write_text(path, "\n".join(transcript.build(turns_of(case), repo.replace("\\", "/"))) + "\n")
     session = "s-" + case["id"]
     fields = {"agent": True} if case.get("agent") else {}
-    P.basic.touch_session(oke, session, pm=name if case.get("bound", True) else None, transcript=path, **fields)
+    P.basic.touch_session(session, pm=name if case.get("bound", True) else None, transcript=path, **fields)
     return {"home": home, "repo": repo, "pm": name, "session": session, "path": path, "commit": commit}
 
 
 def build(P, ctx):
     """(prompt, condensed text) exactly as extract_locked builds them."""
-    rec = P.basic.read_session(P.oke, ctx["session"])
+    rec = P.basic.read_session(ctx["session"])
     lines, _ = P.learn.read_new(ctx["path"], 0)
     text = P.learn.cap_newest("\n".join(P.learn.condense(lines)))
-    return P.learn.build_prompt(P.oke, rec, text), text
+    return P.learn.build_prompt(rec, text), text
 
 
 def run_case(P, case, root, model, ledger, dry=False):
@@ -79,9 +79,9 @@ def run_case(P, case, root, model, ledger, dry=False):
     if ledger.exhausted():
         row["error"] = "budget"
         return row
-    before = P.learn.snapshot(P.oke, ctx["pm"])
+    before = P.learn.snapshot(ctx["pm"])
     try:
-        answer = P.learn.run_model(P.oke, prompt, ctx["session"])
+        answer = P.learn.run_model(prompt, ctx["session"])
     except RuntimeError as e:
         row["error"] = str(e)[:300]
         ledger.settle(ctx["home"])
@@ -109,9 +109,9 @@ def finish(P, case, ctx, row, before, pm, items):
     """Apply the proposed items the way extract_locked does (with the transcript's meta) and score them."""
     raw = copy.deepcopy(items)
     lines, _ = P.learn.read_new(ctx["path"], 0)
-    P.learn.apply_entry(P.oke, {"session": ctx["session"], "pm": pm, "items": items,
+    P.learn.apply_entry({"session": ctx["session"], "pm": pm, "items": items,
                                 "meta": P.learn.transcript_meta(lines)})
-    after = P.learn.snapshot(P.oke, ctx["pm"])
+    after = P.learn.snapshot(ctx["pm"])
     row["items"], row["answer_pm"] = raw, pm
     added, removed = metrics.wiki_diff(before, after)
     row["kept"] = {"added": added, "removed": removed}
@@ -130,7 +130,7 @@ def rescore(P, cases, root, model, stored):
         row = {"id": case["id"], "lang": case.get("lang"), "prompt_chars": len(prompt), "condensed_chars": len(text),
                "estimate_usd": 0.0, "cost_usd": old.get("cost_usd", 0.0), "error": old.get("error"), "items": None}
         if old.get("items") is not None:
-            finish(P, case, ctx, row, P.learn.snapshot(P.oke, ctx["pm"]), old.get("answer_pm"), copy.deepcopy(old["items"]))
+            finish(P, case, ctx, row, P.learn.snapshot(ctx["pm"]), old.get("answer_pm"), copy.deepcopy(old["items"]))
         rows.append(row)
     return summary(rows)
 

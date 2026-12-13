@@ -20,7 +20,7 @@ import sys
 import time
 
 import runtime_bg
-from core import TIMED_OUT, run_timed
+from core import TIMED_OUT, claude_argv, find_claude, run_timed
 from files import write_private
 from runtime_herdr import HerdrError
 
@@ -279,8 +279,8 @@ def load(folder):
 
 def claude_command():
     """The claude to start, resolved now: the scheduler's PATH is not the user's."""
-    argv = runtime_bg.claude_argv()
-    found = runtime_bg.find_claude(argv[0])
+    argv = claude_argv()
+    found = find_claude(argv[0])
     if not os.path.isabs(found):
         raise AutomateError("cannot find %s on PATH" % argv[0])
     return [found] + argv[1:]

@@ -711,7 +711,7 @@ def context(P, task, home, warm):
     oke = P.oke
     with oke.locked():
         state = oke.load_state()
-        name = P.learn.create_pm(oke, state, {"name": task.pm, "about": task.about})
+        name = P.learn.create_pm(state, {"name": task.pm, "about": task.about})
     if not name:
         raise RuntimeError("could not hire the PM for %s" % task.id)
     folder = oke.wiki_dir(name)
@@ -720,14 +720,14 @@ def context(P, task, home, warm):
             P.wiki.memory_add(folder, "memory", line, "bench")
     P.wiki.rebuild_index(folder)
     session = "bench-%s-%s" % (task.id, "warm" if warm else "cold")
-    P.basic.touch_session(oke, session, pm=name)
-    return P.basic.start_context(oke, session, "startup"), name
+    P.basic.touch_session(session, pm=name)
+    return P.basic.start_context(session, "startup"), name
 
 
 # ---------------------------------------------------------------- running a session
 
 def session_command(P, model, max_turns, cap_usd, ctx, lean):
-    cmd = P.learn.claude_command() + [
+    cmd = P.core.claude_argv() + [
         "-p", "--model", model, "--output-format", "stream-json", "--verbose",
         "--permission-mode", "bypassPermissions", "--max-turns", str(max_turns),
         "--max-budget-usd", "%.2f" % cap_usd,
@@ -740,7 +740,7 @@ def session_command(P, model, max_turns, cap_usd, ctx, lean):
 
 
 def session_env(P, home):
-    env = dict((k, v) for k, v in P.oke.runtime_bg.child_env().items() if not k.startswith("HERDR_"))
+    env = dict((k, v) for k, v in P.core.child_env().items() if not k.startswith("HERDR_"))
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     for k in ("APP_ENV", "PYTHONPATH"):
         env.pop(k, None)
@@ -811,9 +811,9 @@ def run_arm(P, task, arm, root, model, ledger, max_turns, dry=False, rep=0):
     if room < 0.05:
         row["error"] = "budget"
         return row
-    lean = P.learn.learner_settings(P.oke)
+    lean = P.learn.learner_settings()
     cmd = session_command(P, model, max_turns, min(RUN_CAP_USD, room), ctx, lean)
-    kw = {"creationflags": P.learn.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     started = time.time()
     try:
         p = subprocess.run(cmd, input=task.prompt.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -940,7 +940,7 @@ def cmd_outcome(args, save):
 
 def claude_version(P):
     try:
-        p = subprocess.run(P.learn.claude_command() + ["--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        p = subprocess.run(P.core.claude_argv() + ["--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=60)
         return p.stdout.decode("utf-8", "replace").strip()
     except (OSError, subprocess.TimeoutExpired):

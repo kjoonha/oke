@@ -12,7 +12,7 @@ The fallback to the only PM or to `general` (6376e8a, `fallback_pm` in `oke/bin/
 
 ## Setup
 
-- Real `claude` with `--model sonnet`. The learner is also sonnet (`learn.model` default). `OKE_CLAUDE_BIN` is unset.
+- Real `claude` with `--model sonnet`. The learner is also sonnet (`learn.model` default). `OKE_CLAUDE` is unset.
 - A scratch `OKE_HOME` in the scratchpad, so the real `~/.oke` is untouched. The plugin is loaded with `--plugin-dir C:\Users\g1004\dev\oke\oke`.
 - `--setting-sources project`, so the user's own installed plugins and hooks (an installed OKe among them) do not run twice. Login still comes from `~/.claude`.
 - `-p --output-format json --permission-mode bypassPermissions --max-turns 30`. Each session's `total_cost_usd` is read from the JSON.
