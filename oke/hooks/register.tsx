@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardJob, BoardNode, BoardPm, Since, Todo } from '../types'
+import type { BoardJob, BoardNode, BoardPm, Learned, Memory, Since, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -21,10 +21,6 @@ const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { sha
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
 // what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
-type Learned = { pm: string, today: number, cost: number, notice: string, lines: { text: string, forget: string, removed: boolean }[],
-  memory?: Memory | null }
-/** A PM's memory.md: its characters and its cap. */
-type Memory = { chars: number, cap: number }
 const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
 // done jobs whose sparks fly on the board, by when they stop ($.clock ms): set as a tick sees a job finish
 const cheer = atom({ plugin: 'oke', key: 'cheer' } as const, {} as Record<string, number>, { shape: 'cheer-1' })
@@ -71,9 +67,8 @@ let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
 let inTurn: boolean | null = null
-// a job PM's one open job (tick): where it works, its phase, the review round `job review` last opened and the
-// reviewer's prompt it printed for that round
-export type JobInfo = { cwd: string | null, phase: string, review_round?: number | null, reviewer_prompt?: string | null }
+// a job PM's one open job (tick): its phase, and the reviewer's prompt `job review` printed for its current round
+export type JobInfo = { phase: string, reviewer_prompt?: string | null }
 let jobInfo: Record<string, JobInfo> = {}
 // the role whose wiki a job PM's worker subagents get (the tick's `pm`, else the board row that holds its job)
 let wikiName: string | null = null
@@ -111,7 +106,7 @@ const OWN_REPORTS: Record<string, [string, string]> = {
   verdict: [REVIEWER, 'only the round\'s oke:reviewer subagent runs `job verdict` (the reviewer gives its own verdict; the job PM never does). Spawn one with the reviewer_prompt `job review` printed.'],
   worked: [WORKER, 'only an oke:worker subagent runs `job worked` (a worker writes its own report). Have a worker report its work.'],
 }
-// the shell tools whose `command` the report guards read
+// the shell tools whose `command` the report guards read, and whose python3 before oke.py withPython mends
 const SHELL_TOOLS = ['Bash', 'PowerShell', 'Monitor']
 // the Agent tool, and its older name: a spawn guard missed under either is no guard
 const AGENT_TOOLS = ['Agent', 'Task']
@@ -165,14 +160,23 @@ export function reportGuard(command: string, caller: string | null, id: string |
   return { command: `${text.slice(0, at)} --by ${id}${key ? `:${key}` : ''}${text.slice(at)}` }
 }
 
+// the tools that change a file: the file guards read their `file_path` (`notebook_path`)
+const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
+
+/** [the file an edit tool's `input` changes, `dir`], both as one path form (forward slashes; on Windows lower case),
+ * `dir` without a trailing slash: what the file guards compare. */
+function editTarget(input: any, dir: string): [string, string] {
+  const win = /^[a-z]:/i.test(dir)
+  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
+  return [norm(String(input?.file_path ?? input?.notebook_path ?? '')), norm(dir).replace(/\/+$/, '')]
+}
+
 /** The refusal for an Edit or Write of a review round's files (`jobs/<job>/<job>-rv/`, OKe's and the reviewer's)
  * in a job PM's session, else null: what the reviewer reads is what `job review` wrote, unsteered. */
 export function reviewFilesDenied(tool: string, input: any, home: string | null): string | null {
-  if (!home || !['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) return null
-  const win = /^[a-z]:/i.test(home)
-  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
-  const file = norm(String(input?.file_path ?? input?.notebook_path ?? ''))
-  const jobs = norm(home).replace(/\/+$/, '') + '/jobs/'
+  if (!home || !EDIT_TOOLS.includes(tool)) return null
+  const [file, base] = editTarget(input, home)
+  const jobs = base + '/jobs/'
   if (!file.startsWith(jobs)) return null
   const m = /^([^/]+)\/([^/]+)\//.exec(file.slice(jobs.length))
   return m && m[2] === `${m[1]}-rv`
@@ -920,11 +924,9 @@ export function todoLine(jobs: { pending: string | null, phase: string, handover
 
 /** The refusal for an Edit or Write of OKe's state file (or its lock) in a team session, else null. */
 export function stateDenied(tool: string, input: any, dir: string | null): string | null {
-  if (!dir || !['Edit', 'Write', 'NotebookEdit'].includes(tool)) return null
-  const win = /^[a-z]:/i.test(dir)
-  const norm = (p: string) => (win ? nativePath(p).toLowerCase() : nativePath(p))
-  const file = norm(String(input.file_path ?? input.notebook_path ?? ''))
-  const state = norm(dir).replace(/\/+$/, '') + '/state.json'
+  if (!dir || !EDIT_TOOLS.includes(tool)) return null
+  const [file, base] = editTarget(input, dir)
+  const state = base + '/state.json'
   return file === state || file === state + '.lock'
     ? "OKe's state file is OKe's; use the `oke` command." : null
 }
@@ -938,16 +940,6 @@ export function promptRole(text: string): { role: string, folder: string } | nul
   // first prompt names its role's standing assignment first, with no path: "...standing assignment are in")
   const m = /oke:(pm) skill\b[\s\S]*?assignment (?:file )?(?:is )?((?:[A-Za-z]:[\\/]|[\\/~])[^\n]*?assignment\.md)/.exec(text)
   return m ? { role: m[1]!, folder: m[2]!.replace(/[\\/][^\\/]*$/, '') } : null
-}
-
-const STEPS = ['plan', 'work', 'review', 'done']
-const PHASE_STEP: Record<string, number> = {
-  intake: 0, planning: 0, working: 1, reviewing: 2, done: 3,
-}
-
-/** The step a job is on. */
-function step(job: BoardJob): number {
-  return PHASE_STEP[job.phase] ?? 0
 }
 
 /** A job's own PM: its node, named after the job (none before it starts). */
@@ -991,18 +983,18 @@ function section(board: string, title: string, max: number): string[] {
   if (at < 0) return []
   const end = lines.findIndex((l, i) => i > at && l.startsWith('## '))
   return lines.slice(at + 1, end < 0 ? undefined : end)
-    .map(l => l.replace(/^[-*]\s+/, ''))
+    .map(l => l.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, ''))
     .filter(l => l && !/^(none|-)$/i.test(l))
     .slice(0, max)
 }
 
-/** board.md sections shown under an agent's todos: title, mark, label, color. Decisions (made already) asks
- * nothing of the person: it shows only in the opened board.md. */
-const noteMarks = (): [string, string, string, string][] => [
-  ['Decision needed', '?', 'decide', INK.yellow],
-  ['Blocked', '✗', 'blocked', INK.red],
-  ['To check', '!', 'check', INK.magenta],
-]
+/** How a job's note (oke.py's job_notes: kind, text, by) shows on its card: mark and color by kind. */
+const noteMarks = (): Record<string, [string, string]> => ({
+  decide: ['?', INK.yellow],
+  blocked: ['✗', INK.red],
+  check: ['!', INK.magenta],
+  decided: ['✓', INK.cyan],
+})
 const NOTES = noteMarks()
 
 const TASK_TOOLS = ['TaskCreate', 'TaskUpdate', 'TodoWrite']
@@ -1679,7 +1671,7 @@ function retint(name: string | null) {
   Object.assign(INK, inkOf(name))
   Object.assign(STATUS, statusMarks())
   Object.assign(TODO, todoMarks())
-  NOTES.splice(0, NOTES.length, ...noteMarks())
+  Object.assign(NOTES, noteMarks())
 }
 
 /** A PM's color on the board: its place among the board's PMs picks a coat. */
@@ -1714,7 +1706,7 @@ function moodOf(tree: BoardPm[], working: boolean): Mood {
   const jobs = tree.flatMap(r => r.jobs)
   if (jobs.some(j => j.pending)) return 'wave'
   const all = nodes(tree)
-  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed')
+  const open = jobs.filter(isOpen)
   if (open.some(j => j.agents.some(n => n.status === 'dead'))) return 'stop'
   return working || all.some(n => n.status === 'working') ? 'conduct' : 'rest'
 }
@@ -1819,7 +1811,7 @@ export const register: Register = on => {
         }
         if (Object.keys(fix).length) e = { ...e, ...fix }
       }
-      if (e.tool === 'Bash' && /python3\s/.test(String(e.command ?? '')) && /oke\.py/.test(String(e.command))) {
+      if (SHELL_TOOLS.includes(e.tool) && /python3\s/.test(String(e.command ?? '')) && /oke\.py/.test(String(e.command))) {
         const command = withPython(String(e.command), await findPython($))
         if (command !== e.command) e = { ...e, command }
       }
@@ -1976,7 +1968,7 @@ export const register: Register = on => {
         <Text wrap="truncate-end">
           <Text dimColor>{role === 'orchestrator' ? (r.last ? '└ ' : '├ ') : '• '}</Text>
           {job.job}
-          <Text color={job.pending ? 'yellow' : 'cyan'}>{` ${job.pending ? 'waiting' : job.step ?? STEPS[step(job)] ?? 'done'}`}</Text>
+          <Text color={job.pending ? 'yellow' : 'cyan'}>{` ${job.pending ? 'waiting' : job.step}`}</Text>
           {job.pending === 'note' && job.note ? <Text dimColor>{` user note ${hhmm(job.note)}`}</Text> : ''}
           {cost ? <Text dimColor>{` ${usd(cost)}`}</Text> : ''}
           {agentDots(job)}
@@ -1984,9 +1976,8 @@ export const register: Register = on => {
         </Text>
       )
     })
-    // a job PM's subagents work without a pane of their own
-    const working = org.filter(r => r.job && ((r.job.subagents ?? 0) > 0
-      || r.job.agents.some(n => n.status === 'working'))).length
+    // as the status line counts them: a job PM's subagents too, a job that waits on the user not
+    const working = org.filter(r => r.job && jobActive(r.job)).length
     const toggle = jobCount > FOLD_AT
       ? [<Button key="jobs" plain onPress={() => void update($, bandOpen, v => !v)}>
           <Text dimColor>{`${unfolded ? '▾' : '▸'} ${jobCount} jobs · ${working} working`}</Text>
@@ -2229,19 +2220,17 @@ export const register: Register = on => {
       return <Text color={INK.green}>{` ${bar.length <= 12 ? bar : ''} ${done}/${list.length}`}</Text>
     }
 
-    // a PM's own check and blocked lines: only those that name a job still on the board (they piled up)
-    const onBoard = tree.flatMap(r => r.jobs).filter(j => !j.archived).map(j => j.job)
-    const namesJob = (line: string) => onBoard.some(j =>
-      new RegExp(`(^|[^\\w-])${j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^\\w-]|$)`).test(line))
-    const noteChip = chip
+    // a job's notes, as oke.py's job_notes read them from its PM's board.md and its subagents' reports
     const noteRows = (notes: [string, string, string][], wrap: 'wrap' | 'truncate-end', max: number) => notes.slice(0, max).map(([kind, text]) => {
-      const [, mark, label, noteColor] = NOTES.find(n => n[2] === kind)
-        ?? (kind === 'decided' ? ['', '✓', 'decided', INK.cyan] : ['', '!', kind, INK.magenta])
-      return <Text wrap={wrap}>{noteChip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${text}`}</Text></Text>
+      const [mark, noteColor] = NOTES[kind] ?? ['!', INK.magenta]
+      return <Text wrap={wrap}>{chip(`${mark} ${kind}`, noteColor)}<Text color={INK.white}>{` ${text}`}</Text></Text>
     })
 
     const toggle = (agent: string) =>
       void update($, expanded, list => (list.includes(agent) ? list.filter(a => a !== agent) : [...list, agent]))
+    // a role's section folds or opens: from its node in the org chart or its own row
+    const fold = (name: string) =>
+      void update($, folded, list => (list.includes(name) ? list.filter(n => n !== name) : [...list, name]))
     // the X of a finished job's card: it leaves the board, its archive stays
     const dismiss = async (job: string) => {
       if (!(await oke($, ['job', 'dismiss', job]))) return $.ui.status(`OKe: could not clear job ${job}`)
@@ -2266,10 +2255,6 @@ export const register: Register = on => {
       const t = times[n.agent]
       const [mark, word, color] = STATUS[n.status] ?? ['·', n.status, INK.dim]
       const isOpen = open.includes(n.agent)
-      const notes = NOTES.flatMap(([title, mark, label, noteColor]) =>
-        section(n.board, title, 100).filter(line => n.role !== 'pm' || label === 'decide' || namesJob(line)).slice(0, 5).map(line => (
-          <Text>{chip(`${mark} ${label}`, noteColor)}<Text color={INK.white}>{` ${line}`}</Text></Text>
-        )))
       return (
         <Box flexDirection="column" marginTop={1}>
           <Button key={`open-${n.agent}`} plain onPress={() => toggle(n.agent)}>
@@ -2280,8 +2265,8 @@ export const register: Register = on => {
             <Text color={INK.dim}>{isOpen ? '  ▾' : '  ▸'}</Text>
           </Button>
           <Box flexDirection="column" paddingLeft={2}>
+            {/* its notes are its job's: the card above lists them (job.notes) */}
             {todoRows(n.todos ?? [], section(n.board, 'Now', 3))}
-            {notes}
             {isOpen
               ? [
                   <Box flexDirection="row" marginTop={1}>
@@ -2321,7 +2306,7 @@ export const register: Register = on => {
           // a role has no session of its own: its mark says whether any of its jobs works now
           const [mark] = STATUS[pmActive(repo) ? 'working' : 'idle'] ?? ['·']
           // a role's node folds or opens its section below
-          const goRole = () => void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))
+          const goRole = () => fold(repo.name)
           // open jobs, and done ones still waiting for (or delivering) the user's handover choice
           const live = repo.jobs.filter(j => isOpen(j) || (!!j.handover && !j.archived))
           return (
@@ -2380,8 +2365,7 @@ export const register: Register = on => {
       cards.push(
         <Box flexDirection="column" marginTop={1}>
           <Box flexDirection="row">
-            <Button key={`fold-${repo.name}`} plain onPress={() =>
-              void update($, folded, list => (list.includes(repo.name) ? list.filter(n => n !== repo.name) : [...list, repo.name]))}>
+            <Button key={`fold-${repo.name}`} plain onPress={() => fold(repo.name)}>
               <Text color={INK.dim}>{isShut ? '▸ ' : '▾ '}</Text>
               <Text bold color={own}>{`▍${repo.name}`}</Text>
             </Button>
@@ -2399,8 +2383,7 @@ export const register: Register = on => {
         const saidKey = `said:${job.job}`
         const isOpenJob = open.includes(key)
         const isOpenSaid = open.includes(saidKey)
-        const steps = job.steps ?? STEPS
-        const at = job.at ?? step(job)
+        const { steps, at } = job
         const done = job.phase === 'done'
         const hurt = !done && job.agents.some(n => n.status === 'dead')
         const cost = job.agents.reduce((sum, n) => sum + (n.cost ?? 0), 0)

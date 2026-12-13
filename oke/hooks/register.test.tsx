@@ -1,18 +1,22 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenied, sendDenied, pmJob, spawnDenied, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
+import { THEME_NAMES, jobPm, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, subagentsLine, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, neonCells, pmInks, sparkCells, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
+
+// a job's step as oke.py's board_tree sends it: its plain step, all its steps and the index of the one it is on
+const stepOf = (step: string) =>
+  ({ step, steps: ['plan', 'work', 'review', 'done'], at: ({ reviewing: 2, working: 1, done: 3 } as Record<string, number>)[step] ?? 0 })
 
 const BOARD = [{
   name: 'toy', key: 'toy', pm: null,
   jobs: [{ job: 'calc-sub', phase: 'reviewing', pending: 'question', size: 'small',
-    words: 'add a subtract button to the calculator', summary: 'a subtract button', step: 'reviewing',
-    steps: ['plan', 'work', 'review'], at: 2, subagents: 2, agents: [{
+    words: 'add a subtract button to the calculator', summary: 'a subtract button', ...stepOf('reviewing'),
+    subagents: 2, agents: [{
     agent: 'calc-sub', role: 'pm', status: 'working', pane: 'w7:p9', report: null,
     board: '## Now\nwriting sub', cost: 0.4, todos: [
       { content: 'write sub', status: 'completed' }, { content: 'test sub', status: 'in_progress' },
       { content: 'docs', status: 'pending' }] }] },
-  { job: 'calc-add', phase: 'done', pending: null, agents: [{
+  { job: 'calc-add', phase: 'done', pending: null, ...stepOf('done'), agents: [{
     agent: 'calc-add', role: 'pm', status: 'idle', pane: 'w7:p8', report: 'done',
     board: '', todos: [] }] }],
 }]
@@ -47,6 +51,7 @@ let promptHookOut: any = {}  // oke hook prompt: what a plain session's PM learn
 let subRows: Record<string, any[]> = {}  // oke job subagent: each job's rows, as OKe keeps them
 let backgroundCalls: any[] = []  // oke job background: what each call said (its stdin, or `none`)
 let subagentGate: Promise<void> | null = null  // while set, an oke job subagent hangs until it resolves
+let noPython3 = false  // python3 does not run here (the Windows Store stub): python does
 
 function answer(args: readonly string[]) {
   if (args[0] === 'tick') {
@@ -90,6 +95,7 @@ function sessionFile(on: any) {
 function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
+    if (noPython3 && e.argv[0] === 'python3') return { value: { exitCode: 9009, stdout: '', stderr: 'Python was not found' } }
     if (e.argv[2] === 'learned' && learnedOut === 'fail') return { value: { exitCode: 2, stdout: '', stderr: 'boom' } }
     if (e.argv[2] === 'learned' && learnedGate) {
       const stdout = JSON.stringify(learnedOut)
@@ -254,7 +260,7 @@ test('a PM section folds to one line, stays folded, and its spinners show while 
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ ...BOARD[0], jobs: [{ ...BOARD[0]!.jobs[0]!, pending: null }, BOARD[0]!.jobs[1]!,
-    { job: 'calc-round', phase: 'planning', pending: 'question', agents: [] }] }]
+    { job: 'calc-round', phase: 'planning', pending: 'question', ...stepOf('planning'), agents: [] }] }]
   engine(on, [], [])
   try {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -285,9 +291,9 @@ test('the org chart shows each job PM with its subagents, and a done job waiting
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ ...BOARD[0], pm: null,
-    jobs: [{ job: 'calc-neg', phase: 'reviewing', pending: null, subagents: 1,
+    jobs: [{ job: 'calc-neg', phase: 'reviewing', pending: null, ...stepOf('reviewing'), subagents: 1,
       agents: [{ agent: 'calc-neg', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '', todos: [] }] },
-    { job: 'calc-pow', phase: 'done', pending: 'handover', handover: 'waiting', agents: [] }] }] as any
+    { job: 'calc-pow', phase: 'done', pending: 'handover', handover: 'waiting', ...stepOf('done'), agents: [] }] }] as any
   const runs: Run[] = []
   engine(on, runs, [])
   try {
@@ -321,8 +327,8 @@ test('the board puts what waits on the user first, then a card per job', async (
   const long = 'make the calculator round every result to two decimals, also for division and the square root, and show it'
   tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'idle', pane: 'w7:p2', report: null, board: '' },
     jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'planning',
-    pending: 'question', words: long, summary: 'results rounded to two decimals', step: 'planning',
-    steps: ['plan', 'work', 'review'], at: 0, agents: [] }] }] as any
+    pending: 'question', words: long, summary: 'results rounded to two decimals',
+    ...stepOf('planning'), agents: [] }] }] as any
   const runs: Run[] = []
   engine(on, runs, [])
 
@@ -343,7 +349,7 @@ test('the board puts what waits on the user first, then a card per job', async (
   // a folded card: its name with the step it is on, then the one line that matters now
   const name = at(/^calc-sub$/)
   expect(name).toBeGreaterThan(0)
-  expect(await ui.find({ type: 'Text', text: ' review\u00a03/3 ' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: ' review\u00a03/4 ' })).toBeTruthy()
   expect(texts.slice(name).find((t: string) => t === '? PM asks')).toBeTruthy()
   // goal, the user's words, every step, size, cost, PM and agents only once a job is open
   expect(texts.includes('a subtract button')).toBe(false)
@@ -357,7 +363,7 @@ test('the board puts what waits on the user first, then a card per job', async (
   const opened = at(/^calc-sub$/)
   expect(texts.slice(opened).find((t: string) => t === 'a subtract button')).toBeTruthy()
   expect(texts.slice(opened).find((t: string) => t.startsWith('▸ You said'))).toBe('▸ You said')
-  expect(await ui.find({ type: 'Text', text: /^plan › work ›\s+review\s*$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^plan › work ›\s+review\s+› done$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /small\s+\$0\.40/ })).toBeTruthy()
   expect(await ui.find({ key: 'open-calc-sub' })).toBeTruthy()
   // the user's words open whole on their own line
@@ -407,8 +413,8 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-old', phase: 'done', pending: null, archived: true, step: 'done', summary: 'an old fix',
-      steps: ['plan', 'work', 'review', 'done'], at: 3, agents: [] }] }]
+    { job: 'calc-old', phase: 'done', pending: null, archived: true, ...stepOf('done'), summary: 'an old fix',
+      agents: [] }] }]
   const runs: Run[] = []
   engine(on, runs, [])
 
@@ -425,12 +431,37 @@ test('a done card stays until the user clears it with its X', async ($, on) => {
   tickRole = 'pm'
 })
 
+test('an open card lists its job\'s notes once, as oke.py read them, and its PM\'s numbered Now lines', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
+  tickRole = 'orchestrator'
+  const pm = { ...BOARD[0]!.jobs[0]!.agents[0]!, board: '## Now\n1. writing sub\n2) its tests\n\n## Decision needed\n- floats or ints?\n' }
+  tickBoard = [{ ...BOARD[0], jobs: [{ ...BOARD[0]!.jobs[0]!, pending: null, agents: [pm],
+    notes: [['decide', 'floats or ints?', 'pm'], ['check', 'sub of negatives', 'reviewer'], ['decided', 'ints', 'orchestrator']] }] }]
+  engine(on, [], [])
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ key: 'open-job:calc-sub' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+    expect(texts.filter(t => /decide.*floats or ints\?/.test(t))).toEqual([' ? decide  floats or ints?'])
+    expect(texts.some(t => /^ ! check  sub of negatives$/.test(t))).toBe(true)
+    expect(texts.some(t => /^ ✓ decided  ints$/.test(t))).toBe(true)
+    expect(texts.some(t => /└ writing sub$/.test(t))).toBe(true)
+    expect(texts.some(t => /^\s+its tests$/.test(t))).toBe(true)
+    await ui.unmount()
+  } finally {
+    tickBoard = BOARD
+    tickRole = 'pm'
+  }
+})
+
 test('the step line says how long the step runs', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-sub', phase: 'planning', pending: null, step: 'planning',
+    { job: 'calc-sub', phase: 'planning', pending: null, ...stepOf('planning'),
       since: Date.now() / 1000 - 12 * 60, agents: [] }] }]
   engine(on, [], [])
 
@@ -822,23 +853,24 @@ test('more than three open jobs fold under one row that opens them', async ($, o
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
-  const job = (name: string) => ({ job: name, phase: 'working', pending: null, agents: [{
+  const job = (name: string) => ({ job: name, phase: 'working', pending: null, ...stepOf('working'), agents: [{
     agent: name, role: 'pm', status: 'working', pane: null, report: null, board: '', todos: [] }] })
-  // e: its PM's background subagent works on it, with no pane of its own; f: nobody works on it
+  // e: its PM's background subagent works on it, with no pane of its own; f: nobody works on it; g: it waits on the user
+  // (as the status line counts: no one works on it now)
   const quiet = (name: string, subagents: number) => ({ ...job(name), agents: [], subagents })
   tickBoard = [{ name: 'toy', key: 'toy',
-    jobs: [...['a', 'b', 'c', 'd'].map(job), quiet('e', 1), quiet('f', 0)] }]
+    jobs: [{ ...job('g'), pending: 'question' }, ...['a', 'b', 'c', 'd'].map(job), quiet('e', 1), quiet('f', 0)] }]
   engine(on, [], [])
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount(BAND)
-  expect(await ui.find({ type: 'Text', text: '▸ 6 jobs · 5 working' })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: '▸ 7 jobs · 5 working' })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /├ a work/ })).toBeFalsy()
   expect(await ui.find({ type: 'Text', text: /^toy$/ })).toBeTruthy()  // the repo row stays
   await ui.press({ key: 'jobs' })
-  expect(await ui.find({ type: 'Text', text: /├ a work PM●/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /├ d work/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /└ f work/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /├ a working PM●/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /├ d working/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /└ f working/ })).toBeTruthy()
   await ui.unmount()
   tickBoard = BOARD
   tickRole = 'pm'
@@ -1109,7 +1141,7 @@ test('the orchestrator notifies once when a new item waits on the person', async
     return { value: { isSent: true as const, channel: 'terminal_bell' as const } }
   })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const plan = (b: any) => [{ ...b[0], jobs: [b[0].jobs[0], { ...b[0].jobs[1], phase: 'working', pending: 'failed' }] }]
+  const plan = (b: any) => [{ ...b[0], jobs: [b[0].jobs[0], { ...b[0].jobs[1], phase: 'working', ...stepOf('working'), pending: 'failed' }] }]
   tickBoard = plan(BOARD)
   await clock.advance(10_000)
   await clock.advance(10_000)  // still waiting: no second notification
@@ -1297,7 +1329,7 @@ test('the board names each PM and each job its path', async ($, on) => {
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
   tickBoard = [{ name: 'backend', key: 'backend', pm: null, jobs: [
-    { job: 'fix-a', phase: 'planning', pending: null, path: 'c:/work/api', agents: [] }] }]
+    { job: 'fix-a', phase: 'planning', pending: null, ...stepOf('planning'), path: 'c:/work/api', agents: [] }] }]
   engine(on, [], [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
@@ -1318,6 +1350,27 @@ test('python3 before oke.py becomes python where python3 does not run', () => {
   expect(withPython('echo mypython3 /p/oke.py', 'python')).toBe('echo mypython3 /p/oke.py')
   expect(withPython('O="python3 C:/p/oke/bin/oke.py"; $O pm add shop', 'python')).toBe('O="python C:/p/oke/bin/oke.py"; $O pm add shop')
   expect(withPython("OKE='python3 \"${R}/bin/oke.py\"'", 'python')).toBe("OKE='python \"${R}/bin/oke.py\"'")
+})
+
+test('every shell tool runs oke.py with the python that runs here', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  noPython3 = true
+  engine(on, [], [])
+  const ran: any[] = []
+  on('tool.call', (_: any, e: any) => {
+    ran.push(e)
+    return { result: { stdout: '' } }
+  })
+  try {
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    for (const tool of ['Bash', 'PowerShell', 'Monitor']) {
+      await $.tool.call({ tool, command: 'python3 C:/p/oke/bin/oke.py pm list' } as any)
+      expect([tool, ran.at(-1).command]).toEqual([tool, 'python C:/p/oke/bin/oke.py pm list'])
+    }
+  } finally {
+    noPython3 = false
+  }
 })
 
 test('binding a session and reading OKe\'s own files need no permission prompt, and nothing rides along', () => {
@@ -1411,7 +1464,7 @@ test('only a job PM starts a worker or a reviewer, each for its job; a reviewer 
   }
   // a PM with no open job, or (an older tick) several
   expect(spawnDenied('pm', {}, 'oke:worker', 'Job fix-a: x')).toMatch(/none open/)
-  expect(spawnDenied('pm', { ...info, 'fix-b': { cwd: null, phase: 'working' } }, 'oke:worker', 'Job fix-a: x')).toMatch(/none open/)
+  expect(spawnDenied('pm', { ...info, 'fix-b': { phase: 'working' } }, 'oke:worker', 'Job fix-a: x')).toMatch(/none open/)
   // any other subagent is the PM's own business
   for (const type of ['general-purpose', 'Explore', 'fork', 'oke:researcher']) {
     expect(spawnDenied('pm', info, type, 'look around')).toBeNull()
@@ -1695,14 +1748,14 @@ test('the status line row: emoji and numbers, the least needed dropped first, un
   const team = statusBits({ who: 'OKe', orchestrator: true, ctx: 90, waits: 1, working: 2 })
   expect(team.map(b => b.text)).toEqual(['🎼 OKe', '🙋 1', '💬 90%', '🏃 2'])
   expect(team[2]!.color).not.toBe(statusBits({ who: 'x', ctx: 10 })[1]!.color)  // nearly full: another color
-  expect(withOkeRow('orca', 'OKE', 3)).toBe('orca\nOKE')
+  expect(withOkeRow('their line', 'OKE', 3)).toBe('their line\nOKE')
   expect(withOkeRow('a\nb\nc\n', 'OKE', 3)).toBe('a\nb\nc  OKE')  // no row to spare: after the last
   expect(withOkeRow(null, 'OKE', 1)).toBe('OKE')
 })
 
 const STATUS_LINE = {
   plugin: 'oke', component: 'StatusLine', requestId: 'status', surface: 'terminal',
-  props: { text: 'orca line', isManaged: false, isWorking: false, maxRows: 3, columns: 80 },
+  props: { text: 'their line', isManaged: false, isWorking: false, maxRows: 3, columns: 80 },
 } as any
 
 for (const on_ of [true, false]) {
@@ -1722,7 +1775,7 @@ for (const on_ of [true, false]) {
     try {
       await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
       const ui = await $.ui.mount(STATUS_LINE)
-      expect(plainText(drawn)).toBe(on_ ? 'orca line\n👤 toy  💬 34%  🧠 50%  ✨ 3' : 'orca line')
+      expect(plainText(drawn)).toBe(on_ ? 'their line\n👤 toy  💬 34%  🧠 50%  ✨ 3' : 'their line')
       await ui.unmount()
       if (on_) {
         // no row to spare: after the command's row, in what that row leaves of the width
@@ -1800,7 +1853,7 @@ test('a job that finishes shows sparks on its card for a moment', async ($, on) 
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await ui.find({ key: 'spark-calc-sub' })).toBeFalsy()
-    tickBoard = [{ ...BOARD[0], jobs: [{ ...working, phase: 'done', archived: true }] }]
+    tickBoard = [{ ...BOARD[0], jobs: [{ ...working, phase: 'done', ...stepOf('done'), archived: true }] }]
     await clock.advance(10_000)
     expect(await ui.find({ key: 'spark-calc-sub' })).toBeTruthy()
     await clock.advance(4_000)
@@ -1887,6 +1940,21 @@ test('a review round\'s files are not a job PM\'s to write', () => {
   expect(reviewFilesDenied('Write', { file_path: 'C:/oke/jobs/fix-a/plan.md' }, 'C:/oke')).toBeNull()
   expect(reviewFilesDenied('Write', { file_path: 'C:/oke/jobs/fix-a/fix-a-w/x.md' }, 'C:/oke')).toBeNull()
   expect(reviewFilesDenied('Read', { file_path: 'C:/oke/jobs/fix-a/fix-a-rv/report.md' }, 'C:/oke')).toBeNull()
+})
+
+test('OKe\'s state file and its lock are OKe\'s, to every file tool', () => {
+  for (const tool of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']) {
+    expect(stateDenied(tool, { file_path: 'C:\\oke\\state.json' }, 'C:/oke/')).toMatch(/state file/)
+  }
+  expect(stateDenied('Write', { file_path: 'c:/OKE/state.json.lock' }, 'C:/oke')).toMatch(/state file/)
+  expect(stateDenied('NotebookEdit', { notebook_path: '/c/oke/state.json' }, 'C:/oke')).toMatch(/state file/)
+  expect(stateDenied('Write', { file_path: '/home/u/.oke/state.json' }, '/home/u/.oke')).toMatch(/state file/)
+  // case counts off Windows
+  expect(stateDenied('Write', { file_path: '/home/u/.OKE/state.json' }, '/home/u/.oke')).toBeNull()
+  expect(stateDenied('Write', { file_path: 'C:/oke/jobs/j/state.json' }, 'C:/oke')).toBeNull()
+  expect(stateDenied('Read', { file_path: 'C:/oke/state.json' }, 'C:/oke')).toBeNull()
+  expect(stateDenied('Write', { file_path: 'C:/oke/state.json' }, null)).toBeNull()
+  expect(reviewFilesDenied('MultiEdit', { file_path: 'C:/oke/jobs/fix-a/fix-a-rv/report.md' }, 'C:/oke')).toMatch(/review round's files/)
 })
 
 test('a job PM cannot give its own verdict or continue its reviewer; its subagents report for themselves', async ($, on) => {
