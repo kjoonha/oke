@@ -29,7 +29,7 @@ from core import (  # noqa: F401 (shared with basic mode; tests and team code us
     about_problem, pm_name_problem, under, real_dir, memory_snapshot,
     write_pm_assignment, all_keys, records, stdin_text, run_timed, call_timed,
     kill_tree,
-    RUNTIME_NAMES, BASIC_COMMANDS,
+    RUNTIME_NAMES,
 )
 import automate
 import basic
@@ -1283,7 +1283,6 @@ def cmd_pm(args):
                 return fail("PM %s was not renamed, nothing changed: %s. Close what holds it and run this "
                             "again" % (args.name, e))
             entry = state["pms"].pop(args.name)
-            entry.pop("pm", None)
             state["pms"][args.new] = entry
             for j in state["jobs"].values():
                 if j.get("pm") == args.name:
@@ -3367,7 +3366,7 @@ def pm_holds_worktree(job, wait=False):
 
 
 def queued_clean_refusal(job, force):
-    """Why a `job clean` of job `job` queued now would not do it all once it runs (clean_job), or None: without
+    """Why a `job clean` of job `job` queued now would not do it all once it runs (clean_result), or None: without
     --force, git keeps a worktree holding files in no commit (or one git cannot read) and a branch not merged into
     its base. Said at once, never promised and then refused later."""
     if force:
@@ -4933,15 +4932,6 @@ def clean_result(job, force=False):
     return None, out
 
 
-def clean_job(job, force=False):
-    """`job clean <job>` (clean_result), printed."""
-    error, out = clean_result(job, force)
-    if error:
-        return fail(error)
-    print(json.dumps(out, ensure_ascii=False))
-    return 0
-
-
 def goes_with_pm(job, info, state):
     """None when the worktree of finished or cancelled job `job` goes once its job PM closes: a `job clean` waits
     for it (state["cleans"]), or it holds nothing its base lacks (its branch merged into the base, by a handover
@@ -5409,15 +5399,9 @@ def wiki_locked(args):
             if text:
                 sys.stdout.write(text if text.endswith("\n") else text + "\n")
             return 0
-        text = None
         if args.action == "write":
             with io.open(args.source, encoding="utf-8-sig") as f:
                 text = f.read()
-        elif args.action == "patch":
-            text = args.new
-        elif args.action == "memory" and args.op != "remove":
-            text = args.text
-        if args.action == "write":
             print(json.dumps(wiki.write(where, args.page, text, args.base, label, args.note, args.dup_ok,
                                         merging=args.merging or ())))
             return 0

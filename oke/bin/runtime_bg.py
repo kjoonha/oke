@@ -198,9 +198,6 @@ class BgRuntime(object):
         """A person attaches with `claude attach <id>`; a script cannot do it for them."""
         return "claude attach %s" % self.agent(name)["pane_id"]
 
-    def place_for_repo(self, repo, label):
-        return repo
-
     def place_cwd(self, place):
         if os.path.isdir(place):
             return place
@@ -225,9 +222,6 @@ class BgRuntime(object):
             if e.code != "claude_failed":
                 raise  # already stopped: rm still applies
         run_claude(["rm", place])
-
-    def place_for_pm(self, folder, label, near=None):
-        return self.place_for_repo(folder, label)
 
     def place_for_job_pm(self, job, near=None):
         """A job PM's background session runs in the folder its job works in (`job`: {"name", "cwd", "folder",

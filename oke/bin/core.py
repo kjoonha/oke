@@ -588,11 +588,9 @@ def kill_tree(p):
 
 # ---------------------------------------------------------------- basic mode's command line
 
-BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why", "recall", "rules")
-
-
 def main_basic(argv):
-    """`oke <hook|be|learn|learned|forget|undo|why|recall> ...` with core and basic mode alone (oke.py sends them here)."""
+    """`oke <hook|be|learn|learned|forget|undo|why|recall|rules> ...` with core and basic mode alone (oke.py sends
+    them here)."""
     import argparse
     import basic
     parser = argparse.ArgumentParser(prog="oke")

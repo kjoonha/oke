@@ -506,7 +506,7 @@ def find_job(jobs, *words, request=False):
 
 def transcripts(run_dir, home):
     """Session transcripts of this run: every session id OKe recorded (the orchestrator, each job's PM), found
-    under ~/.claude/projects. A job PM's workers and reviewers are its subagents: subagent_transcripts."""
+    under ~/.claude/projects. A job PM's workers and reviewers are its subagents: worker_transcripts."""
     ids = set()
     state = read_json(os.path.join(home, "state.json"), {}) or {}
     records = [state.get("orchestrator") or {}]
@@ -563,16 +563,6 @@ def worker_transcripts(ids):
         for i in sorted(ids or ()):
             found += glob.glob(os.path.join(root, "*", "*", "subagents", "agent-%s.jsonl" % glob.escape(i)))
     return sorted(set(found), key=first_time)
-
-
-def subagent_transcripts(path, ids=None):
-    """The transcripts of the subagents of the session whose transcript is `path` (Claude Code keeps them in
-    `<session id>/subagents/agent-<id>.jsonl` beside it), oldest first; `ids`: only those agents."""
-    folder = os.path.join(path[:-len(".jsonl")], "subagents")
-    found = sorted(glob.glob(os.path.join(folder, "agent-*.jsonl")), key=lambda p: os.path.getmtime(p))
-    if ids is not None:
-        found = [p for p in found if os.path.basename(p)[len("agent-"):-len(".jsonl")] in ids]
-    return found
 
 
 def subagent_rows(job_folder):
