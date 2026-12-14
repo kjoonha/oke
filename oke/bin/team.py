@@ -4175,9 +4175,9 @@ def cmd_planned(args):
     path = plan_header_path(args.slug)
     if path:
         with locked():
-            code, _ = quietly(job_locked, argparse.Namespace(action="path", slug=args.slug, path=path))
-        if code:
-            return code
+            problem = path_locked(load_state(), args.slug, path)[0]
+        if problem:
+            return fail(problem)
     size = plan_size(args.slug)
     if size is None:
         return fail("plan.md's `## Approach` starts with `size: <small|normal|large>`: add it, then run this again")
@@ -4381,10 +4381,9 @@ def new_with_intake(args):
     if problem:
         return fail("%s: nothing made" % problem)
     with locked():
-        code, out = quietly(job_locked, args)
-    if code:
-        return code
-    made = json.loads(out.strip().splitlines()[-1])
+        problem, made = new_locked(load_state(), args)
+    if problem:
+        return fail(problem)
     again = "never `job new` again: job %s exists" % args.slug
     try:
         with io.open(os.path.join(made["job_dir"], "intake.md"), "w", encoding="utf-8", newline="\n") as f:
@@ -5066,79 +5065,91 @@ def archive_locked(state, job):
     return out
 
 
+def new_locked(state, args):
+    """`job new` (args: slug, pm, path) in `state`, saved, under the state lock (the caller holds it). Returns
+    (why not, None) or (None, what `job new` prints)."""
+    home = oke_home()
+    if args.slug != slug(args.slug):
+        return "bad job name %r: use %r" % (args.slug, slug(args.slug)), None
+    job_dir = os.path.join(home, "jobs", args.slug)
+    if args.slug in state["jobs"] or os.path.exists(job_dir):
+        return "job already exists: %s" % args.slug, None
+    if archived_dirs(args.slug):
+        # never a name again: `job clean` and the board read an archived job by its name
+        return "job %s was archived before: pick another job name" % args.slug, None
+    if args.pm not in state["pms"]:
+        return ("no PM %s: pick one of %s, or `$OKE pm add <name> --about \"<what it is for>\"` a new one"
+                % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)")), None
+    os.makedirs(job_dir)
+    state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
+                                "phase_at": time.time(), "base": None}
+    if args.path:
+        try:
+            set_job_path(state, args.slug, args.path)
+        except ValueError as e:
+            os.rmdir(job_dir)
+            del state["jobs"][args.slug]
+            return str(e), None
+    save_state(state)
+    info = state["jobs"][args.slug]
+    out = {"job_dir": job_dir.replace("\\", "/"), "path": info.get("path"),
+           "direct": bool(info.get("direct")) if info.get("path") else None,
+           "pm_job_dir": pm_job_dir(args.slug).replace("\\", "/"),
+           "pm_dir": pm_dir(args.pm).replace("\\", "/"),
+           "pm": args.pm, "pm_agent": args.slug,  # its PM session takes the job's name
+           "wiki": wiki_dir(args.pm).replace("\\", "/"),
+           "shared_wiki": shared_wiki().replace("\\", "/")}
+    if wiki.soul_about(pm_wiki_path(args.pm)) is None:
+        out["no_soul"] = ("PM %s has no soul.md (who it is). Ask the user once for a short description of what "
+                          "this PM is for (at most %d characters, their words), then `$OKE pm soul %s --about "
+                          "\"<it>\"`; the PM works without one until then" % (args.pm, wiki.SOUL_CHARS, args.pm))
+    return None, out
+
+
+def path_locked(state, job, path):
+    """`job path <job> <path>` in `state`, saved, under the state lock (the caller holds it). Returns
+    (why not, None) or (None, what `job path` prints)."""
+    if job not in state["jobs"]:
+        return "unknown job: %s" % job, None
+    info = state["jobs"][job]
+    try:
+        folder = path_facts(path)[1]
+    except ValueError as e:
+        return str(e), None
+    if info.get("path") and normalize_path(folder) == normalize_path(info["path"]):
+        # the same folder (case, slashes): nothing to do, and safe to call at any time
+        return None, {"job": job, "path": info["path"], "direct": bool(info.get("direct")), "unchanged": True}
+    research = is_answer(info) and not info.get("path") \
+        and info.get("phase") not in DONE_PHASES  # an answer: it may find its path at any step
+    started = info.get("worked") or info.get("worktree") or info.get("approved")
+    if (info.get("phase") not in ("intake", "planning") or started) and not research:
+        if is_answer(info):
+            return ("job %s is an answer and has its path %s: it keeps its path; report a "
+                    "question" % (job, info.get("path"))), None
+        return ("job %s has worked in %s: its path stays. Report a question: the user decides on work in %s"
+                % (job, info.get("path"), folder)), None
+    if not info.get("pm") or info["pm"] not in state["pms"]:
+        return "job %s has no PM" % job, None
+    try:
+        set_job_path(state, job, path, branch_taken=(
+            "report a question: branch oke/%(job)s already exists in %(checkout)s (an earlier job); the user "
+            "decides: delete that branch, or cancel this job and start it under another name"))
+    except ValueError as e:
+        return str(e), None
+    save_state(state)
+    return None, {"job": job, "path": info["path"], "direct": bool(info.get("direct"))}
+
+
 def job_locked(args):
     state = load_state()
-    home = oke_home()
-    if args.action == "new":
-        if args.slug != slug(args.slug):
-            return fail("bad job name %r: use %r" % (args.slug, slug(args.slug)))
-        job_dir = os.path.join(home, "jobs", args.slug)
-        if args.slug in state["jobs"] or os.path.exists(job_dir):
-            return fail("job already exists: %s" % args.slug)
-        if archived_dirs(args.slug):
-            # never a name again: `job clean` and the board read an archived job by its name
-            return fail("job %s was archived before: pick another job name" % args.slug)
-        if args.pm not in state["pms"]:
-            return fail("no PM %s: pick one of %s, or `$OKE pm add <name> --about \"<what it is for>\"` a new one"
-                        % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)"))
-        os.makedirs(job_dir)
-        state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
-                                    "phase_at": time.time(), "base": None}
-        if args.path:
-            try:
-                set_job_path(state, args.slug, args.path)
-            except ValueError as e:
-                os.rmdir(job_dir)
-                return fail(str(e))
-        save_state(state)
-        info = state["jobs"][args.slug]
-        out = {"job_dir": job_dir.replace("\\", "/"), "path": info.get("path"),
-               "direct": bool(info.get("direct")) if info.get("path") else None,
-               "pm_job_dir": pm_job_dir(args.slug).replace("\\", "/"),
-               "pm_dir": pm_dir(args.pm).replace("\\", "/"),
-               "pm": args.pm, "pm_agent": args.slug,  # its PM session takes the job's name
-               "wiki": wiki_dir(args.pm).replace("\\", "/"),
-               "shared_wiki": shared_wiki().replace("\\", "/")}
-        if wiki.soul_about(pm_wiki_path(args.pm)) is None:
-            out["no_soul"] = ("PM %s has no soul.md (who it is). Ask the user once for a short description of what "
-                              "this PM is for (at most %d characters, their words), then `$OKE pm soul %s --about "
-                              "\"<it>\"`; the PM works without one until then" % (args.pm, wiki.SOUL_CHARS, args.pm))
+    if args.action in ("new", "path"):
+        problem, out = new_locked(state, args) if args.action == "new" else path_locked(state, args.slug, args.path)
+        if problem:
+            return fail(problem)
         print(json.dumps(out, ensure_ascii=False))
         return 0
     if args.slug not in state["jobs"]:
         return fail("unknown job: %s" % args.slug)
-    if args.action == "path":
-        info = state["jobs"][args.slug]
-        try:
-            folder = path_facts(args.path)[1]
-        except ValueError as e:
-            return fail(str(e))
-        if info.get("path") and normalize_path(folder) == normalize_path(info["path"]):
-            # the same folder (case, slashes): nothing to do, and safe to call at any time
-            print(json.dumps({"job": args.slug, "path": info["path"], "direct": bool(info.get("direct")),
-                              "unchanged": True}, ensure_ascii=False))
-            return 0
-        research = is_answer(info) and not info.get("path") \
-            and info.get("phase") not in DONE_PHASES  # an answer: it may find its path at any step
-        started = info.get("worked") or info.get("worktree") or info.get("approved")
-        if (info.get("phase") not in ("intake", "planning") or started) and not research:
-            if is_answer(info):
-                return fail("job %s is an answer and has its path %s: it keeps its path; report a "
-                            "question" % (args.slug, info.get("path")))
-            return fail("job %s has worked in %s: its path stays. Report a question: the user decides on work in %s"
-                        % (args.slug, info.get("path"), folder))
-        if not info.get("pm") or info["pm"] not in state["pms"]:
-            return fail("job %s has no PM" % args.slug)
-        try:
-            set_job_path(state, args.slug, args.path, branch_taken=(
-                "report a question: branch oke/%(job)s already exists in %(checkout)s (an earlier job); the user "
-                "decides: delete that branch, or cancel this job and start it under another name"))
-        except ValueError as e:
-            return fail(str(e))
-        save_state(state)
-        print(json.dumps({"job": args.slug, "path": info["path"], "direct": bool(info.get("direct"))},
-                         ensure_ascii=False))
-        return 0
     if args.action == "phase":
         problem = phase_locked(state, args.slug, args.phase)
         return fail(problem) if problem else 0
