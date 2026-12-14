@@ -245,6 +245,7 @@ class TestTaskScheduler(Base):
         self.assertEqual(create[7:], ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"])
         body = testutil.read_text(script)
         self.assertIn("automate run", body)
+        self.assertEqual(body.splitlines()[:2], ["@echo off", "chcp 65001 >nul"])  # a non-ASCII path reads as UTF-8
         self.assertIn(os.path.join(self.home, "automations", "nightly", "scheduler.log"), body)
 
     def test_remove_deletes_the_task(self):

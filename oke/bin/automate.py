@@ -185,9 +185,10 @@ def run_script(folder):
     command lives in this file."""
     path = os.path.join(folder, "run.cmd")
     q = lambda x: '"%s"' % x.replace("%", "%%")  # cmd expands %...% even inside quotes
-    body = "@echo off\r\n%s %s automate run %s --scheduled >> %s 2>&1\r\n" % (
+    # cmd reads a batch file in the console code page, line by line: `chcp 65001` first, so the next line, in
+    # UTF-8, keeps a non-ASCII path (a Korean user name in the profile folder) as it is
+    body = "@echo off\r\nchcp 65001 >nul\r\n%s %s automate run %s --scheduled >> %s 2>&1\r\n" % (
         q(sys.executable), q(oke_script()), q(folder), q(os.path.join(folder, "scheduler.log")))
-    # shortcut: cmd reads the file in the console code page; a non-ASCII path may break here
     with io.open(path, "w", encoding="utf-8", newline="") as f:
         f.write(body)
     return path
