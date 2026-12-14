@@ -944,6 +944,34 @@ export function todoLine(jobs: { pending: string | null, phase: string, handover
 }
 
 
+const HEREDOC_DENY = "OKe refused this command: a heredoc with an unquoted delimiter (<<EOF) runs what its text holds " +
+  "in backticks or $( ) as commands, so the text changes, and Claude Code may stop to ask the user about it. " +
+  "Send the same command again with the delimiter quoted (<<'EOF'); nothing else changes."
+
+/** The refusal for a bash command with a heredoc whose delimiter is unquoted and whose text holds a backtick or
+ * `$(`, else null. The shell runs those as commands (markdown's code spans become commands), and a text the
+ * shell reads differently than Claude Code parsed it stops the session at a permission question that bypass
+ * mode does not skip. A quoted delimiter (<<'EOF', <<"EOF", <<\EOF) keeps the text as it is. */
+export function heredocDenied(command: string): string | null {
+  const lines = command.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const ops = [...lines[i].matchAll(/(?<!<)<<(?!<)(-?)[ \t]*([^\s;&|<>()]+)/g)]
+    if (!ops.length) continue
+    // a line's heredocs take the lines after it, one body after the other
+    let j = i + 1
+    for (const m of ops) {
+      const quoted = /['"\\]/.test(m[2])
+      const delim = m[2].replace(/['"\\]/g, '')
+      const body: string[] = []
+      while (j < lines.length && (m[1] ? lines[j].replace(/^\t+/, '') : lines[j]).replace(/\r$/, '') !== delim) body.push(lines[j++])
+      j++
+      if (!quoted && /`|\$\(/.test(body.join('\n'))) return HEREDOC_DENY
+    }
+    i = j - 1
+  }
+  return null
+}
+
 /** The refusal for an Edit or Write of OKe's state file (or its lock) in a team session, else null. */
 export function stateDenied(tool: string, input: any, dir: string | null): string | null {
   if (!dir || !EDIT_TOOLS.includes(tool)) return null
@@ -1910,6 +1938,13 @@ export const register: Register = on => {
         }
         if (denied) {
           logFeedback($, 'deny', `${e.tool} refused to ${role}${sub ? ' subagent' : ''}: ${denied}`, agentName ?? undefined)
+          return { deny: denied }
+        }
+      }
+      if (role && (e.tool === 'Bash' || e.tool === 'Monitor') && typeof e.command === 'string') {
+        const denied = heredocDenied(e.command)
+        if (denied) {
+          logFeedback($, 'deny', `${e.tool} refused to ${role}${sub ? ' subagent' : ''}: unquoted heredoc`, agentName ?? undefined)
           return { deny: denied }
         }
       }

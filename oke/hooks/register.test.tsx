@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand } from './register'
+import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1067,6 +1067,24 @@ test('the orchestrator is refused OKe\'s state file, nothing else, git included'
   tickRole = 'pm'
 })
 
+test('a team session is refused an unquoted heredoc with code in its text, not a quoted one', async ($, on) => {
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p1' })
+  tickRole = 'orchestrator'
+  engine(on, [], [])
+  on('tool.call', () => ({ result: { stdout: '' } }))
+  await $.session.start({ cwd: 'C:/work/toy', surface: 'terminal', isInteractive: true })
+  const call = (e: any) => $.tool.call(e as any) as Promise<any>
+  try {
+    const bad = { tool: 'Bash', command: '$OKE job note fix-a --stdin <<EOF\nThey said: use `uv`.\nEOF' }
+    expect((await call(bad)).deny).toContain("<<'EOF'")
+    expect((await call({ ...bad, command: bad.command.replace('<<EOF', "<<'EOF'") })).deny).toBeUndefined()
+    expect((await call({ tool: 'PowerShell', command: bad.command })).deny).toBeUndefined()
+  } finally {
+    tickRole = 'pm'
+  }
+})
+
 test('after a reload with a role kept in the who atom, a call before session.start is still guarded', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
@@ -2067,4 +2085,23 @@ test('a reviewer the mod has no type for is known by the engine list', async ($,
   const r: any = await $.tool.call({ tool: 'Bash', command: '$OKE job verdict calc-sub pass --round 1', agentId: 'bg1' } as any)
   expect(r.deny).toBeUndefined()
   expect(ran.at(-1).command).toBe('$OKE job verdict --by bg1 calc-sub pass --round 1')
+})
+
+test('an unquoted heredoc whose text holds a backtick or $( is refused; a quoted one passes', () => {
+  const report = (open: string) => `$OKE job report fix-a --text - <<${open}\n## Done\nRun \`pytest -q\` first.\nEOF`
+  expect(heredocDenied(report('EOF'))).toContain("<<'EOF'")
+  expect(heredocDenied(report("'EOF'"))).toBeNull()
+  expect(heredocDenied(report('"EOF"'))).toBeNull()
+  expect(heredocDenied(report('\\EOF'))).toBeNull()
+  // an unclosed $( : the shape that stops a session at Claude Code's question
+  expect(heredocDenied('cat <<EOF | tee note.md\nUse ```total``` and $(echo x\nEOF')).not.toBeNull()
+  expect(heredocDenied('printf "%s\\n" "$(cat <<EOF\nSee `sum(x)`.\nEOF\n)" > note.md')).not.toBeNull()
+  // <<- strips the tabs before its delimiter; plain text, a $VAR and a here-string are left alone
+  expect(heredocDenied('cat <<-EOF\n\tUse `x`.\n\tEOF')).not.toBeNull()
+  expect(heredocDenied('cat <<EOF > a.txt\nhello $HOME\nEOF')).toBeNull()
+  expect(heredocDenied('cat <<< "`x`"')).toBeNull()
+  expect(heredocDenied('echo $((1<<2))')).toBeNull()
+  // the second of two heredocs on a line, and a quoted body whose text names another heredoc
+  expect(heredocDenied("cat <<'A' <<B\n`a`\nA\n`b`\nB")).not.toBeNull()
+  expect(heredocDenied("cat <<'A'\ncat <<B\n`b`\nB\nA")).toBeNull()
 })

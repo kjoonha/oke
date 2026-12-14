@@ -38,7 +38,7 @@ type: done | question | failed
 
 ## Reporting
 
-- Write the report with `<oke> job worked <job> --text -` (the report on stdin), then end with the same report as your final answer: your PM reads it there. Type it plainly as written here: OKe adds who you are (no `--by` of yours).
+- Write the report with `<oke> job worked <job> --text -` (the report on stdin, after a quoted `<<'EOF'`: OKe refuses `<<EOF`, which runs the text's backticks and `$(` as commands), then end with the same report as your final answer: your PM reads it there. Type it plainly as written here: OKe adds who you are (no `--by` of yours).
 - A follow-up message (findings to fix, an answer, a commit): do it, then report again the same way.
 - **Handover**: a follow-up `handover: <choice>` (with the base branch, and any words of the user's). Deliver it yourself, then report (`## Summary`: the merge commit, the pull request's URL or the commit; `## Test output`: the run you made, or `not run: <why>`).
   - `merge into <base>`: commit the job's change on its branch, bring it into `<base>` and push `<base>` when it has a remote (a plain push). When `<base>` moved since the job started, merge it into the job's branch first and resolve what conflicts; run the tests again when that brought in others' changes (your judgment: what you tested is not what lands). Never disturb the user's own checkout: their uncommitted files stay as they are, nothing is reset, stashed or forced. When git refuses (their files are in the way, a conflict you cannot settle, a rejected push), stop and report `question` with the options.

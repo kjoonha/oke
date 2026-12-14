@@ -9,6 +9,9 @@ stuck). A job PM's name is its job's.
 2. At a dialog: a folder-trust dialog in its own folder (`Do you trust the files in this folder?`) gets
    `$OKE keys <job> enter` (Esc there ends its session); a permission question for what its job needs gets
    `$OKE keys <job> enter`, anything else `$OKE keys <job> esc`. Never a second key for the same dialog.
+   A question that says Claude Code `can't be sure it read this command the way the shell will` (or `could not
+   be checked for dangerous rm operations`) is never yours to allow, whatever the command: `$OKE keys <job> esc`.
+   The job PM sends the command again in plain syntax (a quoted heredoc, `<<'EOF'`).
 3. Its last turn shows `Interrupted` (someone pressed Esc) and its prompt waits empty: the turn was cut, not
    ended. SendMessage it `Job <job>: continue` once; that is all.
 4. Grey text in its input box is Claude Code's suggestion of a next message, not something typed: it was never
