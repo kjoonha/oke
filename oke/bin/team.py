@@ -341,6 +341,15 @@ def launcher_bypasses():
     return False
 
 
+def agent_env(folder):
+    """The env every job PM's settings carry, lean or not. OKE_HOME: a herdr pane does not inherit it (the skills
+    say $OKE_HOME, and without it the agent's mod looked its job up in ~/.oke: "unknown job", seen live).
+    OKE_TEAM: basic mode's hooks skip a team agent. OKE_ROLE and OKE_FOLDER: its mod knows the session is this
+    job PM from its start, before spawn has recorded the agent (`folder`: its jobs/<job>/pm, where its settings
+    go). child_env drops the last two, so nothing the PM starts takes them for its own."""
+    return {"OKE_HOME": oke_home(), "OKE_TEAM": "1", "OKE_ROLE": "pm", "OKE_FOLDER": folder.replace("\\", "/")}
+
+
 def write_lean_settings(folder, plugins=(), dirs=(), bypass=False, allow=()):
     """Settings for a lean session (a job PM): only the user's herdr hooks (herdr learns the session
     id from them), PreToolUse guards, deny rules, env, and the plugins
@@ -354,8 +363,7 @@ def write_lean_settings(folder, plugins=(), dirs=(), bypass=False, allow=()):
             hooks[event] = kept
     env = dict(user.get("env") or {}, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)  # the user's own mods would load in every child
-    env["OKE_TEAM"] = "1"  # basic mode's hooks skip a team agent
-    env["OKE_HOME"] = oke_home()  # the skills say $OKE_HOME; a herdr pane does not inherit it
+    env.update(agent_env(folder))
     settings = {"hooks": hooks, "env": env}
     if bypass:
         # the user accepted bypass mode for the orchestrator; a lean child does not read that acceptance
@@ -395,9 +403,7 @@ def write_dirs_settings(folder, dirs, allow=()):
     settings = {"permissions": {"additionalDirectories": list(dirs)}}
     if allow:
         settings["permissions"]["allow"] = list(allow)
-    # as a lean child's: a herdr pane does not inherit OKE_HOME, and without it the agent's mod looked
-    # its job up in ~/.oke ("unknown job": seen live); basic mode's hooks skip a team agent
-    settings["env"] = dict(OKE_HOME=oke_home(), OKE_TEAM="1")
+    settings["env"] = agent_env(folder)  # as a lean child's
     write_private(path, json.dumps(settings, indent=2, ensure_ascii=False))
     return path
 

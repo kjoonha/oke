@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
+import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1116,6 +1116,11 @@ test('the first prompt names the role and folder', () => {
   expect(promptRole('Call the Skill tool with the oke:worker skill. Do that first, '
     + 'then read your assignment file /h/jobs/j/j-w1/assignment.md and your board.md, and continue.')).toBeNull()
   expect(promptRole('please use the oke skill')).toBeNull()
+  // a job PM's settings name it from its start (team.agent_env)
+  expect(envRole('pm', 'C:\\Users\\A B\\.oke\\jobs\\j\\pm')).toEqual({ role: 'pm', folder: 'C:/Users/A B/.oke/jobs/j/pm' })
+  expect(envRole(undefined, '/h/jobs/j/pm')).toBeNull()
+  expect(envRole('pm', undefined)).toBeNull()
+  expect(envRole('orchestrator', '/h')).toBeNull()
   // a job PM: its folder is its job's (oke.py's FIRST_PROMPT)
   expect(promptRole('You are OKe PM fix-a, the PM of job fix-a only (role calc). Your oke:pm skill and your role\'s '
     + 'standing assignment are in your system prompt already: do not load the skill. Your job\'s assignment is '

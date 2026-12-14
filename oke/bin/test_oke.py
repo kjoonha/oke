@@ -894,8 +894,10 @@ class TestSpawn(SpawnBase):
         self.assertEqual(args[args.index("--model") + 1], "opus")
         picked = oke.launch_args(c, self.home, "/p", header={"model": "sonnet"})
         self.assertEqual(picked[picked.index("--model") + 1], "sonnet")  # the job's assignment chose it
-        self.assertEqual(lean["env"], {"PYTHONUTF8": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-                                       "OKE_TEAM": "1", "OKE_HOME": oke.oke_home()})
+        # its role and folder too: its mod knows it is this job PM from its start, before spawn records it
+        role = {"OKE_TEAM": "1", "OKE_HOME": oke.oke_home(), "OKE_ROLE": "pm",
+                "OKE_FOLDER": self.home.replace("\\", "/")}
+        self.assertEqual(lean["env"], dict(role, PYTHONUTF8="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"))
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
         self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
         self.assertNotIn("--add-dir", args)
@@ -907,7 +909,7 @@ class TestSpawn(SpawnBase):
             ps = json.load(f)
         self.assertEqual(ps["permissions"]["additionalDirectories"], [self.home, c["wiki_path"], "/"])
         # a herdr pane does not inherit OKE_HOME: without it the mod read ~/.oke ("unknown job": seen live)
-        self.assertEqual(ps["env"], {"OKE_HOME": oke.oke_home(), "OKE_TEAM": "1"})
+        self.assertEqual(ps["env"], role)
         self.assertNotIn("promptSuggestionEnabled", lean)  # a message goes in with SendMessage: no typing
         w = oke.launch_args(c, self.home, "/p")
         self.assertTrue({"Agent", "WebFetch", "WebSearch", "TaskGet"} <= set(w[w.index("--tools") + 1].split(",")))

@@ -978,6 +978,19 @@ export function stateDenied(tool: string, input: any, dir: string | null): strin
 }
 
 
+/** The role and folder a job PM's settings set (OKE_ROLE, OKE_FOLDER: team.agent_env), else null. */
+export function envRole(role: string | undefined, dir: string | undefined): { role: string, folder: string } | null {
+  return role === 'pm' && dir ? { role, folder: fwd(dir) } : null
+}
+
+/** This session works as `said`: known before the tick has it, it stays until spawn has recorded the agent. */
+async function nameRole($: any, said: { role: string, folder: string }) {
+  role = said.role
+  folder = said.folder
+  named = true
+  await update($, who, () => ({ role: said.role, folder: said.folder, named: true }))
+}
+
 /** The role and folder an OKe first prompt names, else null: the mod knows
  * them from the first turn on, before `oke spawn` has recorded the agent. A job PM's folder is its job's
  * `jobs/<job>/pm`, where its assignment is. */
@@ -1844,6 +1857,10 @@ export const register: Register = on => {
         // would wait for good (seen live: a PM reloaded at a turn's end got no job for an hour). A
         // turn still running takes a submitted prompt after it ends.
         if (inTurn === null) inTurn = false
+      } else {
+        // a job PM OKe started: its settings say so (team.agent_env), before spawn has recorded the agent
+        const said = envRole(await $.env.get('OKE_ROLE'), await $.env.get('OKE_FOLDER'))
+        if (said) await nameRole($, said)
       }
     }
     await tick($)
@@ -2186,13 +2203,9 @@ export const register: Register = on => {
     inTurn = true
     quietUntil = 0  // the person typed after their Esc: the next turn's end delivers as usual
     // a new PM's first turn can run before spawn records it: its guardrails hold from the first tool call
+    // its first prompt names it too: a background session in a folder not trusted yet gets no settings env
     const said = role === null ? promptRole(String((e as any).text ?? '')) : null
-    if (said) {
-      role = said.role
-      folder = said.folder
-      named = true
-      await update($, who, () => ({ role: said.role, folder: said.folder, named: true }))
-    }
+    if (said) await nameRole($, said)
     // a plain session: what its PM learned elsewhere goes in beside the prompt (the mod, not a hook, so a
     // prompt with no news starts no Python)
     const found = await firstRecall($, String((e as any).text ?? ''))
