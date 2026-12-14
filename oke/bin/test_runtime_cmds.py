@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import unittest
+from unittest import mock
 
 import team as oke
 import runtime_herdr
@@ -113,6 +114,27 @@ class TestRuntimeCommands(SpawnBase):
         self.fake({"pane get": [moved], "agent list": [J({"agents": []})]})
         self.assertFalse(rt.close_spare("w8:p1", self.repo))
         self.assertFalse(self.closes())
+
+    def test_the_spare_shell_closes_with_the_last_open_job_of_its_repository(self):
+        # seen live: a job kept its worktree for a pull request; its PM's tab closed, the repository's shell stayed
+        state = {"jobs": {"a": {"git_key": "k", "worktree": {"path": "wa", "spare": "w8:p1"}},
+                          "b": {"git_key": "k", "worktree": {"path": "wb"}},
+                          "c": {"git_key": "other", "worktree": {"path": "wc"}}}}
+        with mock.patch.object(oke, "repo_dir", return_value=self.repo):
+            self.assertIsNone(oke.hand_on_spare(state, "a"))  # b still works under that workspace: b gets it
+            self.assertNotIn("spare", state["jobs"]["a"]["worktree"])  # the archive keeps none
+            self.assertEqual(state["jobs"]["b"]["worktree"]["spare"], "w8:p1")
+            del state["jobs"]["a"]
+            self.assertEqual(oke.hand_on_spare(state, "b"), ["w8:p1", oke.native_path(self.repo)])
+        closed = []
+
+        class Rt(object):
+            def close_spare(self, pane, folder):
+                closed.append((pane, folder))
+        with mock.patch.object(oke, "places", return_value=Rt()):
+            res = oke.close_spare_of({"archived": "x", "close_spare": ["w8:p1", self.repo]})
+        self.assertEqual(closed, [("w8:p1", self.repo)])
+        self.assertEqual(res, {"archived": "x"})
 
     def test_the_repositorys_workspace_is_found_by_a_pane_else_opened_first(self):
         self.job("fix-a", "working")

@@ -507,8 +507,19 @@ def cmd_extract(args):
         core.unlock("learn-" + session)
 
 
-def extract_locked(session):
-    """The extraction of `cmd_extract`, for a caller that holds the `learn-<session>` lock."""
+def pm_lock_name(pm):
+    """The lock one PM's extractions take in turn (`_shared`: sessions bound to no PM, the orchestrator's)."""
+    return "learn-pm-" + (pm or "_shared")
+
+
+def extract_locked(session, pm_wait=TIMEOUT + 30):
+    """The extraction of `cmd_extract`, for a caller that holds the `learn-<session>` lock.
+
+    The extractor's prompt, its model call and the curator run under the session's PM's lock
+    (pm_lock_name), waited for up to `pm_wait` seconds: an extraction starts from what the PM's last
+    one wrote, so two sessions of one PM never both add the same fact in their own words (seen live:
+    three job PMs of one role, done at once, each added the test command). Not taken in time (another
+    extraction of the PM hangs), the part stays unread for the next try."""
     rec = basic.read_session(session)  # under the lock: the offset the last extraction left
     if not rec or not rec.get("transcript"):
         return core.fail("no transcript known for session %s" % session)
@@ -547,24 +558,38 @@ def extract_locked(session):
     if text.strip() and meta["cwd"]:  # where the session ran: a fact's files are relative to its repository
         text = "session folder: %s%s\n%s" % (meta["cwd"], " (git branch %s)" % meta["branch"] if meta["branch"] else "",
                                              text)
-    if text.strip():
-        try:
-            answer = run_model(build_prompt(rec, text), session)
-        except RuntimeError as e:
-            note("extract %s failed: %s" % (session, e))
-            if not isinstance(e, NotStarted):  # a call that ran and gave nothing useful was billed:
-                try:  # the Stop hook waits for `every_kb` more before it pays again
-                    basic.touch_session(session, failed_at=os.path.getsize(rec["transcript"]))
-                except (IOError, OSError):
-                    pass
-            return core.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
-        if answer["items"] or answer["journal"]:
-            os.makedirs(queue_dir(), exist_ok=True)
-            name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
-            # a journal alone names no PM: it never makes one (choose_pm keeps the session's own)
-            core.write_json_atomic(os.path.join(queue_dir(), name),
-                                  {"session": session, "pm": answer.get("pm") if answer["items"] else None,
-                                   "items": answer["items"], "journal": answer["journal"], "meta": meta})
+    if not text.strip():
+        basic.touch_session(session, offset=new_offset, failed_at=None)
+        return apply_queue()
+    lock = pm_lock_name(rec.get("pm"))
+    if not core.wait_lock(lock, pm_wait):
+        note("extract %s waits: another extraction for %s held its lock over %d s" % (session, rec.get("pm") or "the shared wiki", pm_wait))
+        return core.fail("learn extract: another extraction of the same PM is running")
+    try:
+        return extract_turn(session, rec, text, meta, new_offset)
+    finally:
+        core.unlock(lock)
+
+
+def extract_turn(session, rec, text, meta, new_offset):
+    """extract_locked's model call and curator, under the PM's lock."""
+    try:
+        answer = run_model(build_prompt(rec, text), session)
+    except RuntimeError as e:
+        note("extract %s failed: %s" % (session, e))
+        if not isinstance(e, NotStarted):  # a call that ran and gave nothing useful was billed:
+            try:  # the Stop hook waits for `every_kb` more before it pays again
+                basic.touch_session(session, failed_at=os.path.getsize(rec["transcript"]))
+            except (IOError, OSError):
+                pass
+        return core.fail("learn extract: %s" % e)  # the offset stays: the next try reads it again
+    if answer["items"] or answer["journal"]:
+        os.makedirs(queue_dir(), exist_ok=True)
+        name = "%s-%s.json" % (time.strftime("%Y%m%dT%H%M%S"), session)
+        # a journal alone names no PM: it never makes one (choose_pm keeps the session's own)
+        core.write_json_atomic(os.path.join(queue_dir(), name),
+                              {"session": session, "pm": answer.get("pm") if answer["items"] else None,
+                               "items": answer["items"], "journal": answer["journal"], "meta": meta})
     basic.touch_session(session, offset=new_offset, failed_at=None)
     return apply_queue()
 

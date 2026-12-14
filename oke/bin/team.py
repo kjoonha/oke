@@ -3154,7 +3154,8 @@ def cmd_job(args):
         if code:
             return code
         # closed for good: its PM's session closes and its folder goes to the archive (seen live: a
-        # cancelled job stayed open, and the orchestrator brought it up at every start). Its worktree stays.
+        # cancelled job stayed open, and the orchestrator brought it up at every start). Its worktree stays when it
+        # holds work (goes_with_pm): commits its base lacks or files in no commit
         try:
             res = archive_job(args.slug)
         except (IOError, OSError, StateError) as e:
@@ -3210,21 +3211,22 @@ def archive_job(job):
     if left or own_pm_calls(job) or not pm_gone_within(job):
         return defer_archive(job, left)
     with locked():
-        res = archive_locked(load_state(), job)
+        res = close_spare_of(archive_locked(load_state(), job))
     return dict(defer_archive(job, None), held=True) if res.get("held") else res
 
 
 def worktree_outcome(job, info, state):
-    """What becomes of finished job `job`'s worktree once it is archived: {"worktree_closing"} (delivered: OKe
-    removes it once the job PM closes), {"kept_worktree"} (with why), or {} (none)."""
+    """What becomes of finished or cancelled job `job`'s worktree once it is archived: {"worktree_closing"} (delivered,
+    or no work in it: OKe removes it once the job PM closes), {"kept_worktree"} (with why), or {} (none)."""
     wt = (info.get("worktree") or {}).get("path")
     if not (wt and info.get("git_key") and not info.get("worktree_removed")):
         return {}
     why_kept = goes_with_pm(job, info, state)
     if why_kept is None:
         # seen live: after a handover merge the orchestrator told the user to merge a branch merged already
-        return {"worktree_closing": "%s (branch %s, delivered: OKe removes the worktree once the job PM closes; "
-                                    "the user merges and cleans nothing)" % (wt, job_branch(job))}
+        why = "delivered" if info.get("phase") == "done" else "the cancelled job left no work in it"
+        return {"worktree_closing": "%s (branch %s, %s: OKe removes the worktree once the job PM closes; "
+                                    "the user merges and cleans nothing)" % (wt, job_branch(job), why)}
     return {"kept_worktree": "%s (branch %s, %s: remove it with `$OKE job clean %s` when the user says so)" % (
         wt, job_branch(job), why_kept, job)}
 
@@ -3289,7 +3291,7 @@ def archive_later():
             continue
         try:
             with locked():
-                res = archive_locked(load_state(), job)
+                res = close_spare_of(archive_locked(load_state(), job))
         except (IOError, OSError) as e:
             res = {"job": job, "error": str(e)}
         if res.get("held"):
@@ -4764,7 +4766,7 @@ def kept_worktree(kept):
 def kept_worktrees(state=None):
     """[{job, path, branch, done}] of archived jobs whose worktree is still there for the user
     (newest archive of a name wins). `branch`: oke/<job> while it exists (else None); `done`:
-    the job finished (a cancelled job's worktree is kept too). A done code job with a branch is
+    the job finished (a cancelled job's worktree that holds work is kept too). A done code job with a branch is
     one a new request may continue. A worktree whose removal is queued (`cleans`: merged, it goes once its job
     PM is closed) is none: seen live, listed after its archive, and offered to continue from."""
     state = load_state() if state is None else state
@@ -4940,18 +4942,16 @@ def clean_job(job, force=False):
 
 
 def goes_with_pm(job, info, state):
-    """None when the worktree of finished job `job` goes once its job PM closes: a `job clean` waits for it
-    (state["cleans"]), or its branch is merged into its base already (a handover merge), which queues that clean
-    in `state` (the caller saves it): a merged branch is nothing for the user to merge. Else why it stays."""
+    """None when the worktree of finished or cancelled job `job` goes once its job PM closes: a `job clean` waits
+    for it (state["cleans"]), or it holds nothing its base lacks (its branch merged into the base, by a handover
+    merge or as it has no commit of its own, and no file in no commit), which queues that clean in `state` (the
+    caller saves it). Else why it stays (seen live: a cancelled job left a clean worktree at its base's commit)."""
     queued = [c for c in state.get("cleans") or [] if isinstance(c, dict) and c.get("job") == job]
     if queued:
         # what the queued clean will do once it runs: a file it would refuse over keeps the worktree
         refusal = queued_clean_refusal(job, queued[-1].get("force"))
         return "a `job clean` waits, but %s" % refusal if refusal else None
-    if info.get("phase") != "done":
-        return "the cancelled job's work"
-    if not (info.get("worked") or info.get("reviewed")):
-        return "nothing committed to it yet"
+    whose = "the cancelled job's " if info.get("phase") != "done" else ""
     main = native_path(repo_dir(info["git_key"]) or "")
     if not main or not os.path.isdir(main):
         return "its repository %s is not there" % (main or "?")
@@ -4959,7 +4959,8 @@ def goes_with_pm(job, info, state):
     if not branch_exists(main, branch):
         return "its branch is gone"
     if not branch_merged(main, base, branch):
-        return "not merged into %s: for the user to merge" % base
+        return ("%scommits are not in %s: the user's to keep or delete" % (whose, base) if whose
+                else "not merged into %s: for the user to merge" % base)
     wt = native_path((info.get("worktree") or {}).get("path") or "")
     if os.path.isdir(wt):
         code, head = git_out(wt, "rev-parse", "HEAD")
@@ -4969,8 +4970,9 @@ def goes_with_pm(job, info, state):
         code, names = status_names(wt, each_file=False, ignored=True)
         if code != 0 or names:
             shown = names_list(names)
-            return "merged into %s; the worktree holds files in no commit (%s): the user's to keep or delete" % (
-                base, shown or "git could not say which")
+            return "%s; the worktree holds files in no commit (%s): the user's to keep or delete" % (
+                "%snothing beyond %s committed" % (whose, base) if whose else "merged into %s" % base,
+                shown or "git could not say which")
     queue_put(state, "cleans", job, force=False)
     return None
 
@@ -4985,6 +4987,36 @@ def archive_refusal(job, state):
         return None
     return ("job %s is %s, not done or failed: archive only a finished job (`job phase %s done` first, "
             "or cancel it)" % (job, info.get("phase"), job))
+
+
+def hand_on_spare(state, job):
+    """The repository workspace's first shell that OKe opened for job `job`'s worktree (its `spare`) outlives the
+    job while another open job of the repository has a worktree there: that job gets it, to close with its own end.
+    Else it is for the caller to close now ([pane, main checkout]; seen live: the shell stayed open after the
+    job's PM and worktree tab closed). Either way the archived job keeps none, so a later `job clean` never
+    closes a pane whose id herdr gave to another."""
+    info = state["jobs"].get(job) or {}
+    wt = info.get("worktree") or {}
+    spare = wt.pop("spare", None)
+    if not spare or not info.get("git_key"):
+        return None
+    for other, o in sorted(state["jobs"].items()):
+        if other != job and o.get("git_key") == info["git_key"] and (o.get("worktree") or {}).get("path"):
+            o["worktree"]["spare"] = spare
+            return None
+    return [spare, native_path(repo_dir(info["git_key"]) or "")]
+
+
+def close_spare_of(res):
+    """archive_locked's result, after the shell it named (`close_spare`, hand_on_spare) is closed."""
+    spare = res.pop("close_spare", None)
+    rt = places() if spare else None
+    if hasattr(rt, "close_spare"):
+        try:
+            rt.close_spare(*spare)
+        except HerdrError:
+            pass  # herdr is gone: so is the pane
+    return res
 
 
 def archive_locked(state, job):
@@ -5024,6 +5056,7 @@ def archive_locked(state, job):
                     os.remove(path)
                 except OSError:
                     pass
+        spare = hand_on_spare(state, job)
         try:  # what it was (its worktree and branch): `job clean` and a job continuing it ask
             write_json_atomic(os.path.join(dst, "job.json"), state["jobs"][job])
         except (IOError, OSError):
@@ -5033,6 +5066,8 @@ def archive_locked(state, job):
             done[job] = {"pm": key, "folder": dst}
             write_json_atomic(board_done_path(), done)
     out = dict(worktree_outcome(job, state["jobs"][job], state), job=job, archived=dst)
+    if os.path.isdir(dst) and spare:
+        out["close_spare"] = spare
     state["jobs"].pop(job)
     save_state(state)
     if cleaned:

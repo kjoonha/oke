@@ -138,7 +138,7 @@ def file_before_switch(session, rec):
         name = "learn-" + session
         held = core.wait_lock(name, LOCK_WAIT)
         if held:
-            learn.extract_locked(session)
+            learn.extract_locked(session, pm_wait=LOCK_WAIT)
     except Exception as e:  # noqa: BLE001 - the rebind goes on; the failure is kept as feedback
         core.log_crash("extraction before a PM switch", e)
     finally:

@@ -98,6 +98,49 @@ class TestExtract(LearnBase):
                            "content": "KeyError: SHOP_ENV\nSECRET-TOOL-OUTPUT"}]),
             line("assistant", "Set SHOP_ENV=test first."))
 
+    def test_two_sessions_of_one_pm_extract_in_turn_the_second_seeing_the_first(self):
+        # seen live: three job PMs of one role finished at once, each added the test command in its own words
+        import threading
+        self.add_pm("shop", "the shop code")
+        self.story()
+        self.bind("s1", pm="shop")
+        other = self.path("t2.jsonl")
+        shutil.copy(self.transcript, other)
+        basic.touch_session("s2", pm="shop", transcript=other)
+        prompts, second = [], []
+
+        def model(prompt, session=None):
+            prompts.append((session, prompt))
+            if session == "s1":
+                t = threading.Thread(target=lambda: second.append(learn.extract_locked("s2")))
+                t.start()
+                t.join(0.5)
+                self.assertTrue(t.is_alive())  # s2 waits for s1's turn, its model not yet called
+                self.assertEqual([s for s, _ in prompts], ["s1"])
+                second.append(t)
+                return {"pm": None, "items": [{"target": "memory", "text": "Run the shop tests with SHOP_ENV=test pytest -q"}],
+                        "journal": []}
+            return {"pm": None, "items": [], "journal": []}
+
+        with mock.patch.object(learn, "run_model", model):
+            self.assertEqual(learn.extract_locked("s1"), 0)
+            second[0].join(10)
+        self.assertEqual([s for s, _ in prompts], ["s1", "s2"])
+        self.assertIn("SHOP_ENV=test pytest -q", prompts[1][1])  # s2's extractor saw s1's line
+        self.assertEqual(second[1], 0)
+
+    def test_an_extraction_that_cannot_take_its_pms_turn_leaves_the_part_unread(self):
+        self.add_pm("shop", "the shop code")
+        self.story()
+        self.bind("s1", pm="shop")
+        self.assertTrue(core.try_lock(learn.pm_lock_name("shop")))
+        try:
+            with mock.patch.object(learn, "run_model", side_effect=AssertionError("no model call")):
+                self.assertNotEqual(learn.extract_locked("s1", pm_wait=0.2), 0)
+        finally:
+            core.unlock(learn.pm_lock_name("shop"))
+        self.assertEqual(self.offset("s1"), 0)
+
     def test_extract_applies_what_the_model_found_and_moves_the_offset(self):
         self.add_pm("backend", "the API and its database")
         self.story()

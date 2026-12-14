@@ -189,14 +189,45 @@ class TestReviewedInPlace(DoneBase):
 
 
 class TestCancelledKept(DoneBase):
-    def test_a_cancelled_jobs_worktree_is_not_for_merging(self):
+    def test_a_cancelled_jobs_worktree_with_work_stays_and_is_not_for_merging(self):
         os.environ["OKE_RUNTIME"] = "bg"
-        self.worktree()
+        self.git(self.repo, "branch", "-f", "oke/fix-a", self.git_out(self.repo, "rev-parse", "HEAD").strip())
+        wt = self.worktree()
+        with io.open(os.path.join(wt, "half.py"), "w", encoding="utf-8") as f:
+            f.write(u"x = 1\n")  # work nobody committed
         self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)  # it archives the job too
-        self.assertIn("kept_worktree", json.loads(self.out.strip().splitlines()[-1]))
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertIn("kept_worktree", out)
+        self.assertIn("half.py", out["kept_worktree"])
         self.assertNotIn("for the user to merge", self.out)
         self.assertEqual([k["done"] for k in oke.kept_worktrees()], [False])
         self.assertFalse([j for r in oke.board_tree(oke.load_state(), []) for j in r["jobs"]])  # no done card
+        oke.clean_later()
+        self.assertTrue(os.path.isdir(wt))
+
+    def test_a_cancelled_jobs_commits_keep_its_worktree(self):
+        os.environ["OKE_RUNTIME"] = "bg"
+        wt = self.worktree()
+        self.commit_in(wt, "half.py", "x = 1\n", "half of it")
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertIn("commits are not in", out["kept_worktree"])
+        self.assertNotIn("cleans", oke.load_state())
+
+    def test_a_cancelled_jobs_worktree_that_holds_no_work_goes(self):
+        # seen live: a cancelled job left its worktree, clean at its base's commit, and its branch
+        os.environ["OKE_RUNTIME"] = "bg"
+        base = self.git_out(self.repo, "rev-parse", "HEAD").strip()
+        self.git(self.repo, "branch", "-f", "oke/fix-a", base)  # nothing done on it yet
+        wt = self.worktree()
+        self.assertEqual(self.cli("job", "cancel", "fix-a"), 0, self.err)
+        out = json.loads(self.out.strip().splitlines()[-1])
+        self.assertNotIn("kept_worktree", out)
+        self.assertIn("left no work", out["worktree_closing"])
+        self.assertEqual(oke.kept_worktrees(), [])
+        oke.clean_later()
+        self.assertFalse(os.path.isdir(wt))
+        self.assertEqual(self.git_out(self.repo, "branch", "--list", "oke/fix-a").strip(), "")
 
 
 class TestClean(DoneBase):
