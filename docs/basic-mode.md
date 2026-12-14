@@ -64,9 +64,23 @@ Optional. Only the values you set override the defaults. OKe keeps its files in 
 
 Team keys (`models`, `lean_launch`, ...) are in [team-mode.md](team-mode.md).
 
+## Search in your language (optional embeddings)
+
+Without anything more, `oke recall` and the first-prompt search match words. `oke setup embeddings` adds a small local multilingual model (multilingual-e5-small, about 120 MB) so a question in one language finds a wiki line written in another: a Korean question finds an English line. Search then ranks by both, words and meaning (fused by rank), and a question made only of identifiers (`add_tax`, `SHOP_ENV`) still ranks by words alone. Nothing leaves the machine.
+
+```
+oke setup embeddings                 # install online: a venv with onnxruntime, tokenizers and numpy, and the model
+oke setup embeddings --status        # what is installed, and a test encode
+oke setup embeddings --remove        # delete the venv, the model and the cache
+```
+
+The packages go into a venv of their own (`~/.oke/venv`, or under `$OKE_EMBED_HOME`), made by the Python that runs OKe: your system Python is never touched. The vectors are a cache in SQLite (`~/.oke/index`); the markdown stays the source of truth, and a missing or broken cache only means search by words.
+
+Offline (an air-gapped machine): on a machine with internet, `oke setup embeddings --bundle DIR --platform linux --python 3.11` puts the wheels and the model in one folder for that platform and Python version. Carry the folder over (FTP is fine) and run `oke setup embeddings --from DIR`.
+
 ## Install (offline, e.g. an air-gapped cluster)
 
-On a machine with internet, make one bundle. This folder is the whole install (no packages, no daemon, no database). `core.autocrlf=false` keeps LF line endings even when you build it on Windows.
+On a machine with internet, make one bundle. This folder is the whole install (no packages, no daemon, no database); the optional embeddings bundle separately, below. `core.autocrlf=false` keeps LF line endings even when you build it on Windows.
 
 ```
 git -c core.autocrlf=false archive --format=tar.gz -o oke.tar.gz HEAD .claude-plugin oke

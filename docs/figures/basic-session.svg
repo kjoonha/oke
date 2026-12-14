@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="593" viewBox="0 0 1560 593">
+<defs><filter id="sh" x="-5%%" y="-5%%" width="110%%" height="120%%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000" flood-opacity="0.35"/></filter></defs>
+<rect x="4" y="4" width="1212.4" height="585" rx="10" fill="#15141b" filter="url(#sh)"/>
+<g transform="translate(22,20)">
+<circle cx="0" cy="0" r="5.5" fill="#ff5f57"/>
+<circle cx="18" cy="0" r="5.5" fill="#febc2e"/>
+<circle cx="36" cy="0" r="5.5" fill="#28c840"/>
+</g><text x="610.2" y="24" fill="#8f8aa3" font-family="JetBrains Mono, Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace" font-size="12.5" text-anchor="middle">Claude Code · ~/shop</text>
+<g font-family="JetBrains Mono, Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace" font-size="13.6">
+<rect x="18.0" y="48.0" width="17.4" height="17.4" fill="#373737"/>
+<rect x="34.8" y="48.0" width="168.6" height="17.4" fill="#373737"/>
+<rect x="202.8" y="48.0" width="1000.2" height="17.4" fill="#373737"/>
+<text x="18.0" y="61.3" fill="#999999" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">❯ </text>
+<text x="34.8" y="61.3" fill="#ffffff" textLength="168.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Run the price tests.</text>
+<text x="18.0" y="95.3" fill="#4eba65" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">●</text>
+<text x="34.8" y="95.3" fill="#d9d6e3" font-weight="700" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Bash</text>
+<text x="68.4" y="95.3" fill="#d9d6e3" textLength="369.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(python &quot;~/oke/bin/oke.py&quot; be shop --session</text>
+<text x="18.0" y="112.3" fill="#d9d6e3" textLength="352.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">      27902b3c-4152-4378-afe8-442da1b139…)</text>
+<text x="18.0" y="129.3" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  ⎿  </text>
+<text x="60.0" y="129.3" fill="#d9d6e3" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">{</text>
+<text x="18.0" y="146.3" fill="#d9d6e3" textLength="478.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">       &quot;session&quot;: &quot;27902b3c-4152-4378-afe8-442da1b139b1&quot;,</text>
+<text x="18.0" y="163.3" fill="#d9d6e3" textLength="168.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">       &quot;pm&quot;: &quot;shop&quot;,</text>
+<text x="60.0" y="180.3" fill="#d9d6e3" opacity="0.6" textLength="252.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">… +13 lines (ctrl+o to expand)</text>
+<text x="18.0" y="197.3" fill="#999999" textLength="210.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  ⎿  Allowed by auto mode</text>
+<text x="18.0" y="231.3" fill="#ffffff" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">●</text>
+<text x="26.4" y="231.3" fill="#d9d6e3" textLength="168.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> I&#x27;m working as the </text>
+<text x="194.4" y="231.3" fill="#d9d6e3" font-weight="700" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">shop</text>
+<text x="228.0" y="231.3" fill="#d9d6e3" textLength="294.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> PM. I&#x27;ll run only the price tests.</text>
+<text x="18.0" y="265.3" fill="#4eba65" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">●</text>
+<text x="34.8" y="265.3" fill="#d9d6e3" font-weight="700" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Bash</text>
+<text x="68.4" y="265.3" fill="#d9d6e3" textLength="428.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">(SHOP_ENV=test python -m pytest tests/test_shop.py)</text>
+<text x="18.0" y="282.3" fill="#999999" textLength="42.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  ⎿  </text>
+<text x="60.0" y="282.3" fill="#d9d6e3" textLength="663.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">============================= test session starts =============================</text>
+<text x="18.0" y="299.3" fill="#d9d6e3" textLength="546.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">     platform win32 -- Python 3.13.17, pytest-9.2.0, pluggy-1.7.0</text>
+<text x="18.0" y="316.3" fill="#d9d6e3" textLength="294.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">     rootdir: C:\oke-demo\run1\shop</text>
+<text x="60.0" y="333.3" fill="#d9d6e3" opacity="0.6" textLength="243.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">… +5 lines (ctrl+o to expand)</text>
+<text x="18.0" y="350.3" fill="#999999" textLength="210.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  ⎿  Allowed by auto mode</text>
+<text x="18.0" y="384.3" fill="#ffffff" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">●</text>
+<text x="26.4" y="384.3" fill="#d9d6e3" textLength="277.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> The price tests pass: 1 test in </text>
+<text x="303.6" y="384.3" fill="#b1b9f9" textLength="151.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">tests/test_shop.py</text>
+<text x="454.8" y="384.3" fill="#d9d6e3" textLength="75.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">, 0.04 s.</text>
+<text x="18.0" y="418.3" fill="#d9d6e3" textLength="67.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">  I ran </text>
+<text x="85.2" y="418.3" fill="#b1b9f9" textLength="411.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">SHOP_ENV=test python -m pytest tests/test_shop.py</text>
+<text x="496.8" y="418.3" fill="#d9d6e3" textLength="67.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> as the </text>
+<text x="564.0" y="418.3" fill="#d9d6e3" font-weight="700" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">shop</text>
+<text x="597.6" y="418.3" fill="#d9d6e3" textLength="176.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> PM. This leaves out </text>
+<text x="774.0" y="418.3" fill="#b1b9f9" textLength="151.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve">tests/test_slow.py</text>
+<text x="925.2" y="418.3" fill="#d9d6e3" textLength="268.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">, so it isn&#x27;t the full test run.</text>
+<text x="18.0" y="452.3" fill="#999999" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">✻</text>
+<text x="34.8" y="452.3" fill="#999999" textLength="226.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">Baked for 6s · done 9:40 AM</text>
+<text x="18.0" y="469.3" fill="#d6409f" textLength="8.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">✦</text>
+<text x="26.4" y="469.3" fill="#999999" textLength="1176.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> shop · learned 6 today · $0.28                                                                                                             </text>
+<text x="18.0" y="503.3" fill="#888888" textLength="1184.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="18.0" y="520.3" fill="#d9d6e3" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">❯ </text>
+<text x="18.0" y="537.3" fill="#888888" textLength="1184.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve">─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="34.8" y="554.3" fill="#b9a6ff" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">👤</text>
+<text x="51.6" y="554.3" fill="#b9a6ff" textLength="42.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> shop</text>
+<text x="110.4" y="554.3" fill="#7ee8a6" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">💬</text>
+<text x="127.2" y="554.3" fill="#7ee8a6" textLength="25.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 4%</text>
+<text x="169.2" y="554.3" fill="#7ee8a6" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">🧠</text>
+<text x="186.0" y="554.3" fill="#7ee8a6" textLength="25.2" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 0%</text>
+<text x="228.0" y="554.3" fill="#e58bff" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">✨</text>
+<text x="244.8" y="554.3" fill="#e58bff" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> 6</text>
+<text x="278.4" y="554.3" fill="#6b6880" textLength="16.8" lengthAdjust="spacingAndGlyphs" xml:space="preserve">💲</text>
+<text x="295.2" y="554.3" fill="#6b6880" textLength="33.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve">0.28</text>
+<text x="34.8" y="571.3" fill="#ffc107" textLength="126.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve">⏵⏵ auto mode on</text>
+<text x="160.8" y="571.3" fill="#999999" textLength="176.4" lengthAdjust="spacingAndGlyphs" xml:space="preserve"> (shift+tab to cycle)</text>
+</g>
+<g>
+<rect x="15.0" y="80.0" width="426.0" height="38.0" rx="5" fill="none" stroke="#7aa2f7" stroke-width="2.2"/>
+<path d="M441.0 99.0 L1242.4 99.0" stroke="#7aa2f7" stroke-width="1.8" stroke-dasharray="4 3"/>
+<circle cx="441.0" cy="99.0" r="3.5" fill="#7aa2f7"/>
+<rect x="1242.4" y="75.0" width="314.0" height="48.0" rx="9" fill="#7aa2f7"/>
+<circle cx="1242.4" cy="75.0" r="11" fill="#15141b"/>
+<text x="1242.4" y="79.5" fill="#7aa2f7" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="800" text-anchor="middle">1</text>
+<text x="1255.4" y="97.0" fill="#15141b" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">It picks its PM from what you ask</text>
+<text x="1255.4" y="114.0" fill="#15141b" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="500">shop: what this repository&#x27;s jobs taught</text>
+</g>
+<g>
+<rect x="15.0" y="250.0" width="493.2" height="21.0" rx="5" fill="none" stroke="#7ee08f" stroke-width="2.2"/>
+<path d="M508.2 260.5 L1242.4 260.5" stroke="#7ee08f" stroke-width="1.8" stroke-dasharray="4 3"/>
+<circle cx="508.2" cy="260.5" r="3.5" fill="#7ee08f"/>
+<rect x="1242.4" y="228.0" width="350.0" height="65.0" rx="9" fill="#7ee08f"/>
+<circle cx="1242.4" cy="228.0" r="11" fill="#15141b"/>
+<text x="1242.4" y="232.5" fill="#7ee08f" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="800" text-anchor="middle">2</text>
+<text x="1255.4" y="250.0" fill="#15141b" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">It uses what earlier sessions learned</text>
+<text x="1255.4" y="267.0" fill="#15141b" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="500">the variable the README leaves out,</text>
+<text x="1255.4" y="284.0" fill="#15141b" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="500">and only the fast tests: nobody said so today</text>
+</g>
+<g>
+<rect x="15.0" y="454.0" width="291.6" height="21.0" rx="5" fill="none" stroke="#ffcf5c" stroke-width="2.2"/>
+<path d="M306.6 464.5 L1242.4 464.5" stroke="#ffcf5c" stroke-width="1.8" stroke-dasharray="4 3"/>
+<circle cx="306.6" cy="464.5" r="3.5" fill="#ffcf5c"/>
+<rect x="1242.4" y="440.5" width="292.4" height="48.0" rx="9" fill="#ffcf5c"/>
+<circle cx="1242.4" cy="440.5" r="11" fill="#15141b"/>
+<text x="1242.4" y="445.0" fill="#ffcf5c" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="800" text-anchor="middle">3</text>
+<text x="1255.4" y="462.5" fill="#15141b" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">What the PM learned, above the prompt</text>
+<text x="1255.4" y="479.5" fill="#15141b" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="500">click it to see, search or forget</text>
+</g>
+</svg>

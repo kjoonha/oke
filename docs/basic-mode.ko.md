@@ -64,9 +64,23 @@
 
 팀 모드 키 (`models`, `lean_launch` 등) 는 [team-mode.md](team-mode.md) 에 있다.
 
+## 내 언어로 찾기 (선택: 임베딩)
+
+따로 설치하지 않으면 `oke recall` 과 첫 프롬프트 검색은 단어로 찾는다. `oke setup embeddings` 는 작은 로컬 다국어 모델 (multilingual-e5-small, 약 120 MB) 을 더해, 한 언어로 한 질문이 다른 언어로 쓰인 wiki 줄을 찾게 한다: 한국어 질문이 영어 줄을 찾는다. 그러면 검색은 단어와 뜻 두 가지로 순위를 매겨 합치고 (순위 융합), 식별자만으로 된 질문 (`add_tax`, `SHOP_ENV`) 은 여전히 단어로만 매긴다. 아무것도 밖으로 나가지 않는다.
+
+```
+oke setup embeddings                 # 온라인 설치: onnxruntime, tokenizers, numpy 를 담은 venv 와 모델
+oke setup embeddings --status        # 무엇이 설치됐는지, 시험 인코딩
+oke setup embeddings --remove        # venv, 모델, 캐시 삭제
+```
+
+패키지는 OKe 를 돌리는 Python 이 만든 전용 venv (`~/.oke/venv`, 또는 `$OKE_EMBED_HOME` 아래) 에 들어간다. 시스템 Python 은 건드리지 않는다. 벡터는 SQLite 캐시 (`~/.oke/index`) 다. 원본은 여전히 markdown 이고, 캐시가 없거나 깨지면 단어로 찾을 뿐이다.
+
+인터넷 없는 곳: 인터넷 되는 기계에서 `oke setup embeddings --bundle DIR --platform linux --python 3.11` 로 그 플랫폼과 Python 버전에 맞는 wheel 과 모델을 한 폴더에 담는다. 폴더를 옮기고 (ftp 도 된다) `oke setup embeddings --from DIR` 를 실행한다.
+
 ## 설치 (인터넷 없는 곳, ftp 반입)
 
-인터넷 되는 곳에서 묶음 하나를 만든다. 설치물은 이 폴더뿐이다 (패키지, daemon, DB 없음). `core.autocrlf=false` 는 Windows 에서 만들어도 줄 끝을 LF 로 둔다.
+인터넷 되는 곳에서 묶음 하나를 만든다. 설치물은 이 폴더뿐이다 (패키지, daemon, DB 없음). 선택 기능인 임베딩은 위처럼 따로 묶는다. `core.autocrlf=false` 는 Windows 에서 만들어도 줄 끝을 LF 로 둔다.
 
 ```
 git -c core.autocrlf=false archive --format=tar.gz -o oke.tar.gz HEAD .claude-plugin oke
