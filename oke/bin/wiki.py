@@ -14,6 +14,7 @@ import re
 import shutil
 import time
 
+import files
 from files import write_text_atomic
 
 PAGE_CHARS = 6000
@@ -52,8 +53,7 @@ def check_name(page):
 def _read(path):
     """The text of `path` (a byte-order mark a Windows editor wrote is dropped), or None when it is missing."""
     try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            return f.read()
+        return files.read_text(path)
     except (IOError, OSError):
         return None
 

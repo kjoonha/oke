@@ -14,6 +14,7 @@ import sys
 import time
 
 import wiki
+import files
 from files import write_text_atomic
 
 RUNTIME_NAMES = ("herdr", "bg")  # team mode's runtimes, by the name state.json keeps
@@ -128,8 +129,7 @@ def write_json_atomic(path, obj):
 def read_text(path, default=""):
     """A text file's text (a BOM from a Windows editor dropped), or `default` when it cannot be read."""
     try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            return f.read()
+        return files.read_text(path)
     except (IOError, OSError, ValueError):  # ValueError: UnicodeDecodeError
         return default
 
@@ -153,9 +153,6 @@ class StateError(Exception):
     pass
 
 
-STATE_READ_TRIES = 4
-
-
 def load_state(recover=False):
     """Only `oke status` (run by the orchestrator, the single writer) passes
     recover=True and may set a broken state.json aside."""
@@ -163,16 +160,12 @@ def load_state(recover=False):
     state = json.loads(json.dumps(EMPTY_STATE))
     if not os.path.exists(path):
         return state
-    for attempt in range(STATE_READ_TRIES):
-        try:
-            with io.open(path, encoding="utf-8") as f:
-                text = f.read()
-            break
-        except (IOError, OSError) as e:
-            # Windows: a read while a writer swaps the file in (os.replace) fails for a moment
-            if attempt == STATE_READ_TRIES - 1 or not os.path.exists(path):
-                raise StateError("cannot read state.json right now: %s" % e)
-            time.sleep(0.05)
+    try:
+        text = files.read_text(path)  # tried again while a writer swaps it in (Windows)
+    except (IOError, OSError) as e:
+        raise StateError("cannot read state.json right now: %s" % e)
+    except ValueError:
+        text = ""  # no UTF-8: unreadable, as text that is no JSON is
     try:
         loaded = json.loads(text)
         if not isinstance(loaded, dict):
