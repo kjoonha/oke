@@ -1867,17 +1867,12 @@ def with_extras(header, extras):
     return out
 
 
+def job_gone(slug):
+    """The refusal for a job the user cancelled meanwhile (seen live): its folder went to the archive."""
+    return fail("job %s is gone (the user cancelled it): forget it and write no report for it" % slug)
+
+
 def cmd_job_work(args):
-    try:
-        return job_work(args)
-    except (IOError, OSError):
-        if args.slug not in load_state()["jobs"]:
-            # cancelled meanwhile (seen live): its folder went to the archive
-            return fail("job %s is gone (the user cancelled it): forget it and write no report for it" % args.slug)
-        raise
-
-
-def job_work(args):
     """`job work <job>` (the job PM): the job goes to work. Its workers are the job PM's subagents
     (oke:worker): what to spawn, and how each reports, comes back as `next`."""
     state = load_state()
@@ -1892,25 +1887,27 @@ def job_work(args):
     if info.get("phase") in DONE_PHASES and info.get("handover") not in DELIVERIES:
         return fail("job %s is %s: no work now (a change the user asks for opens it again)"
                     % (args.slug, info.get("phase")))
+    # under the lock an archive takes too: a job cancelled meanwhile gets no folder made again
     with locked():
         state = load_state()
         job = state["jobs"].get(args.slug)
-        if job is not None:
-            if job.get("phase") in ("intake", "planning"):
-                job["phase"] = "working"
-            cwd = job_cwd(job)
-            if not job.get("rules_base") and cwd:
-                # REVIEW.md is read at this commit: a copy the worker rewrites and commits is not the rules
-                code, sha = git_out(native_path(cwd), "rev-parse", "-q", "--verify", "HEAD")
-                if code == 0 and sha:
-                    job["rules_base"] = {"commit": sha,
-                                         "prefix": git_out(native_path(cwd), "rev-parse", "--show-prefix")[1]}
-            save_state(state)
-    # the reports from here on are this work's (work_reports): the next worker's report is report-1.md
-    stamp_dir = child_folder(args.slug, "worker")
-    if not os.path.isdir(stamp_dir):
-        os.makedirs(stamp_dir)
-    write_text_atomic(os.path.join(stamp_dir, WORK_STAMP), u"%d\n" % int(time.time()))
+        if job is None:
+            return job_gone(args.slug)
+        if job.get("phase") in ("intake", "planning"):
+            job["phase"] = "working"
+        cwd = job_cwd(job)
+        if not job.get("rules_base") and cwd:
+            # REVIEW.md is read at this commit: a copy the worker rewrites and commits is not the rules
+            code, sha = git_out(native_path(cwd), "rev-parse", "-q", "--verify", "HEAD")
+            if code == 0 and sha:
+                job["rules_base"] = {"commit": sha,
+                                     "prefix": git_out(native_path(cwd), "rev-parse", "--show-prefix")[1]}
+        save_state(state)
+        # the reports from here on are this work's (work_reports): the next worker's report is report-1.md
+        stamp_dir = child_folder(args.slug, "worker")
+        if not os.path.isdir(stamp_dir):
+            os.makedirs(stamp_dir)
+        write_text_atomic(os.path.join(stamp_dir, WORK_STAMP), u"%d\n" % int(time.time()))
     cmd = basic.oke_command()
     out = {"job": args.slug, "phase": (load_state()["jobs"].get(args.slug) or {}).get("phase"),
            "cwd": job_cwd(info),
@@ -2252,9 +2249,13 @@ def cmd_job_worked(args):
     if not re.match(r"^type:\s*(done|question|failed)\b", text) or not re.search(r"^---\s*$", text, re.M):
         return fail("a work report starts `type: done` (or question, failed), then a `---` line, then the body")
     folder = child_folder(args.slug, "worker")
-    if not os.path.isdir(folder):
-        os.makedirs(folder)
-    with locked("worked-%s" % args.slug):  # two workers at once: each its own number
+    # under the lock an archive takes (two workers at once also take turns: each its own number): a job
+    # cancelled meanwhile gets no folder made again
+    with locked():
+        if args.slug not in load_state()["jobs"]:
+            return job_gone(args.slug)
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
         taken = [int(REPORT_N.match(os.path.basename(p)).group(1)) for p in work_reports(folder)
                  if REPORT_N.match(os.path.basename(p))]
         own = os.path.join(folder, "report-%d.md" % (max(taken or [0]) + 1))

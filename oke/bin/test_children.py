@@ -3,6 +3,7 @@ notes their reports leave on the job's card."""
 import io
 import json
 import os
+import shutil
 
 from test_job_pms import JobPmBase
 import team as oke
@@ -71,6 +72,44 @@ class TestReview(ChildBase):
         self.run_cli("job", "verdict", "fix-a", "pass", stdin=u"ok")
         self.assertIsNone(oke.review_block("fix-a"))
 
+
+
+class TestCancelledMeanwhile(ChildBase):
+    """A cancel lands between the command's first look and its lock: the archived job's folder is not made again."""
+
+    def cancel_at_the_lock(self):
+        real = oke.locked
+
+        class cancelling(object):
+            def __init__(self, *a, **kw):
+                self.lock = real(*a, **kw)
+
+            def __enter__(self):
+                self.lock.__enter__()
+                s = oke.load_state()
+                s["jobs"].pop("fix-a", None)
+                oke.save_state(s)
+                folder = os.path.join(oke.oke_home(), "jobs", "fix-a")
+                if os.path.isdir(folder):
+                    shutil.rmtree(folder)  # the archive moved it away
+
+            def __exit__(self, *exc):
+                return self.lock.__exit__(*exc)
+
+        oke.locked = cancelling
+        self.addCleanup(setattr, oke, "locked", real)
+
+    def test_job_work_says_the_job_is_gone(self):
+        self.cancel_at_the_lock()
+        self.assertEqual(self.run_cli("job", "work", "fix-a")[0], 1)
+        self.assertIn("is gone", self.err)
+        self.assertFalse(os.path.isdir(os.path.join(oke.oke_home(), "jobs", "fix-a")))
+
+    def test_job_worked_says_the_job_is_gone(self):
+        self.cancel_at_the_lock()
+        self.assertEqual(self.run_cli("job", "worked", "fix-a", stdin=u"type: done\n---\nfixed\n")[0], 1)
+        self.assertIn("is gone", self.err)
+        self.assertFalse(os.path.isdir(os.path.join(oke.oke_home(), "jobs", "fix-a")))
 
 
 class TestWorked(ChildBase):
