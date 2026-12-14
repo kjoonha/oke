@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 
-from core import GIT_TIMEOUT, run_timed, timed_out
+from core import GIT_TIMEOUT, log_feedback, run_timed, timed_out
 
 # herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
 # worktree workspaces; an older herdr is named by `oke status` (missing_commands)
@@ -176,7 +176,9 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
     info = herdr("agent", "get", agent).get("agent", {})
     if info.get("agent_status") in ("idle", "done"):
         # Seen live: the prompt text sat in the input box with its Enter lost.
-        # Enter on an empty input does nothing, so one more is safe.
+        # Enter on an empty input does nothing, so one more is safe. Logged: once ba763dd waits for claude to be
+        # done starting, this may never happen again, and the feedback log says whether it does.
+        log_feedback("herdr", "the first prompt of %s needed a second Enter" % agent, job=agent)
         herdr("agent", "send-keys", agent, "enter")
         try:
             herdr("agent", "wait", agent, "--until", "working", "--until", "blocked", "--timeout", "20000")
@@ -196,6 +198,7 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
         info = herdr("agent", "get", agent).get("agent", {})
         if info.get("agent_status") not in ("idle", "done"):
             continue  # still starting, or at a dialog: herdr refuses a prompt now; look again
+        log_feedback("herdr", "the first prompt of %s was lost and typed again" % agent, job=agent)  # as the Enter
         try:
             herdr("agent", "prompt", agent, prompt,
                   "--wait", "--until", "working", "--until", "blocked", "--timeout", "20000")
