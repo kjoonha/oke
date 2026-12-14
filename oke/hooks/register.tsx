@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardJob, BoardNode, BoardPm, Learned, Memory, Since, Todo } from '../types'
+import type { BoardJob, BoardNode, BoardPm, Learned, Memory, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -16,13 +16,12 @@ let boardShown = false
 const board = atom({ plugin: 'oke', key: 'board' } as const, [] as BoardPm[], { shape: 'board-3' })
 // open rows of the board: an agent by its name, a job as `job:<name>`
 const expanded = atom({ plugin: 'oke', key: 'expanded' } as const, [] as string[], { shape: 'expanded-1' })
-const since = atom({ plugin: 'oke', key: 'since' } as const, {} as Record<string, Since>, { shape: 'since-1' })
 const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
 // what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
 const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
-// done jobs whose sparks fly on the board, by when they stop ($.clock ms): set as a tick sees a job finish
+// the band's learned list is open
 const learnedOpen = atom({ plugin: 'oke', key: 'learnedOpen' } as const, false as boolean, { shape: 'learned-open-1' })
 // the PM's learned lines the open band lists
 const LEARNED_SHOWN = 5
@@ -271,17 +270,21 @@ function unquote(s: string): string {
   return /^(["']).*\1$/.test(s) ? s.slice(1, -1) : s
 }
 
-/** Whether `command` is `<python> <this plugin's oke.py> <one of OWN_COMMANDS>`, and nothing else: no shell
- * operator, substitution or redirection, so no other command rides along. `script`: okeScript's path. */
+/** Whether `command` is `<python> <this plugin's oke.py> <one of OWN_COMMANDS>`, or the launcher the skills and
+ * commands use, `sh <this plugin's bin/oke> <one of OWN_COMMANDS>`, and nothing else: no shell operator,
+ * substitution or redirection, so no other command rides along. `script`: okeScript's path (the launcher is
+ * `oke` beside it). */
 export function ownOkeCommand(command: string, script: string): boolean {
   const c = command.trim()
   if (/[;&|`$<>(){}\n\r]/.test(c)) return false
   const m = c.match(/^("[^"]+"|'[^']+'|\S+)\s+("[^"]+"|'[^']+'|\S+)\s+(.+)$/)
   if (!m) return false
   const exe = fwd(unquote(m[1]!)).split('/').pop()!.toLowerCase()
-  if (!/^python(?:3(?:\.\d+)?)?(?:\.exe)?$/.test(exe)) return false
+  const target = /^python(?:3(?:\.\d+)?)?(?:\.exe)?$/.test(exe) ? fwd(script)
+    : /^(?:ba)?sh(?:\.exe)?$/.test(exe) ? fwd(script).replace(/\.py$/, '') : null
+  if (!target) return false
   const same = (a: string, b: string) => /^[a-z]:\//i.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b
-  return same(fwd(unquote(m[2]!)), fwd(script)) && OWN_COMMANDS.test(m[3]!)
+  return same(fwd(unquote(m[2]!)), target) && OWN_COMMANDS.test(m[3]!)
 }
 
 /** The Python that runs here, found once: python3, else python; null when neither does. */
@@ -530,15 +533,6 @@ async function tick($: any, fresh = false) {
       for (const line of out.events as string[]) $.ui.toast(`OKe: ${line.replace(/^\S+ /, '')}`, { timeoutMs: 8000 })
     }
     if (out.board) {
-      const now = Date.now()
-      await update($, since, old => {
-        const next: Record<string, Since> = {}
-        for (const n of nodes(out.board)) {
-          const prev = old[n.agent]
-          next[n.agent] = prev && prev.status === n.status ? prev : { status: n.status, at: now }
-        }
-        return next
-      })
       await update($, board, () => out.board)
       if (role === 'orchestrator') await notifyAsks($, out.board)
     }
@@ -883,10 +877,6 @@ const DISCO_INK: Ink = {
   red: '#ff6b6b', magenta: '#e58bff', white: '#f4f1ff', dim: '#6b6880', ink: '#1a1626',
 }
 const INK: Ink = { ...DISCO_INK }
-/** A board node under the pointer: a lift of the board's own dark ground. */
-const INK_HOVER = '#3a3152'
-/** The orchestrator's agent name (oke.py ORCH_NAME). */
-const ORCH_AGENT = 'oke-orch'
 let tinted: string | null = null  // the theme INK was last made for
 
 /** herdr agent status: mark, word, color (from INK: retint makes them again for a theme). */
@@ -955,7 +945,13 @@ const HEREDOC_DENY = "OKe refused this command: a heredoc with an unquoted delim
 export function heredocDenied(command: string): string | null {
   const lines = command.split('\n')
   for (let i = 0; i < lines.length; i++) {
-    const ops = [...lines[i].matchAll(/(?<!<)<<(?!<)(-?)[ \t]*([^\s;&|<>()]+)/g)]
+    // a shift in arithmetic, $((1<<2)) or ((x << y)), is no heredoc: its `<<` sits inside an unclosed `((`
+    const inMath = (at: number) => {
+      const before = lines[i].slice(0, at)
+      return (before.match(/\(\(/g) ?? []).length > (before.match(/\)\)/g) ?? []).length
+    }
+    const ops = [...lines[i].matchAll(/(?<!<)<<(?!<)(-?)[ \t]*([A-Za-z_'"\\][^\s;&|<>()]*)/g)]
+      .filter(m => !inMath(m.index!))
     if (!ops.length) continue
     // a line's heredocs take the lines after it, one body after the other
     let j = i + 1
@@ -1004,16 +1000,6 @@ function elapsed(ms: number): string {
   const m = Math.floor(ms / 60_000)
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60}m`
 }
-
-/** How a todo shows on the board: mark and color by status. */
-const todoMarks = (): Record<string, [string, string | undefined]> => ({
-  completed: ['✓', INK.green],
-  in_progress: ['▸', INK.pink],
-  pending: ['○', INK.white],
-})
-const TODO = todoMarks()
-
-const TODO_ORDER = ['in_progress', 'pending', 'completed']
 
 /** The lines of one `## <title>` section of a board.md, an empty marker (none, -) dropped. */
 function section(board: string, title: string, max: number): string[] {
@@ -1751,7 +1737,6 @@ function retint(name: string | null) {
   tinted = known(name)
   Object.assign(INK, inkOf(name))
   Object.assign(STATUS, statusMarks())
-  Object.assign(TODO, todoMarks())
   Object.assign(NOTES, noteMarks())
 }
 
@@ -1987,7 +1972,7 @@ export const register: Register = on => {
       if (role === 'orchestrator' && pane && e.tool === 'AskUserQuestion' && !sub) popupDismissed = !answered(ran)
       // /oke:team in a session older than a minute: an unknown pane ticks only every 60 s,
       // so look right after its oke call instead of leaving the band dark for up to a minute
-      if (role === null && e.tool === 'Bash' && String(e.command ?? '').includes('oke.py')) void tick($)
+      if (role === null && e.tool === 'Bash' && runsOke(String(e.command ?? ''), okeBin($))) void tick($)
       const tool: string = e.tool
       // a subagent's tasks are its own: only the agent's main loop fills its board; a job PM's subagent's item in
       // progress goes to its row on the OKe board
@@ -2220,7 +2205,7 @@ export const register: Register = on => {
   // binding a session to its PM, and reading OKe's own files, asks the person nothing
   on('tool.check', { tool: 'Bash' }, async ($, e: any, next) => {
     const command = String(e.input?.command ?? '')
-    return command.includes('oke.py') && ownOkeCommand(command, okeScript($))
+    return ownOkeCommand(command, okeScript($))
       ? { decision: 'allow', reason: 'OKe binds the session to its PM or reads its own files' }
       : next(e)
   })
@@ -2280,9 +2265,7 @@ export const register: Register = on => {
     const tree = await read($, board)
     const open = await read($, expanded)
     const shut = await read($, folded)
-    const times = await read($, since)
     // the orchestrator's own task list stays off the board: its chat shows it, and it asks nothing of the person
-    const now = Date.now()
     if (tree.length === 0) {
       return <Text color={BOARD.dim}>No OKe work yet.</Text>
     }
@@ -2295,19 +2278,6 @@ export const register: Register = on => {
     const narrow = (job: BoardJob, tag: string) =>
       job.job.length + (job.size ? job.size.length + 2 : 0) + cellWidth(tag) + 2 > width
 
-    // in progress first, each with how it goes (board.md's Now), then planned, then done
-    const todoRows = (list: Todo[], now: string[] = []) => TODO_ORDER.flatMap(status =>
-      list.filter(t => (TODO[t.status] ? t.status : 'pending') === status).flatMap(t => {
-        const [tm, tc] = TODO[status]!
-        return [
-          <Text color={tc} dimColor={status === 'completed'} bold={status === 'in_progress'}>
-            {`${tm} ${t.content}`}
-          </Text>,
-          ...(status === 'in_progress' ? now : []).map((line, i) => (
-            <Text color={BOARD.cyan} italic>{`  ${i ? '  ' : '└ '}${line}`}</Text>
-          )),
-        ]
-      }))
     // a label chip on its own color, then the line: scanned by color, read in plain text
     const chip = (label: string, color: string) => <Text backgroundColor={color} color={BOARD.ink} bold>{` ${label} `}</Text>
 

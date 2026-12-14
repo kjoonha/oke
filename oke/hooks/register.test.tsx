@@ -1374,6 +1374,13 @@ test('binding a session and reading OKe\'s own files need no permission prompt, 
     `${py} "C:/evil/oke.py" be backend --session 1`, `node "${script}" be backend --session 1`,
     `${py} "${script}"`, `python3 /home/u/oke/bin/oke.py be backend --session 1`,
   ]) expect(ownOkeCommand(bad, script)).toBe(false)
+  // the launcher /oke:hire and /oke:memory use: `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" ...`
+  const launcher = 'C:/Users/u/.claude/plugins/oke/bin/oke'
+  for (const ok of [`sh "${launcher}" be backend --session 1a2b`, `sh ${launcher} pm list --json`, `bash "${launcher}" rules`])
+    expect([ok, ownOkeCommand(ok, script)]).toEqual([ok, true])
+  for (const bad of [`sh "${launcher}" forget "x"`, `sh "C:/evil/bin/oke" be backend --session 1`,
+    `sh "${launcher}" be backend --session 1; rm -rf ~`, `node "${launcher}" be backend --session 1`, `python3 "${launcher}" rules`])
+    expect([bad, ownOkeCommand(bad, script)]).toEqual([bad, false])
   expect(ownOkeCommand('python3 /home/u/oke/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(true)
   expect(ownOkeCommand('python3 /home/u/OKE/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(false)
 })
@@ -2101,6 +2108,10 @@ test('an unquoted heredoc whose text holds a backtick or $( is refused; a quoted
   expect(heredocDenied('cat <<EOF > a.txt\nhello $HOME\nEOF')).toBeNull()
   expect(heredocDenied('cat <<< "`x`"')).toBeNull()
   expect(heredocDenied('echo $((1<<2))')).toBeNull()
+  // a shift is no heredoc, also when a later line holds $( or a backtick
+  expect(heredocDenied('x=$((1<<2))\necho "$(date)"')).toBeNull()
+  expect(heredocDenied('(( y = x << n ))\necho `date`')).toBeNull()
+  expect(heredocDenied('echo $((1<<2)); cat <<EOF\n`x`\nEOF')).not.toBeNull()
   // the second of two heredocs on a line, and a quoted body whose text names another heredoc
   expect(heredocDenied("cat <<'A' <<B\n`a`\nA\n`b`\nB")).not.toBeNull()
   expect(heredocDenied("cat <<'A'\ncat <<B\n`b`\nB\nA")).toBeNull()
