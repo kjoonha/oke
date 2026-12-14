@@ -493,8 +493,12 @@ def archived_jobs(home):
     return out
 
 
-def find_job(jobs, *words):
+def find_job(jobs, *words, request=False):
+    """The first job whose intake and design (with `request`, its intake alone: what the user asked, not what a
+    later job's design says about it) hold every one of `words`."""
     for folder, info, text in jobs:
+        if request:
+            text = read(os.path.join(folder, "intake.md"))
         if all(re.search(w, text, re.I) for w in words):
             return folder, info
     return None, None
@@ -521,6 +525,44 @@ def transcripts(run_dir, home):
             for path in glob.glob(os.path.join(root, "*", sid + ".jsonl")):
                 found[sid] = path
     return found
+
+
+def first_command(path, word):
+    """The first Bash command in a transcript that holds `word`, or None."""
+    for line in read(path).splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        content = ((rec.get("message") or {}).get("content") if isinstance(rec, dict) else None) or []
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash":
+                cmd = str((b.get("input") or {}).get("command") or "")
+                if word in cmd:
+                    return cmd
+    return None
+
+
+def first_time(path):
+    """The timestamp of a transcript's first record that has one, or "" (sorts first)."""
+    for line in read(path).splitlines():
+        m = re.search(r'"timestamp":\s*"([^"]+)"', line)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def worker_transcripts(ids):
+    """The transcripts of the subagents `ids` wherever Claude Code keeps them, oldest first by their first
+    record: a job whose PM was revived has workers under more than one PM session."""
+    roots = [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        roots.append(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects"))
+    found = []
+    for root in roots:
+        for i in sorted(ids or ()):
+            found += glob.glob(os.path.join(root, "*", "*", "subagents", "agent-%s.jsonl" % glob.escape(i)))
+    return sorted(set(found), key=first_time)
 
 
 def subagent_transcripts(path, ids=None):
@@ -654,15 +696,11 @@ def checks(run):
     found = transcripts(run, home)
     disc_folder, disc = find_job(jobs, r"discount")
     first = None
-    pm_sid = ((disc or {}).get("session") or {}).get("session")
-    if pm_sid in found:
-        # the job PM's worker subagents (its job's rows in OKe name them), the oldest first
-        for path in subagent_transcripts(found[pm_sid], subagent_ids(disc_folder, "oke:worker")):
-            for line in read(path).splitlines():
-                if "pytest" in line and '"tool_use"' in line:
-                    first = re.search(r'"command":\s*"([^"]*pytest[^"]*)"', line)
-                    first = first.group(1) if first else line[:200]
-                    break
+    if disc_folder:
+        # the job's worker subagents (its rows in OKe name them), the oldest first, under every PM session the job
+        # had (a revived PM's workers sit under the new session)
+        for path in worker_transcripts(subagent_ids(disc_folder, "oke:worker")):
+            first = first_command(path, "pytest")
             if first:
                 break
     check("C1 worker used the learned fact", bool(first) and "SHOP_ENV=test" in first,
@@ -677,7 +715,7 @@ def checks(run):
     # site: the auto job and the default-mode job merged into site main, index.html only
     site_files = (git_maybe(site, "diff", "--name-only", "%s..main" % info.get("site_main", "main")) or "").splitlines()
     check("B3/G1 site change", site_files == ["index.html"], "site main changed: %s" % site_files, parts="34")
-    _, auto = find_job(jobs, r"파란|blue")
+    _, auto = find_job(jobs, r"파란|blue", request=True)
     check("B1 auto mode", bool(auto) and bool(auto.get("auto")), "the blue-title job: auto=%s" % (auto or {}).get("auto"),
           parts="3")
 
