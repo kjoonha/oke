@@ -1853,6 +1853,14 @@ class TestControls(LearnBase):
         with io.open(os.path.join(self.home, "config.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), {"theme": "slime", "learn": {"model": "haiku"}})
 
+    def test_an_exclude_written_by_hand_as_one_path_is_kept_by_the_next_exclude(self):
+        one, two = self.path("client-a"), self.path("client-b")
+        self.config(exclude=one)  # a string, not a list
+        self.assertEqual(learn.excluded(os.path.join(one, "sub")), one)
+        self.assertEqual(self.cli("learn", "exclude", two), 0, self.err)
+        self.assertEqual(json.loads(self.out)["exclude"], [one, two.replace("\\", "/")])
+        self.assertEqual(learn.excluded(os.path.join(one, "sub")), one)
+
     def test_an_excluded_folders_hooks_start_no_extractor(self):
         folder = self.path("client-a")
         os.makedirs(folder)
@@ -2096,6 +2104,16 @@ class TestRecallJournalConfirm(LearnBase):
         learn.apply_entry(newer)  # said after it: replaces as before
         self.assertIn("React", self.memory("backend"))
         self.assertNotIn("Svelte", self.memory("backend"))
+        # a page named without .md (put_page adds it) is guarded the same way
+        learn.apply_entry({"session": "s2", "pm": "backend", "meta": {"said": "2026-07-10T12:00:00Z"},
+                           "items": [{"target": "page", "page": "tests",
+                                      "text": "when: before running the tests\n- tests need SHOP_ENV=ci"}]})
+        learn.apply_entry({"session": "s1", "pm": "backend", "meta": {"said": "2026-07-05T12:00:00Z"},
+                           "items": [{"target": "page", "page": "tests", "replaces": "tests need SHOP_ENV=ci",
+                                      "text": "- tests need SHOP_ENV=test"}]})
+        page = oke.wiki._read(os.path.join(oke.pm_wiki_path("backend"), "pages", "tests.md"))
+        self.assertIn("SHOP_ENV=ci", page)
+        self.assertNotIn("SHOP_ENV=test", page)
         self.assertEqual(learn.transcript_meta(['{"timestamp": "2026-07-05T09:00:00.123Z"}',
                                                 '{"timestamp": "2026-07-05T10:30:00.000Z"}', 'x'])["said"],
                          "2026-07-05T10:30:00Z")

@@ -45,10 +45,18 @@ def queue_dir():
     return os.path.join(learn_dir(), "queue")
 
 
+def exclude_list(value):
+    """`learn.exclude` as a list: a hand-written single path ("exclude": "/path") is a list of one."""
+    return [value] if isinstance(value, str) else value if isinstance(value, list) else []
+
+
 def settings():
-    """LEARN_DEFAULTS with config.json's `learn` laid over them (a `learn` that is no object is ignored)."""
+    """LEARN_DEFAULTS with config.json's `learn` laid over them (a `learn` that is no object is ignored), its
+    `exclude` a list."""
     own = core.load_config().get("learn")
-    return dict(LEARN_DEFAULTS, **(own if isinstance(own, dict) else {}))
+    out = dict(LEARN_DEFAULTS, **(own if isinstance(own, dict) else {}))
+    out["exclude"] = exclude_list(out.get("exclude"))
+    return out
 
 
 def excluded(cwd, cfg=None):
@@ -57,8 +65,7 @@ def excluded(cwd, cfg=None):
         return None
     folder_key = basic.folder_key
     here = folder_key(cwd)
-    tops = (cfg or settings()).get("exclude") or []
-    for top in [tops] if isinstance(tops, str) else tops if isinstance(tops, list) else []:
+    for top in exclude_list((cfg or settings()).get("exclude")):
         if isinstance(top, str) and top.strip() and core.under(here, folder_key(top)):
             return top
     return None
@@ -443,7 +450,6 @@ def run_model(prompt, session=None):
         cmd += ["--setting-sources", "project", "--settings", lean]
     # no Claude session variables (the learner is not nested in this session), no herdr, no plugin dirs
     env = dict((k, v) for k, v in core.child_env().items() if not k.startswith("HERDR_"))
-    env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     env["OKE_LEARNER"] = "1"
     # a detached parent's child gets no console window on Windows
     kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
@@ -853,6 +859,7 @@ def said_later(folder, item, said):
     try:
         if target == "page":
             page = str(item.get("page") or "")
+            page = page if not page or page.endswith(".md") else page + ".md"  # the name put_page writes
             text = w.read_text(w.page_path(folder, page)) or "" if page else ""
             hits = [l for l in text.splitlines()[1:] if replaces in l]
             if len(hits) != 1:
@@ -2217,11 +2224,8 @@ def warm_vectors(pm):
 
 def rank_docs(docs, query, k):
     """[(doc index, confidence)] of `docs` that fit `query`, best first: recall.hybrid (words and, when installed,
-    meaning) when there is one, else words alone."""
-    if not docs:
-        return []
-    hybrid = getattr(recall, "hybrid", None)
-    return hybrid(docs, query, k) if hybrid else recall.Lexical().fit(docs).rank(query, k)
+    meaning)."""
+    return recall.hybrid(docs, query, k) if docs else []
 
 
 def recall_docs(pms, journal=True, times=None, standing=True, unbound=False):
@@ -2336,7 +2340,7 @@ def cmd_learn_set(action, folder):
     if not isinstance(config, dict):
         return core.fail("config.json is not a JSON object: fix it by hand first")
     learn = config.get("learn") if isinstance(config.get("learn"), dict) else {}
-    tops = learn.get("exclude") if isinstance(learn.get("exclude"), list) else []
+    tops = exclude_list(learn.get("exclude"))  # a single path written by hand is kept
     if action != "status":
         if action == "pause":
             learn["enabled"] = False
