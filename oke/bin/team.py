@@ -3501,6 +3501,19 @@ def job_pm_place(job, info, state, avoid=None, record=None):
     return rt.place_for_job_pm(where, orchestrator_pane(state))
 
 
+def close_failed_place(place, job, info):
+    """Close `place`, where a start of job `job`'s PM failed: herdr makes a new tab for every start, and a failed
+    claude left in it piles up tabs (seen live: four calcpm tabs). Never the worktree's own first pane (job_pm_place
+    lends it; it is the user's), and never while an agent runs there or under the job's name (the start only
+    looked failed) or the runtime cannot say (a closed PM is worse than a spare tab)."""
+    if place == (info.get("worktree") or {}).get("place") or place_holds_agent(place, job) is not False:
+        return
+    try:
+        places().close(place)
+    except HerdrError:
+        pass
+
+
 def job_pm_running(job, fresh=False):
     """Make sure job `job`'s PM runs: alive, or started again: with its last session's conversation
     (`--resume`) when it has one, else a fresh session (its first prompt). `fresh`: a new session even then
@@ -3542,25 +3555,14 @@ def job_pm_running(job, fresh=False):
         # in (cmd_spawn)
         info = load_state()["jobs"].get(job) or info
         fresh_place = job_pm_place(job, info, state, place)
-        if fresh_place != place and places().name == "herdr" and place != (info.get("worktree") or {}).get("place")                 and place_holds_agent(place, job) is False:
-            try:
-                places().close(place)  # the failed resume's tab (herdr makes a new one every time)
-            except HerdrError:
-                pass
+        if fresh_place != place and places().name == "herdr":
+            close_failed_place(place, job, info)  # the failed resume's tab
         place = fresh_place
         code, said = spawn_quietly(job, place, None)
         resume = None
     if code:
-        held = place_holds_agent(place, job)
-        if code not in ("dialog", "removed") and held is False:
-            # the place was made for this start (place_for_job_pm makes a new tab every time): a failed claude
-            # left in it piles up tabs (seen live: four calcpm tabs). It stays at a dialog, for the user to
-            # answer, and when an agent runs there or under the job's name (the start only looked failed) or
-            # the runtime cannot say (a closed PM is worse than a spare tab)
-            try:
-                places().close(place)
-            except HerdrError:
-                pass
+        if code not in ("dialog", "removed"):  # a dialog stays, for the user to answer
+            close_failed_place(place, job, load_state()["jobs"].get(job) or info)
         if pm_alive(load_state(), job):  # another hand-off started it meanwhile
             return "alive"
         raise StateError("the PM of job %s could not be started: %s" % (job, (said or "").strip() or "spawn failed"))

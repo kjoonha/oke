@@ -442,6 +442,15 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
         self.assertIn(["pane", "close", "w9:p1"], self.calls())
 
+    def test_a_failed_start_in_the_worktrees_own_pane_leaves_that_pane_open(self):
+        # job_pm_place lends the worktree's first pane: it is the user's, not a tab made for this start
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["worktree"] = dict(s["jobs"]["fix-a"].get("worktree") or {}, place="w9:p1")
+        oke.save_state(s)
+        self.scenario(**{"agent start": [E("unexpected")]})
+        self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")
+        self.assertNotIn(["pane", "close", "w9:p1"], self.calls())
+
     def test_a_failed_start_keeps_its_tab_when_it_may_hold_an_agent(self):
         # at a dialog: the user answers it there
         self.scenario()
