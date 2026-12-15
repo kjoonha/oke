@@ -1758,6 +1758,11 @@ class TestProvenance(LearnBase):
         (r,) = self.lines(oke.pm_wiki_path("old")).values()
         self.assertEqual((r["source"], r["checked"], "imported" in r), ("import", False, False))
 
+    def test_a_bundle_row_names_a_page_never_a_file_beside_pages(self):
+        rows = [{"target": "page", "page": p, "text": "a line"} for p in ("release", "memory.md", "soul", "Bad.md")]
+        self.assertEqual([rel for rel, _, _ in learn.bundle_provenance_items({"provenance": rows})],
+                         ["pages/release.md"])
+
     def test_a_seed_records_its_source_and_whether_the_user_wrote_it(self):
         notes = self.path("notes")
         os.makedirs(notes)
@@ -2327,17 +2332,15 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(self.cli("recall", "--since", "yesterday"), 1)
         self.assertEqual(self.cli("recall"), 1)
 
-    def test_a_journal_entry_keeps_its_time_and_an_old_heading_still_reads(self):
+    def test_a_journal_entry_keeps_its_time(self):
         self.add_pm("backend", "the API")
         folder = learn.journal_dir("backend")
         os.makedirs(folder)
         with io.open(os.path.join(folder, "2026-11.md"), "w", encoding="utf-8") as f:
-            f.write(u"## 2026-11-02 09:30 · session old · shop\n- Before the stamp\n\n"
-                    u"## heading a person rewrote\n<!-- at: 2026-11-03T10:00:00Z -->\n- With the stamp\n\n")
+            f.write(u"## heading a person rewrote\n<!-- at: 2026-11-03T10:00:00Z -->\n- With the stamp\n\n")
         got = learn.journal_entries("backend")
-        self.assertEqual([t for _, _, t in got], [time.mktime(time.strptime("2026-11-02 09:30", "%Y-%m-%d %H:%M")),
-                                                  learn.parse_stamp("2026-11-03T10:00:00Z")])
-        self.assertEqual(got[1][1], "- With the stamp")
+        self.assertEqual([t for _, _, t in got], [learn.parse_stamp("2026-11-03T10:00:00Z")])
+        self.assertEqual(got[0][1], "- With the stamp")
 
     def test_until_a_date_ends_at_the_next_local_midnight(self):
         for day, nxt in (("2026-03-08", "2026-03-09"), ("2026-12-31", "2027-01-01"), ("2028-02-28", "2028-02-29")):

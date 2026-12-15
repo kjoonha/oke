@@ -212,12 +212,13 @@ def code_query(query):
     return bool(words) and all(_CODE.search(w) for w in words)
 
 
-def hybrid(docs, query, k, encoder=None):
+def hybrid(docs, query, k, encoder=None, meaning=True):
     """[(doc_index, confidence in [0,1])], best first, at most k: BM25 fused with embedding similarity by
     reciprocal rank fusion when embeddings are available, else exactly Lexical's ranking. A confidence of 1 is
-    first in both rankings; first in one of them alone is 0.5."""
+    first in both rankings; first in one of them alone is 0.5. `meaning` False: Lexical's ranking alone, the
+    embeddings left untouched."""
     lexical = Lexical().fit(docs).rank(query, max(k, len(docs))) if docs else []
-    if code_query(query):
+    if code_query(query) or not meaning:
         return lexical[:k]
     try:
         close = semantic(docs, query, encoder)
