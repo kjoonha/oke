@@ -103,11 +103,13 @@ def load_config():
 def read_header(path):
     """Return the `key: value` lines above the first `---`, or None."""
     text = read_text(path, None)
-    if text is None:
-        return None
-    lines = text.splitlines()
+    return None if text is None else parse_header(text)
+
+
+def parse_header(text):
+    """The `key: value` lines of `text` above its first `---` (a `seq` as a number), or None when it has none."""
     header = {}
-    for line in lines:
+    for line in text.splitlines():
         if line.strip() == "---":
             if "seq" in header:
                 try:

@@ -21,7 +21,7 @@ import time
 
 from core import (  # noqa: F401 (shared with basic mode; tests and team code use them as oke.X)
     CURRENT_COMMAND, EMPTY_STATE, ICON_SETS, PM_NAME, ORCH_NAME,
-    GIT_TIMEOUT, TIMED_OUT, timed_out, FEEDBACK_REPEAT, fail, native_path,
+    GIT_TIMEOUT, TIMED_OUT, timed_out, FEEDBACK_REPEAT, fail, native_path, parse_header,
     normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json, read_text, read_feedback,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,
@@ -2176,6 +2176,11 @@ def lose_subagents(job, before=None):
             save_state(state)
 
 
+def text_arg(value):
+    """A `--text` value: `-` reads it from stdin (as UTF-8), else it is the value itself (None when not given)."""
+    return stdin_text() if value == "-" else value
+
+
 def cmd_job_verdict(args):
     """`job verdict <job> pass|changes` (the reviewer): the round's review report, and the change's
     fingerprint: a pass holds only while the change stays as it was reviewed."""
@@ -2202,7 +2207,7 @@ def cmd_job_verdict(args):
         # one verdict per round: a second reviewer of the same round could only overwrite the first one's
         return fail("round %s of job %s has its verdict already: one verdict per round. A new review is a new "
                     "round: its PM runs `job review %s`" % (round_, args.slug, args.slug))
-    text = (stdin_text() if args.text == "-" else args.text or "").strip() or u"(no findings)"
+    text = (text_arg(args.text) or "").strip() or u"(no findings)"
     report = u"agent: reviewer\nrole: reviewer\njob: %s\nseq: %s\ntype: done\n---\nverdict: %s\n%s\n" % (
         args.slug, round_, args.verdict, text)
     path = os.path.join(folder, "report.md")
@@ -2261,7 +2266,7 @@ def cmd_job_worked(args):
     problem = subagent_problem(args.slug, getattr(args, "by", None), "worked")
     if problem:
         return fail(problem)
-    text = (stdin_text() if args.text == "-" else args.text or "").strip()
+    text = (text_arg(args.text) or "").strip()
     if not re.match(r"^type:\s*(done|question|failed)\b", text) or not re.search(r"^---\s*$", text, re.M):
         return fail("a work report starts `type: done` (or question, failed), then a `---` line, then the body")
     folder = child_folder(args.slug, "worker")
@@ -3668,6 +3673,11 @@ INSTRUCTION_IN_MESSAGE = 300  # characters of an assignment's Instruction its me
 INTAKE_IN_MESSAGE = 1500  # characters of a plan's intake its message carries itself
 
 
+def flat(text):
+    """`text` on one line: each line's spacing collapsed, the lines joined by `; `, empty lines left out."""
+    return u"; ".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+
+
 def hand_off_message(job, seq, path, kind, text):
     """The PM's message for a new assignment. A short Instruction rides in it, so the PM need not read the
     assignment for it."""
@@ -3676,9 +3686,9 @@ def hand_off_message(job, seq, path, kind, text):
     if text is None:
         return message
     instruction = text_section(text, u"Instruction") or u""
-    flat = u"; ".join(" ".join(line.split()) for line in instruction.splitlines() if line.strip())
-    if flat.startswith(u"kind: %s" % kind) and len(flat) <= INSTRUCTION_IN_MESSAGE:
-        message += u" Its Instruction: %s" % flat
+    said = flat(instruction)
+    if said.startswith(u"kind: %s" % kind) and len(said) <= INSTRUCTION_IN_MESSAGE:
+        message += u" Its Instruction: %s" % said
     if kind in ("design", "plan"):
         message += intake_in_message(job)
     return message
@@ -3710,9 +3720,9 @@ def intake_in_message(job):
         known += u" Not consulted, no such role: %s." % ", ".join(r for r in roles if r not in pms)
     if body is None:
         return known
-    flat = u"; ".join(" ".join(line.split()) for line in body.splitlines() if line.strip())
-    if len(flat) <= INTAKE_IN_MESSAGE:
-        return u" Its intake: %s." % flat + known
+    said = flat(body)
+    if len(said) <= INTAKE_IN_MESSAGE:
+        return u" Its intake: %s." % said + known
     return u" Its intake is long: read %s." % intake.replace("\\", "/") + known
 
 
@@ -3785,7 +3795,7 @@ def pathless(job, info):
 
 def cmd_give(args):
     """`job give`: the orchestrator's whole hand-off of one step to the job's PM."""
-    text = stdin_text() if args.text == "-" else args.text
+    text = text_arg(args.text)
     return give_job(args.slug, args.kind, text)
 
 
@@ -4088,7 +4098,7 @@ def cmd_job_handover(args):
                 out[key] = res[key]
         print(json.dumps(out, ensure_ascii=False))
         return 0
-    text = (stdin_text() if args.text == "-" else args.text or "").strip()
+    text = (text_arg(args.text) or "").strip()
     if args.choice in ("revise", "other") and not text:
         return fail("%s needs the user's words (--text, or --text - with them on stdin)" % args.choice)
     if args.choice == "revise":
@@ -4283,7 +4293,7 @@ def cmd_job_approve(args):
     info = state["jobs"].get(args.slug)
     if info is None:
         return fail("unknown job %s" % args.slug)
-    note = ((stdin_text() if args.text == "-" else args.text) or "").strip() if args.text else ""
+    note = (text_arg(args.text) or "").strip()
     noted = "\n\nThe user's note with the approval:\n%s" % note if note else ""
     if info.get("design_waits"):
         if args.later:
@@ -4333,7 +4343,7 @@ def decided_path(job):
 def cmd_job_decided(args):
     """`job decided <job> --text -`: what the orchestrator chose for the user on a job on auto (a question it
     answered itself). The job's card and its handover question show each line."""
-    text = " ".join((stdin_text() if args.text == "-" else args.text or "").split())
+    text = " ".join((text_arg(args.text) or "").split())
     if not text:
         return fail("give what was decided: --text (or --text - with it on stdin)")
     if args.slug not in load_state()["jobs"]:
@@ -4376,19 +4386,12 @@ def consult_problem(header):
 
 def new_with_intake(args):
     """`job new --intake -`: the new job, its intake.md from stdin, in one call."""
-    text = stdin_text() if args.intake == "-" else args.intake
+    text = text_arg(args.intake)
     if not re.search(r"^## User's words\s*$", text or "", re.M):
         if args.intake != "-" and "\n" not in args.intake and os.path.isfile(args.intake):
             return fail("--intake takes the intake's text, not a path: `--intake - < %s`" % args.intake)
         return fail("the intake needs its `## User's words` section (the user's words, verbatim)")
-    header, lines = {}, (text or "").splitlines()
-    for line in lines if any(l.strip() == "---" for l in lines) else []:  # no `---`: no header, as read_header
-        if line.strip() == "---":
-            break
-        if ":" in line:
-            key, value = line.split(":", 1)
-            header[key.strip()] = value.strip()
-    problem = consult_problem(header)
+    problem = consult_problem(parse_header(text) or {})  # no `---`: no header, as read_header
     if problem:
         return fail("%s: nothing made" % problem)
     with locked():
@@ -4651,18 +4654,9 @@ def review_block(job):
 def review_verdict(path):
     """The verdict on the first non-empty line after the header's `---`, or None.
     Only that line counts: a finding in the body may quote `verdict: pass`."""
-    text = read_text(path, None)
-    if text is None:
-        return None
-    lines = text.splitlines()
-    if "---" not in [l.strip() for l in lines]:
-        return None
-    body = lines[[l.strip() for l in lines].index("---") + 1:]
-    first = next((l.strip() for l in body if l.strip()), "")
+    first = next((l.strip() for l in report_body(path).splitlines() if l.strip()), "")
     m = re.match(r"^verdict:\s*(pass|changes)\b", first)
-    if not m:
-        return None
-    return m.group(1)
+    return m.group(1) if m else None
 
 
 def plan_criteria(job):
@@ -4714,8 +4708,7 @@ def plan_section(job, name):
             text = f.read()
     except (IOError, OSError, ValueError):
         return ""
-    m = re.search(r"^## " + re.escape(name) + r"[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
-    return m.group(1).strip() if m else ""
+    return text_section(text, name) or ""
 
 
 def no_change_plan(path):
