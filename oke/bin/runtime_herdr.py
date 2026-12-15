@@ -611,7 +611,7 @@ class HerdrRuntime(object):
         made = herdr("tab", "create", "--workspace", ws, "--cwd", folder, "--label", label, "--no-focus")
         return made["root_pane"]["pane_id"]
 
-    def place_for_job_pm(self, job, near=None):
+    def place_for_session(self, job, near=None):
         """A place for a job's PM: a tab labelled with the job's name (`job`: {"name", "cwd", "folder", "git"}),
         in folder `cwd`, the folder its job works in (team.pm_home). In git: a linked worktree (one OKe made for
         the job, or one the user named), a tab in that worktree's own workspace, the child space under the

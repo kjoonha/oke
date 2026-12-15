@@ -58,7 +58,7 @@ class FakeRuntime(object):
         self.closed.append(place)
         self.live = [(n, s) for n, s in self.live if n + "-id" != place]
 
-    def place_for_job_pm(self, job, near=None):
+    def place_for_session(self, job, near=None):
         self.placed.append(job)
         return job.get("cwd") or job["folder"]
 
@@ -135,10 +135,10 @@ class TestPlacement(S3Base):
         rt.place_for_pm = lambda folder, label, near=None: calls.append(("beside", folder, label, near)) or "w1:p8"
         rt.repo_tab = lambda cwd, label: calls.append(("repo", cwd, label)) or "w2:p1"
         # no folder yet: beside the orchestrator, in its PM folder
-        self.assertEqual(rt.place_for_job_pm({"name": "fix-a", "cwd": None, "folder": "/h/jobs/fix-a/pm"}, "w1:p1"),
+        self.assertEqual(rt.place_for_session({"name": "fix-a", "cwd": None, "folder": "/h/jobs/fix-a/pm"}, "w1:p1"),
                          "w1:p8")
         # in git (its worktree or its path): a tab in that checkout's own workspace
-        self.assertEqual(rt.place_for_job_pm({"name": "fix-a", "cwd": self.repo, "folder": "/f", "git": True}),
+        self.assertEqual(rt.place_for_session({"name": "fix-a", "cwd": self.repo, "folder": "/f", "git": True}),
                          "w2:p1")
         self.assertEqual(calls, [("beside", "/h/jobs/fix-a/pm", "fix-a", "w1:p1"), ("repo", self.repo, "fix-a")])
 
@@ -151,17 +151,17 @@ class TestPlacement(S3Base):
         self.fake({"pane list": [{"stdout": json.dumps({"result": {"panes": [
                        {"pane_id": "w4:p1", "workspace_id": "w4", "cwd": folder}]}})}],
                    "tab create": [{"stdout": json.dumps({"result": {"root_pane": {"pane_id": "w4:p2"}}})}]})
-        self.assertEqual(rt.place_for_job_pm({"name": "fix-a", "cwd": folder, "folder": "/f"}), "w4:p2")
+        self.assertEqual(rt.place_for_session({"name": "fix-a", "cwd": folder, "folder": "/f"}), "w4:p2")
         self.assertIn(["tab", "create", "--workspace", "w4", "--cwd", folder, "--label", "fix-a", "--no-focus"],
                       self.calls())
         self.fake({})
-        self.assertEqual(rt.place_for_job_pm({"name": "fix-a", "cwd": folder, "folder": "/f"}, "w1:p1"), "w1:p8")
+        self.assertEqual(rt.place_for_session({"name": "fix-a", "cwd": folder, "folder": "/f"}, "w1:p1"), "w1:p8")
         self.assertEqual(beside, [(folder, "w1:p1")])
 
     def test_bg_runs_a_job_pm_in_its_folder_else_its_pm_folder(self):
         rt = runtime_bg.BgRuntime()
-        self.assertEqual(rt.place_for_job_pm({"name": "fix-a", "cwd": self.repo, "folder": "/f"}), self.repo)
-        self.assertEqual(rt.place_for_job_pm({"name": "fix-a", "cwd": None, "folder": "/f"}), "/f")
+        self.assertEqual(rt.place_for_session({"name": "fix-a", "cwd": self.repo, "folder": "/f"}), self.repo)
+        self.assertEqual(rt.place_for_session({"name": "fix-a", "cwd": None, "folder": "/f"}), "/f")
 
 
 class TestLifecycle(JobPmBase):

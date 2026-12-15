@@ -1,0 +1,248 @@
+"""Start, attach, close and clean work sessions.
+
+A work session is a plain Claude Code session in its own git worktree. This module places it with
+the herdr or the background runtime, writes its record into `work.json` and tears it down again.
+It imports nothing of team mode.
+"""
+import io
+import json
+import os
+import shutil
+import time
+import uuid
+
+import core
+import files
+import runtime_bg
+import runtime_herdr
+import work
+from runtime_herdr import HerdrError
+
+SUPERPOWERS_URL = "https://github.com/obra/superpowers"
+SIZES = ("small", "normal", "large")
+MODES = ("auto", "new", "here")
+
+
+def superpowers_installed():
+    """superpowers is installed when installed_plugins.json has a `superpowers@...` key that settings.json
+    does not switch off."""
+    base = core.claude_config_dir()
+    installed = core.user_json(os.path.join(base, "plugins", "installed_plugins.json"))
+    plugins = installed.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    enabled = core.user_json(os.path.join(base, "settings.json")).get("enabledPlugins")
+    if not isinstance(enabled, dict):
+        enabled = {}
+    return any(k.startswith("superpowers@") and enabled.get(k) is not False for k in plugins)
+
+
+def choose_runtime():
+    if os.environ.get("HERDR_ENV") == "1":
+        return runtime_herdr.HerdrRuntime()
+    return runtime_bg.BgRuntime()
+
+
+def runtime_named(name):
+    return runtime_herdr.HerdrRuntime() if name == "herdr" else runtime_bg.BgRuntime()
+
+
+def first_prompt(request, where, size, worktree):
+    tree = ""
+    if worktree:
+        tree = (" This git worktree (branch %s, from %s) is ready: work here, do not make another worktree."
+                % (worktree["branch"], worktree["base_branch"]))
+    if size:
+        size_line = "Size: %s (set by whoever started you)." % size
+    else:
+        size_line = "Judge the size once you have read the code, say it in one line, and go on."
+    return (u"%s\n\n---\n(OKe) You are a work session OKe started for this request.\n"
+            u"- You work in %s.%s\n- %s\n"
+            u"- Follow the superpowers workflow as it is. Ask what you need to ask the way you would ask a "
+            u"person, and wait for the answer." % (request, where, tree, size_line))
+
+
+def git_top(path):
+    code, out, _ = runtime_herdr.git("-C", path, "rev-parse", "--show-toplevel")
+    return os.path.normpath(out.strip()) if code == 0 and out.strip() else None
+
+
+def current_branch(repo):
+    code, out, _ = runtime_herdr.git("-C", repo, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = out.strip() if code == 0 else ""
+    if branch and branch != "HEAD":
+        return branch
+    return runtime_herdr.git("-C", repo, "rev-parse", "HEAD")[1].strip()
+
+
+def real(path):
+    return runtime_herdr.norm_path(path)
+
+
+def taken(data, name):
+    if name in data["sessions"]:
+        return True
+    try:
+        return any(work.same_agent({"agent": name}, a) for a in work.live_sessions())
+    except (HerdrError, ValueError):
+        return False
+
+
+def start(name, request, path=None, worktree="auto", size=None, level=None, handoff=None):
+    if not isinstance(name, str) or not work.NAME.match(name):
+        raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
+    if worktree not in MODES:
+        raise work.WorkError("worktree must be auto, new or here")
+    if size is not None and size not in SIZES:
+        raise work.WorkError("size must be small, normal or large")
+    if level is not None:
+        work.check_level(level)
+    if handoff is not None and not isinstance(handoff, bool):
+        raise work.WorkError("handoff must be on or off")
+    if not request or not request.strip():
+        raise work.WorkError("a request is needed")
+    if not superpowers_installed():
+        raise work.WorkError("the superpowers plugin is not installed, and work sessions follow its workflow. "
+                             "Install it (%s), then start again" % SUPERPOWERS_URL)
+    path = os.path.abspath(path or os.getcwd())
+    if not os.path.isdir(path):
+        raise work.WorkError("no such folder: %s" % path)
+    with core.locked("work"):
+        if taken(work.load_work(), name):
+            raise work.WorkError("the name %s is taken (a record or a running session): pick another" % name)
+    top = git_top(path)
+    if worktree == "new" and not top:
+        raise work.WorkError("%s is not in a git repository: use --worktree here" % path)
+    rt = choose_runtime()
+    wt = None
+    cwd = path
+    try:
+        if worktree == "new" or (worktree == "auto" and top):
+            base = current_branch(top)
+            made = rt.worktree_create(top, "oke/" + name, name, start=base)
+            wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": "oke/" + name,
+                  "base_branch": base, "spare": made.get("spare")}
+            cwd = made["path"]
+        sdir = work.session_dir(name)
+        place_info = {"name": name, "cwd": cwd, "folder": sdir, "git": bool(top)}
+        place = wt["place"] if wt and wt["place"] else rt.place_for_session(place_info)
+        home = core.oke_home()
+        settings = os.path.join(sdir, "settings.json")
+        files.write_text_atomic(settings, json.dumps({"env": {"OKE_WORK": name, "OKE_HOME": home}},
+                                                     ensure_ascii=False, indent=2))
+        files.write_text_atomic(os.path.join(sdir, "request.md"), request)
+        session = str(uuid.uuid4())
+        argv = ["--session-id", session, "--name", name, "--settings", settings]
+        mode = core.load_config().get("permission_mode")
+        if mode:
+            argv += ["--permission-mode", mode]
+        prompt = first_prompt(request, cwd, size, wt)
+    except (HerdrError, OSError, ValueError) as e:
+        raise work.WorkError("could not prepare %s: %s" % (name, e))
+
+    box = {}
+
+    def trusted():
+        """The trust dialog is answered only when the pane sits in the session's own folder."""
+        try:
+            return real(rt.place_cwd(place)) == real(cwd)
+        except (ValueError, HerdrError, TypeError, OSError):
+            return False
+
+    def save(pane=None):
+        with core.locked("work"):
+            data = work.load_work()
+            record = work.new_record(
+                data, agent=name, request=request, path=path, repo=top, worktree=wt, size=size,
+                runtime=rt.name, pane=pane or place, session=session, cwd=cwd,
+                started=time.strftime("%Y-%m-%dT%H:%M:%S"))
+            if level is not None:
+                record["level"] = level
+            if handoff is not None:
+                record["handoff"] = handoff
+            data["sessions"][name] = record
+            work.save_work(data)
+            box["record"] = record
+        return True
+
+    try:
+        got = rt.start(name, place, argv, prompt, trusted, save)
+    except (HerdrError, runtime_herdr.DialogError) as e:
+        raise work.WorkError("%s did not start: %s" % (name, e))
+    got = got if isinstance(got, dict) else {}
+    save(got.get("pane_id"))
+    return box["record"]
+
+
+def find_live(record):
+    for agent in work.live_sessions():
+        if work.same_agent(record, agent):
+            return agent
+    return None
+
+
+def attach(name):
+    data = work.load_work()
+    record = work.get_session(data, name)
+    if find_live(record) is None:
+        raise work.WorkError("%s is not running" % name)
+    rt = runtime_named(record.get("runtime"))
+    try:
+        return rt.attach(record.get("agent") or name) or ""
+    except HerdrError as e:
+        raise work.WorkError("cannot attach %s: %s" % (name, e))
+
+
+def close(name):
+    record = work.get_session(work.load_work(), name)
+    agent = find_live(record)
+    if agent is None:
+        return
+    try:
+        runtime_named(record.get("runtime")).close(agent.get("pane_id"))
+    except HerdrError as e:
+        raise work.WorkError("cannot close %s: %s" % (name, e))
+
+
+def clean(name, force_branch=False):
+    """Remove session `name`: its worktree (only when nothing in it is uncommitted or never committed), its
+    branch (only when merged into its base), its record and its folder."""
+    data = work.load_work()
+    record = work.get_session(data, name)
+    if find_live(record) is not None:
+        raise work.WorkError("%s is still running: close it first (oke close %s)" % (name, name))
+    wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
+    out = {"worktree_removed": False, "branch_deleted": False, "branch": wt and wt.get("branch")}
+    if wt and wt.get("path") and os.path.isdir(wt["path"]):
+        code, status, err = runtime_herdr.git("-C", wt["path"], "status", "--porcelain", "-uall")
+        if code != 0:
+            raise work.WorkError("cannot tell what is in %s: %s" % (wt["path"], err.strip()))
+        if status.strip():
+            raise work.WorkError("%s has files that are not committed; nothing was removed. Commit or move them "
+                                 "first:\n%s" % (wt["path"], status.rstrip()))
+        repo = record.get("repo") or runtime_herdr.main_checkout(wt["path"])
+        rt = runtime_named(record.get("runtime"))
+        try:
+            own = [i for i in (wt.get("id"),) if i]
+            for wid in rt.worktree_places(repo, wt["path"], own=own):
+                rt.worktree_close(wid)
+            if wt.get("spare") and hasattr(rt, "close_spare"):
+                rt.close_spare(wt["spare"], repo)
+            runtime_herdr.git_worktree_remove(wt["path"], repo)
+        except HerdrError as e:
+            raise work.WorkError("could not remove the worktree %s: %s" % (wt["path"], e))
+        out["worktree_removed"] = True
+    if wt and wt.get("branch"):
+        repo = record.get("repo") or ""
+        git = runtime_herdr.git
+        if repo and git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + wt["branch"])[0] == 0:
+            merged = git("-C", repo, "merge-base", "--is-ancestor", wt["branch"],
+                         wt.get("base_branch") or "HEAD")[0] == 0
+            if merged or force_branch:
+                out["branch_deleted"] = git("-C", repo, "branch", "-D", wt["branch"])[0] == 0
+    with core.locked("work"):
+        data = work.load_work()
+        data["sessions"].pop(name, None)
+        work.save_work(data)
+    shutil.rmtree(work.session_dir(name), ignore_errors=True)
+    return out

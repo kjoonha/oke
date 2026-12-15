@@ -1362,7 +1362,7 @@ def in_worktree(info, path):
 
 
 def job_place(job, info, record=None):
-    """What the runtime places a job's PM by (place_for_job_pm): its name, the folder it runs in (pm_home; None
+    """What the runtime places a job's PM by (place_for_session): its name, the folder it runs in (pm_home; None
     before it has a path), its role's folder for a job with none, and whether it is in git. `record`: its
     session's record; a session resumes in the folder it started in (`cwd`), as Claude Code finds a
     conversation by its project folder, even when the job got a path since (a job with no folder, which got
@@ -1396,7 +1396,7 @@ class SpawnError(Exception):
 
 def spawn_pm(job, pane, resume=None, task=None):
     """`spawn <job> --pane <place> [--resume <session>]`: start job `job`'s PM session in `place` (a place
-    place_for_job_pm made; job_pm_running does both). Its agent name is the job's name; it has its
+    place_for_session made; job_pm_running does both). Its agent name is the job's name; it has its
     role's PM skill and standing assignment in its system prompt and the job named in its first prompt. It runs in the folder its job works in (pm_home), settled
     at intake. `task`: the step its first prompt gives it (first_prompt); none: what it owes, if anything
     (continue_text). Returns {agent, pane, session}; raises SpawnError with its kind and why."""
@@ -1426,7 +1426,7 @@ def spawn_pm(job, pane, resume=None, task=None):
     started = job_pm_record(state, job).get("cwd") if resume else None
     cwd = native_path(started or job_cwd(info) or home)
     if not os.path.isdir(cwd):
-        cwd = native_path(home)  # where the runtime places it then (place_for_job_pm)
+        cwd = native_path(home)  # where the runtime places it then (place_for_session)
     record = {"agent": job, "pane": pane, "session": None, "runtime": rt.name, "cwd": cwd.replace("\\", "/")}
 
     def save_record():
@@ -3451,7 +3451,7 @@ def spawn_quietly(job, place, resume, task=None):
 def job_pm_place(job, info, state, avoid=None, record=None):
     """Where job `job`'s PM starts: in herdr the first pane of its worktree's workspace while it is free (as its
     worker's session started there before; never `avoid`, a dead claude's pane, whose shell it leaves
-    garbled), else the place place_for_job_pm makes. `record`: the session to resume (job_place)."""
+    garbled), else the place place_for_session makes. `record`: the session to resume (job_place)."""
     rt = places()
     where = job_place(job, info, record)
     spare = (info.get("worktree") or {}).get("place")
@@ -3461,7 +3461,7 @@ def job_pm_place(job, info, state, avoid=None, record=None):
                 return spare
         except HerdrError:
             pass
-    return rt.place_for_job_pm(where, orchestrator_pane(state))
+    return rt.place_for_session(where, orchestrator_pane(state))
 
 
 def close_failed_place(place, job, info):

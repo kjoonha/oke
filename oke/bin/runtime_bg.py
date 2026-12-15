@@ -166,6 +166,10 @@ class BgRuntime(object):
         """Start `claude --bg` in folder `place`. A bg session cannot answer a dialog:
         an untrusted folder fails here, and `trusted` is not asked."""
         # The prompt goes first: --allowedTools takes every word after it (seen live).
+        argv = list(argv)
+        if "--name" in argv:  # --bg is given the name below
+            i = argv.index("--name")
+            del argv[i:i + 2]
         argv = without_bypass(with_bg_settings(argv))
         try:
             run_claude([prompt, "--bg", "--name", name] + argv, cwd=place)
@@ -220,7 +224,7 @@ class BgRuntime(object):
                 raise  # already stopped: rm still applies
         run_claude(["rm", place])
 
-    def place_for_job_pm(self, job, near=None):
+    def place_for_session(self, job, near=None):
         """A job PM's background session runs in the folder its job works in (`job`: {"name", "cwd", "folder",
         "git"}; team.job_cwd: its worktree once it has one, else its path), else in its role's folder: never the
         job's own PM folder, which `job archive` moves (Windows refuses to move a folder a process runs in)."""

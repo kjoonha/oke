@@ -1,0 +1,346 @@
+import json
+import os
+import unittest
+
+import core
+import launch
+import work
+from worktestutil import WorkBase, row
+
+REPO_URL = "https://github.com/obra/superpowers"
+
+
+class FakeRuntime(object):
+    """Records what launch asks of a runtime."""
+    name = "fake"
+
+    def __init__(self, cwd_of=None):
+        self.calls = []
+        self.cwd_of = cwd_of
+
+    def worktree_create(self, repo, branch, label, start=None, near=None):
+        self.calls.append(("worktree_create", repo, branch, label, start))
+        path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
+        launch.runtime_herdr.git_worktree_add(repo, path, branch, start)
+        return {"id": "wt-" + label, "path": path, "place": "pane-wt"}
+
+    def place_for_session(self, session, near=None):
+        self.calls.append(("place_for_session", dict(session), near))
+        return "pane-placed"
+
+    def place_cwd(self, place):
+        return self.cwd_of or ""
+
+    def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
+        self.calls.append(("start", name, place, list(argv), prompt, trusted))
+        registered()
+        return {"pane_id": place, "name": name}
+
+    def worktree_places(self, repo, path, own=()):
+        self.calls.append(("worktree_places", repo, path, tuple(own)))
+        return list(own)
+
+    def worktree_close(self, wid):
+        self.calls.append(("worktree_close", wid))
+
+    def started(self):
+        return [c for c in self.calls if c[0] == "start"][0]
+
+
+class LaunchBase(WorkBase):
+    def setUp(self):
+        super(LaunchBase, self).setUp()
+        self.cfg = os.path.join(self.tmp, "claude-cfg")
+        os.makedirs(os.path.join(self.cfg, "plugins"))
+        os.environ["CLAUDE_CONFIG_DIR"] = self.cfg
+        self.plugins({"superpowers@claude-plugins-official": [{}]})
+        self.rt = FakeRuntime()
+        self._choose = launch.choose_runtime
+        launch.choose_runtime = lambda: self.rt
+        self.addCleanup(setattr, launch, "choose_runtime", self._choose)
+        self._named = launch.runtime_named
+        launch.runtime_named = lambda n: self.rt if n == "fake" else self._named(n)
+        self.addCleanup(setattr, launch, "runtime_named", self._named)
+
+    def plugins(self, plugins, enabled=None):
+        with open(os.path.join(self.cfg, "plugins", "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": plugins}, f)
+        with open(os.path.join(self.cfg, "settings.json"), "w") as f:
+            json.dump({"enabledPlugins": enabled or {}}, f)
+
+
+class TestSuperpowers(LaunchBase):
+    def test_detection(self):
+        self.assertTrue(launch.superpowers_installed())
+        self.plugins({"other@x": [{}]})
+        self.assertFalse(launch.superpowers_installed())
+        self.plugins({"superpowers@m": [{}]}, {"superpowers@m": False})
+        self.assertFalse(launch.superpowers_installed())
+        os.remove(os.path.join(self.cfg, "plugins", "installed_plugins.json"))
+        self.assertFalse(launch.superpowers_installed())
+
+    def test_start_refuses_without_superpowers(self):
+        self.plugins({})
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "do it", path=self.git_repo("r"))
+        self.assertIn("superpowers", str(cm.exception))
+        self.assertIn(REPO_URL, str(cm.exception))
+        self.assertEqual(work.load_work()["sessions"], {})
+
+    def test_choose_runtime(self):
+        launch.choose_runtime = self._choose
+        self.assertEqual(launch.choose_runtime().name, "bg")
+        os.environ["HERDR_ENV"] = "1"
+        self.assertEqual(launch.choose_runtime().name, "herdr")
+
+
+class TestStart(LaunchBase):
+    def test_start_argv_has_no_model_or_effort(self):
+        launch.start("a", "r", path=self.git_repo("r"))
+        argv = self.rt.started()[3]
+        self.assertNotIn("--model", argv)
+        self.assertNotIn("--effort", argv)
+
+    def test_start_argv_session_id_name_settings(self):
+        launch.start("a", "r", path=self.git_repo("r"))
+        argv = self.rt.started()[3]
+        self.assertEqual(argv[0], "--session-id")
+        self.assertEqual(argv[2:4], ["--name", "a"])
+        self.assertEqual(argv[4], "--settings")
+        self.assertEqual(argv[5], os.path.join(work.session_dir("a"), "settings.json"))
+        self.assertEqual(work.load_work()["sessions"]["a"]["session"], argv[1])
+
+    def test_permission_mode_from_config(self):
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump({"permission_mode": "acceptEdits"}, f)
+        launch.start("a", "r", path=self.git_repo("r"))
+        argv = self.rt.started()[3]
+        self.assertEqual(argv[-2:], ["--permission-mode", "acceptEdits"])
+
+    def test_settings_env_has_oke_work(self):
+        launch.start("a", u"한글 request", path=self.git_repo("r"))
+        with open(os.path.join(work.session_dir("a"), "settings.json")) as f:
+            self.assertEqual(json.load(f), {"env": {"OKE_WORK": "a", "OKE_HOME": self.home}})
+        with open(os.path.join(work.session_dir("a"), "request.md"), "rb") as f:
+            self.assertEqual(f.read().decode("utf-8"), u"한글 request")
+
+    def test_first_prompt_variants(self):
+        wt = {"branch": "oke/a", "base_branch": "main"}
+        full = launch.first_prompt("do x", "/w", "large", wt)
+        self.assertEqual(full, "do x\n\n---\n(OKe) You are a work session OKe started for this request.\n"
+                         "- You work in /w. This git worktree (branch oke/a, from main) is ready: work here, "
+                         "do not make another worktree.\n"
+                         "- Size: large (set by whoever started you).\n"
+                         "- Follow the superpowers workflow as it is. Ask what you need to ask the way you "
+                         "would ask a person, and wait for the answer.")
+        bare = launch.first_prompt("do x", "/w", None, None)
+        self.assertIn("- You work in /w.\n", bare)
+        self.assertNotIn("worktree", bare)
+        self.assertIn("- Judge the size once you have read the code, say it in one line, and go on.", bare)
+        self.assertNotIn("set by whoever", bare)
+
+    def test_start_in_git_makes_branch_oke_name(self):
+        repo = self.git_repo("r")
+        rec = launch.start("a", "r", path=repo, size="small")
+        self.assertEqual(self.rt.calls[0][:3], ("worktree_create", repo, "oke/a"))
+        wt = work.load_work()["sessions"]["a"]["worktree"]
+        self.assertEqual(wt["branch"], "oke/a")
+        self.assertEqual(wt["base_branch"], self.base(repo))
+        self.assertTrue(os.path.isdir(wt["path"]))
+        self.assertEqual(rec["cwd"], wt["path"])
+        self.assertEqual(rec["agent"], "a")
+        self.assertEqual(rec["size"], "small")
+        self.assertIn("Size: small", self.rt.started()[4])
+
+    def base(self, repo):
+        return launch.runtime_herdr.git("-C", repo, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
+
+    def test_here_and_non_git(self):
+        folder = self.path("plain")
+        os.makedirs(folder)
+        rec = launch.start("a", "r", path=folder)
+        self.assertEqual([c[0] for c in self.rt.calls], ["place_for_session", "start"])
+        self.assertIsNone(rec["worktree"])
+        self.assertEqual(rec["cwd"], folder)
+        with self.assertRaises(work.WorkError):
+            launch.start("b", "r", path=folder, worktree="new")
+
+    def test_start_herdr_uses_place_for_session(self):
+        folder = self.path("plain")
+        os.makedirs(folder)
+        launch.start("a", "r", path=folder, worktree="here")
+        call = self.rt.calls[0]
+        self.assertEqual(call[0], "place_for_session")
+        self.assertEqual(call[1]["name"], "a")
+        self.assertEqual(call[1]["cwd"], folder)
+        self.assertEqual(call[1]["folder"], work.session_dir("a"))
+        self.assertEqual(self.rt.started()[2], "pane-placed")
+
+    def test_trusted_only_in_the_session_folder(self):
+        folder = self.path("plain")
+        os.makedirs(folder)
+        launch.start("a", "r", path=folder)
+        trusted = self.rt.started()[5]
+        self.rt.cwd_of = folder
+        self.assertTrue(trusted())
+        self.rt.cwd_of = self.path("elsewhere")
+        self.assertFalse(trusted())
+
+    def test_start_bg_outside_herdr(self):
+        launch.choose_runtime = self._choose
+        repo = self.git_repo("r")
+        calls = []
+
+        def fake_start(self_, name, place, argv, prompt, trusted, registered=lambda: None):
+            calls.append((name, place, argv))
+            registered()
+            return {"pane_id": "id-1", "name": name}
+        orig = launch.runtime_bg.BgRuntime.start
+        launch.runtime_bg.BgRuntime.start = fake_start
+        self.addCleanup(setattr, launch.runtime_bg.BgRuntime, "start", orig)
+        rec = launch.start("a", "r", path=repo)
+        self.assertEqual(rec["runtime"], "bg")
+        self.assertEqual(calls[0][1], rec["worktree"]["path"])
+        self.assertIn(os.path.join(".claude", "worktrees", "oke-a"), rec["worktree"]["path"])
+        self.assertEqual(rec["pane"], "id-1")
+
+    def test_start_refuses_taken_name(self):
+        repo = self.git_repo("r")
+        launch.start("a", "r", path=repo)
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.fake_agents([row("b", "s-b")])
+        with self.assertRaises(work.WorkError):
+            launch.start("b", "r", path=repo)
+        with self.assertRaises(work.WorkError):
+            launch.start("Bad Name", "r", path=repo)
+
+    def test_level_and_handoff(self):
+        work.set_level(None, 2)
+        rec = launch.start("a", "r", path=self.git_repo("r"), handoff=True)
+        self.assertEqual((rec["level"], rec["handoff"]), (2, True))
+        rec = launch.start("b", "r", path=self.git_repo("r2"), level=3)
+        self.assertEqual((rec["level"], rec["handoff"]), (3, False))
+
+
+class TestClean(LaunchBase):
+    def started(self, name="a"):
+        repo = self.git_repo("r")
+        rec = launch.start(name, "r", path=repo)
+        return repo, rec["worktree"]
+
+    def test_clean_refuses_untracked_and_lists_them(self):
+        repo, wt = self.started()
+        mine = os.path.join(wt["path"], "notes.txt")
+        with open(mine, "w") as f:
+            f.write("x")
+        with self.assertRaises(work.WorkError) as cm:
+            launch.clean("a")
+        self.assertIn("notes.txt", str(cm.exception))
+        self.assertTrue(os.path.isfile(mine))
+        self.assertIn("a", work.load_work()["sessions"])
+        self.assertTrue(os.path.isdir(work.session_dir("a")))
+
+    def test_clean_removes_merged(self):
+        repo, wt = self.started()
+        out = launch.clean("a")
+        self.assertFalse(os.path.exists(wt["path"]))
+        self.assertTrue(out["branch_deleted"])
+        self.assertNotIn("a", work.load_work()["sessions"])
+        self.assertFalse(os.path.exists(work.session_dir("a")))
+        self.assertIn(("worktree_close", "wt-a"), self.rt.calls)
+
+    def test_clean_keeps_unmerged_branch(self):
+        repo, wt = self.started()
+        with open(os.path.join(wt["path"], "f.txt"), "w") as f:
+            f.write("x")
+        self.git(wt["path"], "add", "f.txt")
+        self.git(wt["path"], "commit", "-q", "-m", "work")
+        out = launch.clean("a")
+        self.assertFalse(os.path.exists(wt["path"]))
+        self.assertFalse(out["branch_deleted"])
+        code = launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/oke/a")[0]
+        self.assertEqual(code, 0)
+        self.assertNotIn("a", work.load_work()["sessions"])
+
+    def test_clean_force_branch(self):
+        repo, wt = self.started()
+        with open(os.path.join(wt["path"], "f.txt"), "w") as f:
+            f.write("x")
+        self.git(wt["path"], "add", "f.txt")
+        self.git(wt["path"], "commit", "-q", "-m", "work")
+        self.assertTrue(launch.clean("a", force_branch=True)["branch_deleted"])
+
+    def test_clean_refuses_running(self):
+        self.started()
+        self.fake_agents([row("a", "s")])
+        with self.assertRaises(work.WorkError):
+            launch.clean("a")
+
+
+class TestAttachClose(LaunchBase):
+    def record(self, runtime, pane="p1"):
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["a"] = work.new_record(data, agent="a", runtime=runtime, pane=pane, session="s-a")
+            work.save_work(data)
+
+    def test_attach_bg_hint(self):
+        self.record("bg", "id-s-a")
+        self.fake_agents([row("a", "s-a")])
+        self.assertIn("claude attach", launch.attach("a"))
+
+    def test_attach_herdr_focuses(self):
+        self.record("herdr")
+        self.herdr_agents([{"name": "a", "pane_id": "p1", "agent_status": "idle"}])
+        os.environ["HERDR_ENV"] = "1"
+        self.fake_herdr({"agent list": [{"stdout": json.dumps({"id": "x", "result": {"agents": [
+            {"name": "a", "pane_id": "p1", "agent_status": "idle"}]}})}],
+            "agent focus": [{"stdout": json.dumps({"id": "x", "result": {}})}]})
+        self.assertEqual(launch.attach("a"), "")
+        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
+            self.assertIn('["agent", "focus", "a"]', f.read())
+
+    def test_attach_not_running(self):
+        self.record("bg")
+        with self.assertRaises(work.WorkError):
+            launch.attach("a")
+        with self.assertRaises(work.WorkError):
+            launch.attach("nope")
+
+    def test_close_keeps_record(self):
+        self.record("herdr")
+        self.fake_herdr({"agent list": [{"stdout": json.dumps({"id": "x", "result": {"agents": [
+            {"name": "a", "pane_id": "p1", "agent_status": "idle"}]}})}],
+            "pane close": [{"stdout": json.dumps({"id": "x", "result": {}})}]})
+        launch.close("a")
+        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
+            self.assertIn('["pane", "close", "p1"]', f.read())
+        self.assertIn("a", work.load_work()["sessions"])
+
+
+class TestCli(LaunchBase):
+    def test_start_cli(self):
+        repo = self.git_repo("r")
+        self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", repo, "--size", "small",
+                                  "--level", "2", "--handoff", "on"), 0, self.err)
+        rec = work.load_work()["sessions"]["a"]
+        self.assertEqual((rec["level"], rec["handoff"], rec["size"]), (2, True, "small"))
+
+    def test_start_request_file(self):
+        p = self.path("req.txt")
+        with open(p, "wb") as f:
+            f.write(u"한글".encode("utf-8"))
+        self.assertEqual(self.cli("start", "a", "--request-file", p, "--path", self.path("x")), 1)
+        os.makedirs(self.path("x"))
+        self.assertEqual(self.cli("start", "a", "--request-file", p, "--path", self.path("x")), 0, self.err)
+        self.assertEqual(work.load_work()["sessions"]["a"]["request"], u"한글")
+
+    def test_start_error_exit(self):
+        self.plugins({})
+        self.assertEqual(self.cli("start", "a", "--request", "r"), 1)
+        self.assertIn("superpowers", self.err)
+
+
+if __name__ == "__main__":
+    unittest.main()

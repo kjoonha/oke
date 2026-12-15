@@ -1,13 +1,15 @@
 """OKe's orchestration commands (the new product). Python 3.8 or later."""
 import argparse
+import io
 import json
 import sys
 
 import core
 import inbox
+import launch
 import work
 
-WORDS = ("sessions", "level", "handoff", "inbox")
+WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean")
 
 
 class Parser(argparse.ArgumentParser):
@@ -38,6 +40,24 @@ def build_parser():
     iw = ibs.add_parser("wait", help="wait for notes; print them to stderr and exit 2 (wakes the session)")
     iw.add_argument("owner", help="a work session name, or orchestrator")
     iw.set_defaults(func=cmd_inbox_wait)
+    st = sub.add_parser("start", help="start a work session")
+    st.add_argument("name")
+    group = st.add_mutually_exclusive_group(required=True)
+    group.add_argument("--request", metavar="TEXT")
+    group.add_argument("--request-file", metavar="FILE")
+    st.add_argument("--path", metavar="P")
+    st.add_argument("--worktree", choices=launch.MODES, default="auto")
+    st.add_argument("--size", choices=launch.SIZES)
+    st.add_argument("--level", choices=("1", "2", "3"))
+    st.add_argument("--handoff", choices=("on", "off"))
+    st.set_defaults(func=cmd_start)
+    for word, text, func in (("attach", "show a work session", cmd_attach), ("close", "close a work session's place", cmd_close),
+                             ("clean", "remove a work session, its worktree and its record", cmd_clean)):
+        p = sub.add_parser(word, help=text)
+        p.add_argument("name")
+        if word == "clean":
+            p.add_argument("--force-branch", action="store_true", help="delete the branch even if not merged")
+        p.set_defaults(func=func)
     return parser
 
 
@@ -134,6 +154,41 @@ def cmd_inbox_wait(args):
         sys.stderr.write(data.decode("utf-8"))
         sys.stderr.flush()
     return 2
+
+
+def cmd_start(args):
+    request = args.request
+    if args.request_file:
+        try:
+            with io.open(args.request_file, encoding="utf-8") as f:
+                request = f.read()
+        except (IOError, OSError, ValueError) as e:
+            return fail("cannot read %s: %s" % (args.request_file, e))
+    record = launch.start(args.name, request, path=args.path, worktree=args.worktree, size=args.size,
+                          level=int(args.level) if args.level else None,
+                          handoff=None if args.handoff is None else args.handoff == "on")
+    say("started %s%s" % (args.name, " in %s" % record["cwd"] if record.get("cwd") else ""))
+    return 0
+
+
+def cmd_attach(args):
+    hint = launch.attach(args.name)
+    if hint:
+        say(hint)
+    return 0
+
+
+def cmd_close(args):
+    launch.close(args.name)
+    return 0
+
+
+def cmd_clean(args):
+    out = launch.clean(args.name, force_branch=args.force_branch)
+    say("cleaned %s (worktree %s, branch %s)" % (
+        args.name, "removed" if out["worktree_removed"] else "none",
+        "deleted" if out["branch_deleted"] else ("kept: %s" % out["branch"] if out["branch"] else "none")))
+    return 0
 
 
 def main(argv):

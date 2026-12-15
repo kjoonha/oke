@@ -37,7 +37,7 @@ class TestRuntimeCommands(SpawnBase):
                                               {"pane_id": "w2:p3", "cwd": folder}]})],
                    "pane split": [J({"pane": {"pane_id": "w2:p4"}})]})
         info = oke.load_state()["jobs"]["fix-a"]
-        self.assertEqual(oke.places().place_for_job_pm(oke.job_place("fix-a", info), None), "w2:p4")
+        self.assertEqual(oke.places().place_for_session(oke.job_place("fix-a", info), None), "w2:p4")
         self.assertIn("--pane w2:p3", " ".join(self.argv()[-1]))
 
     def test_a_job_pms_place_opens_a_workspace_labelled_with_the_job(self):
@@ -45,7 +45,7 @@ class TestRuntimeCommands(SpawnBase):
         self.fake({"pane list": [J({"panes": []})],
                    "workspace create": [J({"root_pane": {"pane_id": "w5:p1"}})]})
         info = oke.load_state()["jobs"]["fix-a"]
-        self.assertEqual(oke.places().place_for_job_pm(oke.job_place("fix-a", info), None), "w5:p1")
+        self.assertEqual(oke.places().place_for_session(oke.job_place("fix-a", info), None), "w5:p1")
         create = [a for a in self.argv() if a[:2] == ["workspace", "create"]][0]
         self.assertEqual(create[create.index("--label") + 1], "fix-a")
         self.assertEqual(oke.normalize_path(create[create.index("--cwd") + 1]), oke.normalize_path(folder))
