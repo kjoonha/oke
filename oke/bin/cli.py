@@ -61,6 +61,8 @@ def build_parser():
         p.add_argument("name")
         if word == "clean":
             p.add_argument("--force-branch", action="store_true", help="delete the branch even if not merged")
+            p.add_argument("--discard-ignored", action="store_true",
+                           help="first delete the worktree's ignored files (yours to pass, never the orchestrator's)")
         p.set_defaults(func=func)
     sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator").set_defaults(
         func=cmd_orchestrate)
@@ -298,7 +300,7 @@ def cmd_close(args):
 
 
 def cmd_clean(args):
-    out = launch.clean(args.name, force_branch=args.force_branch)
+    out = launch.clean(args.name, force_branch=args.force_branch, discard_ignored=args.discard_ignored)
     say("cleaned %s (worktree %s, branch %s)" % (
         args.name, "removed" if out["worktree_removed"] else "none",
         "deleted" if out["branch_deleted"] else ("kept: %s" % out["branch"] if out["branch"] else "none")))

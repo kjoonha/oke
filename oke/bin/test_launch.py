@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import unittest
 
 import core
@@ -116,6 +117,17 @@ class TestStart(LaunchBase):
         root = argv[argv.index("--plugin-dir") + 1]
         self.assertEqual(root, os.path.dirname(os.path.dirname(os.path.abspath(launch.__file__))))
         self.assertTrue(os.path.isfile(os.path.join(root, ".claude-plugin", "plugin.json")))
+
+    def test_start_argv_skips_plugin_dir_for_an_installed_copy(self):
+        # an installed oke loads itself in every session: --plugin-dir would load it twice
+        installed = os.path.join(self.cfg, "plugins", "cache", "oke", "oke", "1.0.0")
+        orig = launch.core.plugin_root
+        launch.core.plugin_root = lambda: installed
+        try:
+            launch.start("a", "r", path=self.git_repo("r"))
+        finally:
+            launch.core.plugin_root = orig
+        self.assertNotIn("--plugin-dir", self.rt.started()[3])
 
     def test_permission_mode_from_config(self):
         with open(os.path.join(self.home, "config.json"), "w") as f:
@@ -335,6 +347,48 @@ class TestClean(LaunchBase):
         self.assertIn(".env", str(cm.exception))
         self.assertTrue(os.path.isfile(env))
         self.assertIn("a", work.load_work()["sessions"])
+
+    def test_clean_discard_ignored_removes_only_ignored_files(self):
+        repo, wt = self.started()
+        with open(os.path.join(wt["path"], ".gitignore"), "w") as f:
+            f.write(".env\n__pycache__/\n")
+        self.git(wt["path"], "add", ".gitignore")
+        self.git(wt["path"], "commit", "-q", "-m", "ignore")
+        self.git(repo, "merge", "-q", "--ff-only", "oke/a")
+        os.makedirs(os.path.join(wt["path"], "__pycache__"))
+        with open(os.path.join(wt["path"], "__pycache__", "x.pyc"), "w") as f:
+            f.write("x")
+        with open(os.path.join(wt["path"], ".env"), "w") as f:
+            f.write("SECRET=1")
+        with self.assertRaises(work.WorkError) as cm:
+            launch.clean("a")
+        self.assertIn("--discard-ignored", str(cm.exception))
+        out = launch.clean("a", discard_ignored=True)
+        self.assertTrue(out["worktree_removed"])
+        self.assertFalse(os.path.exists(wt["path"]))
+
+    def test_clean_discard_ignored_still_refuses_untracked(self):
+        repo, wt = self.started()
+        with open(os.path.join(wt["path"], ".gitignore"), "w") as f:
+            f.write(".env\n")
+        self.git(wt["path"], "add", ".gitignore")
+        self.git(wt["path"], "commit", "-q", "-m", "ignore")
+        env = os.path.join(wt["path"], ".env")
+        mine = os.path.join(wt["path"], "notes.txt")
+        for p in (env, mine):
+            with open(p, "w") as f:
+                f.write("x")
+        with self.assertRaises(work.WorkError) as cm:
+            launch.clean("a", discard_ignored=True)
+        self.assertIn("notes.txt", str(cm.exception))
+        self.assertTrue(os.path.isfile(env))  # nothing removed when anything else is there
+        self.assertTrue(os.path.isfile(mine))
+
+    def test_clean_deletes_the_branch_of_a_folder_deleted_by_hand(self):
+        repo, wt = self.started()
+        shutil.rmtree(wt["path"])
+        out = launch.clean("a")
+        self.assertTrue(out["branch_deleted"])
 
     def test_clean_removes_merged(self):
         repo, wt = self.started()

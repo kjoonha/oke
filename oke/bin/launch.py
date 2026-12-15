@@ -39,6 +39,13 @@ def superpowers_installed():
     return any(k.startswith("superpowers@") and enabled.get(k) is not False for k in plugins)
 
 
+def installed_copy(root):
+    """Whether `root` is a plugin Claude Code installed (under <claude config dir>/plugins/)."""
+    plugins = os.path.normcase(os.path.realpath(os.path.join(core.claude_config_dir(), "plugins")))
+    here = os.path.normcase(os.path.realpath(root))
+    return here.startswith(plugins + os.sep)
+
+
 def choose_runtime():
     if os.environ.get("HERDR_ENV") == "1":
         return runtime_herdr.HerdrRuntime()
@@ -165,8 +172,11 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
                                                      ensure_ascii=False, indent=2))
         files.write_text_atomic(os.path.join(sdir, "request.md"), request)
         session = str(uuid.uuid4())
-        # --plugin-dir: the session loads this OKe, the one that started it (it wins over an installed oke)
-        argv = ["--session-id", session, "--name", name, "--settings", settings, "--plugin-dir", core.plugin_root()]
+        argv = ["--session-id", session, "--name", name, "--settings", settings]
+        if not installed_copy(core.plugin_root()):
+            # a checkout or --plugin-dir copy: the session loads this OKe, the one that started it. An installed copy
+            # (under <claude config>/plugins/) loads itself in every session; passing it again would load it twice.
+            argv += ["--plugin-dir", core.plugin_root()]
         mode = core.load_config().get("permission_mode")
         if mode:
             argv += ["--permission-mode", mode]
@@ -268,9 +278,17 @@ def remove_worktree(path, repo):
     runtime_herdr.forget_worktree(repo, path)
 
 
-def clean(name, force_branch=False):
+def _status(path):
+    code, status, err = runtime_herdr.git("-C", path, "status", "--porcelain", "-uall", "--ignored")
+    if code != 0:
+        raise work.WorkError("cannot tell what is in %s: %s" % (path, err.strip()))
+    return [l for l in status.splitlines() if l.strip()]
+
+
+def clean(name, force_branch=False, discard_ignored=False):
     """Remove session `name`: its worktree (only when nothing in it is uncommitted or never committed), its
-    branch (only when merged into its base), its record and its folder."""
+    branch (only when merged into its base), its record and its folder. `discard_ignored` (the user's call, never
+    the orchestrator's) first deletes the files git ignores when they are all that is left."""
     data = work.load_work()
     record = work.get_session(data, name)
     if find_live(record) is not None:
@@ -281,14 +299,19 @@ def clean(name, force_branch=False):
         # no .git entry: git already removed the checkout (a removal Windows interrupted), and `git -C` would climb
         # into the main checkout and judge its files
         checkout = os.path.exists(os.path.join(wt["path"], ".git"))
-        code, status, err = (runtime_herdr.git("-C", wt["path"], "status", "--porcelain", "-uall", "--ignored")
-                             if checkout else (0, "", ""))
-        if code != 0:
-            raise work.WorkError("cannot tell what is in %s: %s" % (wt["path"], err.strip()))
-        if status.strip():
+        status = _status(wt["path"]) if checkout else []
+        only_ignored = bool(status) and all(l.startswith("!! ") for l in status)
+        if only_ignored and discard_ignored:
+            code, _, err = runtime_herdr.git("-C", wt["path"], "clean", "-f", "-d", "-X")
+            if code != 0:
+                raise work.WorkError("could not delete the ignored files in %s: %s" % (wt["path"], err.strip()))
+            status = _status(wt["path"])
+        if status:
+            hint = (" Only files git ignores are left: `oke clean %s --discard-ignored` deletes them (your call)."
+                    % name if all(l.startswith("!! ") for l in status) else "")
             raise work.WorkError("%s has files that were never committed (the ignored ones included); nothing was "
-                                 "removed. Commit them, or move or delete them by hand, then run clean again:\n%s"
-                                 % (wt["path"], status.rstrip()))
+                                 "removed. Commit them, or move or delete them by hand, then run clean again.%s\n%s"
+                                 % (wt["path"], hint, "\n".join(status)))
         repo = record.get("repo") or runtime_herdr.main_checkout(wt["path"])
         rt = runtime_named(record.get("runtime"))
         try:
@@ -304,6 +327,8 @@ def clean(name, force_branch=False):
     if wt and wt.get("branch"):
         repo = record.get("repo") or ""
         git = runtime_herdr.git
+        if repo:
+            runtime_herdr.forget_missing(repo, wt["branch"])  # a folder deleted by hand would block the delete
         if repo and git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + wt["branch"])[0] == 0:
             merged = git("-C", repo, "merge-base", "--is-ancestor", wt["branch"],
                          wt.get("base_branch") or "HEAD")[0] == 0

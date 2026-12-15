@@ -398,6 +398,15 @@ def forget_worktree(repo, path):
         git("-C", repo, "worktree", "remove", path)  # a missing folder: git drops just its record
 
 
+def forget_missing(repo, branch, path=None):
+    """A worktree folder deleted by hand stays in git's list and blocks an add or a branch delete: drop git's record
+    of each such worktree on `branch` (or at `path`). Only those: never `git worktree prune`."""
+    want = norm_path(path) if path else None
+    for there, on in worktree_list(repo)[1:]:
+        if (on == branch or (want and norm_path(there) == want)) and not os.path.isdir(there):
+            forget_worktree(repo, there)
+
+
 def git_worktree_add(repo, path, branch, start=None):
     """Check out `branch` at `path`; a new branch starts at `start` (else HEAD). A failed
     add leaves no new branch behind: a retry would take it, at HEAD, without `start`."""
@@ -405,11 +414,7 @@ def git_worktree_add(repo, path, branch, start=None):
         raise HerdrError("worktree_failed", "folder %s is already there and is not the worktree of %s: "
                          "move it away first" % (path, branch))
     exists = git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)[0] == 0
-    # a worktree folder deleted by hand stays in git's list and blocks the add: at this path, or on this branch
-    want = norm_path(path)
-    for there, on in worktree_list(repo)[1:]:
-        if (on == branch or norm_path(there) == want) and not os.path.isdir(there):
-            forget_worktree(repo, there)
+    forget_missing(repo, branch, path)
     code, _, err = git(*(["-C", repo, "worktree", "add"] + (
         [path, branch] if exists else ["-b", branch, path] + ([start] if start else []))))
     if code != 0:
