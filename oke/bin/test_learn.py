@@ -1758,6 +1758,11 @@ class TestProvenance(LearnBase):
         (r,) = self.lines(oke.pm_wiki_path("old")).values()
         self.assertEqual((r["source"], r["checked"], "imported" in r), ("import", False, False))
 
+    def test_a_bundle_row_names_a_page_never_a_file_beside_pages(self):
+        rows = [{"target": "page", "page": p, "text": "a line"} for p in ("release", "memory.md", "soul", "Bad.md")]
+        self.assertEqual([rel for rel, _, _ in learn.bundle_provenance_items({"provenance": rows})],
+                         ["pages/release.md"])
+
     def test_a_seed_records_its_source_and_whether_the_user_wrote_it(self):
         notes = self.path("notes")
         os.makedirs(notes)

@@ -1575,12 +1575,9 @@ def bundle_provenance_items(bundle):
             out.append((r["target"] + ".md", r["text"], r))
         elif r.get("target") == "page" and isinstance(r.get("page"), str):
             name = r["page"] if r["page"].endswith(".md") else r["page"] + ".md"
-            if W_PAGE.match(name):
+            if core.wiki.PAGE.match(name) and name not in core.wiki.TOP:  # the names wiki.check_name lets through
                 out.append(("pages/" + name, r["text"], r))
     return out[:MAX_ENTRIES * 10]
-
-
-W_PAGE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\.md$")
 
 
 def read_bundle(path):
