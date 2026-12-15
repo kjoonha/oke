@@ -107,16 +107,17 @@ def without_bypass(argv):
     return argv
 
 
-def with_bg_settings(argv, folder):
+def with_bg_settings(argv):
     """argv with BG_SETTINGS added: into OKe's own --settings file when there is one
-    (two --settings flags do not merge), else as a new --settings."""
+    (two --settings flags do not merge), else as a new --settings. The merged file goes beside
+    that one (OKe's agent folder): every --settings OKe passes is a file."""
     argv = list(argv)
     if "--settings" in argv:
         i = argv.index("--settings") + 1
         with io.open(argv[i], encoding="utf-8") as f:
             settings = json.load(f)
         settings.update(BG_SETTINGS)
-        path = os.path.join(folder, "bg-settings.json")
+        path = os.path.join(os.path.dirname(argv[i]), "bg-settings.json")
         write_private(path, json.dumps(settings, ensure_ascii=False))
         argv[i] = path
         return argv
@@ -164,12 +165,8 @@ class BgRuntime(object):
     def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
         """Start `claude --bg` in folder `place`. A bg session cannot answer a dialog:
         an untrusted folder fails here, and `trusted` is not asked."""
-        folder = place
-        settings = argv[argv.index("--settings") + 1] if "--settings" in argv else None
-        if settings and os.path.isfile(settings):
-            folder = os.path.dirname(settings)  # OKe's agent folder
         # The prompt goes first: --allowedTools takes every word after it (seen live).
-        argv = without_bypass(with_bg_settings(argv, folder))
+        argv = without_bypass(with_bg_settings(argv))
         try:
             run_claude([prompt, "--bg", "--name", name] + argv, cwd=place)
             registered()

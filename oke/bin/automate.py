@@ -391,7 +391,7 @@ def run(folder):
             if info.get("model"):
                 args += ["--model", info["model"]]
             # OKe's bg settings: no worktree of its own (it works in the chosen folder)
-            runtime_bg.run_claude(runtime_bg.with_bg_settings(args, folder), cwd=info["cwd"])
+            runtime_bg.run_claude(runtime_bg.with_bg_settings(args), cwd=info["cwd"])
             line = "%s started %s in %s (claude attach %s)" % (stamp, session, info["cwd"], session)
     except HerdrError as e:
         line = "%s failed: %s" % (stamp, e.message)
