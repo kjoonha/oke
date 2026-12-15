@@ -11,7 +11,7 @@ import inbox
 import launch
 import work
 
-WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean", "hook")
+WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean", "hook", "orchestrate", "answer", "send")
 
 
 class Parser(argparse.ArgumentParser):
@@ -63,7 +63,51 @@ def build_parser():
         if word == "clean":
             p.add_argument("--force-branch", action="store_true", help="delete the branch even if not merged")
         p.set_defaults(func=func)
+    sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator").set_defaults(
+        func=cmd_orchestrate)
+    an = sub.add_parser("answer", help="answer a work session's question, permission request or note")
+    an.add_argument("name")
+    an.add_argument("--ask", metavar="ID")
+    an.add_argument("--json", action="store_true", help="the text is a JSON object of question: answer")
+    an.add_argument("--basis", default="", metavar="TEXT")
+    an.add_argument("--guess", action="store_true")
+    an.add_argument("text", nargs="*")
+    an.set_defaults(func=cmd_answer)
+    sd = sub.add_parser("send", help="send a note to a work session")
+    sd.add_argument("name")
+    sd.add_argument("--macro", action="store_true")
+    sd.add_argument("--from", dest="sender", default="user", metavar="WHO")
+    sd.add_argument("text", nargs="*")
+    sd.set_defaults(func=cmd_send)
     return parser
+
+
+def rest(args):
+    words = list(args.text)
+    if words and words[0] == "--":
+        words = words[1:]
+    return u" ".join(words)
+
+
+def cmd_orchestrate(args):
+    say(json.dumps(work.orchestrate(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_answer(args):
+    text = rest(args)
+    if not text:
+        return fail("answer needs the text after --")
+    work.answer(args.name, text, ask=args.ask, basis=args.basis, guess=args.guess, as_json=args.json)
+    return 0
+
+
+def cmd_send(args):
+    text = rest(args)
+    if not text:
+        return fail("send needs the text after --")
+    work.send(args.name, text, sender=args.sender, macro=args.macro)
+    return 0
 
 
 def say(text):
@@ -153,6 +197,8 @@ def inbox_wait(owner):
     notes = inbox.wait(owner, float(seconds))
     if not notes:
         return 0
+    if owner != "orchestrator":
+        work.mark_macro_delivered(owner, notes)
     data = inbox.render(notes).encode("utf-8")
     # The waking hook reads stderr bytes as UTF-8; print would garble Korean on a cp949 console.
     buf = getattr(sys.stderr, "buffer", None)
@@ -168,7 +214,13 @@ def inbox_wait(owner):
 def cmd_hook(args):
     if args.event == "wait-inbox":
         owner = hooks.wait_owner(hooks.read_input(), os.environ)
-        return inbox_wait(owner) if owner else 0
+        if not owner:
+            return 0
+        try:
+            return inbox_wait(owner)
+        except Exception as e:  # never a traceback, never exit 2 without notes
+            sys.stderr.write(u"oke hook wait-inbox: %s\n" % e)
+            return 0
     return hooks.run(args.event)
 
 

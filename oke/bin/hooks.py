@@ -18,6 +18,7 @@ import core
 import inbox
 import work
 
+ASK_WAIT_MAX = 300  # hooks.json kills a hook at 360 s; never wait so long that close_ask is skipped
 EVENTS = ("pre-tool-use", "permission-request", "stop", "stop-failure", "wait-inbox")
 PATH_KEYS = {"Edit": ("file_path",), "MultiEdit": ("file_path",), "Write": ("file_path",),
              "NotebookEdit": ("notebook_path",), "Read": ("file_path", "path"),
@@ -90,7 +91,7 @@ def _ask(name, kind, payload, text):
     ask_id = inbox.open_ask(name, kind, payload)
     try:
         inbox.post("orchestrator", kind, text, name, ask=ask_id)
-        seconds = float(core.load_config().get("ask_wait_seconds", 300))
+        seconds = min(float(core.load_config().get("ask_wait_seconds", 300)), ASK_WAIT_MAX)
         answer = inbox.wait_answer(name, ask_id, seconds)
     finally:
         inbox.close_ask(name, ask_id)
@@ -172,8 +173,9 @@ def stop(hook_input, env):
     with core.locked("work"):
         data = work.load_work()
         record = (data.get("sessions") or {}).get(name)
-        if isinstance(record, dict) and record.get("macro_at"):
+        if isinstance(record, dict) and record.get("macro_at") and record.get("macro_delivered_at"):
             record.pop("macro_at")
+            record.pop("macro_delivered_at")
             work.save_work(data)
             macro = True
     if macro:

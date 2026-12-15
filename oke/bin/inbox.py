@@ -42,9 +42,11 @@ def _read(path):
         return None
 
 
-def post(owner, kind, text, sender, ask=None):
+def post(owner, kind, text, sender, ask=None, macro=False):
     """Put one note in `owner`'s inbox; returns its file name."""
     note = {"kind": kind, "text": text, "sender": sender, "ask": ask, "at": time.time()}
+    if macro:
+        note["macro"] = True
     name = _stamp() + ".json"
     core.write_json_atomic(os.path.join(inbox_dir(owner), name), note)
     return name

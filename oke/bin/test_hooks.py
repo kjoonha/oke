@@ -270,7 +270,8 @@ class TestStop(HookBase):
 
     def test_macro_check_flags_dirty_worktree(self):
         repo = self.git_repo("repo")
-        env = self.session(level=1, worktree={"path": repo}, cwd=repo, macro_at=time.time())
+        env = self.session(level=1, worktree={"path": repo}, cwd=repo, macro_at=time.time(),
+                           macro_delivered_at=time.time())
         self.assertIsNone(hooks.post_macro_check("alpha"))
         with io.open(os.path.join(repo, u"새.txt"), "w", encoding="utf-8") as f:
             f.write(u"x")
@@ -285,6 +286,7 @@ class TestStop(HookBase):
         hooks.stop(self.stop_input(), env)
         record = work.get_session(work.load_work(), "alpha")
         self.assertIsNone(record.get("macro_at"))
+        self.assertIsNone(record.get("macro_delivered_at"))
         self.assertIn(u"새.txt", record["warning"])
         with core.locked("work"):
             data = work.load_work()

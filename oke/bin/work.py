@@ -4,8 +4,11 @@ One work session is one plain Claude Code session in its own worktree. This modu
 `work.json` (the orchestrator, the defaults and the sessions) and tells who is who. It
 imports nothing of team mode.
 """
+import io
+import json
 import os
 import re
+import time
 
 import core
 import runtime_bg
@@ -164,3 +167,105 @@ def alive(record):
 def orchestrator_alive(data):
     orch = data.get("orchestrator")
     return isinstance(orch, dict) and alive(orch)
+
+
+def _now():
+    return time.time()
+
+
+def orchestrate(env=None):
+    """Record the calling Claude Code session as the one orchestrator (replaces any earlier one)."""
+    env = os.environ if env is None else env
+    sid = env.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        raise WorkError("run this from inside a Claude Code session")
+    pane = env.get("HERDR_PANE_ID") if env.get("HERDR_ENV") == "1" or env.get("HERDR_PANE_ID") else None
+    runtime = "herdr" if pane else "bg"
+    with core.locked("work"):
+        data = load_work()
+        data["orchestrator"] = {"session": sid, "pane": pane or None, "runtime": runtime, "at": _now()}
+        save_work(data)
+    return {"orchestrator": data["orchestrator"], "sessions": [{"name": n, "level": level_of(data, n), "handoff": handoff_of(data, n)}
+                                                       for n in sorted(data["sessions"])]}
+
+
+def log_event(name, entry):
+    path = os.path.join(session_dir(name), "log.jsonl")
+    line = json.dumps(entry, ensure_ascii=False) + u"\n"
+    with core.locked("work"):
+        os.makedirs(session_dir(name), exist_ok=True)
+        with io.open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+
+
+def _question_answer(ask, text, as_json):
+    questions = (ask.get("payload") or {}).get("questions")
+    texts = [q.get("question") for q in questions if isinstance(q, dict)] if isinstance(questions, list) else []
+    if as_json:
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            raise WorkError("--json needs a JSON object of question: answer")
+        if not isinstance(obj, dict) or not obj:
+            raise WorkError("--json needs a JSON object of question: answer")
+        return {"answers": dict((k, ", ".join(str(x) for x in v) if isinstance(v, list) else str(v))
+                                for k, v in obj.items())}
+    if len(texts) != 1:
+        raise WorkError("this ask has %d questions; answer with --json (an object of question: answer)" % len(texts))
+    return {"answers": {texts[0]: text}}
+
+
+def _permission_answer(text):
+    word, sep, message = text.partition(":")
+    word = word.strip().lower()
+    if word not in ("allow", "deny"):
+        raise WorkError("a permission answer is allow or deny[: message]")
+    out = {"behavior": word}
+    if word == "deny" and message.strip():
+        out["message"] = message.strip()
+    return out
+
+
+def answer(name, text, ask=None, basis="", guess=False, as_json=False):
+    import inbox
+    with core.locked("work"):
+        get_session(load_work(), name)
+    open_ask = None
+    if ask:
+        open_ask = next((a for a in inbox.pending_asks(name) if a.get("id") == ask), None)
+    if open_ask is not None:
+        if open_ask.get("kind") == "permission":
+            payload = _permission_answer(text)
+        else:
+            payload = _question_answer(open_ask, text, as_json)
+        inbox.answer_ask(name, ask, payload)
+    else:
+        inbox.post(name, "answer", text, "orchestrator")
+    log_event(name, {"at": _now(), "by": "orchestrator", "ask": ask, "text": text, "basis": basis,
+                     "guess": bool(guess)})
+
+
+def send(name, text, sender="user", macro=False):
+    import inbox
+    with core.locked("work"):
+        data = load_work()
+        get_session(data, name)
+        if macro:
+            data["sessions"][name]["macro_at"] = _now()
+            data["sessions"][name].pop("macro_delivered_at", None)
+            save_work(data)
+    inbox.post(name, "say", text, sender, macro=macro)
+    if macro:
+        log_event(name, {"at": _now(), "by": sender, "macro": True, "text": text})
+
+
+def mark_macro_delivered(name, notes):
+    """A macro note reached the session: its next Stop is the end of the macro's turn."""
+    if not any(isinstance(n, dict) and n.get("macro") for n in notes):
+        return
+    with core.locked("work"):
+        data = load_work()
+        record = (data.get("sessions") or {}).get(name)
+        if isinstance(record, dict) and record.get("macro_at"):
+            record["macro_delivered_at"] = _now()
+            save_work(data)
