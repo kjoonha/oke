@@ -74,7 +74,8 @@ For a short command such as "commit this", send it as a macro: `$OKE send <name>
 ## Commands
 
 ```
-$OKE sessions [--json]                      # all sessions and their state (the board lists them too once it ships)
+$OKE sessions [--json]                      # all sessions and their state
+$OKE board [--json]                         # the board: one row per session (state, level, handoff, guesses); the user's pane is /oke:board
 $OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--size small|normal|large] [--level 1|2|3] [--handoff on|off]
 $OKE attach <name> | close <name> | clean <name>
 $OKE answer <name> [--ask ID] [--json] --basis TEXT [--guess] -- <text>

@@ -42,7 +42,6 @@ let contexts: (readonly string[] | undefined)[] = []  // the context each prompt
 let tickGate: Promise<void> | null = null  // while set, an oke tick hangs until it resolves
 let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
 let gateHit = false  // a tick hangs on the gate
-let lastOpen: any = null  // what the board's ui.open asked for
 let subRows: Record<string, any[]> = {}  // oke job subagent: each job's rows, as OKe keeps them
 let backgroundCalls: any[] = []  // oke job background: what each call said (its stdin, or `none`)
 let subagentGate: Promise<void> | null = null  // while set, an oke job subagent hangs until it resolves
@@ -115,11 +114,6 @@ function engine(on: any, runs: Run[], prompts: string[]) {
     }
     return { value: { exitCode: 0, stdout: JSON.stringify(answer(e.argv.slice(2))), stderr: '' } }
   })
-  on('command.register', () => ({ value: { command: 'oke:board' } }))
-  on('ui.open', (_: any, e: any) => {
-    lastOpen = e
-    return { value: { isPlaced: true } }
-  })
   on('session.id', () => ({ value: 'sid-1' }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, percent: contextPercent, breakdown: { isAutoCompactEnabled: autoCompact } }, rateLimits: [], cost: { usd: 1.2 } } }))
   on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
@@ -190,63 +184,6 @@ test('a session that is no OKe agent ticks once a minute, a PM every 10 s', asyn
   tickRole = 'pm'
 })
 
-const PANE = {
-  plugin: 'oke', component: 'Pane', requestId: 'oke-board',
-  props: { title: 'OKe board', isFocused: false, bodyColumns: 30, placement: 'dock',
-           scroll: { offset: 0, bodyRows: 20 }, view: {} },
-} as const
-
-test('Show Status lists a job\'s PM: its state, what it does and how that goes, and its go button', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    for (const surface of ['terminal', 'desktop'] as const) {
-      const ui = await $.ui.mount({ ...PANE, surface })
-      const all = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
-      expect((await all()).some(t => /^PM\s+● working$/.test(t))).toBe(false)  // its PM shows once the job is open
-      expect(await ui.find({ key: 'go-job:calc-sub' })).toBeFalsy()
-      await ui.press({ key: 'open-job:calc-sub' })
-      const texts = await all()
-      expect(texts.some(t => /^PM\s+● working$/.test(t))).toBe(true)
-      expect(texts.some(t => /^\s+› test sub$/.test(t))).toBe(true)  // its task in progress
-      expect(texts.some(t => /^\s+writing sub$/.test(t))).toBe(true)  // board.md's Now
-      expect(texts.some(t => /## Now|docs|write sub/.test(t))).toBe(false)  // no board.md, no whole todo list
-      expect(await ui.find({ key: 'go-job:calc-sub' })).toBeTruthy()
-      await ui.press({ key: 'open-job:calc-sub' })
-      await ui.unmount()
-    }
-  } finally {
-    tickRole = 'pm'
-  }
-})
-
-test('an open job card says auto or ask, and its button switches it with `job auto`', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  const runs: Run[] = []
-  engine(on, runs, [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ key: 'auto-job:calc-sub' })).toBeFalsy()  // under Show Status
-    await ui.press({ key: 'open-job:calc-sub' })
-    expect((await ui.find({ key: 'auto-job:calc-sub' }))?.text).toMatch(/ask/)
-    await ui.press({ key: 'auto-job:calc-sub' })
-    expect(runs.some(r => r.argv.slice(2).join(' ') === 'job auto calc-sub')).toBe(true)
-    expect((await ui.find({ key: 'auto-job:calc-sub' }))?.text).toMatch(/auto/)
-    await ui.press({ key: 'auto-job:calc-sub' })
-    expect(runs.some(r => r.argv.slice(2).join(' ') === 'job auto calc-sub --off')).toBe(true)
-    expect((await ui.find({ key: 'auto-job:calc-sub' }))?.text).toMatch(/ask/)
-    await ui.unmount()
-  } finally {
-    tickRole = 'pm'
-  }
-})
-
 test('a job or PM spins only while someone works on it now', () => {
   const w = (status: string) => [{ agent: 'j', role: 'pm', status }] as any
   expect(jobActive({ job: 'j', phase: 'working', agents: w('working') } as any)).toBe(true)
@@ -256,196 +193,6 @@ test('a job or PM spins only while someone works on it now', () => {
   expect(jobActive({ job: 'j', phase: 'working', agents: w('idle') } as any)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'working', pending: 'question', agents: w('working') } as any)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'done', agents: w('working') } as any)).toBe(false)
-})
-
-test('a role folds to one line and stays folded', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ ...BOARD[0], jobs: [{ ...BOARD[0]!.jobs[0]!, pending: null }, BOARD[0]!.jobs[1]!,
-    { job: 'calc-round', phase: 'planning', pending: 'question', ...stepOf('planning'), agents: [] }] }]
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: '2 jobs · 1 working' })).toBeTruthy()  // the done one is not counted
-    await ui.press({ key: 'fold-toy' })
-    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeFalsy()
-    expect(await ui.find({ type: 'Text', text: '▸ toy' })).toBeTruthy()
-    await ui.unmount()
-    ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeFalsy()  // the fold is kept
-    await ui.press({ key: 'fold-toy' })
-    expect(await ui.find({ key: 'open-job:calc-sub' })).toBeTruthy()
-    await ui.unmount()
-  } finally {
-    tickBoard = BOARD
-    tickRole = 'pm'
-  }
-})
-
-test('a done job waiting for its handover stands on handover, and Show Status lists its PM, worker and reviewer', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  const now = Date.now() / 1000
-  tickBoard = [{ ...BOARD[0], pm: null,
-    jobs: [{ job: 'calc-neg', phase: 'working', pending: null, ...stepOf('working'), subagents: 1,
-      crew: [{ role: 'worker', running: true, started: now - 9 * 60, ended: null, task: 'add negatives',
-        now: 'writing tests for negatives' }],
-      agents: [{ agent: 'calc-neg', role: 'pm', status: 'working', pane: 'w7:p2', report: null, board: '', todos: [] }] },
-    { job: 'calc-pow', phase: 'done', pending: 'handover', handover: 'waiting', ...stepOf('done'), at: 3, agents: [] }] }] as any
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: '● choose the handover' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: ' · 1 waiting on you' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /^worker/ })).toBeFalsy()  // its crew shows once opened
-    await ui.press({ key: 'open-job:calc-neg' })
-    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
-    // the worker: its state, what it was given and what it does now; the reviewer to come waits
-    expect(texts.some(t => /^worker\s+● working · 9m$/.test(t))).toBe(true)
-    expect(texts.some(t => /^\s+› add negatives$/.test(t))).toBe(true)
-    expect(texts.some(t => /^\s+writing tests for negatives$/.test(t))).toBe(true)
-    expect(texts.some(t => /^reviewer\s+○ waiting for worker$/.test(t))).toBe(true)
-    await ui.unmount()
-  } finally {
-    tickBoard = BOARD
-    tickRole = 'pm'
-  }
-})
-
-test('the board puts what waits on the user first, then a card per job', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ ...BOARD[0], pm: { agent: 'pm-toy', role: 'pm', status: 'idle', pane: 'w7:p2', report: null, board: '' },
-    jobs: [...BOARD[0]!.jobs, { job: 'calc-round', phase: 'planning', pending: null, later: 'plan',
-    ...stepOf('planning'), agents: [] }] }] as any
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const all = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
-    let texts = await all()
-    const at = (re: RegExp) => texts.findIndex((t: string) => re.test(t))
-    // one line on top: the jobs and what waits on the person; what they put off is not counted there
-    expect(texts[0]).toBe('OKe   2 jobs · 1 waiting on you')
-    expect(texts.some(t => /later/.test(t))).toBe(false)
-    expect(await ui.find({ type: 'Text', text: 'toy' })).toBeTruthy()
-    // what waits on the person first: its row's tag says what; a job put off says nothing, its bar shows it
-    expect(at(/^calc-sub$/)).toBeLessThan(at(/^calc-round$/))
-    expect(await ui.find({ type: 'Text', text: '● answer the PM' })).toBeTruthy()
-    // the user's words, summary, size and cost are not on the board
-    await ui.press({ key: 'open-job:calc-sub' })
-    texts = await all()
-    expect(texts.some(t => /Hide Status/.test(t))).toBe(true)
-    expect(texts.some(t => /You said|a subtract button|\$0\.40/.test(t))).toBe(false)
-    // a done job: one quiet row at the bottom, after every open one
-    expect(at(/^✓ calc-add  done$/)).toBeGreaterThan(at(/^calc-round$/))
-    expect(await ui.find({ key: 'clear-job:calc-add' })).toBeFalsy()  // its X once OKe archived it
-    await ui.unmount()
-  } finally {
-    tickBoard = BOARD
-    tickRole = 'pm'
-  }
-})
-
-test('a plain session opens the board with every PM and its jobs', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  const runs: Run[] = []
-  engine(on, runs, [])
-  on('command.run', () => ({ text: '' }))
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    // not asked for until the person opens it
-    expect(runs.some(r => r.argv[2] === 'tick' && r.argv.includes('--board'))).toBe(false)
-    const out: any = await $.command.run({ command: 'oke:board' } as any)
-    expect(out.text).toBe('OKe board opened.')
-    expect(runs.some(r => r.argv[2] === 'tick' && r.argv.includes('--board'))).toBe(true)
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: 'toy' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /^calc-sub$/ })).toBeTruthy()
-    // it then looks every tick, not once a minute
-    const ticks = () => runs.filter(r => r.argv[2] === 'tick').length
-    const before = ticks()
-    await clock.advance(10_000)
-    expect(ticks()).toBe(before + 1)
-    await ui.unmount()
-  } finally {
-    tickRole = 'pm'
-  }
-})
-
-test('a done job stays as one row until the user clears it with its X', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-old', phase: 'done', pending: null, archived: true, ...stepOf('done'), summary: 'an old fix',
-      agents: [] }] }]
-  const runs: Run[] = []
-  engine(on, runs, [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect(await ui.find({ type: 'Text', text: '✓ calc-old  done' })).toBeTruthy()
-    await ui.press({ key: 'clear-job:calc-old' })
-    expect(runs.some(r => r.argv.slice(2).join(' ') === 'job dismiss calc-old')).toBe(true)
-    expect(await ui.find({ type: 'Text', text: /calc-old/ })).toBeFalsy()
-    await ui.unmount()
-  } finally {
-    tickBoard = BOARD
-    tickRole = 'pm'
-  }
-})
-
-test('an open card folds its job\'s notes, lists them once as oke.py read them, and its PM\'s numbered Now lines', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  const pm = { ...BOARD[0]!.jobs[0]!.agents[0]!, board: '## Now\n1. writing sub\n2) its tests\n\n## Decision needed\n- floats or ints?\n' }
-  tickBoard = [{ ...BOARD[0], jobs: [{ ...BOARD[0]!.jobs[0]!, pending: null, agents: [pm],
-    notes: [['decide', 'floats or ints?', 'pm'], ['check', 'sub of negatives', 'reviewer'], ['decided', 'ints', 'orchestrator']] }] }]
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    await ui.press({ key: 'open-job:calc-sub' })
-    expect(await ui.find({ type: 'Text', text: /floats or ints/ })).toBeFalsy()  // folded under one line
-    expect(await ui.find({ type: 'Text', text: '▸ notes 3' })).toBeTruthy()
-    await ui.press({ key: 'open-notes:calc-sub' })
-    const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
-    expect(texts.filter(t => /decide.*floats or ints\?/.test(t))).toEqual([' ? decide  floats or ints?'])
-    expect(texts.some(t => /^ ! check  sub of negatives$/.test(t))).toBe(true)
-    expect(texts.some(t => /^ ✓ decided  ints$/.test(t))).toBe(true)
-    expect(texts.some(t => /^\s+writing sub$/.test(t))).toBe(true)  // its PM's Now: the first line, unnumbered
-    await ui.unmount()
-  } finally {
-    tickBoard = BOARD
-    tickRole = 'pm'
-  }
-})
-
-test('the card\'s tag says how long the step runs', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  tickBoard = [{ name: 'toy', key: 'toy', pm: null, jobs: [
-    { job: 'calc-sub', phase: 'planning', pending: null, ...stepOf('planning'),
-      since: Date.now() / 1000 - 12 * 60, agents: [] }] }]
-  engine(on, [], [])
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /^plan · 1[23]m$/ })).toBeTruthy()
-  await ui.unmount()
-  tickBoard = BOARD
-  tickRole = 'pm'
 })
 
 test('task tool calls are written to the agent folder', async ($, on) => {
@@ -604,25 +351,6 @@ test('each turn, a subagent turn too, adds a line to the agent usage.csv', async
   expect(lines[0]).toBe('time,model,input,output,cache_read,cache_write')
   expect(lines.length).toBe(3)
   expect(lines[2]).toMatch(/,claude-sonnet-5-5,10,20,300,40$/)
-})
-
-test('the orchestrator board leaves out its own todo list: its chat shows it', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  engine(on, [], [])
-  on('fs.write', () => ({ value: undefined }))
-  on('tool.call', (_: any, e: any) => ({ result: { oldTodos: [], newTodos: e.todos } }))
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'TodoWrite', todos: [
-    { content: 'intake calc-pow', status: 'completed', activeForm: 'a' },
-    { content: 'relay plan', status: 'in_progress', activeForm: 'b' }] } as any)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /OKe todo/ })).toBeFalsy()
-  expect(await ui.find({ type: 'Text', text: /relay plan/ })).toBeFalsy()
-  await ui.unmount()
-  tickRole = 'pm'
 })
 
 test('a PM compacts once at each new task boundary', async ($, on) => {
@@ -1444,29 +1172,6 @@ test('the orchestrator\'s status line row: who waits on the person, what runs, e
     const ui = await $.ui.mount({ ...STATUS_LINE, props: { ...STATUS_LINE.props, text: null } })
     // BOARD: one question waits, its worker runs but the job waits on the person; the PM is no agent
     expect(plainText(drawn)).toBe('🎼 OKe  🙋 1  💬 34%  💲1.20')
-    await ui.unmount()
-  } finally {
-    tickRole = 'pm'
-  }
-})
-
-test('a job card: Show Status with no frame, a go button to its job PM, on the board\'s own dark ground', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  const runs: Run[] = []
-  engine(on, runs, [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    expect(lastOpen?.backgroundColor).toBe('#15141b')
-    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const all = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
-    expect((await all()).some(t => t === '▸ Show Status')).toBe(true)
-    expect((await all()).some(t => /[╭╰│]/.test(t))).toBe(false)  // no frame around it
-    await ui.press({ key: 'open-job:calc-sub' })
-    expect((await all()).some(t => t === '▾ Hide Status')).toBe(true)
-    await ui.press({ key: 'go-job:calc-sub' })
-    expect(runs.some(r => r.argv.slice(2).join(' ') === 'attach calc-sub')).toBe(true)  // its job PM, named after it
     await ui.unmount()
   } finally {
     tickRole = 'pm'

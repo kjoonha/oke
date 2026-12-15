@@ -1,5 +1,5 @@
 ---
-description: Show the OKe board (the agents, their jobs and what waits on you).
+description: Show the OKe board (one row per work session, its state, level and handoff).
 ---
 
-Run `$OKE board` (`$OKE` is the OKe command your orchestrator skill names) and put its text in your reply as it is.
+Run `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" board` and put its text in your reply as it is. (`$OKE board` in OKe's skills is this command: write it out in full, never as `OKE=...` then `$OKE`.)

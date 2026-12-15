@@ -5,13 +5,14 @@ import json
 import os
 import sys
 
+import board
 import core
 import hooks
 import inbox
 import launch
 import work
 
-WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean", "hook", "orchestrate", "answer", "send")
+WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean", "hook", "orchestrate", "answer", "send", "board")
 
 
 class Parser(argparse.ArgumentParser):
@@ -79,6 +80,9 @@ def build_parser():
     sd.add_argument("--from", dest="sender", default="user", metavar="WHO")
     sd.add_argument("text", nargs="*")
     sd.set_defaults(func=cmd_send)
+    bd = sub.add_parser("board", help="one row per work session: its state, level and handoff")
+    bd.add_argument("--json", action="store_true")
+    bd.set_defaults(func=cmd_board)
     return parser
 
 
@@ -99,6 +103,12 @@ def cmd_answer(args):
     if not text:
         return fail("answer needs the text after --")
     work.answer(args.name, text, ask=args.ask, basis=args.basis, guess=args.guess, as_json=args.json)
+    return 0
+
+
+def cmd_board(args):
+    b = board.board()
+    say(json.dumps(b, ensure_ascii=False) if args.json else board.text(b))
     return 0
 
 

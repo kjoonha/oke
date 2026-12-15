@@ -65,10 +65,33 @@ export type BoardJob = {
 /** A role's line: its jobs (a role has no session of its own: each job has its job PM). */
 export type BoardPm = { name: string; key: string; jobs: BoardJob[] }
 
+/** One work session's row on the board (`oke board --json`, bin/board.py). */
+export type BoardRow = {
+  name: string
+  /** stopped > waiting > done > working, the first that holds. */
+  state: 'working' | 'waiting' | 'done' | 'stopped'
+  /** waiting: the question's first line; done: the last message's first line (80 characters at most). */
+  line: string
+  level: number
+  handoff: boolean
+  /** Set by the check after a macro: the worktree holds uncommitted changes. */
+  warning: string | null
+  runtime: string | null
+  /** How many of the orchestrator's answers were guesses. */
+  guesses: number
+}
+
+/** The board's top line: whether an orchestrator runs, and the defaults of new sessions. */
+export type BoardHeader = { orchestrator: 'alive' | 'none'; defaults: { level: number; handoff: boolean } }
+
 declare module 'claude-code' {
   interface PluginState {
     oke: {
       board: Shaped<BoardPm[]>
+      /** The board mod's last `oke board --json`. */
+      work: Shaped<{ header: BoardHeader, rows: BoardRow[] }>
+      /** The board mod's state per work session at its last look, so a change notifies once. */
+      seen: Shaped<Record<string, string>>
       expanded: Shaped<string[]>
       todos: Shaped<Todo[]>
       /** Whether the band's folded job rows are open. */

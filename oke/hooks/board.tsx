@@ -1,0 +1,202 @@
+// OKe board mod: the /oke:board pane, one row per work session (`oke board --json`, every 10 s
+// while the pane is open, or always in the orchestrator's session). Each row has its level and
+// handoff switches, the macro buttons and go. A session turning waiting or stopped raises one
+// notification. All decisions live in bin/board.py.
+import { atom, read, update } from 'claude-code'
+import type { Register } from 'claude-code'
+
+import type { BoardHeader, BoardRow } from '../types'
+
+const PANE = 'oke-board'
+const TICK_MS = 10_000
+const NOTIFY_STATES = ['waiting', 'stopped']
+
+/** The macro buttons: their label and the words `oke send --macro` puts in the session. */
+export const MACROS: [string, string][] = [
+  ['commit', 'Commit this.'], ['merge', 'Merge this.'], ['review', 'Get a code review of this.']]
+
+/** The level an L button moves a session to: 1, 2, 3, then 1 again. */
+export function nextLevel(level: number): number {
+  return level >= 3 ? 1 : level + 1
+}
+
+const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
+  header: { orchestrator: 'none', defaults: { level: 1, handoff: false } }, rows: [] }
+const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-1' })
+// each session's state at the last look, so a change into waiting or stopped notifies once
+const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, string>, { shape: 'seen-1' })
+
+let shown = false  // the pane is open
+let looking: Promise<void> | null = null
+let python: string | null = null
+let sessionId: string | null = null
+
+const INK = { ink: '#15141b', white: '#f4f1ff', dim: '#8c88a3', accent: '#ff7edb', yellow: '#fede5d', red: '#fe4450', green: '#72f1b8' }
+const STATE_INK: Record<string, string> = { working: INK.green, waiting: INK.yellow, stopped: INK.red, done: INK.dim }
+
+/** The Python that runs here, found once: python3, else python; null when neither does. */
+async function findPython($: any): Promise<string | null> {
+  if (python) return python
+  for (const py of ['python3', 'python']) {
+    try {
+      const r = await $.process.run([py, '-c', '1'], { timeoutMs: 30_000 })
+      if (r.exitCode === 0) return (python = py)
+    } catch {
+      // not on PATH: try the next name
+    }
+  }
+  return null
+}
+
+/** Run `oke.py <args>`: its exit code, stdout and stderr. */
+async function okeRun($: any, args: string[]): Promise<{ ok: boolean, stdout: string, err: string }> {
+  const py = await findPython($)
+  if (!py) return { ok: false, stdout: '', err: 'no python' }
+  try {
+    const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args], { timeoutMs: 120_000 })
+    return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim() }
+  } catch (e) {
+    return { ok: false, stdout: '', err: String(e) }
+  }
+}
+
+/** OKe's home: $OKE_HOME, else ~/.oke. */
+async function okeHome($: any): Promise<string> {
+  return (await $.env.get('OKE_HOME')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
+}
+
+/** Whether this session is OKe's orchestrator (work.json names its session): it looks with the pane closed too. */
+async function isOrchestrator($: any): Promise<boolean> {
+  if (!sessionId) return false
+  try {
+    const data = JSON.parse(String(await $.fs.read(`${await okeHome($)}/work.json`.replace(/\\/g, '/'))))
+    return data?.orchestrator?.session === sessionId
+  } catch {
+    return false  // no OKe here, or no orchestrator
+  }
+}
+
+/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting or stopped. */
+async function look($: any): Promise<void> {
+  if (looking) return looking
+  looking = (async () => {
+    const r = await okeRun($, ['board', '--json'])
+    let b: any = null
+    try {
+      b = JSON.parse(r.stdout.trim().split('\n').pop() || 'null')
+    } catch {
+      // not JSON
+    }
+    if (!r.ok || !b || !Array.isArray(b.rows)) return
+    await update($, work, () => b)
+    const before = await read($, seen)
+    const now: Record<string, string> = {}
+    for (const row of b.rows as BoardRow[]) {
+      now[row.name] = row.state
+      const was = before[row.name]
+      if (was !== undefined && was !== row.state && NOTIFY_STATES.includes(row.state)) {
+        try {
+          await $.ui.notify(`${row.name}: ${row.state}${row.line ? ` — ${row.line}` : ''}`, { title: 'OKe', key: `oke-${row.name}` })
+        } catch {
+          // no channel, or the person turned notifications off
+        }
+      }
+    }
+    await update($, seen, () => now)
+  })()
+  try {
+    await looking
+  } finally {
+    looking = null
+  }
+}
+
+/** Run an oke command from a button, then look again; a failure goes to a toast. */
+async function act($: any, args: string[]): Promise<string> {
+  const r = await okeRun($, args)
+  if (!r.ok) $.ui.toast(`OKe: ${r.err || `oke ${args[0]} failed`}`, { timeoutMs: 8000 })
+  await look($)
+  return r.stdout.trim()
+}
+
+/** What the board does as a session starts: learn its id and look every 10 s (while the pane is open, or always
+ * in the orchestrator's session). register.tsx calls it from its own session.start until team mode goes. */
+export async function boardStart($: any): Promise<void> {
+  sessionId = await $.session.id()
+  $.clock.every(TICK_MS, async () => {
+    if (shown || await isOrchestrator($)) await look($)
+  })
+}
+
+/** The board's own hooks: /oke:board, the pane and its close. */
+export function boardHooks(on: Parameters<Register>[0]): void {
+  // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
+  on('command.run', { command: 'oke:board' }, async $ => {
+    shown = true
+    await look($)
+    await $.ui.open({ id: PANE, title: 'OKe board', backgroundColor: INK.ink })
+    return { text: 'OKe board opened.' }
+  })
+
+  on('ui.close', async ($, e: any, next) => {
+    if (e.id === PANE) shown = false
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e) as any
+    shown = true  // drawn, so open: also after a reload cleared the flag
+    const { header, rows } = await read($, work)
+    const d = header.defaults
+    const top = (
+      <Box flexDirection="row">
+        <Text color={header.orchestrator === 'alive' ? INK.green : INK.red}>
+          {header.orchestrator === 'alive' ? 'orchestrator' : 'no orchestrator'}
+        </Text>
+        <Text color={INK.dim}>{'  new: '}</Text>
+        <Button key="default-level" label={`L${d.level}`}
+          onPress={() => void act($, ['level', '--default', String(nextLevel(d.level))])} />
+        <Button key="default-handoff" label={`handoff ${d.handoff ? 'on' : 'off'}`}
+          onPress={() => void act($, ['handoff', '--default', d.handoff ? 'off' : 'on'])} />
+      </Box>
+    )
+    if (!rows.length) {
+      return <Box flexDirection="column" paddingX={1}>{top}<Text color={INK.dim}>No work sessions.</Text></Box>
+    }
+    const cards = rows.map(row => (
+      <Box key={`row-${row.name}`} flexDirection="column" marginTop={1}>
+        <Box flexDirection="row">
+          <Text color={INK.white} bold>{row.name}</Text>
+          <Text color={STATE_INK[row.state] ?? INK.dim}>{`  ${row.state}`}</Text>
+          {row.guesses ? <Text color={INK.accent}>{`  ${row.guesses} ${row.guesses === 1 ? 'guess' : 'guesses'}`}</Text> : ''}
+        </Box>
+        {row.line ? <Text color={INK.dim} wrap="truncate-end">{row.line}</Text> : ''}
+        {row.warning ? <Text color={INK.yellow} wrap="truncate-end">{`! ${row.warning.split('\n')[0]}`}</Text> : ''}
+        <Box flexDirection="row">
+          <Button key={`level-${row.name}`} label={`L${row.level}`}
+            onPress={() => void act($, ['level', row.name, String(nextLevel(row.level))])} />
+          <Button key={`handoff-${row.name}`} label={`handoff ${row.handoff ? 'on' : 'off'}`}
+            onPress={() => void act($, ['handoff', row.name, row.handoff ? 'off' : 'on'])} />
+          {MACROS.map(([label, words]) => (
+            <Button key={`${label}-${row.name}`} label={label}
+              onPress={() => void act($, ['send', row.name, '--macro', '--', words])} />
+          ))}
+          <Button key={`go-${row.name}`} label="go" onPress={async () => {
+            const hint = await act($, ['attach', row.name])
+            if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: 8000 })
+          }} />
+        </Box>
+      </Box>
+    ))
+    return <Box flexDirection="column" paddingX={1}>{top}{cards}</Box>
+  })
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const r = await next(e)
+    await boardStart($)
+    return r
+  })
+  boardHooks(on)
+}
