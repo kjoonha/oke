@@ -13,127 +13,144 @@
 </p>
 
 <p align="center">
-  <img src="docs/oke-band.svg" alt="OKe 캐릭터들이 일하는 모습: disco, slime, mushroom theme 의 orchestrator, PM, worker, reviewer">
-</p>
-
-<p align="center">
-  <b>쓸수록 그 일을 더 잘 아는 Claude.</b>
+  <b>Claude Code 세션 여러 개를 손으로 다루던 그대로.</b>
 </p>
 
 ## 무엇을 하나
 
-Claude 에게 한 번 말하면, 다음 세션들이 그걸 안다.
+이렇게 일하고 있을지도 모른다. Claude Code 세션 몇 개를 나란히 띄운다. 작업마다 하나, 각자 자기 worktree에서. 세션 사이를 오가며 말한다. "커밋해", "merge해", "리뷰 받아봐", "이 방향으로 다시 해봐". 세션이 많아지면 이렇게 오가는 것이 일이 된다.
 
-```
-월요일   "테스트 전에 `docker compose up db` 를 먼저 띄워야 해."
-목요일   Claude 가 테스트 전에 알아서 DB 를 띄운다.
-```
+OKe가 그 오가는 일을 대신한다.
 
-OKe 는 배운 것을 **PM** 별로 보관한다. PM 은 `backend`, `docs` 같은 이름 붙은 역할이다. 그 PM 으로 일하는 세션은 어느 폴더에서든 PM 이 아는 것을 안고 시작한다.
+- 작업마다 **Claude Code 세션 하나와 git worktree 하나**를 만들고, 요청을 넣는다.
+- 세션은 자기 맥락으로 일을 끝까지 한다. 설계, 코드, 테스트, 리뷰, 커밋, merge까지. 흐름은 [superpowers](https://github.com/obra/superpowers)를 그대로 따른다.
+- 세션이 물으면 내가 답한다. 또는 **orchestrator**가 대신 답한다. **내가 허락한 만큼만.**
+- **보드**에서 모든 세션을 한눈에 본다. 매크로는 버튼 하나다.
 
-<p align="center">
-  <img src="docs/figures/basic-session.ko.svg" alt="PM shop 으로 일하는 Claude Code 세션: 프롬프트 위 띠에 PM 이 오늘 배운 것이 보인다" width="820">
-</p>
+작업 세션은 평범한 Claude Code 세션이다. 언제든 열어서 직접 말할 수 있다.
 
 ## 설치
+
+필요한 것:
+
+- Claude Code
+- Python 3.8 이상
+- git
+- [superpowers](https://github.com/obra/superpowers) 플러그인. 작업 세션이 이 흐름을 따른다. 없으면 `oke start`가 설치 안내와 함께 멈춘다.
+  ```
+  claude plugin install superpowers@claude-plugins-official
+  ```
+- [herdr](https://herdr.dev) (선택). 없으면 세션이 백그라운드로 뜬다.
+
+그다음 OKe를 설치한다.
 
 ```
 claude plugin marketplace add kjoonha/oke
 claude plugin install oke@oke
 ```
 
-Claude Code 2.1.322 이상, Python 3.8 이상, git 이 필요하다. 백그라운드에서 도는 것도, 따로 띄울 DB 나 서버도 없다.
+OKe는 모델과 effort를 정하지 않는다. 작업 세션은 내 Claude Code 설정을 그대로 쓴다. 바꾸고 싶으면 그 세션에서 `/model`을 친다.
 
-## 기본 모드: 알아서 쌓이는 기억
+### 0.9에서 올리는 경우
 
-따로 실행할 것은 없다. 평소처럼 일하면 된다.
+OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없어졌다. 메모리 기능(`/oke:memory`, `/oke:hire`, PM, 학습)도 없어졌다. `~/.oke`의 옛 데이터는 그대로 둔다. OKe 1.0은 그것을 읽지 않는다. 필요 없으면 직접 지우면 된다.
 
-- **알아서 배운다.** 세션이 끝나면 짧은 모델 호출 한 번이 다음 세션이 알아야 할 것을 남긴다: 명령, 규칙, 함정, 당신이 고쳐 준 것. 배울 것이 없는 세션이 대부분이고, 그때는 아무것도 쓰지 않는다.
-- **세션마다 PM 을 고른다.** 요청을 보고 맞는 PM 을 고르고, 어느 PM 인지 한 줄로 알려 준다.
-- **내 규칙은 늘 지킨다.** "main 에 바로 push 하지 마" 라고 하면, 그 PM 의 모든 세션이 배운 사실과 따로 보는 규칙이 된다. 규칙이 되는 것은 당신이 한 말뿐이다: 모델이 짐작한 규칙이나 남이 준 묶음의 규칙은 보통 사실로 남는다.
-- **기억에는 상한이 없고, 시작은 예산 안에서.** PM 은 배운 사실을 모두 간직한다. 세션은 규칙과, 이 저장소에서 배운 사실을 먼저, 그다음 최신 것을 안고 시작하고, 나머지는 찾아 쓴다: 첫 프롬프트가 거기 맞는 줄을 불러오고, `/oke:memory search` 가 지난 세션의 일지까지 찾는다.
-- **새 말이 이기고, 낡은 것은 표시된다.** 줄마다 언제 한 말인지, 어느 파일에 관한 것인지 기록한다. 먼저 한 말이 나중 말을 덮어쓰지 못하고, 그 뒤 파일이 바뀐 줄은 세션이 확인할 때까지 `[verify first]` 가 붙는다.
-- **내 언어로 찾기 (선택).** 로컬 다국어 임베딩 모델이 한국어 질문으로 영어 wiki 줄을 찾는다. 없으면 단어로 찾는다. 명령 하나로 설치되고, 인터넷 없는 곳에도 들인다.
-- **배운 것이 보인다.** 프롬프트 위 한 줄에 뜬다: `✦ backend · learned 3 today`.
+## 세션 띄우기
 
-## 다루는 법
+아무 Claude Code 세션에서 `/oke:orchestrate`를 친다. 그 세션이 orchestrator가 된다. 그다음 하고 싶은 일을 평소 말로 한다.
 
-| 하고 싶은 것 | 방법 |
+```
+로그인 타임아웃 버그 고쳐 줘. 그리고 다른 세션에서 리포트 페이지에 CSV 내보내기 넣어 줘.
+```
+
+작업마다 세션 하나를 띄우고, 작업 이름을 붙인다. 나누는 것은 내가 말한 대로만 한다. 각 세션은 이것을 받는다.
+
+- **자기 worktree**. 새 브랜치 `oke/<이름>`. 폴더가 git 저장소 안에 있을 때다(git 밖의 폴더는 그 자리에서 쓴다).
+- 내 요청을 그대로 첫 프롬프트로.
+
+세션이 뜨는 곳:
+
+| orchestrator가 있는 곳 | 작업 세션이 뜨는 곳 |
 |---|---|
-| OKe 가 아는 것 보기 | `/oke:memory`, 또는 프롬프트 위 줄 클릭 |
-| OKe 가 아는 것과 지난 세션이 한 일 찾기 | `/oke:memory search <단어>` |
-| PM 의 모든 세션이 따를 규칙 정하기 | `/oke:memory pin <규칙>` (보기: `/oke:memory rules`) |
-| 틀린 내용 지우기 | `/oke:memory forget <내용>`, 또는 옆의 ✕ |
-| 어디서 배운 것인지 보기 | `/oke:memory why <내용>` |
-| 마지막 학습 되돌리기 | `/oke:memory undo` |
-| 이 폴더는 읽지 않기 | `/oke:memory exclude` |
-| 잠시 학습 멈추기 | `/oke:memory pause`, 다시 켤 때 `resume` |
-| PM 직접 만들기 | `/oke:hire <역할>` |
-| 언어를 넘어 찾기 (선택) | `oke setup embeddings` ([인터넷 없는 곳도](docs/basic-mode.ko.md#내-언어로-찾기-선택-임베딩)) |
-| 저장소의 커밋 메시지로 PM 시작하기 | `oke pm import --from-git <repo>` |
-| PM 을 Codex, Cursor 같은 다른 에이전트에 주기 | `oke pm export <pm> --agents-md -o AGENTS.md` |
+| herdr 안 | 새 herdr 탭(포커스는 옮기지 않음). worktree의 space에 뜬다. worktree는 `~/.herdr/worktrees/<저장소>/` 아래에 생긴다. |
+| herdr 밖 | 백그라운드 세션(`claude --bg`). `claude agents`로 목록을 보고, `claude attach <이름>`으로 들어간다. worktree는 `<저장소>/.claude/worktrees/` 아래에 생긴다. |
 
-## 효과가 있나?
+일이 끝나면 orchestrator에게 닫아 달라고 한다(탭이나 백그라운드 세션). 또는 정리해 달라고 한다(worktree, merge된 브랜치, 기록). 정리는 커밋된 적 없는 파일을 지우지 않는다. 거절하고 그 목록을 보여 준다.
 
-**함정.** 함정이 하나씩 숨은 프로젝트 다섯 개에서 (예: 환경 변수가 있어야 도는 테스트), 기억이 있는 세션 15번과 없는 세션 15번을 돌렸다:
+## 크기와 superpowers 흐름
 
-| | OKe 없이 | OKe 와 함께 |
-|---|---|---|
-| 통과한 과제 | 11 / 15 | 15 / 15 |
-| 함정에 빠진 횟수 | 7 | 0 |
-| 평균 턴 수 | 8.2 | 6.9 |
+세션은 코드를 읽고 작업 크기를 정한다. 한 줄로 말하고 그대로 진행한다. 다르게 말하면 그걸 따른다. 띄울 때 크기를 정해 줄 수도 있다. 하다가 커지면 멈추고 말한 뒤 한 단계 올린다.
 
-**공개 벤치마크**, 배포되는 그대로의 OKe 로 (sonnet):
+흐름은 superpowers 원문 그대로다. OKe가 바꾼 것은 없다.
 
-| 벤치마크 | 무엇을 묻나 | OKe |
-|---|---|---|
-| [MemoryCode](https://arxiv.org/abs/2502.13791) (ACL 2025), 대화 14개 | 여러 세션에 걸쳐 주어지고 바뀌는 멘토의 코딩 규칙 따르기 | 최신 규칙의 **0.99** 를 지킴 (기억 없이 0.00, 대화 전체를 붙여 넣으면 0.99) |
-| [Hindsight](https://github.com/vectorize-io/hindsight) 의 메모리 평가 | 맞는 사실을 남기기, 나중 말이 먼저 말을 대체하기 | 22 중 19 보관, 교체 5 / 5, 코딩 세션 8 / 8 |
-| LOCOMO, claude-mem 의 검색 평가 | 질문 1,535개마다 답이 되는 대화 턴 찾기 | recall@10 **0.65** (claude-mem 발표치 0.56) |
+| 크기 | 흐름 |
+|---|---|
+| small | 변경을 보여 주고 "해도 될까요?" → 작업 → 인계 |
+| normal | 짧은 설계 → 승인 → 계획 → 작업 → 브랜치 전체 리뷰 → 인계 |
+| large | 설계 문서 → 승인 → 계획 → 승인 → 작업 → 리뷰 → 인계 |
 
-자세히: [bench/memory/RESULTS.md](bench/memory/RESULTS.md).
+인계할 때는 테스트가 통과해야 한다. 셋 중 하나를 고른다. 로컬 merge, push하고 PR, 그대로 두기. "discard"라고 말하지 않으면 아무것도 버리지 않는다.
 
-## OKe 와 claude-mem
+## 위임: 세션의 물음에 누가 답하나
 
-둘 다 Claude Code 세션을 넘어 기억한다. 고른 길이 다르다:
+세션은 사람에게 묻듯 묻는다. 이 설계 괜찮나, 어느 방법으로 할까, API가 실패했다, 인계는 어떻게 할까. 세션마다 스위치가 두 개 있다.
 
-| | OKe | [claude-mem](https://github.com/thedotmack/claude-mem) |
-|---|---|---|
-| 무엇을 남기나 | 짧은 사실, 당신의 규칙, 절차 page. 역할 (PM) 별로 | 세션의 도구 사용을 관찰한 기록과 세션 요약. 프로젝트별로 |
-| 어떻게 배우나 | 세션 한 토막이 끝나면 모델 호출 한 번. 대부분은 아무것도 쓰지 않는다 | 일하는 동안 관찰 에이전트가 도구 사용을 기록으로 바꾼다 |
-| 어디에 있나 | `~/.oke` 의 평범한 markdown: 읽고, 고치고, git 에 둘 수 있다 | `~/.claude-mem` 의 SQLite 와 Chroma 벡터 저장소 |
-| 무엇이 도나 | 백그라운드 없음: Claude Code 의 hook 만 | 로컬 worker 서비스 (Bun) 와 웹 뷰어 |
-| 필요한 것 | Python 3.8+, git | Node.js 20.19+ 또는 22.12+, Bun, uv |
-| 세션이 안고 시작하는 것 | PM 의 규칙, 그다음 이 저장소의 사실과 최신 사실. 예산 안에서 | 지난 관찰 기록의 간추린 목록. 자세한 것은 필요할 때 불러온다 |
-| 당신이 정한 규칙 | `rules.md`: 그 PM 의 모든 세션이 본다 | My Rules: 일하는 방식에서 규칙을 제안하고, 승인한 것을 Claude Code 에 넣는다 |
-| 검색 | `oke recall`: 단어, 그리고 선택으로 로컬 다국어 임베딩 | MCP 검색 도구: SQLite FTS5 와 Chroma |
-| 다른 에이전트 | PM 을 `AGENTS.md` 로 내보내 Codex, Cursor 등에 | Codex 등 여러 에이전트에 설치 |
-| 검색 벤치마크 (LOCOMO, claude-mem 의 평가) | recall@10 0.65 | recall@10 0.56 (발표치) |
+**단계, 인계 전** (1, 2, 3):
 
-## Team mode (실험 기능): Claude 세션들의 팀
+| 단계 | 누가 답하나 |
+|---|---|
+| 1 | 내가 답한다. orchestrator는 끼어들지 않는다. (기본값) |
+| 2 | orchestrator가 답한다. 단 정답이 없는 물음(무엇을 위한 건지, 누구를 위한 건지, 무엇이 성공인지)은 나에게 온다. |
+| 3 | orchestrator가 늘 답한다. 기록에 답이 없으면 세션이 추천한 답을 고르고, 보드에 **추정**으로 표시한다. |
 
-`/oke:team` 은 세션을 **orchestrator** 로 바꾼다. 원하는 것을 말하면, job 마다 자기 git worktree 에서 일하는 **PM 세션** 을 따로 띄우고, PM 은 **worker** 와 **reviewer** subagent 를 돌려 결과를 보고한다. 당신은 설계를 승인하고, 결과를 어떻게 할지 고른다: merge, PR, 그대로 두기. 모든 역할이 기본 모드와 같은 기억으로 배운다.
+**인계, 일이 끝난 뒤** (on, off. 기본값 off): orchestrator가 merge, PR, 그대로 두기까지 고를지. off면 내가 고른다.
 
-<p align="center">
-  <img src="docs/figures/team-herdr.ko.svg" alt="herdr 의 team mode: 당신이 대화하는 orchestrator, 자기 worktree 에서 일하는 job 별 PM, 각 에이전트의 상태를 보여 주는 사이드바" width="100%">
-</p>
+새 세션은 기본값으로 시작한다. 세션마다 언제든 바꿀 수 있다. 보드에서, 또는 orchestrator에게 말로("login-fix는 3단계로", "전부 인계 켜").
 
-board (`/oke:board`) 는 모든 job 을 한눈에 보여 준다: 어디까지 왔는지, 무엇이 당신을 기다리는지, 누가 일하는지.
+orchestrator는 이것을 보고 답한다. 내 원래 요청, 그 세션의 설계와 계획, 이전 결정, 저장소의 CLAUDE.md. 대신 답할 때마다 이유와 함께 기록한다. 그래서 훑어보고 뒤집을 수 있다. 뒤집으면 orchestrator가 그 세션에 전제가 바뀌었다고 알린다.
 
-<p align="center">
-  <img src="docs/figures/board.svg" alt="OKe board: job 마다 단계 막대, 당신을 기다리는 job, job 의 PM, worker, reviewer" width="560">
-</p>
+**단계와 상관없이 늘 나에게 오는 것:**
 
-[herdr](https://herdr.dev) 에서 가장 잘 돈다: job PM 마다 자기 탭이 생긴다. 일반 터미널에서도 된다. 자세히: [docs/team-mode.md](docs/team-mode.md).
+- worktree 밖을 건드리는 권한 요청(다른 폴더, 전역 설치, 설정 파일)
+- 인계가 아닌 외부 전송(웹, 이슈, 댓글, 배포)
+- 되돌릴 수 없는 일(discard, 커밋된 적 없는 파일 지우기, `reset --hard`, 강제 push)
+
+orchestrator가 없거나, 5분(`ask_wait_seconds`, 기본 300) 안에 답하지 않으면 물음은 평소처럼 나에게 온다.
+
+## 보드
+
+`/oke:board`를 치면 pane이 열린다. 작업 세션마다 한 줄이다.
+
+- 상태: **working**(일하는 중), **waiting**(기다림, 무엇을 묻는지 한 줄), **done**(끝남, 마지막 메시지 첫 줄), **stopped**(멈춤, 꺼졌거나 오류로 멈춤)
+- 추정으로 답한 수
+- **L1 / L2 / L3**: 단계. 누르면 다음 단계로 간다.
+- **handoff on / off**: 인계 스위치
+- 매크로: **commit**("Commit this."), **merge**("Merge this."), **review**("Get a code review of this.")
+- **go**: 그 세션으로 간다(herdr 탭, 또는 `claude attach` 줄을 보여 줌).
+
+맨 위 줄은 orchestrator가 떠 있는지, 새 세션의 기본값이 무엇인지 보여 준다. 세션이 기다리기 시작하거나 멈추면 알림이 한 번 뜬다.
+
+매크로는 세션에 넣는 쪽지다. 일은 세션이 자기 맥락으로 한다. 그 뒤 OKe는 worktree에 커밋 안 된 변경이 남았는지 본다. 남았으면 그 줄에 경고를 띄운다.
+
+## orchestrator
+
+`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어간다. orchestrator는 감독자가 아니라 내 대리인이다. 위임이 꺼져 있으면 세션 일에 끼어들지 않는다.
+
+사람에게 말하듯 말하면 된다.
+
+- "이거 세 개로 나눠 띄워 줘."
+- "전부 main에 rebase하라고 해."
+- "다들 뭐 하고 있어?"
+- "docs 세션은 2단계로 해."
+
+작업 세션의 물음은 쪽지로 온다. orchestrator의 턴이 끝난 뒤 들어온다. 세션의 단계 안에서 답하고, 나머지는 나에게 한 줄로 올린다.
+
+## 예약 실행
+
+`/oke:automate`는 정해진 때에 프롬프트를 돌린다(매일 아침, 두 시간마다, 매주...). 무엇을, 어디서, 얼마나 자주 할지 묻는다. 그다음 crontab(Linux, macOS)이나 작업 스케줄러(Windows)에 등록한다. 그때가 되면 그 폴더에서 백그라운드 Claude Code 세션이 저장된 프롬프트로 시작한다.
 
 ## 개인정보와 비용
 
-- OKe 가 보관하는 것은 모두 내 컴퓨터의 `~/.oke` 에 있는 평범한 markdown 이다.
-- 학습은 내 Claude 계정으로 돌린다. 세션당 2센트 정도이고, 하루 $2 를 넘으면 그날은 멈춘다.
-- 비밀번호, 토큰, 키는 저장하지 않고, 학습 모델에 넘기기 전에 지운다. 그 밖에 읽히고 싶지 않은 것은 `<private>...</private>` 로 감싸면 OKe 가 읽지 않는다. assistant 가 그 글을 다시 말해도 마찬가지다.
-
-## 더 보기
-
-- [작동 방식, 모든 설정, 오프라인 설치](docs/basic-mode.ko.md)
-- [Team mode](docs/team-mode.md)
-- `/oke:automate`: 정해진 시간에 프롬프트 실행
+- OKe의 상태는 내 컴퓨터의 `~/.oke`에 있다. 세션 목록, 각 요청, 물음과 답, 대신 답한 기록. OKe 자신은 어디에도 아무것도 보내지 않는다.
+- 서버나 데몬은 없다. Claude Code의 hook으로 동작한다.
+- 작업 세션 하나하나가 온전한 Claude Code 세션이다. 내 계정으로 돌고, 평소처럼 요금이 든다. 세션이 많을수록 더 든다. orchestrator도 세션 하나다.

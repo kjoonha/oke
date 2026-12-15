@@ -13,127 +13,144 @@
 </p>
 
 <p align="center">
-  <img src="docs/oke-band.svg" alt="The OKe characters at work: orchestrator, PM, worker and reviewer in the disco, slime and mushroom themes">
-</p>
-
-<p align="center">
-  <b>Claude that knows the job better the more you use it.</b>
+  <b>Run several Claude Code sessions the way you would by hand.</b>
 </p>
 
 ## What it does
 
-You tell Claude something once. Every later session knows it.
+You may already work like this: a few Claude Code sessions side by side, one per job, each in its own worktree. You walk between them and say "commit this", "merge this", "get a review", or "try it this way instead". With many sessions, that walking around becomes the work.
 
-```
-Monday     "The tests need `docker compose up db` first."
-Thursday   Claude starts the database before running the tests.
-```
+OKe does the walking for you:
 
-OKe keeps what it learns by **PM**: a named role such as `backend` or `docs`. Every session that works as that PM starts with what the PM knows, in any folder.
+- It starts each job in **its own Claude Code session and git worktree**, and gives it your request.
+- Each session does the whole job in its own context: design, code, tests, review, commit, merge. It follows the [superpowers](https://github.com/obra/superpowers) workflow as it is.
+- When a session asks something, you answer it, or the **orchestrator** answers for you, **only as far as you let it**.
+- The **board** shows every session at a glance, with one-click macros.
 
-<p align="center">
-  <img src="docs/figures/basic-session.svg" alt="A Claude Code session bound to the PM shop: the band above the prompt says what the PM learned today" width="820">
-</p>
+A work session is a normal Claude Code session. You can open it and talk to it at any time.
 
 ## Install
+
+You need:
+
+- Claude Code
+- Python 3.8 or later
+- git
+- the [superpowers](https://github.com/obra/superpowers) plugin. Work sessions follow its workflow, and `oke start` stops with a hint when it is missing:
+  ```
+  claude plugin install superpowers@claude-plugins-official
+  ```
+- [herdr](https://herdr.dev) (optional). Without it, sessions run in the background.
+
+Then install OKe:
 
 ```
 claude plugin marketplace add kjoonha/oke
 claude plugin install oke@oke
 ```
 
-You need Claude Code 2.1.322 or later, Python 3.8 or later, and git. Nothing runs in the background, and there is no database or server to set up.
+OKe never chooses a model or an effort. Each work session uses your own Claude Code settings. To change them, type `/model` in that session.
 
-## Basic mode: memory that works by itself
+### Upgrading from 0.9
 
-There is nothing to run. Work as you always do.
+OKe 1.0 does one thing: it runs work sessions. Team mode is gone, and so are the memory features (`/oke:memory`, `/oke:hire`, PMs, learning). Your old data in `~/.oke` is left as it is. OKe 1.0 does not read it; delete it by hand if you do not need it.
 
-- **It learns by itself.** After a session, one short model call keeps what the next session should know: commands, conventions, traps, your corrections. Most sessions teach nothing, and then nothing is written.
-- **Each session picks its PM** from what you ask, and tells you which in one line.
-- **Your rules always hold.** Say "never push to main" and it becomes a rule every session of that PM is shown, apart from the facts it learned. Only your own words become rules: a rule the model guessed, or one from someone else's bundle, is kept as a plain fact.
-- **Memory without a cap, a start within a budget.** A PM keeps every fact it learns. A session starts with its rules and the facts learned in this repository first, then the newest, and finds the rest by search: its first prompt brings in the lines that fit it, and `/oke:memory search` finds the rest, past sessions' journal included.
-- **Newer wins, stale is flagged.** Each line records when it was said and which files it is about. A fact said earlier never overwrites one said later, and a line whose file changed since shows `[verify first]` until the session checks it.
-- **Search in your language (optional).** A local multilingual embedding model finds an English wiki line from a Korean question; without it, search works by words. One command installs it, offline too.
-- **You see what it learned** in the line above the prompt: `✦ backend · learned 3 today`.
+## Starting sessions
 
-## Control it
+Open any Claude Code session and type `/oke:orchestrate`. That session becomes your orchestrator. Then tell it what you want, in your own words:
 
-| You want to | Do this |
+```
+Fix the login timeout bug, and in a separate session add CSV export to the report page.
+```
+
+It starts one work session per job, named by the job. It splits the work only the way you say. Each session gets:
+
+- **its own worktree** on a new branch `oke/<name>`, when the folder is in a git repository (a folder outside git is used as it is),
+- your request, word for word, as its first prompt.
+
+Where the session runs:
+
+| Your orchestrator runs | The work session runs |
 |---|---|
-| See what OKe knows | `/oke:memory`, or click the line above the prompt |
-| Search what OKe knows, and what past sessions did | `/oke:memory search <words>` |
-| Give a PM a rule every session follows | `/oke:memory pin <rule>` (see them: `/oke:memory rules`) |
-| Remove a wrong fact | `/oke:memory forget <text>`, or the ✕ beside it |
-| See where a fact came from | `/oke:memory why <text>` |
-| Undo the latest learning | `/oke:memory undo` |
-| Keep a folder private | `/oke:memory exclude` |
-| Stop learning for a while | `/oke:memory pause`, then `resume` |
-| Make a PM yourself | `/oke:hire <role>` |
-| Search across languages (optional) | `oke setup embeddings` ([offline too](docs/basic-mode.md#search-in-your-language-optional-embeddings)) |
-| Start a PM from a repository's commit messages | `oke pm import --from-git <repo>` |
-| Give the PM to Codex, Cursor and other agents | `oke pm export <pm> --agents-md -o AGENTS.md` |
+| inside herdr | in a new herdr tab (not focused), in the worktree's workspace. Worktrees go under `~/.herdr/worktrees/<repo>/`. |
+| outside herdr | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
 
-## Does it help?
+When a session is done, ask the orchestrator to close it (its tab or background session) or clean it (its worktree, a merged branch and its record). Clean never deletes files that were never committed: it refuses and lists them.
 
-**Traps.** Five projects each hide a trap, such as a test that needs an environment variable. We ran 15 sessions with memory and 15 without:
+## Size and the superpowers flow
 
-| | Without OKe | With OKe |
-|---|---|---|
-| Tasks passed | 11 / 15 | 15 / 15 |
-| Fell into the trap | 7 | 0 |
-| Average turns | 8.2 | 6.9 |
+Each session reads the code, judges the size of the job, says it in one line and goes on. You can say otherwise, and you can give the size when it starts. If the job grows, the session stops, says so, and moves up one size.
 
-**Public benchmarks**, run through OKe as it ships (sonnet):
+The flow is superpowers' own, with no OKe changes:
 
-| Benchmark | What it asks | OKe |
-|---|---|---|
-| [MemoryCode](https://arxiv.org/abs/2502.13791) (ACL 2025), 14 dialogues | Follow a mentor's coding rules, given and updated across sessions | **0.99** of the latest rules kept (no memory: 0.00; the whole history pasted in: 0.99) |
-| [Hindsight](https://github.com/vectorize-io/hindsight)'s memory evals | Keep the right facts; a later statement replaces an earlier one | 19 / 22 retained, 5 / 5 updates, 8 / 8 coding sessions |
-| LOCOMO, claude-mem's search eval | Find the dialogue turns that answer each of 1,535 questions | recall@10 **0.65** (claude-mem's published 0.56) |
+| Size | Flow |
+|---|---|
+| small | shows the change, asks "OK to go?", works, then hands off |
+| normal | short design, approval, plan, work, review of the whole branch, then hands off |
+| large | full design document, approval, plan, approval, work, review, then hands off |
 
-Details: [bench/memory/RESULTS.md](bench/memory/RESULTS.md).
+At the handoff, tests must pass. You pick one: merge locally, push and open a PR, or leave it as it is. Nothing is discarded unless you say "discard".
 
-## OKe and claude-mem
+## Delegation: who answers a session's questions
 
-Both remember across Claude Code sessions. They make different trades:
+Sessions ask the way they would ask you: approve this design, pick an approach, the API failed, how should I hand off. Each session has two switches.
 
-| | OKe | [claude-mem](https://github.com/thedotmack/claude-mem) |
-|---|---|---|
-| What it keeps | Short facts, your rules and step-by-step pages, by role (PM) | An observation of the session's tool activity, and a summary per session, by project |
-| How it learns | One model call per session part, after it; most write nothing | An observer agent turns tool activity into observations as you work |
-| Where it lives | Plain markdown in `~/.oke`: read it, edit it, keep it in git | SQLite and a Chroma vector store in `~/.claude-mem` |
-| What runs | Nothing in the background: Claude Code's hooks only | A local worker service (Bun) with a web viewer |
-| Needs | Python 3.8+, git | Node.js 20.19+ or 22.12+, Bun, uv |
-| A session starts with | The PM's rules, then its facts for this repository and the newest, within a budget | A compact index of past observations; details fetched on demand |
-| Rules you set | `rules.md`: shown to every session of the PM | My Rules: it suggests rules from how you work; the ones you approve go to Claude Code |
-| Search | `oke recall`: words, plus optional local multilingual embeddings | MCP search tools: SQLite FTS5 plus Chroma |
-| Other agents | Export a PM as `AGENTS.md` for Codex, Cursor and others | Installs into Codex and many other agents |
-| Search benchmark (LOCOMO, claude-mem's eval) | recall@10 0.65 | recall@10 0.56 (published) |
+**Level, before the handoff** (1, 2 or 3):
 
-## Team mode (experimental): a team of Claude sessions
+| Level | Who answers |
+|---|---|
+| 1 | You. The orchestrator stays out. (default) |
+| 2 | The orchestrator, except open questions with no right answer (what it is for, who it is for, what success means). Those go to you. |
+| 3 | The orchestrator, always. If nothing on record answers the question, it picks the answer the session recommends and marks it as a **guess** on the board. |
 
-`/oke:team` turns a session into an **orchestrator**. Tell it what you want; it gives each job a **PM session** of its own, in its own git worktree, which runs **worker** and **reviewer** subagents and reports back. You approve the design and choose what happens to the result: merge, pull request or keep. Every role learns through the same memory as basic mode.
+**Handoff, after the work** (on or off, default off): whether the orchestrator also picks merge, PR or leave it. When it is off, you choose.
 
-<p align="center">
-  <img src="docs/figures/team-herdr.svg" alt="Team mode in herdr: the orchestrator you talk to, a job PM per job in its own worktree, and the sidebar that shows each agent's state" width="100%">
-</p>
+New sessions take the defaults; change one session at any time on the board or by telling the orchestrator ("set login-fix to level 3", "turn handoff on for all").
 
-The board (`/oke:board`) shows every job at a glance: where it is, what it waits for, and who works on it.
+The orchestrator answers from your original request, the session's design and plan, earlier decisions and the repository's CLAUDE.md. Each answer it gives is logged with its reason, so you can look and reverse it. If you reverse one, it tells the session that the premise changed.
 
-<p align="center">
-  <img src="docs/figures/board.svg" alt="The OKe board: each job with its step bar, the jobs waiting on you, and each job's PM, workers and reviewer" width="560">
-</p>
+**Always yours, at any level:**
 
-It runs best in [herdr](https://herdr.dev), where each job PM gets a tab of its own; a plain terminal works too. More: [docs/team-mode.md](docs/team-mode.md).
+- a permission request that touches anything outside the session's worktree (another folder, a global install, a settings file),
+- sending anything out that is not the handoff (the web, issues, comments, a deploy),
+- anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push).
+
+If no orchestrator is running, or it does not answer within 5 minutes (`ask_wait_seconds`, default 300), the question comes to you as usual.
+
+## The board
+
+`/oke:board` opens a pane with one row per work session:
+
+- its state: **working**, **waiting** (and what it asks, in one line), **done** (and the first line of its last message), or **stopped** (not running, or stopped on an error),
+- how many answers were guesses,
+- **L1 / L2 / L3**: the level (click to move to the next one),
+- **handoff on / off**,
+- macros: **commit** ("Commit this."), **merge** ("Merge this."), **review** ("Get a code review of this."),
+- **go**: open that session (its herdr tab, or the `claude attach` line).
+
+The top line shows whether an orchestrator is running, and the defaults for new sessions. A session that starts waiting or stops raises one notification.
+
+A macro is a note sent into the session. The session does the work itself, with its own context. Afterwards OKe checks whether the worktree was left with uncommitted changes, and if so shows a warning on that row.
+
+## The orchestrator
+
+`/oke:orchestrate` makes the current session the orchestrator. There is one at a time: typing it in another session moves the role there. It is your stand-in, not a supervisor: when delegation is off it stays out of the sessions.
+
+Talk to it as you would to a person:
+
+- "Start these three as separate sessions."
+- "Tell all of them to rebase on main."
+- "What is everyone doing?"
+- "Turn level 2 on for the docs session."
+
+Questions from work sessions reach it as notes after its turn. It answers within each session's level and raises the rest to you in one line.
+
+## Scheduled runs
+
+`/oke:automate` runs a prompt on a schedule (every morning, every 2 hours, weekly...). It asks what, where and how often, then registers it with crontab (Linux, macOS) or Task Scheduler (Windows). At each time a background Claude Code session starts in that folder with the saved prompt.
 
 ## Privacy and cost
 
-- Everything OKe keeps is plain markdown in `~/.oke`, on your machine.
-- Learning uses your own Claude account. It costs about two cents a session and stops for the day at $2.
-- Passwords, tokens and keys are never stored, and are blanked before a session reaches the learner. Wrap anything else in `<private>...</private>` and OKe never reads it, even where the assistant repeats it.
-
-## More
-
-- [How it works, every setting, offline install](docs/basic-mode.md)
-- [Team mode](docs/team-mode.md)
-- `/oke:automate`: run a prompt on a schedule
+- OKe keeps its state on your machine, in `~/.oke`: the session list, each request, the questions and answers, and the log of answers given for you. OKe itself sends nothing anywhere.
+- OKe runs no server or daemon. It works through Claude Code's hooks.
+- Each work session is a full Claude Code session, on your own account and billed as usual. More sessions cost more. The orchestrator is one more session.

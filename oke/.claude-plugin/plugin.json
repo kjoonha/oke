@@ -1,7 +1,7 @@
 {
   "name": "oke",
-  "version": "0.9.0",
-  "description": "Claude that knows the job better the more you use it: it remembers by role (a PM), not by folder.",
+  "version": "1.0.0",
+  "description": "Run several Claude Code sessions the way you would by hand: OKe starts each job in its own session and worktree, and answers for you only as far as you let it.",
   "license": "MIT",
   "types": "./types/index.d.ts"
 }
