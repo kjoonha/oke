@@ -198,7 +198,10 @@ def inbox_wait(owner):
     if not notes:
         return 0
     if owner != "orchestrator":
-        work.mark_macro_delivered(owner, notes)
+        try:
+            work.mark_macro_delivered(owner, notes)
+        except Exception as e:  # the notes are already taken: deliver them anyway
+            sys.stderr.write(u"oke: could not stamp the macro delivery: %s\n" % e)
     data = inbox.render(notes).encode("utf-8")
     # The waking hook reads stderr bytes as UTF-8; print would garble Korean on a cp949 console.
     buf = getattr(sys.stderr, "buffer", None)

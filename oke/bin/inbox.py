@@ -157,7 +157,17 @@ def pending_asks(name):
 
 
 def answer_ask(name, ask_id, answer):
+    """Write the answer; False (and no answer file left) when the ask is already closed."""
+    if not os.path.exists(_ask_path(name, ask_id)):
+        return False
     core.write_json_atomic(_answer_path(name, ask_id), answer)
+    if not os.path.exists(_ask_path(name, ask_id)):
+        try:
+            os.remove(_answer_path(name, ask_id))
+        except OSError:
+            pass
+        return False
+    return True
 
 
 def wait_answer(name, ask_id, timeout, poll=0.5):

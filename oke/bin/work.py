@@ -144,6 +144,13 @@ def caller(env, hook_input):
     return None, None
 
 
+def _row_live(row):
+    """A background row is live by its state; an interactive row (state null) by its own status."""
+    if row.get("kind") == "interactive":
+        return bool(row.get("status"))
+    return bool(runtime_bg.status_of(row))
+
+
 def live_sessions():
     """Agents in herdr's shape: herdr's own (inside herdr) and the `claude agents --json --all` rows."""
     found = []
@@ -154,7 +161,7 @@ def live_sessions():
             pass
     try:
         found.extend(runtime_bg.as_agent(row) for row in runtime_bg.BgRuntime().rows()
-                     if isinstance(row, dict) and runtime_bg.status_of(row))
+                     if isinstance(row, dict) and _row_live(row))
     except (runtime_herdr.HerdrError, ValueError):
         pass
     return found
@@ -208,6 +215,10 @@ def _question_answer(ask, text, as_json):
             raise WorkError("--json needs a JSON object of question: answer")
         if not isinstance(obj, dict) or not obj:
             raise WorkError("--json needs a JSON object of question: answer")
+        bad = [k for k in obj if k not in texts]
+        if bad:
+            raise WorkError("not a question of this ask: %s; the questions are: %s" % (
+                ", ".join(repr(k) for k in bad), "; ".join(repr(t) for t in texts)))
         return {"answers": dict((k, ", ".join(str(x) for x in v) if isinstance(v, list) else str(v))
                                 for k, v in obj.items())}
     if len(texts) != 1:
@@ -238,8 +249,9 @@ def answer(name, text, ask=None, basis="", guess=False, as_json=False):
             payload = _permission_answer(text)
         else:
             payload = _question_answer(open_ask, text, as_json)
-        inbox.answer_ask(name, ask, payload)
-    else:
+        if not inbox.answer_ask(name, ask, payload):
+            open_ask = None
+    if open_ask is None:
         inbox.post(name, "answer", text, "orchestrator")
     log_event(name, {"at": _now(), "by": "orchestrator", "ask": ask, "text": text, "basis": basis,
                      "guess": bool(guess)})

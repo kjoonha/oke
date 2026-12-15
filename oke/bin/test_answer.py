@@ -214,3 +214,66 @@ class TestHookCaps(HookBase):
         self.assertEqual(self.code, 0)
         self.assertEqual(len(self.err.strip().splitlines()), 1)
         self.assertNotIn("Traceback", self.err)
+
+
+class TestFixRound(HookBase):
+    def test_interactive_row_counts_as_alive(self):
+        self.session(live=False)
+        data = work.load_work()
+        self.fake_agents([{"kind": "interactive", "id": None, "name": "x", "sessionId": "s-o",
+                           "state": None, "status": "busy"}])
+        self.assertTrue(work.orchestrator_alive(data))
+        self.fake_agents([{"kind": "interactive", "id": None, "name": "x", "sessionId": "s-o",
+                           "state": None, "status": None}])
+        self.assertFalse(work.orchestrator_alive(data))
+
+    def test_answer_ask_refuses_a_closed_ask(self):
+        self.session()
+        a = inbox.open_ask("alpha", "permission", {})
+        inbox.close_ask("alpha", a)
+        self.assertFalse(inbox.answer_ask("alpha", a, {"behavior": "allow"}))
+        self.assertEqual(os.listdir(inbox.asks_dir("alpha")) if os.path.isdir(inbox.asks_dir("alpha")) else [], [])
+        b = inbox.open_ask("alpha", "permission", {})
+        self.assertTrue(inbox.answer_ask("alpha", b, {"behavior": "allow"}))
+
+    def test_answer_falls_back_to_note_when_ask_closed_midway(self):
+        self.session()
+        a = inbox.open_ask("alpha", "permission", {})
+        orig = inbox.pending_asks
+        inbox.pending_asks = lambda name: [{"id": a, "kind": "permission", "payload": {}}]
+        inbox.close_ask("alpha", a)
+        try:
+            self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--basis", "b", "--", "allow"), 0)
+        finally:
+            inbox.pending_asks = orig
+        self.assertEqual([n["kind"] for n in inbox.take("alpha")], ["answer"])
+        self.assertEqual(os.listdir(inbox.asks_dir("alpha")), [])
+
+    def test_stamp_failure_still_delivers_notes(self):
+        self.session()
+        self.cli("send", "alpha", "--macro", "--", "/commit")
+        self.config(inbox_wait_seconds=2)
+        orig = work.mark_macro_delivered
+
+        def boom(*a):
+            raise RuntimeError("boom")
+        work.mark_macro_delivered = boom
+        err = io.StringIO()
+        stderr = sys.stderr
+        sys.stderr = err
+        try:
+            import cli
+            code = cli.inbox_wait("alpha")
+        finally:
+            work.mark_macro_delivered = orig
+            sys.stderr = stderr
+        self.assertEqual(code, 2)
+        self.assertIn("/commit", err.getvalue())
+
+    def test_json_rejects_unknown_questions(self):
+        self.session()
+        a = inbox.open_ask("alpha", "question", {"questions": QUESTIONS})
+        self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--json", "--basis", "b", "--",
+                                  json.dumps({"Nope": "x"})), 1)
+        self.assertIn("Which toppings?", self.err)
+        self.assertIsNone(inbox.wait_answer("alpha", a, 0))
