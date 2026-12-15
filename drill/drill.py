@@ -176,21 +176,11 @@ SITE_HTML = '''<!doctype html>
 '''
 
 
-def oke_hook_settings():
-    """OKe's hooks as project settings: a work session starts in a worktree of a toy repository and gets them
-    from there, as it would get them from an installed OKe. OKe starts a work session with no --plugin-dir, and
-    the OKe this checkout holds is not the installed one."""
-    data = json.loads(read(os.path.join(PLUGIN, "hooks", "hooks.json")))
-    text = json.dumps({"hooks": data["hooks"]}, indent=2)
-    return text.replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN.replace("\\", "/")) + "\n"
-
-
 def make_repo(path, files, message):
     os.makedirs(path)
     git(path, "init", "-q", "-b", "main")
     for name, text in sorted(files.items()):
         write(os.path.join(path, name), text)
-    write(os.path.join(path, ".claude", "settings.json"), oke_hook_settings())
     git(path, "add", "-A")
     git(path, "commit", "-qm", message)
 
@@ -387,11 +377,14 @@ def cmd_start(args):
 
 # ---------------------------------------------------------------- the parts
 
-def brief(run, pane, name="brief.md"):
-    """A drill text with its placeholders filled: the brief, or a part (`parts/<file>`)."""
+def brief(run, pane, name="brief.md", hours=1.0):
+    """A drill text with its placeholders filled: the brief, or a part (`parts/<file>`). `hours`: the part's
+    limit, after which the drill stops the driver."""
     info = read_json(os.path.join(run, "drill.json"), {}) or {}
     text = read(os.path.join(DRILL, name))
-    return (text.replace("{RUN}", run.replace("\\", "/")).replace("{PANE}", pane)
+    minutes = int(hours * 60)
+    return (text.replace("{MINUTES}", str(minutes)).replace("{TABLE_AT}", str(max(minutes - 10, minutes * 4 // 5)))
+            .replace("{RUN}", run.replace("\\", "/")).replace("{PANE}", pane)
             .replace("{SESSION}", SESSION).replace("{MODEL}", info.get("model", "sonnet"))
             .replace("{OKE_HOME}", os.path.join(run, "home").replace("\\", "/"))
             .replace("{DRILL}", os.path.join(DRILL, "drill.py").replace("\\", "/")))
@@ -408,8 +401,8 @@ def cmd_part(args):
     pane = info.get("orch_pane") if server_up() and info.get("orch_pane") else None
     if not pane or agent_status(pane) is None:
         pane = start_orchestrator(run)
-    prompt = brief(run, pane, os.path.join("parts", PARTS[n]))
-    system = brief(run, pane)
+    prompt = brief(run, pane, os.path.join("parts", PARTS[n]), args.hours)
+    system = brief(run, pane, hours=args.hours)
     write(os.path.join(run, "logs", "brief-part%s.md" % n), system)
     log(run, "part %s: the driver (%s) starts" % (n, info.get("driver_model", "sonnet")))
     out_path = os.path.join(run, "logs", "driver-part%s.json" % n)
@@ -429,9 +422,10 @@ def cmd_part(args):
             # seen: a background task of the driver ended after its last answer and woke it once more, and that
             # one-line turn became `result`: its rows are in an earlier answer, in its transcript
             text = driver_rows(result.get("session_id")) or text
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired:  # subprocess.run killed the driver; the checks still judge the files
         log(run, "part %s: the driver ran out of its %s hours" % (n, args.hours))
-        text = "| %s | NOT RUN | the driver ran out of time | |" % n
+        text = "| %s-LIMIT | FAIL | the driver ran out of its %s hours | its rows are lost; the drill's checks " \
+               "still judge the files |" % (n, args.hours)
     write(os.path.join(run, "logs", "driver-part%s.md" % n), text)
     snapshot(run, n)
     log(run, "part %s: the driver ended (exit %s)" % (n, code))
@@ -520,6 +514,54 @@ def trust_folder(run, path):
         herdr("workspace", "close", workspace, check=False)
 
 
+def claude_json_path():
+    """Claude Code's own state file as the drill's sessions see it: their env has no CLAUDE_CONFIG_DIR."""
+    return os.path.join(os.path.expanduser("~"), ".claude.json")
+
+
+def run_project_keys(run):
+    """The `projects` keys of ~/.claude.json at or under the run dir (Claude Code writes C:/... or C:\\...)."""
+    data = read_json(claude_json_path(), {}) or {}
+    projects = data.get("projects") if isinstance(data.get("projects"), dict) else {}
+    want = os.path.normcase(os.path.abspath(run)).replace("\\", "/").rstrip("/")
+    out = []
+    for key in projects:
+        here = os.path.normcase(os.path.abspath(key)).replace("\\", "/").rstrip("/")
+        if here == want or here.startswith(want + "/"):
+            out.append(key)
+    return out
+
+
+def note_trust(run):
+    """Before part 4 trusts a folder: which entries of the run were in ~/.claude.json already."""
+    path = os.path.join(run, "logs", "trust.json")
+    if not os.path.exists(path):  # a second part 4 keeps the first, truer, look
+        write(path, json.dumps({"file": claude_json_path(), "before": run_project_keys(run)}, indent=2))
+
+
+def untrust(run):
+    """Remove from ~/.claude.json exactly the run's entries the drill added (none that were there before), each
+    other key as it was; written atomically. Returns the keys removed."""
+    note = read_json(os.path.join(run, "logs", "trust.json"), None)
+    if not isinstance(note, dict):
+        return []
+    path = note.get("file") or claude_json_path()
+    data = read_json(path, None)
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
+        return []
+    added = [k for k in run_project_keys(run) if k not in (note.get("before") or [])]
+    if not added:
+        return []
+    for key in added:
+        del data["projects"][key]
+    tmp = "%s.drill-%d.tmp" % (path, os.getpid())
+    with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(data, indent=2, ensure_ascii=False))
+    os.replace(tmp, path)
+    append_jsonl(os.path.join(run, "logs", "trust-removed.jsonl"), {"at": time.time(), "removed": added})
+    return added
+
+
 def bg_env(run):
     """Outside herdr (no HERDR_*), so `oke start` picks the background runtime. OKe's claude is a small shim
     that logs its command line before it runs the real claude: what OKe launched with is evidence."""
@@ -564,6 +606,7 @@ def part_bg(run, hours):
 
     log(run, "part 4: trusting %s, then oke start %s outside herdr" % (site, BG_NAME))
     try:
+        note_trust(run)
         trust_folder(run, site)
         env = bg_env(run)
         ev["start"] = oke(env, "start", BG_NAME, "--request", BG_REQUEST, "--path", site, cwd=site)
@@ -598,6 +641,10 @@ def part_bg(run, hours):
             ev["tidy"] = oke(env, "clean", BG_NAME, "--force-branch")
     except Exception as e:  # the evidence so far stays; the checks say what is missing
         ev["error"] = "%s: %s" % (type(e).__name__, e)
+    try:
+        ev["untrusted"] = untrust(run)  # ~/.claude.json as the drill found it
+    except (OSError, ValueError) as e:
+        ev["untrust_error"] = str(e)
     save()
     log(run, "part 4: done%s" % (" (%s)" % ev["error"] if ev.get("error") else ""))
     return 0
@@ -925,6 +972,12 @@ def drop_session():
 
 def cmd_stop(args):
     drop_session()
+    try:
+        removed = untrust(args.run_dir)  # again: a Claude Code session may have written its copy back
+    except (OSError, ValueError) as e:
+        removed = "failed: %s" % e
+    if removed:
+        log(args.run_dir, "removed the drill's trust entries from ~/.claude.json: %s" % removed)
     log(args.run_dir, "stopped and deleted the %s herdr session" % SESSION)
     return 0
 
@@ -937,7 +990,13 @@ def cmd_all(args):
         drop_session()  # a new run starts with no pane of an earlier one
     for n in [p.strip() for p in args.parts.split(",") if p.strip()]:
         args.n = n
-        cmd_part(args)
+        try:
+            cmd_part(args)
+        except Exception as e:  # one part's failure (herdr, the orchestrator's start) never ends the run
+            log(args.run_dir, "part %s failed: %s: %s" % (n, type(e).__name__, e))
+            if PARTS.get(n):
+                write(os.path.join(args.run_dir, "logs", "driver-part%s.md" % n),
+                      "| %s-ERROR | FAIL | the drill could not run the part: %s: %s | |" % (n, type(e).__name__, e))
     return cmd_verify(args)
 
 
@@ -946,7 +1005,7 @@ def die(text):
     return 2
 
 
-def main(argv=None):
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["setup", "start", "part", "macro", "verify", "stop", "all"])
     p.add_argument("words", nargs="*", help="the part, for `part`; the session and text, for `macro`")
@@ -954,9 +1013,13 @@ def main(argv=None):
     p.add_argument("--model", default="sonnet", help="the model of the drill's sessions (default sonnet)")
     p.add_argument("--driver-model", default="sonnet", help="the driver's model (default sonnet)")
     p.add_argument("--parts", default="1,2,3,4")
-    p.add_argument("--hours", type=float, default=3.0, help="a part's time limit")
+    p.add_argument("--hours", type=float, default=1.0, help="each part's time limit (default 1)")
     p.add_argument("--max-turns", type=int, default=400, help="a part's driver turn limit")
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     args.n = args.words[0] if args.words else None
     needs = ["git"] if args.command in ("setup", "verify") else ["git", "herdr", "claude"]
     if not all(shutil.which(c) for c in needs):

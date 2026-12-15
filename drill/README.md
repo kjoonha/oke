@@ -18,7 +18,8 @@ python drill/drill.py all
 - 새 실행 폴더를 임시 폴더 아래(`oke-drill/<시각>`)에 만들고, 1~4부를 차례로 돌린 뒤 `<실행 폴더>/report.md`를 써요.
 - 모델: `--model`(drill이 띄우는 orchestrator, 그리고 환경 변수 `ANTHROPIC_MODEL`로 작업 세션), `--driver-model`(드라이버).
   기본은 둘 다 `sonnet`. OKe 자신은 모델을 정하지 않아요.
-- 일부만: `--parts 1,2`. 한 부의 시간 제한: `--hours 3`.
+- 일부만: `--parts 1,2`. 부마다 시간 제한: `--hours 1`(기본 1시간). 시간이 다 된 부는 FAIL 줄을 남기고 다음 부로
+  넘어가요. 한 부가 오류로 멈춰도 나머지는 돌아요.
 
 단계별로도 돌릴 수 있어요.
 ```
@@ -45,11 +46,11 @@ python drill/drill.py stop   --run-dir D:/drill/run1   # drill의 herdr 세션 �
 ## 안전장치와 사정
 - 모든 것이 drill 전용 herdr 세션(`oke-drill`)과 실행 폴더 안의 OKe 홈(`OKE_HOME`)에서 돌아요. 평소 herdr 세션과
   `~/.oke`는 건드리지 않아요. herdr 서버는 `CLAUDE*`, `HERDR_*`, `OKE_*` 환경 변수를 지운 상태로 떠요.
-- OKe는 작업 세션을 `--plugin-dir` 없이 띄워요(설치된 OKe를 쓴다고 봐요). 그래서 장난감 저장소에
-  `.claude/settings.json`으로 이 체크아웃의 OKe hook을 커밋해 두고, 작업 세션은 worktree에서 그것을 받아요.
-  보드 mod는 작업 세션에 없어도 돼요.
+- orchestrator는 `--plugin-dir <저장소>/oke`로 뜨고, OKe가 띄우는 작업 세션에도 OKe가 같은 `--plugin-dir`을
+  붙여요. 그래서 이 체크아웃의 OKe hook이 그대로 돌아요.
 - 4부는 `<run>/site`를 Claude Code가 믿는 폴더로 한 번 만들어요(herdr 창에서 `claude`를 띄워 신뢰 대화에 답하고
-  나감). 그래서 `~/.claude.json`에 그 폴더가 남아요.
+  나감). 4부가 끝날 때(그리고 `stop`에서) drill이 더한 항목만 `~/.claude.json`에서 지워요. 원래 있던
+  항목과 다른 키는 그대로예요.
 - 장난감 저장소의 원격은 실행 폴더 안의 bare 저장소예요.
 - 끝나도 실행 폴더는 지우지 않아요. 확인한 뒤 `stop` 하고 폴더를 지우세요. `~/.herdr/worktrees/shop*`, `site*`가
   남아 있으면 같이 지우세요.

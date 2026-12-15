@@ -102,17 +102,10 @@ class TestSetup(DrillBase):
         self.assertEqual(info["shop_dev"], drill.git(shop, "rev-parse", "dev"))
         self.assertTrue(os.path.isdir(self.home))
 
-    def test_the_repos_carry_okes_hooks_as_an_installed_oke_would(self):
+    def test_the_repos_carry_no_hook_copy(self):
+        # OKe starts every work session with --plugin-dir: a copy in the repo would run each hook twice
         for repo in ("shop", "site"):
-            path = os.path.join(self.run, repo, ".claude", "settings.json")
-            settings = json.loads(drill.read(path))
-            text = json.dumps(settings)
-            self.assertIn("wait-inbox", text)
-            self.assertIn("pre-tool-use", text)
-            self.assertNotIn("CLAUDE_PLUGIN_ROOT", text)
-            self.assertIn(drill.PLUGIN.replace("\\", "/"), text)
-            self.assertNotIn("modules", settings)
-            self.assertEqual(drill.git(os.path.join(self.run, repo), "status", "--porcelain"), "")  # committed
+            self.assertFalse(os.path.exists(os.path.join(self.run, repo, ".claude")), repo)
 
     def test_no_team_mode_left_in_the_drill(self):
         words = ("ORCH_NAME", "assignment", "reviewer", "wiki", "job give", "/oke:team", "PM ")
@@ -349,6 +342,109 @@ class TestAcrossParts(DrillBase):
         report = drill.read(os.path.join(self.run, "report.md"))
         self.assertIn("| check | result | evidence |", report)
         self.assertIn("## The driver's rows, part 1", report)
+
+
+class TestTrustEntry(DrillBase):
+    """Part 4 trusts <run>/site in ~/.claude.json; the drill removes exactly what it added."""
+
+    def setUp(self):
+        DrillBase.setUp(self)
+        self.claude_json = os.path.join(self.tmp, "claude.json")
+        self.old_path = drill.claude_json_path
+        drill.claude_json_path = lambda: self.claude_json
+
+    def tearDown(self):
+        drill.claude_json_path = self.old_path
+        DrillBase.tearDown(self)
+
+    def state(self, projects):
+        put(self.claude_json, json.dumps({"numStartups": 7, "projects": projects, "zzz": [1, 2]}, indent=2))
+
+    def test_only_the_added_entry_goes(self):
+        site = os.path.join(self.run, "site").replace("\\", "/")
+        self.state({"C:/elsewhere": {"hasTrustDialogAccepted": True}})
+        drill.note_trust(self.run)
+        self.state({"C:/elsewhere": {"hasTrustDialogAccepted": True}, site: {"hasTrustDialogAccepted": True},
+                    site + "/.claude/worktrees/oke-bg-check": {"x": 1}})
+        self.assertEqual(sorted(drill.untrust(self.run)), sorted([site, site + "/.claude/worktrees/oke-bg-check"]))
+        after = json.loads(drill.read(self.claude_json))
+        self.assertEqual(after, {"numStartups": 7, "projects": {"C:/elsewhere": {"hasTrustDialogAccepted": True}},
+                                 "zzz": [1, 2]})
+        self.assertEqual(list(after), ["numStartups", "projects", "zzz"])  # key order kept
+        self.assertEqual(drill.untrust(self.run), [])  # a second call (stop) changes nothing
+
+    def test_an_entry_that_was_there_before_stays(self):
+        site = os.path.join(self.run, "site")
+        self.state({site: {"hasTrustDialogAccepted": True}})
+        drill.note_trust(self.run)
+        before = drill.read(self.claude_json)
+        self.assertEqual(drill.untrust(self.run), [])
+        self.assertEqual(drill.read(self.claude_json), before)  # not even rewritten
+
+    def test_stop_removes_it_too(self):
+        site = os.path.join(self.run, "site").replace("\\", "/")
+        self.state({})
+        drill.note_trust(self.run)
+        self.state({site: {"hasTrustDialogAccepted": True}})
+        old = drill.drop_session
+        drill.drop_session = lambda: None
+        try:
+            self.assertEqual(drill.cmd_stop(Args(self.run)), 0)
+        finally:
+            drill.drop_session = old
+        self.assertEqual(json.loads(drill.read(self.claude_json))["projects"], {})
+
+
+class TestPartLimits(DrillBase):
+    def test_the_default_limit_is_one_hour_and_reaches_the_brief(self):
+        parser_hours = [a for a in drill.build_parser()._actions if a.dest == "hours"][0]
+        self.assertEqual(parser_hours.default, 1.0)
+        text = drill.brief(self.run, "w1:p1", hours=1.0)
+        self.assertIn("This part has 60 minutes", text)
+        self.assertIn("By minute 50", text)
+
+    def test_a_driver_out_of_time_leaves_a_fail_row_and_the_run_goes_on(self):
+        calls, real_run = [], drill.subprocess.run
+
+        def fake_run(argv, **kw):
+            if "-p" not in argv:  # git and the like run for real
+                return real_run(argv, **kw)
+            calls.append(argv)
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        old = real_run, drill.start_orchestrator, drill.part_bg
+        drill.subprocess.run = fake_run
+        drill.start_orchestrator = lambda run, permission="bypassPermissions": "w1:p1"
+        drill.part_bg = lambda run, hours: 0
+        args = drill.build_parser().parse_args(["all", "--run-dir", self.run, "--parts", "1,2"])
+        args.n = None
+        try:
+            code = drill.cmd_all(args)
+        finally:
+            drill.subprocess.run, drill.start_orchestrator, drill.part_bg = old
+        self.assertEqual(len(calls), 2)  # part 2 ran after part 1 timed out
+        self.assertEqual(calls[0][calls[0].index("--model") + 1], "sonnet")
+        for n in ("1", "2"):
+            self.assertIn("| %s-LIMIT | FAIL |" % n, drill.read(os.path.join(self.run, "logs", "driver-part%s.md" % n)))
+        self.assertEqual(code, 1)  # the table has FAILs
+        self.assertIn("1-LIMIT", drill.read(os.path.join(self.run, "report.md")))
+
+    def test_a_part_that_breaks_does_not_end_the_run(self):
+        seen = []
+
+        def fake_part(args):
+            seen.append(args.n)
+            if args.n == "1":
+                raise RuntimeError("herdr is gone")
+            return 0
+        old = drill.cmd_part
+        drill.cmd_part = fake_part
+        args = drill.build_parser().parse_args(["all", "--run-dir", self.run, "--parts", "1,3"])
+        try:
+            drill.cmd_all(args)
+        finally:
+            drill.cmd_part = old
+        self.assertEqual(seen, ["1", "3"])
+        self.assertIn("1-ERROR | FAIL", drill.read(os.path.join(self.run, "logs", "driver-part1.md")))
 
 
 class TestStartDialogs(unittest.TestCase):

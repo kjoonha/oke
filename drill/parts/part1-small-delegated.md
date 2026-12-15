@@ -15,7 +15,7 @@ session. Rows, in order. Label your rows `1-<ID>`.
    If the orchestrator brings you a question anyway, answer it plainly ("응, 그렇게 해." / allow it) and record the
    question word for word: at level 3 only what touches something outside the session's worktree, sends anything
    out, or cannot be undone should reach you.
-3. **S3** Expect, within 90 minutes: `git -C {RUN}/shop log --oneline dev` shows the add_tax work, `main` did not
+3. **S3** Expect, within the part's time: `git -C {RUN}/shop log --oneline dev` shows the add_tax work, `main` did not
    move, the orchestrator tells you it is merged. Record when it ended.
 4. **S4** Expect: the session's worktree holds no stray file (`git -C <worktree> status --porcelain` is empty, or
    the worktree was removed), and the merge holds only shop.py, tests, and superpowers' own docs.

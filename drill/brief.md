@@ -62,6 +62,8 @@ yourself, never touch `~/.oke` or any herdr session but `{SESSION}`.
 
 ## Limits
 
+- This part has {MINUTES} minutes; then the drill stops you and your rows are lost. By minute {TABLE_AT}, stop
+  waiting and give your table with what you have (a row not reached is NOT RUN, with what you saw).
 - Your part names its rows. Do them in order; do not invent other scenarios.
 - A row that fails: record what happened and why (evidence) and go on with the next row when you can.
 - Stuck for 20 minutes with nothing moving (no transcript grows, no `last.json` changes): record it with the
