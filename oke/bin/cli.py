@@ -308,10 +308,21 @@ def cmd_clean(args):
 
 
 def main(argv):
+    argv = list(argv)
+    # The words after `--` are the message, taken here: argparse before 3.12 mishandles `--` before a
+    # nargs="*" positional inside a subcommand ("unrecognized arguments: -- x").
+    tail = None
+    if "--" in argv:
+        cut = argv.index("--")
+        argv, tail = argv[:cut], argv[cut + 1:]
     try:
-        args = build_parser().parse_args(list(argv))
+        args = build_parser().parse_args(argv)
     except SystemExit as e:
         return 1 if e.code else 0
+    if tail is not None:
+        if not hasattr(args, "text"):
+            return fail("this command takes no text after --")
+        args.text = list(args.text or []) + tail
     if not getattr(args, "func", None):
         return fail("missing command")
     try:
