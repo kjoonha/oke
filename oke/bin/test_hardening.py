@@ -85,7 +85,7 @@ class TestVerdict(SpawnBase):
 
 
 class TestClaudeDevFixes(unittest.TestCase):
-    config = {"models": {}, "wiki_path": "/w", "lean_launch": False}
+    config = {"models": {}, "lean_launch": False}
 
     def setUp(self):
         self.home = tempfile.mkdtemp()  # the job PM's settings file goes there

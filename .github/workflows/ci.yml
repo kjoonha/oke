@@ -47,8 +47,6 @@ jobs:
           PY
           fi
           exit $status
-      - name: memory bench harness tests
-        run: python -m unittest discover -s bench/memory -p "test_*.py"
       - name: drill tests (its setup and checks; no AI)
         run: python -m unittest discover -s drill -p "test_*.py"
 

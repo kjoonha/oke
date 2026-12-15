@@ -204,10 +204,6 @@ class TestPmWatch(PmJobBase):
         self.fake({})
         self.assertEqual(oke.record_handed("fix-a"), 0)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["sent_seq"], 3)
-        # the job's assignment carries the wikis' snapshot as it was handed over
-        with io.open(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("## Memory snapshot", text)
         self.assertEqual(oke.read_header(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"))["seq"], 3)
 
     def test_a_blocked_report_after_a_question_at_the_same_seq_comes_through(self):

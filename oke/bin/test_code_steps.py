@@ -113,14 +113,6 @@ class TestFirstJobBeforeTheStart(FewerTurnsBase):
 class TestIntakeInThePlanMessage(FewerTurnsBase):
     """A plan's message holds the job's intake, path and size guess: the PM reads no file for them."""
 
-    def learned(self, *roles, **kw):
-        s = oke.load_state()
-        for role in roles + tuple(kw.get("empty", ())):
-            s["pms"].setdefault(role, {"places": []})
-        oke.save_state(s)
-        for role in roles:
-            self.put(os.path.join(oke.pm_wiki_path(role), "memory.md"), u"- %s knows a thing\n" % role)
-
     def plan_mail(self, words, header=u""):
         self.job("fix-b", "intake")
         self.put(os.path.join(self.home, "jobs", "fix-b", "intake.md"),
@@ -139,28 +131,8 @@ class TestIntakeInThePlanMessage(FewerTurnsBase):
         self.assertIn(u"path: %s" % self.repo.replace("\\", "/"), mail)
         self.assertNotIn(u"size_hint", mail)
 
-    def test_the_pms_to_consult_ride_in_the_message(self):
-        self.learned("web", "docs")
-        mail = self.plan_mail(u"show the new field", header=u"consult: web, docs\n")
-        self.assertIn(u"Consult PMs: web (wiki: %s), docs (wiki: %s) (read their wikis, never write them)."
-                      % (oke.pm_wiki_path("web").replace("\\", "/"), oke.pm_wiki_path("docs").replace("\\", "/")),
-                      mail)
-
     def test_no_pms_to_consult_says_nothing(self):
         self.assertNotIn(u"Consult PMs", self.plan_mail(u"show it", header=u"consult: none\n"))
-
-    def test_a_role_that_learned_nothing_is_said_not_consulted(self):
-        # an intake edited after `job new` may still name one
-        self.learned("web", empty=["docs"])
-        mail = self.plan_mail(u"show the new field", header=u"consult: web, docs, nobody\n")
-        self.assertIn(u"Consult PMs: web (wiki: ", mail)
-        self.assertNotIn(u"docs (wiki: ", mail)
-        self.assertIn(u"Not consulted, it learned nothing yet: docs.", mail)
-        self.assertIn(u"Not consulted, no such role: nobody.", mail)
-
-    def test_a_long_intake_still_names_the_pms_to_consult(self):
-        self.learned("web")
-        self.assertIn(u"Consult PMs: web (wiki: ", self.plan_mail(u"change the parser " * 200, header=u"consult: web\n"))
 
     def test_a_long_intake_stays_in_its_file(self):
         mail = self.plan_mail(u"change the parser " * 200)

@@ -1,6 +1,6 @@
 """OKe's team mode: the orchestrator, PMs, jobs, workers and reviewers, the board, and the commands that
-manage PMs and wikis (`pm`, `wiki`). oke.py sends every command but basic mode's here. What basic mode
-shares (paths, config, state, locks, wikis' folders) lives in core.py and is imported below.
+manage PMs (`pm`). oke.py sends every command here. What the commands share (paths, config, state, locks)
+lives in core.py and is imported below.
 
 Python 3.8 or later.
 """
@@ -25,17 +25,15 @@ from core import (  # noqa: F401 (shared with basic mode; tests and team code us
     normalize_path, oke_home, load_config, read_header, write_json_atomic, read_json, read_text, read_feedback,
     state_path, StateError, load_state, save_state, lock_path, try_lock,
     unlock, locked, slug, plugin_root, claude_config_dir, user_json,
-    feedback_path, log_feedback, log_crash, pm_wiki_path, wiki_dir, shared_wiki, pm_dir,
-    about_problem, pm_name_problem, under, real_dir, memory_snapshot,
+    feedback_path, log_feedback, log_crash, pm_dir,
+    pm_name_problem, under, real_dir,
     write_pm_assignment, all_keys, records, stdin_text, run_timed, call_timed,
     kill_tree,
     RUNTIME_NAMES,
 )
 import automate
-import basic
 import runtime_bg
 import runtime_herdr
-import wiki
 from runtime_herdr import DialogError, HerdrError, session_of
 from files import write_private, write_text_atomic
 
@@ -341,19 +339,18 @@ def user_plugins():
     return sorted(k for k, v in enabled.items() if v) if isinstance(enabled, dict) else []
 
 
+def oke_command():
+    # the interpreter running this: `python3` may be a stub that fails (Windows Store alias)
+    return '"%s" "%s/bin/oke.py"' % (sys.executable.replace("\\", "/"), plugin_root().replace("\\", "/"))
+
+
 def header_list(header, field):
     return [x.strip() for x in str((header or {}).get(field) or "").split(",") if x.strip()]
 
 
 def launcher_bypasses():
-    """Whether the session that starts an agent runs in bypassPermissions, as its last hook said: the
-    caller's own session (the orchestrator starting a PM, a PM its worker, a worker its reviewer), else
-    the orchestrator's. Claude Code holds a message from a session of another permission class (bypass
-    or prompting) until its user approves it, so an agent starts in the class of the one that talks to it."""
-    for sid in (os.environ.get("CLAUDE_CODE_SESSION_ID"), (load_state().get("orchestrator") or {}).get("session")):
-        rec = basic.read_session(sid) if sid else None
-        if rec and rec.get("permission_mode"):
-            return rec["permission_mode"] == "bypassPermissions"
+    """Whether the session that starts an agent runs in bypassPermissions. Nothing records that any more
+    (team mode goes away with the redesign), so: never."""
     return False
 
 
@@ -757,7 +754,7 @@ def launch_args(config, home, plugin_dir, resume=None, folder=None, header=None,
     # Measured: the user's plugins, hooks and MCP servers add about 36k tokens to every
     # child's context. Without a settings file, start as before so the herdr hook stays.
     folder = folder or home
-    dirs = [home, config["wiki_path"]] + [d for d in extra_dirs if d not in (home, config["wiki_path"])]
+    dirs = [home] + [d for d in extra_dirs if d != home]
     effort = (config.get("effort") or {}).get(role)
     if effort in EFFORTS:
         args += ["--effort", effort]  # config.json `effort`; a role left out keeps the user's setting
@@ -897,15 +894,6 @@ def fs_roots():
     if os.name != "nt":
         return ["/"]
     return [d + ":/" for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(d + ":/")]
-
-
-def seal_snapshot(path, pm):
-    """Write a fresh snapshot into the assignment at `path` (a worker's, reviewer's or a PM's
-    job assignment) as its session starts or the assignment is handed over. Best effort."""
-    try:
-        return wiki.seal(path, memory_snapshot(pm))
-    except (IOError, OSError, wiki.WikiError):
-        return False
 
 
 def record_runtime(record):
@@ -1234,21 +1222,11 @@ def cmd_pm(args):
         state = load_state()
         want = real_dir(args.path) if args.path else None  # resolved, as places are
         out, best = [], (0, None)
-        try:
-            import learn  # only some commands need it: not loaded at the top
-            learned = learn.newest_learned(3)
-        except Exception as e:  # noqa: BLE001 - the list shows without it
-            log_crash("pm list's learned lines", e)
-            learned = {}
         for name in sorted(state["pms"]):
-            entry = {"name": name, "about": wiki.soul_about(pm_wiki_path(name)),
+            entry = {"name": name,
                      "places": state["pms"][name].get("places") or [],
                      "open_jobs": sorted(open_jobs(state, name)),
-                     "pm_dir": pm_dir(name).replace("\\", "/"),
-                     "memory_lines": len(wiki.memory_entries(pm_wiki_path(name), "memory")),
-                     # false: the role learned nothing yet, so there is nothing to consult it for
-                     "knows": role_learned(name),
-                     "learned": learned.get(name, [])}
+                     "pm_dir": pm_dir(name).replace("\\", "/")}
             for place in entry["places"] if want else []:
                 if under(want, place) and len(place) > best[0]:
                     best = (len(place), name)
@@ -1261,9 +1239,6 @@ def cmd_pm(args):
                 entry["only_fit"] = fits == [entry["name"]]
         print(json.dumps(out, ensure_ascii=False))
         return 0
-    if args.action in ("export", "import"):
-        import learn  # only some commands need it: not loaded at the top
-        return (learn.cmd_export if args.action == "export" else learn.cmd_import)(args)
     with locked():
         state = load_state()
         if args.action == "add":
@@ -1275,35 +1250,14 @@ def cmd_pm(args):
             problem = name_taken_problem(args.name)
             if problem:
                 return fail(problem)
-            problem = about_problem(args.about)
-            if problem:
-                return fail(problem)
-            try:
-                wiki.scan(args.about)  # before wiki_dir() makes the folder: a refused soul leaves none
-                about = wiki.write_soul(wiki_dir(args.name), args.name, args.about)
-            except wiki.WikiError as e:
-                return fail(str(e))
             state["pms"][args.name] = {"places": []}  # a role: its sessions are its jobs' PMs
             save_state(state)
             write_pm_assignment(state, args.name)
-            out = {"name": args.name, "about": about, "pm_dir": pm_dir(args.name).replace("\\", "/"),
-                   "wiki": wiki_dir(args.name).replace("\\", "/")}
+            out = {"name": args.name, "pm_dir": pm_dir(args.name).replace("\\", "/")}
             print(json.dumps(out, ensure_ascii=False))
             return 0
         if args.name not in state["pms"]:
             return fail("no PM %s" % args.name)
-        if args.action == "soul":
-            problem = about_problem(args.about)
-            if problem:
-                return fail(problem)
-            try:
-                about = wiki.write_soul(wiki_dir(args.name), args.name, args.about)
-            except wiki.WikiError as e:
-                return fail(str(e))
-            wiki.log(wiki_dir(args.name), "user", "soul.md: " + about)
-            # a running PM reads it at its next start (its session keeps the one it started with)
-            print(json.dumps({"name": args.name, "about": about}, ensure_ascii=False))
-            return 0
         if args.action == "rename":
             problem = pm_name_problem(args.new)
             if problem:
@@ -1322,11 +1276,8 @@ def cmd_pm(args):
             if live:  # a done job whose handover was put off keeps its PM running, maybe in the role's folder
                 return fail("PM %s still has job PMs running: %s. Rename it when their jobs are archived (or "
                             "their sessions closed)" % (args.name, ", ".join(live)))
-            old_wiki, new_wiki = pm_wiki_path(args.name), pm_wiki_path(args.new)
-            if os.path.exists(new_wiki) and os.path.exists(old_wiki) and os.listdir(new_wiki):
-                return fail("a wiki named %s exists already" % args.new)
             try:
-                move_folders([(pm_dir(args.name), pm_dir(args.new)), (old_wiki, new_wiki)])
+                move_folders([(pm_dir(args.name), pm_dir(args.new))])
             except OSError as e:
                 return fail("PM %s was not renamed, nothing changed: %s. Close what holds it and run this "
                             "again" % (args.name, e))
@@ -1336,10 +1287,6 @@ def cmd_pm(args):
                 if j.get("pm") == args.name:
                     j["pm"] = args.new
             save_state(state)
-            # sessions bound to it follow, and so do its learned.log lines
-            basic.rebind_sessions(args.name, args.new)
-            import learn  # only some commands need it: not loaded at the top
-            log_renamed = learn.rename_pm_in_log(args.name, args.new)
             done = board_done()  # its finished cards carry over too
             if any(e.get("pm") == args.name for e in done.values()):
                 for e in done.values():
@@ -1347,13 +1294,6 @@ def cmd_pm(args):
                         e["pm"] = args.new
                 write_json_atomic(board_done_path(), done)
             out = {"name": args.new, "pm_dir": pm_dir(args.new).replace("\\", "/")}
-            try:
-                wiki.rename_soul(new_wiki, args.new)  # its heading names the PM
-            except (IOError, OSError) as e:
-                out["soul_not_renamed"] = "soul.md still names %s in its heading: %s" % (args.name, e)
-            if not log_renamed:
-                out["learned_not_renamed"] = ("learned.log still names %s (the curator held it, or it could not "
-                                              "be written): its past lines show under the old name" % args.name)
             write_pm_assignment(state, args.new)
             print(json.dumps(out, ensure_ascii=False))
             return 0
@@ -1390,8 +1330,7 @@ def cmd_pm(args):
         # folders move first, so a failed move leaves the PM as it was (run it again)
         gone = pm_dir(args.name) + ".removed-" + time.strftime("%Y%m%d-%H%M%S")
         try:
-            wiki_old = pm_wiki_path(args.name)
-            move_folders([(pm_dir(args.name), gone), (wiki_old, wiki_old + gone[len(pm_dir(args.name)):])])  # <name>.removed-<time>
+            move_folders([(pm_dir(args.name), gone)])  # <name>.removed-<time>
         except OSError as e:
             return fail("PM %s was not removed (its cancelled jobs stay cancelled): %s. Close what holds "
                         "it and run this again; it lists them under `archive` once it succeeds" % (args.name, e))
@@ -1467,7 +1406,7 @@ def spawn_pm(job, pane, resume=None, task=None):
         raise SpawnError("refused", "unknown job %s" % job)
     role = info.get("pm")
     if role not in state["pms"]:
-        raise SpawnError("refused", "job %s has no PM: `$OKE pm add %s --about \"<what it is for>\"` first" % (job, role))
+        raise SpawnError("refused", "job %s has no PM: `$OKE pm add %s` first" % (job, role))
     if not AGENT_NAME.match(job):
         raise SpawnError("refused", "bad agent name %r: must match %s" % (job, AGENT_NAME.pattern))
     rt = places()
@@ -1477,7 +1416,6 @@ def spawn_pm(job, pane, resume=None, task=None):
     folder = pm_job_dir(job)
     if not os.path.isdir(folder):
         os.makedirs(folder)
-    # what the wikis hold as this session starts: frozen for the session
     write_pm_assignment(state, role, bump=False)
     # where it runs: the job's folder (its worktree, made at intake, else its path), else its role's folder
     # (never its own PM folder: see pm_home); a resumed session where it started, as Claude Code keeps a
@@ -1956,7 +1894,7 @@ def cmd_job_work(args):
         if not os.path.isdir(stamp_dir):
             os.makedirs(stamp_dir)
         write_text_atomic(os.path.join(stamp_dir, WORK_STAMP), u"%d\n" % int(time.time()))
-    cmd = basic.oke_command()
+    cmd = oke_command()
     out = {"job": args.slug, "phase": (load_state()["jobs"].get(args.slug) or {}).get("phase"),
            "cwd": job_cwd(info),
            "worker_prompt": "Job %s: <what this worker does>. Your oke command: %s" % (args.slug, cmd),
@@ -2012,7 +1950,7 @@ def cmd_job_review(args):
     round_path = os.path.join(os.path.dirname(path), "assignment-%s.md" % made["seq"])
     shutil.copyfile(path, round_path)
     round_path = round_path.replace("\\", "/")
-    cmd = basic.oke_command()
+    cmd = oke_command()
     prompt = "Job %s r%s: review %s. Your oke command: %s" % (args.slug, made["seq"], round_path, cmd)
     with locked():
         state = load_state()
@@ -2753,15 +2691,10 @@ def short_words(words, job):
     return words if len(words) <= WORDS_SHORT else words[:WORDS_SHORT].rstrip() + u"…"
 
 
-LEARNED_SHORT = 80  # characters of one learned fact the board shows
-
-
-def board_lines(tree, full=False, learned=None):
-    """The board as (depth, text) lines: what waits for the user, then per PM what it learned lately
-    (`learned`: {pm: newest texts}) and each open job: its name and where it is, its goal, the
+def board_lines(tree, full=False):
+    """The board as (depth, text) lines: what waits for the user, then per PM each open job: its name and where it is, its goal, the
     user's words and its steps, the one it is on in brackets (`full`: also its path, agents, cost
     and tasks)."""
-    learned = learned or {}
     out = []
     cut = []  # some words were cut: one hint at the end names --full
 
@@ -2787,13 +2720,9 @@ def board_lines(tree, full=False, learned=None):
     out.append((0, u"To do for you: %d question%s" % (questions, "" if questions == 1 else "s")))
     for repo in tree:
         shown = [j for j in repo["jobs"] if j["phase"] != "failed"]  # a done job until the user clears it
-        facts = learned.get(repo["name"])
-        if not shown and not full and not facts:
+        if not shown and not full:
             continue
         out.append((0, "PM %s" % repo["name"]))
-        if facts:
-            out.append((1, u"learned: %s" % u" · ".join(
-                t if len(t) <= LEARNED_SHORT else t[:LEARNED_SHORT].rstrip() + u"…" for t in facts)))
         for job in shown:
             now = job.get("step") or job["phase"]
             if job.get("since") and job["phase"] != "done":
@@ -2821,8 +2750,7 @@ def board_lines(tree, full=False, learned=None):
                 out.append((2, "at %s" % (job.get("path") or "path?")))
                 for n in job["agents"]:
                     agent(n, 2)
-    if not any(j["phase"] != "failed" for repo in tree for j in repo["jobs"]) \
-            and not any(learned.get(repo["name"]) for repo in tree):
+    if not any(j["phase"] != "failed" for repo in tree for j in repo["jobs"]):
         return [(0, "no OKe agents yet")]
     if cut:
         out.append((0, FULL_HINT))
@@ -2832,13 +2760,7 @@ def board_lines(tree, full=False, learned=None):
 def cmd_board(args):
     """The board for hosts that cannot draw the mod's pane (SDK hosts)."""
     state = load_state()
-    try:
-        import learn  # only some commands need it: not loaded at the top
-        learned = learn.newest_learned(3)
-    except Exception as e:  # noqa: BLE001 - the board shows without it
-        log_crash("the board's learned lines", e)
-        learned = {}
-    lines = board_lines(board_tree(state, list_agents()), full=args.full, learned=learned)
+    lines = board_lines(board_tree(state, list_agents()), full=args.full)
     dim = sys.stdout.isatty()  # the hint is dim on a terminal, plain when a program reads it
     text = "\n".join("  " * d + ("\x1b[2m%s\x1b[0m" % t if dim and t == FULL_HINT else t)
                      for d, t in lines) + "\n"
@@ -2869,25 +2791,18 @@ def cmd_tick(args):
         out["icons"] = config.get("icons") if config.get("icons") in ICON_SETS else "emoji"
         # a folder reached through a symbolic link has a second name (seen live: ~/.oke a link to
         # another disk): the mod reads a path under either as the one above
-        out["aliases"] = path_aliases([out["home"], config["wiki_path"]])
+        out["aliases"] = path_aliases([out["home"]])
         if role == "pm":
             # a job PM: its one job, where it works, its phase and its review round (the mod lets an
             # oke:reviewer start only with that round's prompt)
             info = state["jobs"].get(name) or {}
             cwd = job_cwd(info)
-            out["pm"] = key  # its role: the mod gives its workers the role's wiki snapshot
+            out["pm"] = key  # its role
             out["job_info"] = {name: {"cwd": cwd, "phase": info.get("phase"),
                                       "review_round": info.get("review_round"),
                                       "reviewer_prompt": info.get("reviewer_prompt")}}
             if name not in state["jobs"]:
                 out["job_info"] = {}  # closing after its archive (closing_records): no job is open for it
-            try:  # the status line's memory and learned-today of its role; the tick goes on without them
-                import learn  # only some commands need it: not loaded at the top
-                out["self"] = {"memory": learn.memory_use(key),
-                               "today": learn.learned_today(key)}
-            except Exception as e:  # noqa: BLE001
-                log_crash("the status line's memory", e)
-                out["self"] = None
             out["nudges"] = []  # a stuck subagent is the job PM's own to see
             out["subagents"] = subagent_settings(config)  # the model and effort the mod gives its subagents
         if role == "orchestrator":
@@ -2896,7 +2811,6 @@ def cmd_tick(args):
             clean_later()  # worktrees whose job PM ran in them, once it is gone
             state = load_state()
             out["nudges"] = watch_nudges(state, agents)  # job PMs that owe a report and are not at work
-            daily_wiki_cleanup()  # at most once a day: pages nobody read for 30 days go to .archive/
         if args.board and role in ("orchestrator", "pm"):
             out["board"] = board_tree(state, agents, key if role == "pm" else None,
                                       name if role == "pm" else None)
@@ -3252,7 +3166,7 @@ def archive_job(job):
     """Archive finished job `job`: its PM session closes, and its folder moves to the archive. Returns what
     happened: {"error"}; {"deferred": True, "not_closed"?}: its PM still runs (its own command archives the job,
     or it is still closing), so the folder, which it may hold (Windows), moves once the PM is gone
-    (archive_later); else {"archived": <folder>, "worktree_closing" | "kept_worktree", "wiki_archived"}."""
+    (archive_later); else {"archived": <folder>, "worktree_closing" | "kept_worktree"}."""
     refusal = archive_refusal(job, load_state())
     if refusal:
         return {"job": job, "error": refusal}
@@ -3383,9 +3297,6 @@ def print_archive(res):
         print("worktree_closing: %s" % res["worktree_closing"])
     if res.get("kept_worktree"):
         print("kept_worktree: %s" % res["kept_worktree"])
-    if not res.get("deferred"):
-        for name, gone in sorted((res.get("wiki_archived") or {}).items()):  # pages nobody read for 30 days
-            print("wiki_archived: %s: %s" % (name, ", ".join(gone)))
     for left in res.get("not_closed") or []:
         print("not_closed: %s" % left)  # the job's PM may still run there: the user closes it
     return 0
@@ -3512,8 +3423,6 @@ def give_assignment(job, kind, text):
     if text and text.strip():
         details.append(text.strip())
     lines = [u"agent: %s" % pm, u"role: pm", u"job: %s" % job,
-             u"wiki: %s" % wiki_dir(pm).replace("\\", "/"),
-             u"shared_wiki: %s" % shared_wiki().replace("\\", "/"),
              u"seq: %d" % seq, u"---", u"## Goal", goal.strip() or u"Job %s" % job,
              u"## Instruction", u"kind: %s" % kind] + details
     if not os.path.isdir(pm_job_dir(job)):
@@ -3742,20 +3651,6 @@ def intake_in_message(job):
     info = load_state()["jobs"].get(job) or {}
     known = u" Its path: %s; direct: %s." % (
         (info.get("path") or "none").replace("\\", "/"), bool(info.get("direct")))
-    # the PMs to consult are in the intake's header, which the message leaves out: the job PM reads their
-    # wikis itself, read-only (no PM-to-PM messages)
-    # an intake edited after `job new` may name a role that learned nothing: it is said, not read
-    roles = consult_roles(read_header(intake) if text is not None else None)
-    pms = load_state()["pms"]
-    useful = [r for r in roles if r in pms and role_learned(r)]
-    if useful:
-        known += u" Consult PMs: %s (read their wikis, never write them)." % ", ".join(
-            u"%s (wiki: %s)" % (r, pm_wiki_path(r).replace("\\", "/")) for r in useful)
-    if [r for r in roles if r in pms and r not in useful]:
-        known += u" Not consulted, it learned nothing yet: %s." % ", ".join(
-            r for r in roles if r in pms and r not in useful)
-    if [r for r in roles if r not in pms]:
-        known += u" Not consulted, no such role: %s." % ", ".join(r for r in roles if r not in pms)
     if body is None:
         return known
     said = flat(body)
@@ -4400,27 +4295,13 @@ def consult_roles(header):
     return [] if consult.lower() in ("", "none") else [r for r in re.split(r"[,\s]+", consult) if r]
 
 
-def role_learned(name):
-    """Has role `name` learned anything: a line in its memory or a page in its wiki (its soul line is no
-    knowledge)? Consulting a role reads its wiki, so one that learned nothing has nothing to give."""
-    path = pm_wiki_path(name)
-    return bool(wiki._rows(wiki._lines(path, "memory")) or wiki.pages(path))
-
-
 def consult_problem(header):
-    """Why an intake's `consult:` cannot stand, or None. Seen live: an orchestrator recommended consulting a
-    role that had learned nothing (it judged by the role's description alone); the job PM read an empty wiki
-    and the design said what it could not check."""
+    """Why an intake's `consult:` cannot stand, or None."""
     pms = load_state()["pms"]
     roles = consult_roles(header)
     unknown = [r for r in roles if r not in pms]
     if unknown:
         return "consult names no role OKe knows: %s (`pm list` lists them)" % ", ".join(unknown)
-    empty = [r for r in roles if not role_learned(r)]
-    if empty:
-        return ("role %s has learned nothing yet (its wiki holds no memory and no page), so consulting it gives "
-                "nothing: leave it out of `consult:` and tell the user so; what the job does to that role's area "
-                "is a job for that role" % ", ".join(empty))
     return None
 
 
@@ -5080,12 +4961,6 @@ def archive_locked(state, job):
             return {"job": job, "held": True}  # Windows: a process holds a file in it
         # its job PM closed with the archive: its subagents with it
         state["jobs"][job]["subagents"] = lost_rows(subagent_rows(state["jobs"][job]))
-        if key in state["pms"]:  # a removed PM has no wiki to count in: none is made again for it
-            try:
-                record_wiki_use(dst, key)
-            except (IOError, OSError, ValueError) as e:  # moved already: the archive goes on
-                sys.stderr.write("oke: the job's wiki use was not counted: %s\n" % e)
-    cleaned = clean_wikis([key] if key in state["pms"] else [])
     if os.path.isdir(dst):
         # the children's settings copies hold the user's env tokens: no need to keep them
         for name in ("lean-settings.json", "dirs-settings.json", "bg-settings.json", "mcp.json"):
@@ -5108,8 +4983,6 @@ def archive_locked(state, job):
         out["close_spare"] = spare
     state["jobs"].pop(job)
     save_state(state)
-    if cleaned:
-        out["wiki_archived"] = cleaned
     return out
 
 
@@ -5126,7 +4999,7 @@ def new_locked(state, args):
         # never a name again: `job clean` and the board read an archived job by its name
         return "job %s was archived before: pick another job name" % args.slug, None
     if args.pm not in state["pms"]:
-        return ("no PM %s: pick one of %s, or `$OKE pm add <name> --about \"<what it is for>\"` a new one"
+        return ("no PM %s: pick one of %s, or `$OKE pm add <name>` a new one"
                 % (args.pm, ", ".join(sorted(state["pms"])) or "(none yet)")), None
     os.makedirs(job_dir)
     state["jobs"][args.slug] = {"pm": args.pm, "path": None, "phase": "intake", "worktree": None,
@@ -5144,13 +5017,7 @@ def new_locked(state, args):
            "direct": bool(info.get("direct")) if info.get("path") else None,
            "pm_job_dir": pm_job_dir(args.slug).replace("\\", "/"),
            "pm_dir": pm_dir(args.pm).replace("\\", "/"),
-           "pm": args.pm, "pm_agent": args.slug,  # its PM session takes the job's name
-           "wiki": wiki_dir(args.pm).replace("\\", "/"),
-           "shared_wiki": shared_wiki().replace("\\", "/")}
-    if wiki.soul_about(pm_wiki_path(args.pm)) is None:
-        out["no_soul"] = ("PM %s has no soul.md (who it is). Ask the user once for a short description of what "
-                          "this PM is for (at most %d characters, their words), then `$OKE pm soul %s --about "
-                          "\"<it>\"`; the PM works without one until then" % (args.pm, wiki.SOUL_CHARS, args.pm))
+           "pm": args.pm, "pm_agent": args.slug}  # its PM session takes the job's name
     return None, out
 
 
@@ -5268,107 +5135,6 @@ def cancel_locked(state, job):
     return None
 
 
-def clean_wikis(names, now=None):
-    """Hermes' curator, mechanical: in the shared wiki and the wikis of PMs `names`, pages no
-    report marked as read and nobody wrote for 30 days go to .archive/ (pinned ones never), each
-    with a log.md line. memory.md and user.md are not aged: their caps make writers merge. Returns
-    {wiki: [archived pages]}."""
-    out = {}
-    for name, path in [("shared", shared_wiki())] + [(n, pm_wiki_path(n)) for n in names]:
-        if os.path.isdir(path):
-            try:
-                gone = wiki.prune(path, True, now)
-            except (wiki.WikiError, IOError, OSError) as e:
-                log_event("wiki_cleanup_failed %s: %s" % (name, e))
-                continue
-            if gone:
-                out[name] = gone
-    return out
-
-
-CLEANUP_STAMP = ".cleanup"  # in wiki_path, else in OKe's home: when OKe last cleaned every wiki
-
-
-def _stamp(path, now):
-    folder = os.path.dirname(path)
-    if not os.path.isdir(folder):
-        os.makedirs(folder)
-    io.open(path, "a").close()
-    os.utime(path, (now, now))
-
-
-def daily_wiki_cleanup(now=None):
-    """Clean every wiki at most once a day (the orchestrator's tick runs it). A cleanup that
-    fails never fails the tick: it goes to the events log and is tried again the next day. When the
-    wiki folder takes no stamp, OKe's home keeps it, so a failure is logged once a day, not each tick.
-    (When OKe's home takes none either, state.json cannot be written there and OKe is down anyway.)"""
-    now = time.time() if now is None else now
-    try:
-        stamps = [os.path.join(load_config()["wiki_path"], CLEANUP_STAMP), os.path.join(oke_home(), CLEANUP_STAMP)]
-        last = [0]
-        for stamp in stamps:
-            try:
-                last.append(os.path.getmtime(stamp))
-            except OSError:
-                pass
-        if now - max(last) < 86400:
-            return None
-        with locked():
-            try:
-                out = clean_wikis(sorted(load_state()["pms"]), now)
-            finally:  # done for today, also when it failed: one events line a day, not one a tick
-                try:
-                    _stamp(stamps[0], now)
-                except (IOError, OSError) as e:
-                    log_event("wiki_cleanup_failed: no stamp in the wiki folder: %s" % e)
-                    _stamp(stamps[1], now)
-        return out
-    except Exception as e:  # noqa: BLE001 -- the tick goes on
-        try:
-            log_event("wiki_cleanup_failed: %s" % ((str(e).strip().splitlines() or [type(e).__name__])[0]))
-        except (IOError, OSError):
-            pass
-        return None
-
-
-def record_wiki_use(job_dir, key):
-    """Count what the job's reports (its PM's, workers' and reviewers') said about wiki pages
-    (`## wiki`). A line with a path counts in the wiki it names (`shared/pages/x.md`,
-    `pms/<pm>/pages/x.md`, the same as a full path under the wiki root); a bare page name in the
-    PM's wiki if that has one by that name, else in the shared wiki. A removed PM's wiki, an archived
-    page and any other path count for nothing."""
-    entries, root = [], load_config()["wiki_path"]
-    for name in sorted(os.listdir(job_dir)):
-        # a workers' folder: each worker's report of the last work (parallel workers each wrote one)
-        paths = work_reports(os.path.join(job_dir, name)) if name.endswith("-w") else [
-            os.path.join(job_dir, name, "report.md")]
-        for path in paths:
-            try:
-                with io.open(path, encoding="utf-8") as f:
-                    entries += wiki.report_entries(f.read(), root)
-            except (IOError, OSError, UnicodeDecodeError):
-                pass
-    own, shared, pms = wiki_dir(key), shared_wiki(), load_state()["pms"]
-    counts = {}
-    for where, page, verdict, why in entries:
-        other = where[4:] if where and where.startswith("pms/") else None
-        if where == "shared":
-            folder = shared
-        elif other == key:
-            folder = own
-        elif other:
-            if other not in pms or not os.path.isdir(pm_wiki_path(other)):
-                continue  # a removed PM's wiki
-            folder = pm_wiki_path(other)
-        elif os.path.isfile(wiki.page_path(own, page)):
-            folder = own
-        else:
-            folder = shared
-        counts.setdefault(folder, []).append((page, verdict, why))
-    for folder, said in sorted(counts.items()):
-        wiki.record(folder, said)
-
-
 def answer_job(state, job, undo=False):
     """`job answer <job>`: the PM investigated and nothing needs to change, so the job ends with
     its answer (the done report): no plan, worktree or review. `--undo`, while
@@ -5412,93 +5178,6 @@ def answered_by_report(info, job):
     return bool(plans) and all(no_change_plan(p) for p in plans)
 
 
-def cmd_wiki(args):
-    if args.action == "snapshot":
-        return wiki_snapshot(args)
-    if args.action == "read":
-        return wiki_locked(args)
-    with locked():  # .meta.json is read-modify-write, and `job archive` writes it too
-        return wiki_locked(args)
-
-
-def wiki_snapshot(args):
-    """`oke wiki snapshot --wiki <pm>|shared [--soul]` (or `--orchestrator`): the snapshot as JSON {"text": ...}."""
-    state = load_state()
-    if getattr(args, "orchestrator", False):
-        print(json.dumps({"text": memory_snapshot(None, orchestrator=True)}, ensure_ascii=False))
-        return 0
-    if args.wiki and args.wiki != "shared" and args.wiki not in state["pms"]:
-        return fail("no PM %s" % args.wiki)
-    pm = None if args.wiki in (None, "shared") else args.wiki
-    print(json.dumps({"text": memory_snapshot(pm)}, ensure_ascii=False))
-    return 0
-
-
-def wiki_locked(args):
-    state = load_state()
-    label, info = "oke", None
-    if getattr(args, "job", None):
-        # an open job, or one archived meanwhile (a PM may write after the orchestrator archived the job)
-        info = job_record(args.job, state)[0]
-        if info is None:
-            return fail("unknown job: %s" % args.job)
-        label = args.job
-    name = args.wiki or (info or {}).get("pm")
-    if not name:
-        return fail("name the wiki: --wiki <pm> or --wiki shared (or --job <job> for the job's PM's wiki)")
-    shared = name == "shared"
-    if not shared and name not in state["pms"]:
-        return fail("no PM %s (a wiki is `shared` or a PM's name)" % name)
-    where = shared_wiki() if shared else wiki_dir(name)
-    try:
-        if args.action == "read":
-            out = wiki.read(where, args.page)
-            text = out.pop("text")
-            print(json.dumps(out))
-            if text:
-                sys.stdout.write(text if text.endswith("\n") else text + "\n")
-            return 0
-        if args.action == "write":
-            with io.open(args.source, encoding="utf-8-sig") as f:
-                text = f.read()
-            print(json.dumps(wiki.write(where, args.page, text, args.base, label, args.note, args.dup_ok,
-                                        merging=args.merging or ())))
-            return 0
-        if args.action == "patch":
-            print(json.dumps(wiki.patch(where, args.page, args.old, args.new, label, args.note, args.dup_ok)))
-            return 0
-        if args.action == "memory":
-            if args.op == "add":
-                if args.text is None:
-                    return fail("memory add needs --text")
-                out = wiki.memory_add(where, args.target, args.text, label, args.dup_ok)
-            elif args.op == "patch":
-                if args.old is None or args.text is None:
-                    return fail("memory patch needs --old (a piece of the entry) and --text (the new entry)")
-                out = wiki.memory_patch(where, args.target, args.old, args.text, label, args.dup_ok)
-            else:
-                if args.old is None:
-                    return fail("memory remove needs --old (a piece of the entry)")
-                out = wiki.memory_remove(where, args.target, args.old, label)
-            print(json.dumps(out, ensure_ascii=False))
-            return 0
-        if args.action == "status":
-            print(json.dumps(wiki.status(where), ensure_ascii=False, indent=1))
-            return 0
-        if args.action == "prune":
-            print(json.dumps({"archived" if args.apply else "due": wiki.prune(where, args.apply)}))
-            return 0
-        if args.action == "archive":
-            wiki.archive(where, args.page, args.reason, label)
-            return 0
-        if args.action == "pin":
-            wiki.pin(where, args.page, True)
-            return 0
-    except (wiki.WikiError, IOError, OSError) as e:
-        return fail(str(e))
-    return fail("unknown action")
-
-
 # ---------------------------------------------------------------- hand-offs
 
 # the assignment kinds `job give` may write for a job: a new job's first (seq 1, not sent yet), then by phase
@@ -5518,8 +5197,7 @@ def send_kinds(phase, seq, sent_seq):
 
 def record_handed(job):
     """The orchestrator hands job `job`'s assignment to its PM (it sends the message itself, with SendMessage):
-    from now on the PM owes the job a report for this seq (see owes), and the assignment carries the
-    wikis' snapshot."""
+    from now on the PM owes the job a report for this seq (see owes)."""
     with locked():
         current = load_state()
         if job not in current["jobs"]:
@@ -5530,9 +5208,6 @@ def record_handed(job):
             return fail("job %s has no assignment with a seq" % job)
         current["jobs"][job]["sent_seq"] = seq
         save_state(current)
-        pm = current["jobs"][job].get("pm")
-    if pm:
-        seal_snapshot(os.path.join(pm_job_dir(job), "assignment.md"), pm)
     return 0
 
 
@@ -5778,45 +5453,6 @@ def build_parser():
                        help="the user agreed: git's --force and -D, so a changed worktree or an unmerged branch goes too")
     job.set_defaults(func=cmd_job)
 
-    wk = sub.add_parser("wiki", help="read and write a wiki (shared, or a PM's): memory entries, pages with a "
-                        "`when:` line, caps, read before write, a log line per change")
-    wk_sub = wk.add_subparsers(dest="action")
-    wk_sub.required = True
-    for name in ("read", "write", "patch", "memory", "status", "prune", "archive", "pin"):
-        p = wk_sub.add_parser(name)
-        if name == "memory":
-            p.add_argument("op", choices=["add", "patch", "remove"])
-        elif name in ("read", "write", "patch", "archive", "pin"):
-            p.add_argument("page", help="a page name such as build.md (read: also memory.md, user.md, soul.md, "
-                                        "index.md, log.md)")
-        p.add_argument("--wiki", help="`shared`, or a PM's name; without it the wiki of --job's PM")
-        p.add_argument("--job", help="the job the lines come from (refused until its work is checked)")
-        if name == "memory":
-            p.add_argument("--target", required=True, choices=["memory", "rules", "user"],
-                           help="memory.md, or user.md (only in the shared wiki)")
-            p.add_argument("--text", help="add: the entry; patch: the new entry")
-            p.add_argument("--old", help="patch, remove: a piece of text only that entry holds")
-        if name == "write":
-            p.add_argument("--from", dest="source", required=True, help="a file holding the whole new page")
-            p.add_argument("--base", required=True, help="the base `oke wiki read` printed (new for a new page)")
-            p.add_argument("--note", required=True, help="what changed, for log.md")
-            p.add_argument("--merging", action="append", help="a page merged into this one (archived next)")
-        if name == "patch":
-            p.add_argument("--old", required=True, help="text that stands once in the page")
-            p.add_argument("--new", required=True, help="what replaces it")
-            p.add_argument("--note", help="what changed, for log.md")
-        if name in ("write", "patch", "memory"):
-            p.add_argument("--dup-ok", action="store_true", help="lines that only look like ones the wiki holds")
-        if name == "prune":
-            p.add_argument("--apply", action="store_true", help="move them; without it only list them")
-        if name == "archive":
-            p.add_argument("--reason", required=True)
-    snap = wk_sub.add_parser("snapshot", help="what a session's assignment gets from the wikis (the mod adds it to "
-                             "a PM's subagent prompts)")
-    snap.add_argument("--wiki", help="a PM's name, or shared")
-    snap.add_argument("--orchestrator", action="store_true",
-                      help="the orchestrator's: the shared wiki and every PM's soul line and page index")
-    wk.set_defaults(func=cmd_wiki)
 
     jg = job_sub.add_parser("give", help="the orchestrator hands one step of a job to its PM: the phase, the "
                             "PM's assignment with the next seq, the PM running, the message")
@@ -5904,16 +5540,11 @@ def build_parser():
                            help="the new branch oke/<job> starts at this branch or commit (another job's "
                                 "branch oke/<job>), else at the checkout's HEAD")
 
-    pm = sub.add_parser("pm", help="the PMs: named roles, each with its own wiki")
+    pm = sub.add_parser("pm", help="the PMs: named roles")
     pm_sub = pm.add_subparsers(dest="action")
     pm_sub.required = True
     pa = pm_sub.add_parser("add")
     pa.add_argument("name")
-    pa.add_argument("--about", required=True,
-                    help="what this PM is for, in the user's words (at most 200 characters): its soul.md")
-    ps = pm_sub.add_parser("soul", help="change a PM's soul.md (only when the user asks)")
-    ps.add_argument("name")
-    ps.add_argument("--about", required=True)
     pv = pm_sub.add_parser("revive", help="start every open job PM of this role again (`job revive` each)")
     pv.add_argument("name")
     pv.add_argument("--fresh", action="store_true",
@@ -5923,26 +5554,6 @@ def build_parser():
     p = pm_sub.add_parser("rename")
     p.add_argument("name")
     p.add_argument("new")
-    p = pm_sub.add_parser("export", help="write a PM's soul, memory and pages as one JSON bundle")
-    p.add_argument("name")
-    p.add_argument("-o", "--output", metavar="FILE", help="write the bundle here, not to stdout")
-    p.add_argument("--no-provenance", action="store_true", help="leave out where each line came from")
-    p.add_argument("--agents-md", action="store_true",
-                   help="write AGENTS.md-style markdown (for Codex, Cursor and other agents), not a bundle")
-    p = pm_sub.add_parser("import", help="make or extend a PM from a bundle, or seed one from notes with --from")
-    p.add_argument("file", nargs="?", help="a bundle from `pm export` (- is stdin)")
-    p.add_argument("--from", dest="from_path", metavar="PATH",
-                   help="a CLAUDE.md, an AGENTS.md or a Claude Code memory folder: a model keeps the durable facts")
-    p.add_argument("--from-git", dest="from_git", metavar="REPO",
-                   help="a git repository: a model keeps the durable facts its commit messages state (no diffs)")
-    p.add_argument("--since", help="with --from-git: commits since this (git's --since, default '180 days ago')")
-    p.add_argument("--as", dest="as_name", metavar="NAME",
-                   help="the PM to make or extend (default: the bundle's name, or the model's pick)")
-    p.add_argument("--about", help="with --from: the soul of a PM made now (at most 200 characters)")
-    p.add_argument("--dry-run", action="store_true", help="with --from: print what the model kept, write nothing")
-    p.add_argument("--keep-rules", action="store_true",
-                   help="with a bundle: its rules stay rules every session must follow (your own bundle); "
-                        "without it they are kept as facts")
     p = pm_sub.add_parser("remove")
     p.add_argument("name")
     p.add_argument("--cancel", action="store_true", help="the user agreed: cancel its open jobs")
@@ -5955,7 +5566,6 @@ def build_parser():
 
 
     automate.add_parser(sub, lambda args: automate.cmd(args, oke_home(), native_path))
-    basic.add_parser(sub)
     return parser
 
 

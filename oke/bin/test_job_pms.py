@@ -8,7 +8,6 @@ import subprocess
 import time
 
 from test_pm_jobs import S3Base
-import basic
 import runtime_bg
 import runtime_herdr
 import team as oke
@@ -378,39 +377,6 @@ class TestGive(JobPmBase):
         self.put(os.path.join(self.home, "jobs", "ask-c", "intake.md"), "## User's words\nsomething\n")
         self.assertEqual(self.cli("job", "give", "ask-c", "design"), 0, self.err)
 
-    def test_consult_names_the_roles_wikis_read_only(self):
-        s = oke.load_state()
-        s["pms"].update({"report": {"places": []}, "data": {"places": []}})
-        oke.save_state(s)
-        for role in ("report", "data"):
-            self.put(os.path.join(oke.pm_wiki_path(role), "memory.md"), "- %s uses total()\n" % role)
-        self.put(os.path.join(self.home, "jobs", "fix-a", "intake.md"),
-                 "consult: report, data\n---\n## User's words\nfix a\n")
-        code, out = self.run_cli("job", "give", "fix-a", "plan")
-        self.assertEqual(code, 0, self.err)
-        prompt = self.rt.started[-1][3]  # the step rides in the started PM's first prompt
-        self.assertIn("Consult PMs: report (wiki: %s)" % oke.pm_wiki_path("report").replace("\\", "/"), prompt)
-        self.assertIn("read their wikis, never write them", prompt)
-
-    def test_job_new_refuses_to_consult_a_role_that_learned_nothing(self):
-        # seen live: a role with only its soul line was recommended and consulted; the design said what it
-        # could not check
-        self.assertEqual(self.cli("pm", "add", "report", "--about", "the sales report"), 0, self.err)
-        intake = "job: tot\nconsult: report\n---\n## User's words\nchange total\n"
-        was = oke.stdin_text
-        self.addCleanup(setattr, oke, "stdin_text", was)
-        oke.stdin_text = lambda: intake
-        self.assertEqual(self.cli("job", "new", "tot", "--pm", self.role, "--intake", "-"), 1)
-        self.assertIn("role report has learned nothing yet", self.err)
-        self.assertNotIn("tot", oke.load_state()["jobs"])  # nothing made
-        oke.stdin_text = lambda: intake.replace("report", "nobody")
-        self.assertEqual(self.cli("job", "new", "tot", "--pm", self.role, "--intake", "-"), 1)
-        self.assertIn("consult names no role OKe knows: nobody", self.err)
-        self.put(os.path.join(oke.pm_wiki_path("report"), "memory.md"), "- report.py calls total() for a number\n")
-        oke.stdin_text = lambda: intake
-        self.assertEqual(self.cli("job", "new", "tot", "--pm", self.role, "--intake", "-"), 0, self.err)
-        self.assertEqual(self.cli("pm", "list"), 0, self.err)
-        self.assertEqual([p["knows"] for p in json.loads(self.out) if p["name"] == "report"], [True])
 
 
 class TestWorkAndReview(JobPmBase):
@@ -432,7 +398,7 @@ class TestWorkAndReview(JobPmBase):
         self.assertEqual(code, 0, self.err)
         path = os.path.join(oke.child_folder("fix-a", "reviewer"), "assignment-1.md").replace("\\", "/")
         self.assertEqual(out["reviewer_prompt"], "Job fix-a r1: review %s. Your oke command: %s"
-                         % (path, basic.oke_command()))
+                         % (path, oke.oke_command()))
         self.assertTrue(os.path.isfile(path))
         info = oke.load_state()["jobs"]["fix-a"]
         self.assertEqual((info["review_round"], info["phase"]), (1, "reviewing"))
@@ -517,11 +483,6 @@ class TestTickAndWatch(JobPmBase):
         self.set_rows("fix-a", rows)
         self.cli("job", "subagent", "fix-a", "w-2", "--type", "Explore")
         self.assertEqual([r["id"] for r in self.rows()], ["w-2"])
-
-    def test_a_job_pms_session_learns_into_its_role(self):
-        self.record(session="s-job")
-        self.assertEqual(basic.team_pm("s-job"), self.role)
-        self.assertIsNone(basic.team_pm("s-other"))
 
 
 class TestReviewIndependence(JobPmBase):

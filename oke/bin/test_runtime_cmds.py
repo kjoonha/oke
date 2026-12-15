@@ -31,7 +31,7 @@ class TestRuntimeCommands(SpawnBase):
     def pathless_job(self):
         """Job fix-a of PM pm-toy, with no path yet: its PM works in its role's folder (never the job's own,
         which `job archive` moves)."""
-        self.assertEqual(self.cli("pm", "add", "pm-toy", "--about", "the toy app"), 0, self.err)
+        self.assertEqual(self.cli("pm", "add", "pm-toy"), 0, self.err)
         self.assertEqual(self.cli("job", "new", "fix-a", "--pm", "pm-toy"), 0, self.err)
         os.makedirs(oke.pm_job_dir("fix-a"))
         return oke.pm_dir("pm-toy")

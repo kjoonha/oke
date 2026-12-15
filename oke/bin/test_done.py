@@ -132,10 +132,6 @@ class TestDone(DoneBase):
         self.order(self.review(1), self.report("fix-a-w1", 2))  # the commit the PM asked for
         self.assertEqual(self.done(), 0, self.err)
 
-    def test_done_asks_for_no_wiki_line(self):
-        self.reviewed()
-        self.assertEqual(self.cli("job", "phase", "fix-a", "done"), 0, self.err)
-
     def test_an_answer_needs_no_review(self):
         self.job("why", "planning")
         self.assertEqual(self.cli("job", "answer", "why"), 0, self.err)

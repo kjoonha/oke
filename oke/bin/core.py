@@ -1,6 +1,5 @@
-"""OKe's core: what basic mode (the hooks, `oke be`, the learning) needs and team mode shares. Paths and
-config, state.json and its locks, the wikis' folders and snapshot, the feedback log and timed commands.
-It imports nothing of team mode, so a hook or a basic-mode command never loads it (see oke.py)."""
+"""OKe's core: what the commands share. Paths and config, state.json and its locks, the feedback log and
+timed commands. It imports nothing of team mode."""
 import errno
 import io
 import json
@@ -13,7 +12,6 @@ import tempfile
 import sys
 import time
 
-import wiki
 import files
 from files import write_text_atomic
 
@@ -71,7 +69,6 @@ def oke_home():
 def load_config():
     home = oke_home()
     config = {
-        "wiki_path": os.path.join(home, "wiki"),
         "models": {"pm": "opus", "reviewer": "opus"},
         "lean_launch": True,  # PMs skip the user's plugins, hooks and MCP servers
         # effortLevel per role ("low" .. "max"); a lean child of a role left out uses the default
@@ -96,7 +93,6 @@ def load_config():
             config["effort"] = effort
         if isinstance(models, dict):
             config["models"].update(models)
-    config["wiki_path"] = os.path.abspath(native_path(os.path.expanduser(config["wiki_path"])))
     return config
 
 
@@ -362,44 +358,12 @@ def log_feedback(kind, text, who=None, job=None):
         return False
 
 
-def pm_wiki_path(name):
-    """Where PM `name`'s wiki lives: `<wiki_path>/pms/<name>`."""
-    return os.path.join(load_config()["wiki_path"], "pms", name)
-
-
-def wiki_dir(name):
-    """The PM's wiki folder (one per PM), made if missing."""
-    path = pm_wiki_path(name)
-    if not os.path.isdir(path):
-        os.makedirs(path)
-    return path
-
-
-def shared_wiki():
-    """The shared wiki: the orchestrator writes it, everyone reads it."""
-    path = os.path.join(load_config()["wiki_path"], "shared")
-    if not os.path.isdir(path):
-        os.makedirs(path)
-    return path
-
-
 def pm_dir(name):
     """A PM's own folder, also its session's working folder."""
     return os.path.join(oke_home(), "pms", name)
 
 
 PM_NAME = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
-
-
-def about_problem(about):
-    """Why `about` cannot be a PM's soul.md (the user's description of it), or None."""
-    text = " ".join((about or "").split())
-    if not text:
-        return "say what this PM is for: --about \"<the user's words, at most %d characters>\"" % wiki.SOUL_CHARS
-    if len(text) > wiki.SOUL_CHARS:
-        return ("--about is %d characters; a PM's description is at most %d: shorten it with the user"
-                % (len(text), wiki.SOUL_CHARS))
-    return None
 
 
 def pm_name_problem(name):
@@ -423,23 +387,8 @@ def real_dir(path):
     return normalize_path(os.path.realpath(os.path.abspath(native_path(path))))
 
 
-def memory_snapshot(pm, soul=False, orchestrator=False, cwd=None, rules=True):
-    """The wikis' snapshot a session of PM `pm`'s (its own with `soul`, else a worker's or
-    reviewer's) gets in its assignment; `pm` None: the shared wiki only, and for the `orchestrator`
-    every PM's soul line and page index as well. `cwd`: where the session works (memory.md's facts
-    learned in that repository come first)."""
-    pms = [(n, pm_wiki_path(n)) for n in sorted(load_state()["pms"])] if orchestrator else None
-    return wiki.snapshot(shared_wiki(), wiki_dir(pm) if pm else None, pm, soul, pms=pms, cwd=cwd, rules=rules)
-
-
-def rules_block(pm):
-    """PM `pm`'s and the shared wiki's rules, as a session's start text ends with them."""
-    return wiki.rules_block(shared_wiki(), wiki_dir(pm) if pm else None)
-
-
 def write_pm_assignment(state, name, bump=True):
-    """The PM's standing assignment, which OKe keeps: who it is, its wiki, and the snapshot of
-    its soul.md and the wikis' memory, written again at each start (`bump` False keeps its seq)."""
+    """The PM's standing assignment, which OKe keeps: who it is, written again at each start (`bump` False keeps its seq)."""
     folder = pm_dir(name)
     if not os.path.isdir(folder):
         os.makedirs(folder)
@@ -449,11 +398,8 @@ def write_pm_assignment(state, name, bump=True):
         old -= 1
     lines = [u"agent: %s" % name, u"role: pm", u"parent: orchestrator",
              u"cwd: %s" % folder.replace("\\", "/"),
-             u"wiki: %s" % wiki_dir(name).replace("\\", "/"),
-             u"shared_wiki: %s" % shared_wiki().replace("\\", "/"),
              u"seq: %d" % ((old + 1) if isinstance(old, int) else 1), u"---", u"## Goal",
-             u"You are PM %s." % name, u"",
-             memory_snapshot(name, soul=True)]
+             u"You are PM %s." % name]
     write_text_atomic(path, u"\n".join(lines).rstrip(u"\n") + u"\n")
     return path
 
@@ -614,29 +560,3 @@ def kill_tree(p):
         p.wait(60)
     except subprocess.TimeoutExpired:
         pass
-
-
-# ---------------------------------------------------------------- basic mode's command line
-
-def main_basic(argv):
-    """`oke <hook|be|learn|learned|forget|undo|why|recall|rules> ...` with core and basic mode alone (oke.py sends
-    them here)."""
-    import argparse
-    import basic
-    parser = argparse.ArgumentParser(prog="oke")
-    sub = parser.add_subparsers(dest="command")
-    sub.required = True
-    basic.add_parser(sub)
-    try:
-        args = parser.parse_args(argv)
-    except SystemExit as e:
-        return 1 if e.code else 0
-    cmd = " ".join(["oke"] + [a for a in argv if not a.startswith("-")][:2])
-    CURRENT_COMMAND[:] = [cmd]
-    try:
-        return args.func(args)
-    except StateError as e:
-        return fail(str(e))
-    except Exception as e:  # noqa: BLE001 - logged as OKe feedback, then raised as before
-        log_feedback("cli", "%s crashed: %s: %s" % (cmd, type(e).__name__, e))
-        raise

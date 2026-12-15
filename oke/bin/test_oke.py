@@ -13,8 +13,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import team as oke  # noqa: E402
-import basic  # noqa: E402
-import embed  # noqa: E402
 import runtime_herdr  # noqa: E402
 import testutil  # noqa: E402
 
@@ -70,14 +68,9 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, runtime_herdr, "run_herdr", runtime_herdr.run_herdr)
         runtime_herdr.run_herdr = testutil.in_process_herdr(runtime_herdr.run_herdr, runtime_herdr.herdr_argv)
         os.environ["OKE_HOME"] = self.home
-        # OKE_EMBED_HOME: a machine with the embeddings installed (seen on an HPC node) gave recall's meaning
-        # ranking to tests written for words alone; test_embed uses the real model on purpose
         for k in ("HERDR_ENV", "HERDR_PANE_ID", "OKE_HERDR", "FAKE_HERDR_DIR", "OKE_RUNTIME",
-                  "OKE_CLAUDE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR",
-                  "OKE_EMBED_HOME", "OKE_INDEX_HOME", "OKE_EMBED"):
+                  "OKE_CLAUDE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"):
             os.environ.pop(k, None)
-        embed.reset()  # embed.available() is kept per process: decided again for this home
-        self.addCleanup(embed.reset)
         os.environ["OKE_RUNTIME"] = "herdr"  # outside a herdr pane OKe would pick bg
         self.out = ""
         self.err = ""
@@ -176,9 +169,6 @@ class Base(unittest.TestCase):
             except ValueError:  # a path job new refuses: some PM, so the path is what fails
                 pm = self.pm_for(self.home)
             args[i:i + 2] = ["--pm", pm, "--path", args[i + 1]]
-        elif args[:1] == ["wiki"] and "--repo" in args:
-            i = args.index("--repo")
-            args[i:i + 2] = ["--wiki", self.pm_for(args[i + 1])]
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = oke.main(args)
@@ -276,7 +266,6 @@ class TestState(Base):
         c = oke.load_config()
         self.assertEqual(c["theme"], "slime")
         self.assertEqual(c["models"], {"pm": "opus", "worker": "haiku", "reviewer": "opus"})
-        self.assertFalse(c["wiki_path"].startswith("~"))
 
     def test_give_execute_is_an_unknown_kind(self):
         self.assertEqual(self.cli("job", "give", "fix-a", "execute"), 1)
@@ -327,12 +316,6 @@ class TestState(Base):
         self.assertEqual(len(oke.slug("a" * 40)), 24)
         self.assertEqual(oke.slug("--a--b--"), "a-b")
 
-    def test_the_wiki_is_one_folder_per_pm(self):
-        root = oke.load_config()["wiki_path"]
-        path = oke.wiki_dir("backend")
-        self.assertEqual(os.path.normcase(path), os.path.normcase(os.path.join(root, "pms", "backend")))
-        self.assertTrue(os.path.isdir(path))
-        self.assertEqual(oke.wiki_dir("backend"), path)
     def test_a_new_sessions_cost_adds_to_what_its_folder_cost_before(self):
         d = os.path.join(self.home, "jobs", "j", "j-w1")
         os.makedirs(d)
@@ -358,8 +341,6 @@ class TestState(Base):
         self.assertTrue(info["job_dir"].endswith("/jobs/fix-a"))
         self.assertTrue(info["pm_dir"].endswith("/pms/pm-r"))
         self.assertEqual(info["pm_agent"], "fix-a")  # its PM session is named after the job
-        self.assertTrue(info["wiki"].endswith("/wiki/pms/pm-r"))
-        self.assertTrue(info["shared_wiki"].endswith("/wiki/shared"))
         self.assertEqual(self.cli("job", "new", "fix-a", "--repo", repo), 1)
         self.assertEqual(self.cli("job", "phase", "fix-a", "nonsense"), 1)
         self.assertEqual(self.cli("job", "phase", "nope", "planning"), 1)
@@ -905,7 +886,7 @@ class TestSpawn(SpawnBase):
                 "OKE_FOLDER": self.home.replace("\\", "/")}
         self.assertEqual(lean["env"], dict(role, PYTHONUTF8="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"))
         # the OKe folders come from the settings file: --add-dir stops at a trust dialog
-        self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home, c["wiki_path"]])
+        self.assertEqual(lean["permissions"]["additionalDirectories"], [self.home])
         self.assertNotIn("--add-dir", args)
         plain = oke.launch_args(dict(c, lean_launch=False), self.home, "/p", extra_dirs=["/"])
         self.assertNotIn("--setting-sources", plain)
@@ -913,7 +894,7 @@ class TestSpawn(SpawnBase):
         self.assertNotIn("--add-dir", plain)
         with open(plain[plain.index("--settings") + 1]) as f:
             ps = json.load(f)
-        self.assertEqual(ps["permissions"]["additionalDirectories"], [self.home, c["wiki_path"], "/"])
+        self.assertEqual(ps["permissions"]["additionalDirectories"], [self.home, "/"])
         # a herdr pane does not inherit OKE_HOME: without it the mod read ~/.oke ("unknown job": seen live)
         self.assertEqual(ps["env"], role)
         self.assertNotIn("promptSuggestionEnabled", lean)  # a message goes in with SendMessage: no typing
@@ -931,31 +912,6 @@ class TestSpawn(SpawnBase):
         wf = oke.launch_args(dict(c, lean_launch=False), self.home, "/p")
         self.assertEqual(rules(wf, "deny"), [])
         self.assertNotIn("--disallowedTools", wf)
-        # an orchestrator in bypass mode: its children in that class too (else each message between them
-        # waits for the user), with the warning dialog skipped
-        state = oke.load_state()
-        state["orchestrator"]["session"] = "orch-sid"
-        oke.save_state(state)
-        basic.touch_session("orch-sid", permission_mode="bypassPermissions")
-        os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
-        b = oke.launch_args(c, self.home, "/p")
-        self.assertEqual(b[b.index("--permission-mode") + 1], "bypassPermissions")
-        self.assertEqual(rules(b), b[b.index("--tools") + 1].split(","))
-        with open(b[b.index("--settings") + 1]) as f:
-            self.assertTrue(json.load(f)["skipDangerousModePermissionPrompt"])
-        basic.touch_session("orch-sid", permission_mode="auto")
-        a = oke.launch_args(c, self.home, "/p")
-        self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
-        with open(a[a.index("--settings") + 1]) as f:
-            self.assertNotIn("skipDangerousModePermissionPrompt", json.load(f))
-        # the caller's own session decides first: a PM in bypass starts its worker in bypass
-        basic.touch_session("pm-sid", permission_mode="bypassPermissions")
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "pm-sid"
-        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
-        w2 = oke.launch_args(c, self.home, "/p")
-        self.assertEqual(w2[w2.index("--permission-mode") + 1], "bypassPermissions")
-        w3 = oke.launch_args(dict(c, lean_launch=False), self.home, "/p")
-        self.assertEqual(w3[w3.index("--permission-mode") + 1], "bypassPermissions")
         self.assertNotIn("--disallowedTools", oke.launch_args(c, self.home, "/p"))
 
     def test_assignment_header_switches_on_tools_mcp_and_plugins(self):

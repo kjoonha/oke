@@ -288,16 +288,6 @@ class TestReviewRound1(S3Base):
         self.assertEqual(self.cli("worktree", "look"), 1)
         self.assertIn("is an answer", self.err)
 
-    def test_the_orchestrator_writes_the_shared_wiki_and_a_job_writes_its_lessons(self):
-        self.assertEqual(self.cli("wiki", "memory", "add", "--wiki", "shared", "--target", "user",
-                                  "--text", "answers in Korean, code comments in English"), 0, self.err)
-        self.job("tidy", "planning")
-        add = ("wiki", "memory", "add", "--wiki", "shared", "--target", "memory", "--job", "tidy",
-               "--text", "deploys go through the release pipeline only")
-        self.assertEqual(self.cli("job", "answer", "tidy"), 0, self.err)
-        self.assertEqual(self.cli(*add), 0, self.err)
-        self.assertEqual(self.cli("job", "phase", "tidy", "done"), 0, self.err)  # no wiki line asked for
-
     def test_an_answer_goes_back_to_a_plan_while_it_plans(self):
         self.job("look", "planning")
         self.assertEqual(self.cli("job", "answer", "look"), 0, self.err)
