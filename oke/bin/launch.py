@@ -116,6 +116,37 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
     rt = choose_runtime()
     wt = None
     cwd = path
+    place = None
+
+    def roll_back():
+        """Undo what this start made, so the same name can be tried again."""
+        try:
+            if wt:
+                try:
+                    for wid in rt.worktree_places(top, wt["path"], own=[i for i in (wt.get("id"),) if i]):
+                        rt.worktree_close(wid)
+                    if wt.get("spare") and hasattr(rt, "close_spare"):
+                        rt.close_spare(wt["spare"], top)
+                except (HerdrError, OSError, ValueError):
+                    pass
+                try:
+                    runtime_herdr.git_worktree_remove(wt["path"], top)
+                except (HerdrError, OSError):
+                    pass
+                runtime_herdr.git("-C", top, "branch", "-D", wt["branch"])
+            elif place and hasattr(rt, "close"):
+                try:
+                    rt.close(place)
+                except (HerdrError, OSError, ValueError):
+                    pass
+            shutil.rmtree(work.session_dir(name), ignore_errors=True)
+            with core.locked("work"):
+                data = work.load_work()
+                if data["sessions"].pop(name, None) is not None:
+                    work.save_work(data)
+        except Exception:
+            pass
+
     try:
         if worktree == "new" or (worktree == "auto" and top):
             base = current_branch(top)
@@ -137,7 +168,10 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         if mode:
             argv += ["--permission-mode", mode]
         prompt = first_prompt(request, cwd, size, wt)
-    except (HerdrError, OSError, ValueError) as e:
+    except Exception as e:
+        roll_back()
+        if isinstance(e, work.WorkError):
+            raise
         raise work.WorkError("could not prepare %s: %s" % (name, e))
 
     box = {}
@@ -164,35 +198,6 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
             work.save_work(data)
             box["record"] = record
         return True
-
-    def roll_back():
-        """Undo what this start made, so the same name can be tried again."""
-        try:
-            if wt:
-                try:
-                    for wid in rt.worktree_places(top, wt["path"], own=[i for i in (wt.get("id"),) if i]):
-                        rt.worktree_close(wid)
-                    if wt.get("spare") and hasattr(rt, "close_spare"):
-                        rt.close_spare(wt["spare"], top)
-                except (HerdrError, OSError, ValueError):
-                    pass
-                try:
-                    runtime_herdr.git_worktree_remove(wt["path"], top)
-                except (HerdrError, OSError):
-                    pass
-                runtime_herdr.git("-C", top, "branch", "-D", wt["branch"])
-            elif hasattr(rt, "close"):
-                try:
-                    rt.close(place)
-                except (HerdrError, OSError, ValueError):
-                    pass
-            shutil.rmtree(work.session_dir(name), ignore_errors=True)
-            with core.locked("work"):
-                data = work.load_work()
-                if data["sessions"].pop(name, None) is not None:
-                    work.save_work(data)
-        except Exception:
-            pass
 
     try:
         got = rt.start(name, place, argv, prompt, trusted, save)

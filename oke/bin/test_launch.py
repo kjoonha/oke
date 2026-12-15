@@ -235,6 +235,22 @@ class TestStart(LaunchBase):
         launch.start("a", "r", path=repo)
         self.assertIn("a", work.load_work()["sessions"])
 
+    def test_failed_prepare_rolls_back(self):
+        repo = self.git_repo("r")
+        real = launch.files.write_text_atomic
+        launch.files.write_text_atomic = lambda *a, **k: (_ for _ in ()).throw(OSError("disk"))
+        self.addCleanup(setattr, launch.files, "write_text_atomic", real)
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        launch.files.write_text_atomic = real
+        self.assertFalse(os.path.exists(os.path.join(repo, ".claude", "worktrees", "oke-a")))
+        self.assertFalse(os.path.exists(work.session_dir("a")))
+        self.assertNotEqual(launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet",
+                                                     "refs/heads/oke/a")[0], 0)
+        self.assertEqual(work.load_work()["sessions"], {})
+        launch.start("a", "r", path=repo)
+        self.assertIn("a", work.load_work()["sessions"])
+
     def test_session_id_from_runtime_wins(self):
         orig = self.rt.start
 
