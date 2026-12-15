@@ -292,11 +292,23 @@ def type_into(record, text):
         return False
     try:
         agent = next((a for a in runtime_herdr.list_agents() if same_agent(record, a)), None)
-        if not agent or not agent.get("pane_id"):
-            return False
-        runtime_herdr.type_line(agent["pane_id"], text)
     except (runtime_herdr.HerdrError, ValueError, AttributeError, TypeError):
         return False
+    if not agent or not agent.get("pane_id"):
+        return False
+    if agent.get("agent_status") == "blocked":
+        # Enter would answer the dialog on screen (it may pick "Yes"): the person answers it first
+        raise WorkError("%s is waiting at a dialog: answer it in its tab first, then send again"
+                        % record.get("agent", "the session"))
+    try:
+        runtime_herdr.herdr_text("pane", "send-text", agent["pane_id"], text)
+    except (runtime_herdr.HerdrError, ValueError, AttributeError, TypeError):
+        return False
+    try:  # the words are in its prompt box now: a note as well would bring them twice
+        time.sleep(runtime_herdr.TYPE_PAUSE)
+        runtime_herdr.herdr_text("pane", "send-keys", agent["pane_id"], "enter")
+    except (runtime_herdr.HerdrError, ValueError, AttributeError, TypeError):
+        pass
     return True
 
 
@@ -314,7 +326,15 @@ def send(name, text, sender="user", macro=False):
             data["sessions"][name].pop("macro_delivered_at", None)
             data["sessions"][name].pop("warning", None)  # a new macro: the last one's warning is old news
             save_work(data)
-    typed = sender == "user" and type_into(record, text)
+    try:
+        typed = sender == "user" and type_into(record, text)
+    except WorkError:
+        if macro:  # refused: no macro is under way
+            with core.locked("work"):
+                data = load_work()
+                data["sessions"].get(name, {}).pop("macro_at", None)
+                save_work(data)
+        raise
     if typed and macro:
         with core.locked("work"):
             data = load_work()

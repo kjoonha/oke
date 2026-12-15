@@ -187,6 +187,19 @@ class TestTypedWords(HookBase):
         self.cli("send", "alpha", "--from", "user", "--", "hi")
         self.assertEqual([n["text"] for n in inbox.take("alpha")], ["hi"])
 
+    def test_macro_refused_at_a_dialog(self):
+        self.herdr_session(agents=[{"name": "alpha", "pane_id": "w1:p2", "agent_status": "blocked"}])
+        self.assertEqual(self.cli("send", "alpha", "--macro", "--from", "user", "--", "Commit this."), 1)
+        self.assertFalse([c for c in self.calls() if c[:1] == ["pane"]])
+        self.assertEqual(inbox.take("alpha"), [])
+        self.assertIsNone(work.get_session(work.load_work(), "alpha").get("macro_at"))
+
+    def test_failed_enter_sends_no_second_copy(self):
+        self.herdr_session(**{"pane send-keys": [{"stderr": json.dumps({"error": {"code": "x", "message": "x"}}),
+                                                  "exit": 1}]})
+        self.cli("send", "alpha", "--from", "user", "--", "hi")
+        self.assertEqual(inbox.take("alpha"), [])
+
     def test_bg_session_gets_a_note(self):
         self.session(runtime="bg")
         self.cli("send", "alpha", "--from", "user", "--", "hi")
