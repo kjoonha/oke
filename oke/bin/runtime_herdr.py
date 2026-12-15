@@ -13,6 +13,7 @@ import time
 
 from core import git, run_timed, text_of, timed_out
 
+
 class HerdrError(Exception):
     def __init__(self, code, message):
         Exception.__init__(self, "%s: %s" % (code, message))
@@ -27,8 +28,6 @@ def herdr_argv():
     return value.split()
 
 
-# herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
-# worktree workspaces
 HERDR_TIMEOUT = 180  # seconds; longer than any --timeout OKe passes (agent start: 90 s)
 
 
@@ -113,7 +112,8 @@ class DialogError(Exception):
 
 
 def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: None):
-    """Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
+    """Needs herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start.
+Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
     send the first prompt and make sure the first turn started. `registered` runs once
     herdr knows the name. Returns herdr's agent info."""
     try:

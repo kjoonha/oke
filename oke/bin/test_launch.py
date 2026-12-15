@@ -347,6 +347,45 @@ class TestClean(LaunchBase):
         self.assertFalse(os.path.exists(work.session_dir("a")))
         self.assertIn(("worktree_close", "wt-a"), self.rt.calls)
 
+    def test_clean_waits_while_windows_holds_the_folder(self):
+        repo, wt = self.started()
+        real = launch.runtime_herdr.git_worktree_remove
+        tries = []
+
+        def held(path, main=None):
+            tries.append(path)
+            if len(tries) == 1:
+                raise launch.HerdrError("worktree_failed", "error: failed to delete '%s': Permission denied" % path)
+            real(path, main)
+        launch.runtime_herdr.git_worktree_remove = held
+        self.addCleanup(setattr, launch.runtime_herdr, "git_worktree_remove", real)
+        self.addCleanup(setattr, launch, "REMOVE_POLL", launch.REMOVE_POLL)
+        launch.REMOVE_POLL = 0.01
+        out = launch.clean("a")
+        self.assertEqual(len(tries), 2)
+        self.assertTrue(out["worktree_removed"])
+        self.assertFalse(os.path.exists(wt["path"]))
+        self.assertNotIn("a", work.load_work()["sessions"])
+
+    def test_clean_finishes_a_removal_git_left_half_done(self):
+        repo, wt = self.started()
+        # what a removal Windows interrupted leaves: an empty folder, git's record of it gone
+        self.git(repo, "worktree", "remove", "--force", wt["path"])
+        os.makedirs(wt["path"])
+        ran = []
+        real = launch.runtime_herdr.git
+
+        def git(*args, **kw):
+            ran.append(args)
+            return real(*args, **kw)
+        launch.runtime_herdr.git = git
+        self.addCleanup(setattr, launch.runtime_herdr, "git", real)
+        out = launch.clean("a")
+        self.assertFalse([a for a in ran if "status" in a])  # no status: git -C would judge the main checkout
+        self.assertTrue(out["worktree_removed"])
+        self.assertFalse(os.path.exists(wt["path"]))
+        self.assertNotIn("a", work.load_work()["sessions"])
+
     def test_clean_keeps_unmerged_branch(self):
         repo, wt = self.started()
         with open(os.path.join(wt["path"], "f.txt"), "w") as f:
@@ -417,6 +456,13 @@ class TestAttachClose(LaunchBase):
 
 
 class TestCli(LaunchBase):
+    def test_a_held_lock_is_one_line(self):
+        held = core.wait_lock
+        core.wait_lock = lambda name, timeout: False
+        self.addCleanup(setattr, core, "wait_lock", held)
+        self.assertEqual(self.cli("level", "--default", "2"), 1)
+        self.assertEqual(self.err.strip(), "oke: lock work is held by another OKe process")
+
     def test_start_cli(self):
         repo = self.git_repo("r")
         self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", repo, "--size", "small",

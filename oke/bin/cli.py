@@ -280,5 +280,5 @@ def main(argv):
         return fail("missing command")
     try:
         return args.func(args) or 0
-    except work.WorkError as e:
+    except (work.WorkError, core.LockError) as e:
         return fail(str(e))

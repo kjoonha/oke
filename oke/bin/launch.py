@@ -18,6 +18,10 @@ from runtime_herdr import HerdrError
 
 SUPERPOWERS_URL = "https://github.com/obra/superpowers"
 SIZES = ("small", "normal", "large")
+REMOVE_WAIT = 10.0  # seconds a worktree removal is tried again while Windows still holds the folder
+REMOVE_POLL = 0.5
+# what git says when Windows still holds a file of the folder (a closed session's processes take seconds to go)
+HELD = ("permission denied", "being used by another process", "directory not empty")
 MODES = ("auto", "new", "here")
 
 
@@ -241,6 +245,29 @@ def close(name):
         raise work.WorkError("cannot close %s: %s" % (name, e))
 
 
+def remove_worktree(path, repo):
+    """git_worktree_remove, tried again for REMOVE_WAIT seconds while Windows still holds the folder. git deletes
+    the files and its own record before it fails on the folder, so once the folder has no .git entry (or git says it
+    is not a working tree) only the empty folder is left: it is taken away when it can be, and git's record dropped."""
+    deadline = time.time() + REMOVE_WAIT
+    while os.path.exists(os.path.join(path, ".git")):
+        try:
+            runtime_herdr.git_worktree_remove(path, repo)
+            return
+        except HerdrError as e:
+            text = e.message.lower()
+            if "is not a working tree" in text:
+                break
+            if not any(m in text for m in HELD) or time.time() >= deadline:
+                raise
+        time.sleep(REMOVE_POLL)
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+    runtime_herdr.forget_worktree(repo, path)
+
+
 def clean(name, force_branch=False):
     """Remove session `name`: its worktree (only when nothing in it is uncommitted or never committed), its
     branch (only when merged into its base), its record and its folder."""
@@ -251,7 +278,11 @@ def clean(name, force_branch=False):
     wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
     out = {"worktree_removed": False, "branch_deleted": False, "branch": wt and wt.get("branch")}
     if wt and wt.get("path") and os.path.isdir(wt["path"]):
-        code, status, err = runtime_herdr.git("-C", wt["path"], "status", "--porcelain", "-uall", "--ignored")
+        # no .git entry: git already removed the checkout (a removal Windows interrupted), and `git -C` would climb
+        # into the main checkout and judge its files
+        checkout = os.path.exists(os.path.join(wt["path"], ".git"))
+        code, status, err = (runtime_herdr.git("-C", wt["path"], "status", "--porcelain", "-uall", "--ignored")
+                             if checkout else (0, "", ""))
         if code != 0:
             raise work.WorkError("cannot tell what is in %s: %s" % (wt["path"], err.strip()))
         if status.strip():
@@ -266,7 +297,7 @@ def clean(name, force_branch=False):
                 rt.worktree_close(wid)
             if wt.get("spare") and hasattr(rt, "close_spare"):
                 rt.close_spare(wt["spare"], repo)
-            runtime_herdr.git_worktree_remove(wt["path"], repo)
+            remove_worktree(wt["path"], repo)
         except HerdrError as e:
             raise work.WorkError("could not remove the worktree %s: %s" % (wt["path"], e))
         out["worktree_removed"] = True
