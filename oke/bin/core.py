@@ -292,6 +292,9 @@ def user_json(path):
 ICON_SETS = ("emoji", "nerd", "plain")
 
 
+# bytes of feedback.jsonl the repeat check reads, not the whole log: 50 entries of the longest text (500
+# characters, at most 4 bytes each in UTF-8) with their other fields fit
+FEEDBACK_TAIL = 128 * 1024
 FEEDBACK_REPEAT = 600  # seconds: the same line of the same kind within this is counted once
 
 
@@ -305,14 +308,21 @@ def feedback_path():
     return os.path.join(oke_home(), "feedback.jsonl")
 
 
-def read_feedback():
-    """The entries of ~/.oke/feedback.jsonl, oldest first (a torn or hand-edited line is skipped)."""
+def read_feedback(tail=None):
+    """The entries of ~/.oke/feedback.jsonl, oldest first (a torn or hand-edited line is skipped). `tail`: read
+    only the file's last `tail` bytes, for a caller that wants the newest entries of a log that only grows."""
     entries = []
     try:
-        with io.open(feedback_path(), encoding="utf-8", errors="replace") as f:
+        with io.open(feedback_path(), "rb") as f:
+            if tail is not None:
+                f.seek(0, os.SEEK_END)
+                start = max(0, f.tell() - tail)
+                f.seek(start)
+                if start:
+                    f.readline()  # most likely the end of a line cut in two: not an entry
             for line in f:
                 try:
-                    e = json.loads(line)
+                    e = json.loads(line.decode("utf-8", "replace"))
                 except ValueError:
                     continue
                 if isinstance(e, dict):
@@ -331,7 +341,7 @@ def log_feedback(kind, text, who=None, job=None):
     try:
         path = feedback_path()
         now = time.time()
-        for old in read_feedback()[-50:]:
+        for old in read_feedback(FEEDBACK_TAIL)[-50:]:
             if old.get("kind") == kind and old.get("text") == text \
                     and isinstance(old.get("ts"), (int, float)) and now - old["ts"] < FEEDBACK_REPEAT:
                 return False
