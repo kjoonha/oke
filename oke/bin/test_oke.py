@@ -14,6 +14,7 @@ sys.path.insert(0, HERE)
 
 import team as oke  # noqa: E402
 import basic  # noqa: E402
+import embed  # noqa: E402
 import runtime_herdr  # noqa: E402
 import testutil  # noqa: E402
 
@@ -69,9 +70,14 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, runtime_herdr, "run_herdr", runtime_herdr.run_herdr)
         runtime_herdr.run_herdr = testutil.in_process_herdr(runtime_herdr.run_herdr, runtime_herdr.herdr_argv)
         os.environ["OKE_HOME"] = self.home
+        # OKE_EMBED_HOME: a machine with the embeddings installed (seen on an HPC node) gave recall's meaning
+        # ranking to tests written for words alone; test_embed uses the real model on purpose
         for k in ("HERDR_ENV", "HERDR_PANE_ID", "OKE_HERDR", "FAKE_HERDR_DIR", "OKE_RUNTIME",
-                  "OKE_CLAUDE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"):
+                  "OKE_CLAUDE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR",
+                  "OKE_EMBED_HOME", "OKE_INDEX_HOME", "OKE_EMBED"):
             os.environ.pop(k, None)
+        embed.reset()  # embed.available() is kept per process: decided again for this home
+        self.addCleanup(embed.reset)
         os.environ["OKE_RUNTIME"] = "herdr"  # outside a herdr pane OKe would pick bg
         self.out = ""
         self.err = ""
