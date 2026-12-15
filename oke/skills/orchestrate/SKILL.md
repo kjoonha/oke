@@ -50,7 +50,7 @@ Basis, in this order: `$OKE_HOME/work/<name>/request.md`, then that session's de
 - Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push.
 - A Bash command: judge whether it ends inside the worktree. If you are not sure, raise it.
 
-The handoff question (merge locally / push and open a PR / leave as is) is answered only when that session's after-handoff switch is on.
+The handoff question (merge locally / push and open a PR / leave as is) is answered only when that session's after-handoff switch is on. When it is off, raise the question to the user in one line and do nothing.
 
 ## Raising to the user
 
@@ -64,6 +64,7 @@ If the user reverses an answer you gave for them (or a guess), send the session:
 
 - `$OKE level <name> 1|2|3`, `$OKE level --default N` (new sessions)
 - `$OKE handoff <name> on|off`, `$OKE handoff --default on|off`
+- `level <name>` and `handoff <name>` without a value print the current value.
 - "All on" means every session: loop over `$OKE sessions --json`.
 
 ## Macros
@@ -80,4 +81,4 @@ $OKE answer <name> [--ask ID] [--json] --basis TEXT [--guess] -- <text>
 $OKE send <name> [--macro] [--from orchestrator] -- <text>
 ```
 
-Answer forms: a permission ask takes `allow` or `deny: <reason>`. Several questions take `--json '{"<question>": "<label>"}'` (a multiple-choice answer joins its labels with ", "). `clean` refuses and lists files if the worktree holds never-committed files: tell the user, never force it.
+Answer forms: a permission ask takes `allow` or `deny: <reason>`. Several questions take `$OKE answer <name> --ask <id> --json --basis "..." -- '{"<question>": "<label>"}'` (`--json` is a flag; the JSON follows `--` like any answer text; a multiple-choice answer joins its labels with ", "). `clean` refuses and lists files if the worktree holds never-committed files: tell the user, never force it.

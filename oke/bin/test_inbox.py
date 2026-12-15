@@ -93,6 +93,13 @@ class InboxTest(WorkBase):
         self.assertIn("[OKe] Session alpha \u2014 question (ask a1):\nwhich?\nLevel 1, after-handoff off.", out)
         self.assertIn('oke answer alpha --ask a1 --basis "..." [--guess] -- "<answer>"', out)
 
+    def test_render_say_by_sender(self):
+        orch = {"kind": "say", "text": "The premise changed: x", "sender": "orchestrator", "ask": None, "at": 1}
+        self.assertEqual(inbox.render([orch]),
+                         "[OKe] Your user's delegate (the OKe orchestrator) says: The premise changed: x")
+        user = dict(orch, sender="user", text="hi")
+        self.assertEqual(inbox.render([user]), "[OKe] The user sent this from the OKe board: hi")
+
     def test_ask_answer_roundtrip(self):
         ask_id = inbox.open_ask("alpha", "question", {"q": "묻기"})
         pending = inbox.pending_asks("alpha")

@@ -106,7 +106,9 @@ def render(notes):
     parts = []
     for n in notes:
         kind, text, sender, ask = n.get("kind"), n.get("text") or "", n.get("sender"), n.get("ask")
-        if kind == "say":
+        if kind == "say" and sender == "orchestrator":
+            parts.append("[OKe] Your user's delegate (the OKe orchestrator) says: %s" % text)
+        elif kind == "say":
             parts.append("[OKe] The user sent this from the OKe board: %s" % text)
         elif kind == "answer":
             parts.append("[OKe] Your user's delegate (the OKe orchestrator) answers: %s" % text)
