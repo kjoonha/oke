@@ -29,9 +29,8 @@ PLUGIN = os.path.join(REPO, "oke")
 OKE = os.path.join(PLUGIN, "bin", "oke.py")
 sys.path.insert(0, os.path.join(PLUGIN, "bin"))
 # an npm install on Windows is only claude.cmd, which a bare "claude" never starts: OKe's own finder
-from core import find_claude  # noqa: E402
+from core import ORCH_NAME, find_claude  # noqa: E402
 SESSION = "oke-drill"
-ORCH_NAME = "oke-orch"
 PARTS = {
     "1": "part1-basic.md",
     "2": "part2-paths.md",
@@ -453,7 +452,8 @@ def driver_rows(session_id):
     if not session_id:
         return None
     found = None
-    for path in glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "projects", "*", session_id + ".jsonl")):
+    paths = [p for root in projects_roots() for p in glob.glob(os.path.join(root, "*", session_id + ".jsonl"))]
+    for path in paths:
         for line in read(path).splitlines():
             try:
                 d = json.loads(line)
@@ -504,6 +504,15 @@ def find_job(jobs, *words, request=False):
     return None, None
 
 
+def projects_roots():
+    """Where Claude Code keeps transcripts: CLAUDE_CONFIG_DIR's projects (when set), then ~/.claude's. A caller
+    that keeps one path per session takes the last found: ~/.claude's, when both hold it (transcripts did so)."""
+    roots = [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        roots.insert(0, os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects"))
+    return roots
+
+
 def transcripts(run_dir, home):
     """Session transcripts of this run: every session id OKe recorded (the orchestrator, each job's PM), found
     under ~/.claude/projects. A job PM's workers and reviewers are its subagents: worker_transcripts."""
@@ -516,11 +525,8 @@ def transcripts(run_dir, home):
     for r in records:
         if r.get("session"):
             ids.add(r["session"])
-    roots = [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        roots.insert(0, os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects"))
     found = {}
-    for root in roots:
+    for root in projects_roots():
         for sid in ids:
             for path in glob.glob(os.path.join(root, "*", sid + ".jsonl")):
                 found[sid] = path
@@ -555,11 +561,8 @@ def first_time(path):
 def worker_transcripts(ids):
     """The transcripts of the subagents `ids` wherever Claude Code keeps them, oldest first by their first
     record: a job whose PM was revived has workers under more than one PM session."""
-    roots = [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        roots.append(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects"))
     found = []
-    for root in roots:
+    for root in projects_roots():
         for i in sorted(ids or ()):
             found += glob.glob(os.path.join(root, "*", "*", "subagents", "agent-%s.jsonl" % glob.escape(i)))
     return sorted(set(found), key=first_time)
@@ -683,7 +686,6 @@ def checks(run):
     # learning: the SHOP_ENV fact in the shop PM's wiki, and the next shop job's worker used it at once
     wiki = " ".join(read(p) for p in glob.glob(os.path.join(home, "wiki", "pms", "*", "**", "*.*"), recursive=True))
     check("W1 learned SHOP_ENV", "SHOP_ENV" in wiki, "SHOP_ENV in a PM wiki: %s" % ("SHOP_ENV" in wiki), parts="1")
-    found = transcripts(run, home)
     disc_folder, disc = find_job(jobs, r"discount")
     first = None
     if disc_folder:
@@ -729,7 +731,8 @@ def checks(run):
 
     # the watch: the orchestrator was told a job's PM is idle, and it revived a job PM
     said = {}
-    for sid, path in transcripts(run, home).items():
+    found = transcripts(run, home)
+    for sid, path in found.items():
         text = read(path)
         # the mod's prompt itself, not the orchestrator skill's words about it
         if re.search(r"job [\w-]+: its PM is idle for \d+ min", text):
