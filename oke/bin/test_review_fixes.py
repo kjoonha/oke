@@ -183,12 +183,15 @@ class TestWatcherOwner(HookBase):
 
     def test_one_miss_does_not_end_it(self):
         self.session()
-        answers = [False, True, False, True]
+        looks = []
 
-        def alive():
-            return answers.pop(0) if answers else True
+        def alive():  # every other look misses: never two in a row
+            looks.append(1)
+            return len(looks) % 2 == 0
+        start = time.time()
         self.assertEqual(inbox.wait("alpha", 0.6, poll=0.05, alive=alive, alive_every=0.1), [])
-        self.assertEqual(answers, [])  # it ran to its timeout
+        self.assertGreaterEqual(time.time() - start, 0.55)  # it ran to its timeout
+        self.assertGreaterEqual(len(looks), 2)  # a miss was followed by a hit, so it went on
 
     def test_an_unsure_look_counts_as_alive(self):
         self.session()
