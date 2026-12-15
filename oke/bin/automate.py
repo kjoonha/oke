@@ -20,7 +20,7 @@ import sys
 import time
 
 import runtime_bg
-from core import claude_argv, find_claude, run_timed, timed_out
+from core import claude_argv, find_claude, native_path, oke_home, run_timed, timed_out
 from files import write_private
 from runtime_herdr import HerdrError
 
@@ -371,6 +371,13 @@ def busy_runs(name):
 def run(folder):
     """One run: start the session, or skip it. Appends one line to run.log and returns
     it; never raises."""
+    return run_status(folder)[0]
+
+
+def run_status(folder):
+    """run's work: (its line, whether it failed). The exit code follows the flag, not the line's
+    text, which holds the folder's path."""
+    failed = True
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     folder = os.path.abspath(folder)
     try:
@@ -391,8 +398,9 @@ def run(folder):
             if info.get("model"):
                 args += ["--model", info["model"]]
             # OKe's bg settings: no worktree of its own (it works in the chosen folder)
-            runtime_bg.run_claude(runtime_bg.with_bg_settings(args, folder), cwd=info["cwd"])
+            runtime_bg.run_claude(runtime_bg.with_bg_settings(args), cwd=info["cwd"])
             line = "%s started %s in %s (claude attach %s)" % (stamp, session, info["cwd"], session)
+        failed = False
     except HerdrError as e:
         line = "%s failed: %s" % (stamp, e.message)
     except (AutomateError, IOError, OSError, KeyError, ValueError) as e:
@@ -403,21 +411,24 @@ def run(folder):
                 f.write(line + "\n")
     except (IOError, OSError) as e:
         sys.stderr.write("%s (run.log: %s)\n" % (line, e))  # lands in scheduler.log
-    return line
+    return line, failed
 
 
-def cmd(args, home, native=lambda p: p):
+def cmd(args, home=None, native=None):
     """`oke automate ...`: prints JSON (run prints its log line). Returns the exit code.
-    `native` turns a Git Bash /c/x path into one Windows takes."""
+    `native` turns a Git Bash /c/x path into one Windows takes. Both default to core's; team.py still passes
+    them, from before automate imported core."""
+    home = home or oke_home()
+    native = native or native_path
     try:
         if args.action == "run":
             target = args.target
             if NAME.match(target):
                 target = automation_folder(home, target)
-            line = run(native(target))
+            line, failed = run_status(native(target))
             if not args.scheduled:  # run.log has it; the scheduler's redirect is for crashes
                 print(line)
-            return 1 if " failed: " in line else 0
+            return 1 if failed else 0
         if args.action == "add":
             if args.prompt_file:
                 with io.open(native(args.prompt_file), encoding="utf-8-sig") as f:
