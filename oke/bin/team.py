@@ -182,12 +182,18 @@ def list_agents():
     return places().agents()
 
 
+def agents_named(name, agents=None):
+    """The live agents named `name`, of `agents` or else of the runtime's list. Raises what the runtime raises:
+    each caller decides what a runtime that cannot say means to it."""
+    return [a for a in (list_agents() if agents is None else agents) if a.get("name") == name]
+
+
 def name_taken_problem(name):
     """Why a new PM cannot be named `name`: a live session has that name already, and a PM's session is named
     after it (seen live: `pm add shop` beside a session named shop, then `job give` could not start the PM).
     None when the name is free or the runtime cannot say."""
     try:
-        taken = [a for a in list_agents() if a.get("name") == name]
+        taken = agents_named(name)
     except (HerdrError, OSError):
         return None
     if not taken:
@@ -939,7 +945,7 @@ def retire_other_pm(job):
 
 def agent_named(name):
     try:
-        return any(a.get("name") == name for a in list_agents())
+        return bool(agents_named(name))
     except HerdrError:
         return False
 
@@ -955,6 +961,11 @@ def place_holds_agent(place, name):
 def runtime_of(record):
     """The name of the runtime the session of `record` runs in (OKe's own when it names none)."""
     return record_runtime(record) or places().name
+
+
+def left_runtime_gone(e, there):
+    """Does HerdrError `e`, from runtime `there`, say a runtime OKe left is gone, taking its sessions with it?"""
+    return e.code == "herdr_unavailable" and there != places().name
 
 
 def agents_for(record, agents=None):
@@ -1004,7 +1015,7 @@ def record_liveness(record):
     try:
         return bool(live_agent(record, agents_for(record)))
     except HerdrError as e:
-        if e.code == "herdr_unavailable" and runtime_of(record) != places().name:
+        if left_runtime_gone(e, runtime_of(record)):
             return False
         return None
     except StateError:
@@ -1022,7 +1033,7 @@ def close_record(record):
         rt = runtime_named(there)
         live = live_agent(record, rt.agents())
     except HerdrError as e:
-        if e.code == "herdr_unavailable" and there != places().name:
+        if left_runtime_gone(e, there):
             return None  # a runtime OKe left, and it is gone: its sessions went with it
         return record.get("pane") or record.get("agent")  # the runtime did not say: it may still run
     except StateError:
@@ -1143,7 +1154,7 @@ def move_folders(pairs):
 
 def pm_jobs(state, name):
     """Open jobs of PM `name`."""
-    return sorted(n for n, j in state["jobs"].items() if pm_owns(j, name) and j.get("phase") not in DONE_PHASES)
+    return sorted(open_jobs(state, name))
 
 
 def role_sessions(state, name):
@@ -1428,7 +1439,7 @@ def spawn_pm(job, pane, resume=None):
     if not AGENT_NAME.match(job):
         raise SpawnError("refused", "bad agent name %r: must match %s" % (job, AGENT_NAME.pattern))
     rt = places()
-    if any(a.get("name") == job for a in rt.agents()):
+    if agents_named(job, rt.agents()):
         raise SpawnError("in_use", "agent name in use: %s" % job)
     config = load_config()
     folder = pm_job_dir(job)
@@ -2277,15 +2288,10 @@ DONE_PHASES = ("done", "failed")
 ORCH_TAB = "oke"  # the herdr tab of the orchestrator; PM tabs beside it carry the PM names
 
 
-def pm_owns(job, key):
-    """Job record `job` is PM `key`'s to work on."""
-    return job.get("pm") == key
-
-
 def open_jobs(state, key=None):
-    """Jobs with work left."""
+    """Jobs with work left (of PM `key` only, when given)."""
     return [n for n, j in state["jobs"].items()
-            if j.get("phase") not in DONE_PHASES and (key is None or pm_owns(j, key))]
+            if j.get("phase") not in DONE_PHASES and (key is None or j.get("pm") == key)]
 
 
 def job_cwd(info):
@@ -2593,11 +2599,10 @@ def board_tree(state, agents, only_key=None, only_job=None):
     for key in all_keys(state):
         if only_key and key != only_key:
             continue
-        if key not in state["pms"] and not any(pm_owns(j, key) and j.get("phase") not in DONE_PHASES
-                                               for j in state["jobs"].values()):
+        if key not in state["pms"] and not open_jobs(state, key):
             continue  # a removed PM's closed jobs: no line for it
         jobs = []
-        for job in sorted(n for n, j in state["jobs"].items() if pm_owns(j, key)):
+        for job in sorted(n for n, j in state["jobs"].items() if j.get("pm") == key):
             if only_job and job != only_job:
                 continue
             info = state["jobs"][job]
@@ -2885,14 +2890,11 @@ def assignment_goal(folder):
     return ""
 
 
-def next_work(open_jobs):
+def next_work(job, phase, folder):
     """What a PM will do after the task it just answered, in words, for the compaction at that boundary: its
-    jobs still open, as [(job, phase, folder)]."""
-    parts = []
-    for job, phase, folder in open_jobs:
-        goal = assignment_goal(folder)
-        parts.append("job %s is open (%s)%s" % (job, phase, ": " + goal if goal else ""))
-    return "; ".join(parts)
+    job, still open in `phase`."""
+    goal = assignment_goal(folder)
+    return "job %s is open (%s)%s" % (job, phase, ": " + goal if goal else "")
 
 
 def cmd_boundary(args):
@@ -2904,18 +2906,16 @@ def cmd_boundary(args):
     out = {"role": None, "answered": [], "next": "", "min_percent": load_config().get("compact_min_percent", 30)}
     if me is not None:
         out["role"] = me[0]
-    if me is not None and me[0] == "pm":
-        open_jobs = []
-        for job in [me[1]] if me[1] in state["jobs"] else []:
-            folder = pm_job_dir(job)
-            seq = answered(folder)
-            if seq is not None:
-                out["answered"].append("%s:%s" % (job, seq))
-            info = state["jobs"].get(job, {})
-            if info.get("phase") not in (None, "done", "failed"):
-                # answered and still open: the next step of that job comes back to the PM
-                open_jobs.append((job, info["phase"], folder))
-        out["next"] = next_work(open_jobs)
+    if me is not None and me[0] == "pm" and me[1] in state["jobs"]:
+        job = me[1]
+        folder = pm_job_dir(job)
+        seq = answered(folder)
+        if seq is not None:
+            out["answered"].append("%s:%s" % (job, seq))
+        phase = state["jobs"][job].get("phase")
+        if phase is not None and phase not in DONE_PHASES:
+            # answered and still open: the next step of that job comes back to the PM
+            out["next"] = next_work(job, phase, folder)
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -3279,6 +3279,11 @@ def defer_archive(job, left):
     return out
 
 
+def archive_queued(job):
+    """Is job `job`'s archive queued for once its PM is gone (defer_archive)?"""
+    return any(isinstance(a, dict) and a.get("job") == job for a in load_state().get("archives") or [])
+
+
 def archive_later():
     """Archive each queued job (defer_archive) whose PM is gone now; one whose PM still runs, or whose folder a
     process still holds, waits for the next look."""
@@ -3363,7 +3368,7 @@ def pm_holds_worktree(job, wait=False):
     as yes."""
     state = load_state()
     rec = pm_session_of(state, job)
-    info = state["jobs"].get(job) or job_record(job)[0] or {}
+    info = job_record(job, state)[0] or {}
     if not rec.get("agent") or not in_worktree(info, rec.get("cwd")):
         return False
     if wait:
@@ -3793,8 +3798,7 @@ def cmd_finish(args):
     if problem:
         return fail(problem)
     kind = info.get("handover")
-    if kind == "close" and any(isinstance(a, dict) and a.get("job") == args.slug
-                               for a in load_state().get("archives") or []):
+    if kind == "close" and archive_queued(args.slug):
         print(json.dumps({"job": args.slug, "handover": "close", "archive_deferred": True}))
         return 0  # the user chose close: OKe archives it once its PM is gone
     if hands_over(info) and kind not in DELIVERIES:
@@ -4045,8 +4049,7 @@ def cmd_job_handover(args):
         print(json.dumps(dict(offer, job=args.slug), ensure_ascii=False))
         return 0
     offered = [c["key"] for c in offer["choices"]]
-    if info.get("handover") == "close" and any(isinstance(a, dict) and a.get("job") == args.slug
-                                                for a in load_state().get("archives") or []):
+    if info.get("handover") == "close" and archive_queued(args.slug):
         return fail("job %s: the user chose close; OKe archives it once its job PM is gone" % args.slug)
     if args.choice not in offered + ["other"]:
         return fail("job %s offers %s now, not %s (`job handover %s` shows where its change is; a delivery "
