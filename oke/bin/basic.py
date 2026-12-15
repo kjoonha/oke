@@ -201,7 +201,8 @@ def team_pm(session, state=None):
 def start_context(session, source, state=None):
     """The text a session starts with, or None."""
     state = state or core.load_state()
-    bound = (read_session(session) or {}).get("pm")
+    rec = read_session(session) or {}
+    bound = rec.get("pm")
     rows = roster(state)
     command = oke_command()
     if bound and bound in state["pms"]:
@@ -210,14 +211,15 @@ def start_context(session, source, state=None):
                 "(`%s wiki read <page> --wiki <pm>`), read-only: never edit another PM's wiki. Tell the user in "
                 "one line, in the user's language, which PM's page you read." % (
                     core.wiki.pm_wikis_block(others, limit=PEEK_INDEX_LINES).strip(), command)) if others else ""
+        rules = core.rules_block(bound)
         return ("You are working as OKe's PM %s (session id %s, session start: %s).\n\n%s\n\n"
                 "OKe PMs:\n%s%s\n\n"
                 "When the user names a different PM, run it as a subagent: `%s be <pm> --subagent` prints "
                 "a preamble to put at the top of the Agent prompt. %s%s" % (
                     bound, session, source,
-                    core.memory_snapshot(bound, soul=True, cwd=(read_session(session) or {}).get("cwd"), rules=False),
+                    core.memory_snapshot(bound, soul=True, cwd=rec.get("cwd"), rules=False),
                     roster_text(rows), peek,
-                    command, recall_note(command), ("\n\n" + core.rules_block(bound)) if core.rules_block(bound) else ""))
+                    command, recall_note(command), ("\n\n" + rules) if rules else ""))
     if not rows:
         return "OKe session id: %s" % session
     return (
@@ -357,9 +359,8 @@ def first_prompt_context(session, prompt):
         fused = embed.available() and embed.uncached([recall.passage_text(d) for d in docs]) <= FIRST_UNCACHED * len(docs)
     except Exception as e:  # noqa: BLE001 - words alone then
         core.log_crash("first prompt: embeddings", e)
-    words_only = (lambda texts, kind: None) if not fused else None
     lines, used = [], 0
-    for i, conf in (recall.hybrid(docs, text, FIRST_LINES, encoder=words_only) if docs else []):
+    for i, conf in (recall.hybrid(docs, text, FIRST_LINES, meaning=fused) if docs else []):
         if conf <= FIRST_MIN_FUSED if fused else conf < FIRST_MIN:
             continue
         line = "- %s: %s" % (docs[i].rel, docs[i].text)
