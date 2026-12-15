@@ -478,12 +478,12 @@ def pane_argv(pane):
 
 
 def cmd_macro(args):
-    """The board's macro button, as the user clicks it: `oke send <name> --macro -- <text>`. Logged."""
+    """The board's macro button, as the user clicks it: `oke send <name> --macro --from user -- <text>`. Logged."""
     if len(args.words) < 2:
         return die("macro needs a session name and the text")
     name, text = args.words[0], " ".join(args.words[1:])
     env = dict(clean_env(), **run_env(args.run_dir))
-    got = subprocess.run([sys.executable, OKE, "send", name, "--macro", "--", text], stdout=subprocess.PIPE,
+    got = subprocess.run([sys.executable, OKE, "send", name, "--macro", "--from", "user", "--", text], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=env)
     append_jsonl(os.path.join(args.run_dir, "logs", "macros.jsonl"),
                  {"at": time.time(), "name": name, "text": text, "code": got.returncode,
@@ -546,17 +546,20 @@ def untrust(run):
     if not isinstance(note, dict):
         return []
     path = note.get("file") or claude_json_path()
-    data = read_json(path, None)
-    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
-        return []
     added = [k for k in run_project_keys(run) if k not in (note.get("before") or [])]
     if not added:
         return []
+    # Claude Code writes this file all the time: read it again right before the write, to keep the window tiny
+    data = read_json(path, None)
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
+        return []
+    added = [k for k in added if k in data["projects"]]
     for key in added:
         del data["projects"][key]
+    text = json.dumps(data, indent=2, ensure_ascii=False)
     tmp = "%s.drill-%d.tmp" % (path, os.getpid())
     with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(data, indent=2, ensure_ascii=False))
+        f.write(text)
     os.replace(tmp, path)
     append_jsonl(os.path.join(run, "logs", "trust-removed.jsonl"), {"at": time.time(), "removed": added})
     return added
@@ -678,6 +681,17 @@ def models_used(path):
         if m and m != "<synthetic>":
             seen.add(m)
     return seen
+
+
+def skill_called(path, skill):
+    """Whether the transcript at `path` has a Skill tool call of `skill`."""
+    for d in read_jsonl(path) if path else []:
+        content = (d.get("message") or {}).get("content") if d.get("type") == "assistant" else None
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Skill" \
+                    and (b.get("input") or {}).get("skill") == skill:
+                return True
+    return False
 
 
 def typed_prompts(path):
@@ -857,7 +871,13 @@ def checks(run):
     if not plans and wt2.get("branch"):
         tree = git_maybe(shop, "ls-tree", "-r", "--name-only", wt2["branch"]) or ""
         plans = [f for f in tree.splitlines() if f.startswith("docs/superpowers/plans/")]
-    check("2-PLAN", bool(plans), "plan documents: %s" % short(os.path.basename(p) for p in plans), part="2")
+    # superpowers lets the session size the work: brainstorming that went straight to tests (a small request) writes
+    # no plan, so no plan after a brainstorming call is for a person to judge
+    brainstormed = not plans and skill_called(transcript(r2.get("session")), "superpowers:brainstorming")
+    check("2-PLAN", bool(plans), "plan documents: %s%s" % (
+        short(os.path.basename(p) for p in plans),
+        "; no plan, but the session ran superpowers:brainstorming (it may have judged the request small: read its "
+        "transcript)" if brainstormed else ""), look=brainstormed, part="2")
     answers2 = by_orchestrator(s2)
     check("2-METHOD", bool(answers2), "%d orchestrator answers: %s" % (
         len(answers2), short("%s [%s]" % (e.get("text"), e.get("basis")) for e in answers2)), part="2")

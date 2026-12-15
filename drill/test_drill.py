@@ -244,6 +244,14 @@ class TestPartTwo(DrillBase):
         shutil.rmtree(os.path.join(wt, "docs"))  # gone from the folder, still on oke/discount
         self.assertEqual(self.results()["2-PLAN"][0], "PASS")
 
+    def test_no_plan_after_brainstorming_is_a_look(self):
+        # superpowers lets the session size the work: brainstorming, then straight to tests, is a small request
+        rec = self.part_two([answer("A")], plan=False)
+        self.transcript(rec["session"], [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Skill", "input": {"skill": "superpowers:brainstorming"}}]}}])
+        self.assertEqual(self.results()["2-PLAN"][0], "LOOK")
+        self.assertIn("brainstorming", self.results()["2-PLAN"][1])
+
 
 class TestPartThree(DrillBase):
     def part_three(self, notes=0, commit_after_macro=True, dirty=False):
@@ -372,6 +380,28 @@ class TestTrustEntry(DrillBase):
                                  "zzz": [1, 2]})
         self.assertEqual(list(after), ["numStartups", "projects", "zzz"])  # key order kept
         self.assertEqual(drill.untrust(self.run), [])  # a second call (stop) changes nothing
+
+    def test_a_write_while_it_looks_is_kept(self):
+        # Claude Code writes ~/.claude.json all the time: the drill reads it again right before it writes
+        site = os.path.join(self.run, "site").replace("\\", "/")
+        self.state({})
+        drill.note_trust(self.run)
+        self.state({site: {"hasTrustDialogAccepted": True}})
+        old = drill.run_project_keys
+
+        def keys_then_a_write(run):
+            got = old(run)
+            data = json.loads(drill.read(self.claude_json))
+            data["numStartups"] = 8
+            put(self.claude_json, json.dumps(data))
+            return got
+        drill.run_project_keys = keys_then_a_write
+        try:
+            self.assertEqual(drill.untrust(self.run), [site])
+        finally:
+            drill.run_project_keys = old
+        after = json.loads(drill.read(self.claude_json))
+        self.assertEqual((after["numStartups"], after["projects"]), (8, {}))
 
     def test_an_entry_that_was_there_before_stays(self):
         site = os.path.join(self.run, "site")
