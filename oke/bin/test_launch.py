@@ -215,6 +215,66 @@ class TestStart(LaunchBase):
         with self.assertRaises(work.WorkError):
             launch.start("Bad Name", "r", path=repo)
 
+    def test_failed_start_rolls_back(self):
+        repo = self.git_repo("r")
+        good = self.rt.start
+
+        def boom(*a, **k):
+            a[-1]()  # the record is saved first
+            raise OSError("no herdr")
+        self.rt.start = boom
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertEqual(work.load_work()["sessions"], {})
+        self.assertFalse(os.path.exists(work.session_dir("a")))
+        self.assertFalse(os.path.exists(os.path.join(repo, ".claude", "worktrees", "oke-a")))
+        self.assertNotEqual(launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet",
+                                                     "refs/heads/oke/a")[0], 0)
+        self.assertIn(("worktree_close", "wt-a"), self.rt.calls)
+        self.rt.start = good
+        launch.start("a", "r", path=repo)
+        self.assertIn("a", work.load_work()["sessions"])
+
+    def test_session_id_from_runtime_wins(self):
+        orig = self.rt.start
+
+        def other(name, place, argv, prompt, trusted, registered=lambda: None):
+            registered()
+            return {"pane_id": "id-9", "agent_session": {"value": "real-sid"}}
+        self.rt.start = other
+        rec = launch.start("a", "r", path=self.git_repo("r"))
+        self.assertEqual(rec["session"], "real-sid")
+        self.assertEqual(work.load_work()["sessions"]["a"]["session"], "real-sid")
+        self.rt.start = orig
+        rec = launch.start("b", "r", path=self.git_repo("r2"))
+        self.assertEqual(rec["session"], self.rt.started()[3][1])
+
+    def test_real_bg_start_argv_and_settings(self):
+        launch.choose_runtime = self._choose
+        launch.runtime_named = self._named
+        bg = launch.runtime_bg
+        calls = []
+
+        def fake_run(args, cwd=None):
+            calls.append(list(args))
+            if args[:1] == ["agents"] and any("--bg" in c for c in calls):
+                return json.dumps([row("a", "real", id="bgid", state="working")])
+            return "[]" if args[:1] == ["agents"] else ""
+        orig_run = bg.run_claude
+        bg.run_claude = fake_run
+        self.addCleanup(setattr, bg, "run_claude", orig_run)
+        rec = launch.start("a", "r", path=self.git_repo("r"))
+        argv = [c for c in calls if "--bg" in c][0]
+        self.assertEqual(argv.count("--name"), 1)
+        self.assertNotIn("--model", argv)
+        self.assertNotIn("--effort", argv)
+        self.assertEqual(rec["session"], "real")
+        merged = argv[argv.index("--settings") + 1]
+        self.assertTrue(merged.endswith("bg-settings.json"))
+        with open(merged) as f:
+            env = json.load(f)["env"]
+        self.assertEqual((env["OKE_WORK"], env["OKE_HOME"]), ("a", self.home))
+
     def test_level_and_handoff(self):
         work.set_level(None, 2)
         rec = launch.start("a", "r", path=self.git_repo("r"), handoff=True)
@@ -240,6 +300,21 @@ class TestClean(LaunchBase):
         self.assertTrue(os.path.isfile(mine))
         self.assertIn("a", work.load_work()["sessions"])
         self.assertTrue(os.path.isdir(work.session_dir("a")))
+
+    def test_clean_refuses_ignored_files(self):
+        repo, wt = self.started()
+        with open(os.path.join(wt["path"], ".gitignore"), "w") as f:
+            f.write(".env\n")
+        self.git(wt["path"], "add", ".gitignore")
+        self.git(wt["path"], "commit", "-q", "-m", "ignore")
+        env = os.path.join(wt["path"], ".env")
+        with open(env, "w") as f:
+            f.write("SECRET=1")
+        with self.assertRaises(work.WorkError) as cm:
+            launch.clean("a")
+        self.assertIn(".env", str(cm.exception))
+        self.assertTrue(os.path.isfile(env))
+        self.assertIn("a", work.load_work()["sessions"])
 
     def test_clean_removes_merged(self):
         repo, wt = self.started()

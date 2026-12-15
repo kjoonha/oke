@@ -149,12 +149,12 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         except (ValueError, HerdrError, TypeError, OSError):
             return False
 
-    def save(pane=None):
+    def save(pane=None, sid=None):
         with core.locked("work"):
             data = work.load_work()
             record = work.new_record(
                 data, agent=name, request=request, path=path, repo=top, worktree=wt, size=size,
-                runtime=rt.name, pane=pane or place, session=session, cwd=cwd,
+                runtime=rt.name, pane=pane or place, session=sid or session, cwd=cwd,
                 started=time.strftime("%Y-%m-%dT%H:%M:%S"))
             if level is not None:
                 record["level"] = level
@@ -165,12 +165,45 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
             box["record"] = record
         return True
 
+    def roll_back():
+        """Undo what this start made, so the same name can be tried again."""
+        try:
+            if wt:
+                try:
+                    for wid in rt.worktree_places(top, wt["path"], own=[i for i in (wt.get("id"),) if i]):
+                        rt.worktree_close(wid)
+                    if wt.get("spare") and hasattr(rt, "close_spare"):
+                        rt.close_spare(wt["spare"], top)
+                except (HerdrError, OSError, ValueError):
+                    pass
+                try:
+                    runtime_herdr.git_worktree_remove(wt["path"], top)
+                except (HerdrError, OSError):
+                    pass
+                runtime_herdr.git("-C", top, "branch", "-D", wt["branch"])
+            elif hasattr(rt, "close"):
+                try:
+                    rt.close(place)
+                except (HerdrError, OSError, ValueError):
+                    pass
+            shutil.rmtree(work.session_dir(name), ignore_errors=True)
+            with core.locked("work"):
+                data = work.load_work()
+                if data["sessions"].pop(name, None) is not None:
+                    work.save_work(data)
+        except Exception:
+            pass
+
     try:
         got = rt.start(name, place, argv, prompt, trusted, save)
-    except (HerdrError, runtime_herdr.DialogError) as e:
+        got = got if isinstance(got, dict) else {}
+        sid = runtime_herdr.session_of(got)
+        save(got.get("pane_id"), sid if isinstance(sid, str) and sid else None)
+    except Exception as e:
+        roll_back()
+        if isinstance(e, work.WorkError):
+            raise
         raise work.WorkError("%s did not start: %s" % (name, e))
-    got = got if isinstance(got, dict) else {}
-    save(got.get("pane_id"))
     return box["record"]
 
 
@@ -214,12 +247,13 @@ def clean(name, force_branch=False):
     wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
     out = {"worktree_removed": False, "branch_deleted": False, "branch": wt and wt.get("branch")}
     if wt and wt.get("path") and os.path.isdir(wt["path"]):
-        code, status, err = runtime_herdr.git("-C", wt["path"], "status", "--porcelain", "-uall")
+        code, status, err = runtime_herdr.git("-C", wt["path"], "status", "--porcelain", "-uall", "--ignored")
         if code != 0:
             raise work.WorkError("cannot tell what is in %s: %s" % (wt["path"], err.strip()))
         if status.strip():
-            raise work.WorkError("%s has files that are not committed; nothing was removed. Commit or move them "
-                                 "first:\n%s" % (wt["path"], status.rstrip()))
+            raise work.WorkError("%s has files that were never committed (the ignored ones included); nothing was "
+                                 "removed. Commit them, or move or delete them by hand, then run clean again:\n%s"
+                                 % (wt["path"], status.rstrip()))
         repo = record.get("repo") or runtime_herdr.main_checkout(wt["path"])
         rt = runtime_named(record.get("runtime"))
         try:
