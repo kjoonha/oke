@@ -1215,20 +1215,9 @@ def write_journal(pm, entry, now=None):
 JOURNAL_AT = re.compile(r"^<!-- at: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) -->$")
 
 
-def journal_time(head, at=None):
-    """Seconds since the epoch of a journal entry: its `<!-- at: ... -->` stamp (UTC), else (an entry written before
-    the stamp) the local time at the start of its heading, else None."""
-    if at:
-        return parse_stamp(at)
-    try:
-        return time.mktime(time.strptime(head[:16], "%Y-%m-%d %H:%M"))
-    except ValueError:
-        return None
-
-
 def journal_entries(pm):
     """[(heading, text, time)] of PM `pm`'s journal (None: the unbound sessions'), oldest first; time in seconds
-    since the epoch, or None."""
+    since the epoch from the entry's `<!-- at: ... -->` stamp (UTC), or None."""
     folder = journal_dir(pm)
     out = []
     try:
@@ -1241,7 +1230,7 @@ def journal_entries(pm):
             m = JOURNAL_AT.match(l.strip())
             if l.startswith("## "):
                 if head and body:
-                    out.append((head, NL.join(body), journal_time(head, at)))
+                    out.append((head, NL.join(body), parse_stamp(at) if at else None))
                 head, at, body = l[3:].strip(), None, []
             elif m:
                 at = m.group(1)

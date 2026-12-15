@@ -2327,17 +2327,15 @@ class TestRecallJournalConfirm(LearnBase):
         self.assertEqual(self.cli("recall", "--since", "yesterday"), 1)
         self.assertEqual(self.cli("recall"), 1)
 
-    def test_a_journal_entry_keeps_its_time_and_an_old_heading_still_reads(self):
+    def test_a_journal_entry_keeps_its_time(self):
         self.add_pm("backend", "the API")
         folder = learn.journal_dir("backend")
         os.makedirs(folder)
         with io.open(os.path.join(folder, "2026-11.md"), "w", encoding="utf-8") as f:
-            f.write(u"## 2026-11-02 09:30 · session old · shop\n- Before the stamp\n\n"
-                    u"## heading a person rewrote\n<!-- at: 2026-11-03T10:00:00Z -->\n- With the stamp\n\n")
+            f.write(u"## heading a person rewrote\n<!-- at: 2026-11-03T10:00:00Z -->\n- With the stamp\n\n")
         got = learn.journal_entries("backend")
-        self.assertEqual([t for _, _, t in got], [time.mktime(time.strptime("2026-11-02 09:30", "%Y-%m-%d %H:%M")),
-                                                  learn.parse_stamp("2026-11-03T10:00:00Z")])
-        self.assertEqual(got[1][1], "- With the stamp")
+        self.assertEqual([t for _, _, t in got], [learn.parse_stamp("2026-11-03T10:00:00Z")])
+        self.assertEqual(got[0][1], "- With the stamp")
 
     def test_until_a_date_ends_at_the_next_local_midnight(self):
         for day, nxt in (("2026-03-08", "2026-03-09"), ("2026-12-31", "2027-01-01"), ("2028-02-28", "2028-02-29")):
