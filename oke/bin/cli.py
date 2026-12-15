@@ -2,14 +2,16 @@
 import argparse
 import io
 import json
+import os
 import sys
 
 import core
+import hooks
 import inbox
 import launch
 import work
 
-WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean")
+WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean", "hook")
 
 
 class Parser(argparse.ArgumentParser):
@@ -40,6 +42,9 @@ def build_parser():
     iw = ibs.add_parser("wait", help="wait for notes; print them to stderr and exit 2 (wakes the session)")
     iw.add_argument("owner", help="a work session name, or orchestrator")
     iw.set_defaults(func=cmd_inbox_wait)
+    hk = sub.add_parser("hook", help="run one of the plugin's hooks (hook input JSON on stdin)")
+    hk.add_argument("event", choices=hooks.EVENTS)
+    hk.set_defaults(func=cmd_hook)
     st = sub.add_parser("start", help="start a work session")
     st.add_argument("name")
     group = st.add_mutually_exclusive_group(required=True)
@@ -140,8 +145,12 @@ def cmd_handoff(args):
 
 
 def cmd_inbox_wait(args):
+    return inbox_wait(args.owner)
+
+
+def inbox_wait(owner):
     seconds = core.load_config().get("inbox_wait_seconds", 86400)
-    notes = inbox.wait(args.owner, float(seconds))
+    notes = inbox.wait(owner, float(seconds))
     if not notes:
         return 0
     data = inbox.render(notes).encode("utf-8")
@@ -154,6 +163,13 @@ def cmd_inbox_wait(args):
         sys.stderr.write(data.decode("utf-8"))
         sys.stderr.flush()
     return 2
+
+
+def cmd_hook(args):
+    if args.event == "wait-inbox":
+        owner = hooks.wait_owner(hooks.read_input(), os.environ)
+        return inbox_wait(owner) if owner else 0
+    return hooks.run(args.event)
 
 
 def cmd_start(args):
