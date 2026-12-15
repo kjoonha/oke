@@ -4,7 +4,7 @@ import { nextLevel, MACROS } from './board'
 type Run = { argv: readonly string[] }
 
 const row = (name: string, state: string, more: Record<string, any> = {}) =>
-  ({ name, state, line: '', level: 1, handoff: false, warning: null, runtime: 'herdr', guesses: 0, ...more })
+  ({ name, state, line: '', level: 1, handoff: false, warning: null, runtime: 'herdr', guesses: 0, last_answer: null, ...more })
 
 let boardNow: any = { header: { orchestrator: 'alive', defaults: { level: 1, handoff: false } }, rows: [] }
 let workJson: string | null = null  // what fs.read finds at work.json
@@ -52,7 +52,7 @@ test('the next level after 3 is 1; the macros say what the brief says', () => {
 test('the board draws one row per session: name, state, line, switches, warning and guesses', async ($, on) => {
   const runs: Run[] = []
   boardNow = { header: { orchestrator: 'none', defaults: { level: 2, handoff: true } }, rows: [
-    row('alpha', 'waiting', { line: 'Which color?', level: 2, handoff: true, guesses: 3 }),
+    row('alpha', 'waiting', { line: 'Which color?', level: 2, handoff: true, guesses: 3, last_answer: 'guess: Blue' }),
     row('beta', 'done', { line: 'All tests pass.', warning: 'uncommitted changes after the macro:\n M a' }),
   ] }
   await opened($, on, runs)
@@ -66,6 +66,7 @@ test('the board draws one row per session: name, state, line, switches, warning 
     expect(has(/waiting/)).toBe(true)
     expect(has(/Which color\?/)).toBe(true)
     expect(has(/3 guesses/)).toBe(true)
+    expect(has(/answered: guess: Blue/)).toBe(true)
     expect(has(/uncommitted changes after the macro/)).toBe(true)
     expect((await ui.find({ key: 'level-alpha' }))?.text).toMatch(/L2/)
     expect((await ui.find({ key: 'handoff-alpha' }))?.text).toMatch(/handoff on/)
@@ -109,9 +110,9 @@ test('a macro button sends its words with `oke send --macro`', async ($, on) => 
   await ui.press({ key: 'review-alpha' })
   const sends = runs.filter(r => r.argv[2] === 'send').map(r => r.argv.slice(2))
   expect(sends).toEqual([
-    ['send', 'alpha', '--macro', '--', 'Commit this.'],
-    ['send', 'alpha', '--macro', '--', 'Merge this.'],
-    ['send', 'alpha', '--macro', '--', 'Get a code review of this.'],
+    ['send', 'alpha', '--macro', '--from', 'user', '--', 'Commit this.'],
+    ['send', 'alpha', '--macro', '--from', 'user', '--', 'Merge this.'],
+    ['send', 'alpha', '--macro', '--from', 'user', '--', 'Get a code review of this.'],
   ])
   await ui.unmount()
 })
@@ -137,6 +138,25 @@ test('a session turning waiting or stopped notifies once', async ($, on) => {
   await clock.advance(10_000)
   expect(notes.filter(n => n.includes('alpha')).length).toBe(2)
   expect(notes.filter(n => n.includes('beta')).length).toBe(0)
+})
+
+test('a new guess notifies once, with the answer', async ($, on) => {
+  const runs: Run[] = []
+  const notes: string[] = []
+  on('ui.notify', (_: any, e: any) => {
+    notes.push(JSON.stringify(e))
+    return { value: { isSent: true as const, channel: 'terminal_bell' as const } }
+  })
+  boardNow = { header: { orchestrator: 'alive', defaults: { level: 3, handoff: false } },
+               rows: [row('alpha', 'working', { guesses: 1, last_answer: 'guess: Blue' })] }
+  const clock = await opened($, on, runs)
+  expect(notes.length).toBe(0)  // a guess already there at the first look: no notification
+  boardNow = { ...boardNow, rows: [row('alpha', 'working', { guesses: 2, last_answer: 'guess: Decimal ROUND_HALF_UP' })] }
+  await clock.advance(10_000)
+  await clock.advance(10_000)
+  expect(notes.length).toBe(1)
+  expect(notes[0]).toContain('guessed')
+  expect(notes[0]).toContain('Decimal ROUND_HALF_UP')
 })
 
 test('a session that joins after the first look already waiting notifies; the first look never does', async ($, on) => {

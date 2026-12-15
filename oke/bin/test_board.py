@@ -37,7 +37,7 @@ class TestRows(BoardBase):
         self.assertEqual(r["line"], u"어떤 색?")
         self.assertEqual((r["level"], r["handoff"], r["runtime"]), (2, True, "bg"))
         self.assertEqual(sorted(r), sorted(["name", "state", "line", "level", "handoff", "warning", "runtime",
-                                            "guesses"]))
+                                            "guesses", "last_answer"]))
         # a permission ask waits too
         self.session("beta", state="working")
         inbox.open_ask("beta", "permission", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
@@ -101,6 +101,20 @@ class TestRows(BoardBase):
         self.assertEqual(self.one()["guesses"], 2)
         self.session("beta")
         self.assertEqual(self.one("beta")["guesses"], 0)
+
+    def test_last_answer(self):
+        self.session()
+        self.assertIsNone(self.one()["last_answer"])
+        work.log_event("alpha", {"by": "orchestrator", "text": u"Blue\nmore", "guess": False})
+        self.assertEqual(self.one()["last_answer"], "Blue")
+        work.log_event("alpha", {"by": "orchestrator", "text": "x" * 200, "guess": True})
+        work.log_event("alpha", {"by": "user", "macro": True, "text": "Commit this."})
+        last = self.one()["last_answer"]
+        self.assertTrue(last.startswith("guess: x"))
+        self.assertEqual(len(last), board.LINE_MAX)
+        work.log_event("alpha", {"by": "orchestrator", "ask": "a1", "pass": True, "text": "", "guess": False})
+        self.assertEqual(self.one()["last_answer"], "passed a question to you")
+        self.assertIn("answered: passed a question to you", board.text(board.board()))
 
 
 class TestHeader(BoardBase):

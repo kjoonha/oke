@@ -1,7 +1,8 @@
 // OKe board mod: the /oke:board pane, one row per work session (`oke board --json`, every 10 s
 // while the pane is open, or always in the orchestrator's session). Each row has its level and
-// handoff switches, the macro buttons and go. A session turning waiting or stopped raises one
-// notification. All decisions live in bin/board.py.
+// handoff switches, the macro buttons, go and the orchestrator's last answer. A session turning waiting or
+// stopped, or a new guess the orchestrator made for it, raises one notification. All decisions live in
+// bin/board.py.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -11,7 +12,8 @@ const PANE = 'oke-board'
 const TICK_MS = 10_000
 const NOTIFY_STATES = ['waiting', 'stopped']
 
-/** The macro buttons: their label and the words `oke send --macro` puts in the session. */
+/** The macro buttons: their label and the words `oke send --macro --from user` puts in the session (typed into a
+ * herdr session as the user's own input). */
 export const MACROS: [string, string][] = [
   ['commit', 'Commit this.'], ['merge', 'Merge this.'], ['review', 'Get a code review of this.']]
 
@@ -22,9 +24,11 @@ export function nextLevel(level: number): number {
 
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', defaults: { level: 1, handoff: false } }, rows: [] }
-const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-1' })
+const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-2' })
 // each session's state at the last look, so a change into waiting or stopped notifies once
 const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, string>, { shape: 'seen-1' })
+// each session's guess count at the last look, so a new guess notifies once
+const guessed = atom({ plugin: 'oke', key: 'guessed' } as const, {} as Record<string, number>, { shape: 'guessed-1' })
 
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
@@ -79,7 +83,16 @@ async function isOrchestrator($: any): Promise<boolean> {
   }
 }
 
-/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting or stopped. */
+async function notify($: any, name: string, text: string): Promise<void> {
+  try {
+    await $.ui.notify(`${name}: ${text}`, { title: 'OKe', key: `oke-${name}` })
+  } catch {
+    // no channel, or the person turned notifications off
+  }
+}
+
+/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting or
+ * stopped, or that has a new guess. */
 async function look($: any): Promise<void> {
   if (looking) return looking
   looking = (async () => {
@@ -93,23 +106,28 @@ async function look($: any): Promise<void> {
     if (!r.ok || !b || !Array.isArray(b.rows)) return
     await update($, work, () => b)
     const before = await read($, seen)
+    const guessesBefore = await read($, guessed)
     const first = !looked && Object.keys(before).length === 0
     looked = true
     const now: Record<string, string> = {}
+    const guessesNow: Record<string, number> = {}
     for (const row of b.rows as BoardRow[]) {
       now[row.name] = row.state
+      guessesNow[row.name] = row.guesses ?? 0
       const was = before[row.name]
       // the very first look only learns what is there; after it, a session new to the board counts as a change too
       const changed = was !== undefined ? was !== row.state : !first
       if (changed && NOTIFY_STATES.includes(row.state)) {
-        try {
-          await $.ui.notify(`${row.name}: ${row.state}${row.line ? ` — ${row.line}` : ''}`, { title: 'OKe', key: `oke-${row.name}` })
-        } catch {
-          // no channel, or the person turned notifications off
-        }
+        await notify($, row.name, `${row.state}${row.line ? ` — ${row.line}` : ''}`)
+      }
+      // a session the board already knew, or the very first look: only a later rise counts
+      const had = guessesBefore[row.name] ?? (first || was !== undefined ? guessesNow[row.name] : 0)
+      if (guessesNow[row.name] > had) {
+        await notify($, row.name, `the orchestrator guessed${row.last_answer ? ` — ${row.last_answer.replace(/^guess: /, '')}` : ''}`)
       }
     }
     await update($, seen, () => now)
+    await update($, guessed, () => guessesNow)
   })()
   try {
     await looking
@@ -179,6 +197,7 @@ export const register: Register = on => {
         </Box>
         {row.line ? <Text color={INK.dim} wrap="truncate-end">{row.line}</Text> : ''}
         {row.warning ? <Text color={INK.yellow} wrap="truncate-end">{`! ${row.warning.split('\n')[0]}`}</Text> : ''}
+        {row.last_answer ? <Text color={INK.dim} wrap="truncate-end">{`answered: ${row.last_answer}`}</Text> : ''}
         <Box flexDirection="row">
           <Button key={`level-${row.name}`} label={`L${row.level}`}
             onPress={() => void act($, ['level', row.name, String(nextLevel(row.level))])} />
@@ -186,7 +205,7 @@ export const register: Register = on => {
             onPress={() => void act($, ['handoff', row.name, row.handoff ? 'off' : 'on'])} />
           {MACROS.map(([label, words]) => (
             <Button key={`${label}-${row.name}`} label={label}
-              onPress={() => void act($, ['send', row.name, '--macro', '--', words])} />
+              onPress={() => void act($, ['send', row.name, '--macro', '--from', 'user', '--', words])} />
           ))}
           <Button key={`go-${row.name}`} label="go" onPress={async () => {
             const hint = await act($, ['attach', row.name])

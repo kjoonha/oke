@@ -45,8 +45,16 @@ def _ask_line(ask):
     return u"a question"
 
 
-def _guesses(name):
-    count = 0
+def _answer_line(entry):
+    if entry.get("pass"):
+        return u"passed a question to you"
+    text = entry.get("text") if isinstance(entry.get("text"), str) else u""
+    return (u"guess: " if entry.get("guess") is True else u"") + (_first_line(text) or u"(empty)")
+
+
+def _log(name):
+    """(how many answers were guesses, the orchestrator's last answer in one line or None) from log.jsonl."""
+    count, last = 0, None
     try:
         with io.open(os.path.join(work.session_dir(name), "log.jsonl"), encoding="utf-8") as f:
             for line in f:
@@ -54,11 +62,15 @@ def _guesses(name):
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(entry, dict) and entry.get("guess") is True:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("guess") is True:
                     count += 1
+                if entry.get("by") == "orchestrator" and not entry.get("macro"):
+                    last = _answer_line(entry)[:LINE_MAX]
     except (IOError, OSError):
         pass
-    return count
+    return count, last
 
 
 def _agent(record, agents):
@@ -91,9 +103,10 @@ def _row(data, name, agents):
     record = work.get_session(data, name)
     state, line = _state(name, _agent(record, agents), _last(name))
     warning = record.get("warning")
+    guesses, last_answer = _log(name)
     return {"name": name, "state": state, "line": line, "level": work.level_of(data, name),
             "handoff": work.handoff_of(data, name), "warning": warning if isinstance(warning, str) else None,
-            "runtime": record.get("runtime"), "guesses": _guesses(name)}
+            "runtime": record.get("runtime"), "guesses": guesses, "last_answer": last_answer}
 
 
 def rows(data=None, agents=None):
@@ -130,6 +143,8 @@ def text(b):
             extra += u"  [%d guess%s]" % (r["guesses"], "" if r["guesses"] == 1 else "es")
         if r["warning"]:
             extra += u"  [warning: %s]" % _first_line(r["warning"])
+        if r.get("last_answer"):
+            extra += u"  [answered: %s]" % r["last_answer"]
         out.append(u"%s  %s  L%d  handoff %s  %s%s" % (r["name"], r["state"], r["level"],
                                                      "on" if r["handoff"] else "off", r["line"], extra))
     return u"\n".join(out)
