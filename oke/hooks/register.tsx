@@ -250,13 +250,21 @@ function here(): string[] {
   return sessionId ? ['--pane', pane as string, '--session', sessionId] : ['--pane', pane as string]
 }
 
+// `python3` before an `oke.py` path, also inside a quoted variable (seen live: `O="python3 C:/.../oke.py"; $O pm add ...`
+// ran the Store stub)
+const PYTHON3_OKE = /(^|[\s;&|(`$"'=])python3(?=\s+["']?[^\s"']*oke\.py)/g
+
+/** Does `command` run oke.py with `python3`, the name withPython changes? */
+function python3Oke(command: string): boolean {
+  return command.search(PYTHON3_OKE) >= 0
+}
+
 /** `command` with `python3` before an `oke.py` path changed to `python` when `python3` does not
  * run here (missing, or the Windows Store stub). Seen live: agents told "use python if
  * python3 fails" kept calling python3, then did the job by hand. */
 export function withPython(command: string, py: string | null): string {
   if (py !== 'python') return command
-  // also inside a quoted variable (seen live: `O="python3 C:/.../oke.py"; $O pm add ...` ran the Store stub)
-  return command.replace(/(^|[\s;&|(`$"'=])python3(?=\s+["']?[^\s"']*oke\.py)/g, '$1python')
+  return command.replace(PYTHON3_OKE, '$1python')
 }
 
 /** The OKe commands a session may run with no permission prompt: binding itself to a PM (`be`, which basic
@@ -1917,7 +1925,8 @@ export const register: Register = on => {
         }
         if (Object.keys(fix).length) e = { ...e, ...fix }
       }
-      if (SHELL_TOOLS.includes(e.tool) && /python3\s/.test(String(e.command ?? '')) && /oke\.py/.test(String(e.command))) {
+      // only such a command looks for a python: the look runs one at first
+      if (SHELL_TOOLS.includes(e.tool) && python3Oke(String(e.command ?? ''))) {
         const command = withPython(String(e.command), await findPython($))
         if (command !== e.command) e = { ...e, command }
       }
