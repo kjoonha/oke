@@ -18,14 +18,14 @@ class FakeRuntime(object):
         self.calls = []
         self.cwd_of = cwd_of
 
-    def worktree_create(self, repo, branch, label, start=None, near=None):
+    def worktree_create(self, repo, branch, label, start=None):
         self.calls.append(("worktree_create", repo, branch, label, start))
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
         launch.runtime_herdr.git_worktree_add(repo, path, branch, start)
         return {"id": "wt-" + label, "path": path, "place": "pane-wt"}
 
-    def place_for_session(self, session, near=None):
-        self.calls.append(("place_for_session", dict(session), near))
+    def place_for_session(self, session):
+        self.calls.append(("place_for_session", dict(session)))
         return "pane-placed"
 
     def place_cwd(self, place):
@@ -110,6 +110,13 @@ class TestStart(LaunchBase):
         self.assertEqual(argv[5], os.path.join(work.session_dir("a"), "settings.json"))
         self.assertEqual(work.load_work()["sessions"]["a"]["session"], argv[1])
 
+    def test_start_argv_loads_this_oke(self):
+        launch.start("a", "r", path=self.git_repo("r"))
+        argv = self.rt.started()[3]
+        root = argv[argv.index("--plugin-dir") + 1]
+        self.assertEqual(root, os.path.dirname(os.path.dirname(os.path.abspath(launch.__file__))))
+        self.assertTrue(os.path.isfile(os.path.join(root, ".claude-plugin", "plugin.json")))
+
     def test_permission_mode_from_config(self):
         with open(os.path.join(self.home, "config.json"), "w") as f:
             json.dump({"permission_mode": "acceptEdits"}, f)
@@ -173,7 +180,6 @@ class TestStart(LaunchBase):
         self.assertEqual(call[0], "place_for_session")
         self.assertEqual(call[1]["name"], "a")
         self.assertEqual(call[1]["cwd"], folder)
-        self.assertEqual(call[1]["folder"], work.session_dir("a"))
         self.assertEqual(self.rt.started()[2], "pane-placed")
 
     def test_trusted_only_in_the_session_folder(self):

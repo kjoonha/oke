@@ -1,6 +1,6 @@
-"""Background-session runtime: OKe's agents as `claude --bg` sessions, for a terminal
+"""Background-session runtime: work sessions as `claude --bg` sessions, for a terminal
 or host without herdr. Same methods as runtime_herdr.HerdrRuntime, and agent records
-in herdr's shape, so the domain does not know which runtime runs.
+in herdr's shape, so launch.py does not know which runtime runs.
 
 Place: before a start it is the folder the agent starts in; after it, the session's
 short id (claude agents --json: "id"). Errors reuse HerdrError and its codes
@@ -9,7 +9,6 @@ short id (claude agents --json: "id"). Errors reuse HerdrError and its codes
 import io
 import json
 import os
-import re
 import subprocess
 import time
 
@@ -17,8 +16,6 @@ from core import child_env, claude_argv, git, read_json, run_timed, text_of, tim
 from files import write_private
 from runtime_herdr import HerdrError, git_worktree_add
 
-# terminal escapes in `claude logs`: CSI, OSC (ended by BEL or ST), and two-byte ones
-ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")
 CLAUDE_TIMEOUT = 120  # seconds
 START_POLLS = 30      # seconds a new session gets to show up in `claude agents`
 # bg state -> herdr agent_status. failed, stopped and unknown states count as gone.
@@ -27,7 +24,7 @@ STATUS = {"working": "working", "blocked": "blocked", "done": "idle"}
 
 def status_of(row):
     """herdr's agent_status for a `claude agents` row, or None when it is gone. A live
-    session's own `status` wins over `state`: a waiting PM showed state working, and a
+    session's own `status` wins over `state`: a waiting session showed state working, and a
     turn that ended with a question showed state blocked, both with status idle at an
     empty prompt (seen live). Only a non-idle blocked session is at a dialog."""
     state = STATUS.get(row.get("state"))
@@ -40,8 +37,8 @@ def status_of(row):
     return {"busy": "working"}.get(row.get("status"), state)
 
 
-# Settings every bg child needs: no self-isolation into its own worktree (OKe already
-# picked the folder), and messages from the PM or orchestrator taken without asking.
+# Settings every bg session needs: no self-isolation into its own worktree (OKe already
+# picked the folder), and messages from other sessions taken without asking.
 BG_SETTINGS = {"worktree": {"bgIsolation": "none"}, "crossSessionInbound": "accept"}
 
 
@@ -91,16 +88,15 @@ def trusted_by_claude(folder):
 
 def as_agent(a):
     """One `claude agents --json` row in herdr's agent shape."""
-    return {"name": a.get("name"), "pane_id": a.get("id"), "terminal_id": a.get("id"),
+    return {"name": a.get("name"), "pane_id": a.get("id"),
             "agent_status": status_of(a) or "gone", "cwd": a.get("cwd"),
             "agent_session": {"value": a.get("sessionId")} if a.get("sessionId") else None}
 
 
 def without_bypass(argv):
-    """bypassPermissions -> dontAsk. `--bg` takes bypass only with the user's disclaimer acceptance from
-    user settings, which a lean child does not read (seen live), and a bg session cannot answer a dialog
-    anyway: dontAsk denies anything else instead of asking. The agent's own tools are allowed by its
-    settings file (OKe writes its allow rules there)."""
+    """bypassPermissions -> dontAsk. `--bg` took bypass only with the user's disclaimer acceptance from
+    user settings (seen live), and a bg session cannot answer a dialog anyway: dontAsk denies anything
+    else instead of asking."""
     argv = list(argv)
     if "bypassPermissions" in argv:
         argv[argv.index("bypassPermissions")] = "dontAsk"
@@ -110,7 +106,7 @@ def without_bypass(argv):
 def with_bg_settings(argv):
     """argv with BG_SETTINGS added: into OKe's own --settings file when there is one
     (two --settings flags do not merge), else as a new --settings. The merged file goes beside
-    that one (OKe's agent folder): every --settings OKe passes is a file."""
+    that one (the session's folder): every --settings OKe passes is a file."""
     argv = list(argv)
     if "--settings" in argv:
         i = argv.index("--settings") + 1
@@ -127,18 +123,6 @@ def with_bg_settings(argv):
 class BgRuntime(object):
     name = "bg"
 
-    def inside(self):
-        return True  # any terminal or host where claude runs
-
-    def whoami(self):
-        """The calling session's place: "session:<id>". A bg child's record holds that
-        session id; the orchestrator's record holds this place itself."""
-        sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
-        return "session:" + sid if sid else None
-
-    def missing(self):
-        return []
-
     def rows(self):
         data = json.loads(run_claude(["agents", "--json", "--all"]) or "[]")
         return data if isinstance(data, list) else []
@@ -151,16 +135,6 @@ class BgRuntime(object):
             if a.get("name") == name:
                 return a
         raise HerdrError("agent_not_found", name)
-
-    def screen(self, name):
-        """The end of `claude logs`, which is raw terminal output: escapes removed and
-        repeated redraws of the same line folded."""
-        lines = []
-        for line in ANSI.sub("", run_claude(["logs", self.agent(name)["pane_id"]])).splitlines():
-            line = line.rstrip()
-            if line and (not lines or lines[-1] != line):
-                lines.append(line)
-        return "\n".join(lines[-40:]) + "\n"
 
     def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
         """Start `claude --bg` in folder `place`. A bg session cannot answer a dialog:
@@ -188,12 +162,8 @@ class BgRuntime(object):
                 raise HerdrError(e.code, "%s. Claude Code has not trusted %s yet, and a background session "
                                  "cannot answer its trust dialog. To trust it: in a terminal, `cd \"%s\"`, run "
                                  "`claude`, choose \"Yes, I trust this folder\", then `/exit`; then start it "
-                                 "again (`$OKE job revive %s`)" % (e.message, place, place, name))
+                                 "again" % (e.message, place, place))
             raise
-
-    def keys(self, name, keys):
-        raise HerdrError("unsupported", "a background session takes no keys: claude attach %s"
-                         % self.agent(name)["pane_id"])
 
     def attach(self, name):
         """A person attaches with `claude attach <id>`; a script cannot do it for them."""
@@ -207,13 +177,6 @@ class BgRuntime(object):
                 return a.get("cwd") or ""
         return ""
 
-    def place_id(self, place):
-        """The session id while `place` is a session OKe can still close, dead ones included."""
-        return place if any(a.get("id") == place for a in self.rows()) else None
-
-    def place_exists(self, place):
-        return any(a.get("id") == place and status_of(a) for a in self.rows())
-
     def close(self, place):
         if os.path.isdir(place):
             return  # never started: nothing to close
@@ -224,19 +187,15 @@ class BgRuntime(object):
                 raise  # already stopped: rm still applies
         run_claude(["rm", place])
 
-    def place_for_session(self, job, near=None):
-        """A job PM's background session runs in the folder its job works in (`job`: {"name", "cwd", "folder",
-        "git"}; team.job_cwd: its worktree once it has one, else its path), else in its role's folder: never the
-        job's own PM folder, which `job archive` moves (Windows refuses to move a folder a process runs in)."""
-        cwd = job.get("cwd")
-        return cwd if cwd and os.path.isdir(cwd) else job["folder"]
+    def place_for_session(self, session):
+        """A work session's background session runs in its folder (`session`: {"name", "cwd", "git"})."""
+        return session["cwd"]
 
-    def worktree_create(self, repo, branch, label, start=None, near=None):
+    def worktree_create(self, repo, branch, label, start=None):
         """A worktree inside the repository: a folder in a trusted folder is trusted,
-        so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD).
-        `near` is for the herdr runtime: here there are no tabs to place."""
+        so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD)."""
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
-        git_worktree_add(repo, path, branch, start)  # one way to make a job's worktree, herdr's too
+        git_worktree_add(repo, path, branch, start)  # one way to make a worktree, herdr's too
         # main's `git status` must not list the worktree: it is not the user's change
         code, exclude, err = git("-C", repo, "rev-parse", "--git-path", "info/exclude")
         if code != 0:
@@ -254,9 +213,6 @@ class BgRuntime(object):
             with io.open(exclude, "a", encoding="utf-8", newline="\n") as f:
                 f.write(u"\n%s\n" % line)
         return {"id": path, "path": path, "place": path}
-
-    def tab_ids(self):
-        return None  # no tabs: the folder is all there is
 
     def worktree_places(self, repo, path, own=()):
         return []  # no tabs or workspaces: the folder is all there is

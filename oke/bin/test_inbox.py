@@ -125,10 +125,6 @@ class InboxTest(WorkBase):
         self.assertEqual(self.cli("inbox", "wait", "alpha"), 2)
         self.assertIn("[OKe] The user sent this from the OKe board: 커밋해", self.err)
 
-    def test_oke_routes_inbox(self):
-        import oke
-        self.assertIn("inbox", oke.NEW_WORDS)
-
 
 if __name__ == "__main__":
     unittest.main()

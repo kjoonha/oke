@@ -9,10 +9,9 @@ import sys
 import tempfile
 import unittest
 
-import testutil
-
 import automate
-import team as oke
+import cli
+import core
 import runtime_bg
 
 
@@ -70,7 +69,7 @@ class Base(unittest.TestCase):
     def cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = oke.main(["automate"] + list(argv))
+            code = cli.main(["automate"] + list(argv))
         self.out, self.err = out.getvalue(), err.getvalue()
         return code
 
@@ -243,7 +242,7 @@ class TestTaskScheduler(Base):
         script = os.path.join(self.home, "automations", "nightly", "run.cmd")
         self.assertEqual(create[6], '"%s"' % script)
         self.assertEqual(create[7:], ["/SC", "WEEKLY", "/D", "MON,TUE,WED,THU,FRI", "/ST", "09:00"])
-        body = testutil.read_text(script)
+        body = core.read_text(script)
         self.assertIn("automate run", body)
         self.assertEqual(body.splitlines()[:2], ["@echo off", "chcp 65001 >nul"])  # a non-ASCII path reads as UTF-8
         self.assertIn(os.path.join(self.home, "automations", "nightly", "scheduler.log"), body)
@@ -277,7 +276,7 @@ class TestTaskScheduler(Base):
     def test_a_percent_in_a_path_is_doubled_in_run_cmd(self):
         os.environ["OKE_HOME"] = os.path.join(self.tmp, "h%me")
         self.add()
-        body = testutil.read_text(os.path.join(self.tmp, "h%me", "automations", "nightly", "run.cmd"))
+        body = core.read_text(os.path.join(self.tmp, "h%me", "automations", "nightly", "run.cmd"))
         self.assertIn("h%%me", body)
         self.assertIn("--scheduled", body)
 
@@ -337,7 +336,7 @@ class TestRun(Base):
         self.assertIn("started auto-nightly-", self.out)
         self.assertEqual(self.cli("run", "nightly", "--scheduled"), 0)
         self.assertEqual(self.out, "")  # the scheduler's redirect would write it twice
-        lines = testutil.read_text(os.path.join(self.folder(), "run.log")).splitlines()
+        lines = core.read_text(os.path.join(self.folder(), "run.log")).splitlines()
         self.assertEqual(len(lines), 2)
         self.assertEqual(automate.listing(self.home)[0]["last_run"], lines[-1])
 

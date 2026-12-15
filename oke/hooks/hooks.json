@@ -1,6 +1,6 @@
 {
   "modules": [
-    "./register.tsx"
+    "./board.tsx"
   ],
   "hooks": {
     "SessionStart": [

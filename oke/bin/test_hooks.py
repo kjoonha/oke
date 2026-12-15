@@ -341,7 +341,7 @@ class TestHooksJson(HookBase):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(hooks.__file__))), "hooks", "hooks.json")
         with io.open(path, encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(data["modules"], ["./register.tsx"])
+        self.assertEqual(data["modules"], ["./board.tsx"])
         h = data["hooks"]
 
         def cmds(event):

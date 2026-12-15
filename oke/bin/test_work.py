@@ -131,7 +131,7 @@ class TestCli(WorkBase):
         self.assertEqual(self.cli("sessions"), 0)
         self.assertIn("a  level 1  handoff off  running  do it", self.out)
 
-    def test_oke_py_routes_the_new_words(self):
+    def test_oke_py_runs_cli(self):
         import oke
         self.assertEqual(oke.main(["level", "--default", "3"]), 0)
         self.assertEqual(work.load_work()["defaults"]["level"], 3)

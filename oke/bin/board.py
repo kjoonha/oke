@@ -2,7 +2,7 @@
 
 A row's state, first match wins: stopped (not alive, or idle after a turn that ended in an
 error), waiting (an open ask, at a dialog, or idle after a message whose last line asks
-something), done (idle), working. This module imports nothing of team mode.
+something), done (idle), working.
 """
 import io
 import json

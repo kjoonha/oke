@@ -2,9 +2,7 @@
 
 A work session is a plain Claude Code session in its own git worktree. This module places it with
 the herdr or the background runtime, writes its record into `work.json` and tears it down again.
-It imports nothing of team mode.
 """
-import io
 import json
 import os
 import shutil
@@ -155,7 +153,7 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
                   "base_branch": base, "spare": made.get("spare")}
             cwd = made["path"]
         sdir = work.session_dir(name)
-        place_info = {"name": name, "cwd": cwd, "folder": sdir, "git": bool(top)}
+        place_info = {"name": name, "cwd": cwd, "git": bool(top)}
         place = wt["place"] if wt and wt["place"] else rt.place_for_session(place_info)
         home = core.oke_home()
         settings = os.path.join(sdir, "settings.json")
@@ -163,7 +161,8 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
                                                      ensure_ascii=False, indent=2))
         files.write_text_atomic(os.path.join(sdir, "request.md"), request)
         session = str(uuid.uuid4())
-        argv = ["--session-id", session, "--name", name, "--settings", settings]
+        # --plugin-dir: the session loads this OKe, the one that started it (it wins over an installed oke)
+        argv = ["--session-id", session, "--name", name, "--settings", settings, "--plugin-dir", core.plugin_root()]
         mode = core.load_config().get("permission_mode")
         if mode:
             argv += ["--permission-mode", mode]

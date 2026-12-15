@@ -126,17 +126,17 @@ async function act($: any, args: string[]): Promise<string> {
   return r.stdout.trim()
 }
 
-/** What the board does as a session starts: learn its id and look every 10 s (while the pane is open, or always
- * in the orchestrator's session). register.tsx calls it from its own session.start until team mode goes. */
-export async function boardStart($: any): Promise<void> {
-  sessionId = await $.session.id()
-  $.clock.every(TICK_MS, async () => {
-    if (shown || await isOrchestrator($)) await look($)
+export const register: Register = on => {
+  // as a session starts: learn its id and look every 10 s (while the pane is open, or always in the orchestrator's session)
+  on('session.start', async ($, e, next) => {
+    const r = await next(e)
+    sessionId = await $.session.id()
+    $.clock.every(TICK_MS, async () => {
+      if (shown || await isOrchestrator($)) await look($)
+    })
+    return r
   })
-}
 
-/** The board's own hooks: /oke:board, the pane and its close. */
-export function boardHooks(on: Parameters<Register>[0]): void {
   // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
   on('command.run', { command: 'oke:board' }, async $ => {
     shown = true
@@ -199,11 +199,3 @@ export function boardHooks(on: Parameters<Register>[0]): void {
   })
 }
 
-export const register: Register = on => {
-  on('session.start', async ($, e, next) => {
-    const r = await next(e)
-    await boardStart($)
-    return r
-  })
-  boardHooks(on)
-}

@@ -1,5 +1,5 @@
-"""Test base for the orchestration modules (work, inbox, launch, hooks, board). It uses
-nothing of the team-era test files: a temp OKE_HOME, a fake claude and a fake herdr."""
+"""Test base for OKe's modules (work, inbox, launch, hooks, board, runtime_bg): a temp OKE_HOME, a fake
+claude and a fake herdr."""
 import contextlib
 import io
 import json

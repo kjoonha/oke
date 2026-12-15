@@ -1,3 +1,0 @@
-# PM: a cancelled job
-
-The orchestrator cancels a job itself (`oke job cancel`: phase `failed`; OKe archives its folder and closes its job PM, you) and may tell you, with SendMessage, "Job <job> was cancelled by the user"; an older one sends `kind: cancel`. Either way the user gave the job up. While your session still runs: stop every subagent of yours that still runs (`TaskStop` with each id; an error that it already ended is fine) and ignore their completion notifications. Leave the job's worktree and branch as they are: never remove that worktree or delete that branch, even an empty one; the user decides. Write no report: the job is closed.

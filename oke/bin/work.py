@@ -1,8 +1,7 @@
 """Work sessions: state, levels and identity.
 
 One work session is one plain Claude Code session in its own worktree. This module keeps
-`work.json` (the orchestrator, the defaults and the sessions) and tells who is who. It
-imports nothing of team mode.
+`work.json` (the orchestrator, the defaults and the sessions) and tells who is who.
 """
 import io
 import json

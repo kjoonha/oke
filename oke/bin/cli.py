@@ -1,19 +1,17 @@
-"""OKe's orchestration commands (the new product). Python 3.8 or later."""
+"""OKe's commands. Python 3.8 or later."""
 import argparse
 import io
 import json
 import os
 import sys
 
+import automate
 import board
 import core
 import hooks
 import inbox
 import launch
 import work
-
-WORDS = ("sessions", "level", "handoff", "inbox", "start", "attach", "close", "clean", "hook", "orchestrate", "answer", "send", "board")
-
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
@@ -83,6 +81,7 @@ def build_parser():
     bd = sub.add_parser("board", help="one row per work session: its state, level and handoff")
     bd.add_argument("--json", action="store_true")
     bd.set_defaults(func=cmd_board)
+    automate.add_parser(sub, automate.cmd)
     return parser
 
 

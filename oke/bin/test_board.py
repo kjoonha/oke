@@ -130,8 +130,6 @@ class TestHeader(BoardBase):
         self.assertIn("alpha", self.out)
         self.assertIn("waiting", self.out)
         self.assertIn("Shall I?", self.out)
-        import oke
-        self.assertIn("board", oke.NEW_WORDS)
 
 
 if __name__ == "__main__":

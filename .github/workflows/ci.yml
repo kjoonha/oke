@@ -51,7 +51,7 @@ jobs:
         run: python -m unittest discover -s drill -p "test_*.py"
 
   mod:
-    # the band, board, watch and permission rules of oke/hooks/register.tsx, in Claude Code's own test runner
+    # the board mod (oke/hooks/board.tsx), in Claude Code's own test runner
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

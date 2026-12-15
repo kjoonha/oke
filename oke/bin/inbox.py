@@ -3,7 +3,7 @@
 A note is one JSON file in `<dir>/inbox/`; reading it is an atomic rename into `inbox/read/`, so
 of several watchers only one delivers it. The newest watcher of an inbox takes over from older ones
 (`inbox/.watcher` holds its token). An ask is a question a session holds a hook open for until
-the orchestrator answers it. This module imports nothing of team mode.
+the orchestrator answers it.
 """
 import io
 import json
@@ -15,7 +15,7 @@ import core
 import files
 import work
 
-KINDS = ("say", "answer", "question", "permission", "turn-end", "error")
+# a note's kind: say, answer, question, permission, turn-end or error
 _last = [0]
 
 

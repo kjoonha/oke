@@ -3,8 +3,7 @@
 `oke hook <event>` reads the hook input JSON on stdin and writes the hook output JSON on stdout
 (nothing at all to let Claude Code go on as usual). Questions and permission requests of a work
 session at level 2 or 3 are held while the orchestrator answers; without a live orchestrator, at
-level 1, or outside a work session they pass at once to the person. This module imports nothing of
-team mode.
+level 1, or outside a work session they pass at once to the person.
 """
 import json
 import os

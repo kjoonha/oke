@@ -1,25 +1,17 @@
 """herdr runtime: the only place OKe runs the herdr CLI.
 
-The domain (oke.py) reaches herdr through HerdrRuntime's methods; the plain functions
+launch.py places and starts work sessions through HerdrRuntime's methods; the plain functions
 below are the plumbing they share. Agent records keep herdr's shape: name, pane_id,
-agent_status, agent_session, terminal_id.
+agent_status, agent_session.
 """
 import json
 import hashlib
 import io
 import os
-import shutil
-import stat
 import subprocess
 import time
 
-from core import git, log_feedback, run_timed, text_of, timed_out
-
-# herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
-# worktree workspaces; an older herdr is named by `oke status` (missing_commands)
-REQUIRED_COMMANDS = ("agent start", "agent prompt", "agent wait", "agent read",
-                     "agent send-keys", "pane split", "tab create", "worktree list", "worktree open")
-
+from core import git, run_timed, text_of, timed_out
 
 class HerdrError(Exception):
     def __init__(self, code, message):
@@ -35,6 +27,8 @@ def herdr_argv():
     return value.split()
 
 
+# herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
+# worktree workspaces
 HERDR_TIMEOUT = 180  # seconds; longer than any --timeout OKe passes (agent start: 90 s)
 
 
@@ -94,16 +88,6 @@ def herdr_text(*args):
     if code != 0:
         raise_herdr_error(code, out, err)
     return out
-
-
-def missing_commands():
-    missing = []
-    for command in REQUIRED_COMMANDS:
-        code, _, _ = run_herdr(command.split() + ["--help"])
-        if code != 0:
-            missing.append(command)
-    return missing
-
 
 
 TRUST_MARKER = "trust this folder"
@@ -169,9 +153,7 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
     info = herdr("agent", "get", agent).get("agent", {})
     if info.get("agent_status") in ("idle", "done"):
         # Seen live: the prompt text sat in the input box with its Enter lost.
-        # Enter on an empty input does nothing, so one more is safe. Logged: once ba763dd waits for claude to be
-        # done starting, this may never happen again, and the feedback log says whether it does.
-        log_feedback("herdr", "the first prompt of %s needed a second Enter" % agent, job=agent)
+        # Enter on an empty input does nothing, so one more is safe.
         herdr("agent", "send-keys", agent, "enter")
         try:
             herdr("agent", "wait", agent, "--until", "working", "--until", "blocked", "--timeout", "20000")
@@ -187,11 +169,10 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
             break
         time.sleep(PROMPT_POLL)
         if attempt == PROMPT_TRIES - 1 or prompt_seen(agent, prompt, shown):
-            break  # it showed up late, or the last look: OKe's watch reports a child that never started
+            break  # it showed up late, or the last look
         info = herdr("agent", "get", agent).get("agent", {})
         if info.get("agent_status") not in ("idle", "done"):
             continue  # still starting, or at a dialog: herdr refuses a prompt now; look again
-        log_feedback("herdr", "the first prompt of %s was lost and typed again" % agent, job=agent)  # as the Enter
         try:
             herdr("agent", "prompt", agent, prompt,
                   "--wait", "--until", "working", "--until", "blocked", "--timeout", "20000")
@@ -258,14 +239,6 @@ def answer_startup_dialogs(agent, trusted):
     raise DialogError(screen)
 
 
-def terminal_of(pane):
-    """herdr's id of the terminal in `pane`; unlike the pane id it is never reused."""
-    try:
-        return herdr("pane", "get", pane).get("pane", {}).get("terminal_id")
-    except HerdrError:
-        return None
-
-
 def tab_of(pane):
     """herdr's id of the tab pane `pane` is in, or None."""
     return herdr("pane", "get", pane).get("pane", {}).get("tab_id")
@@ -281,16 +254,10 @@ def rename_tab(tab, label):
             pass
 
 
-def pane_exists(pane):
-    return herdr_or(False, "pane", "get", pane) is not False
-
-
 WORKTREES_ROOT = os.path.join(os.path.expanduser("~"), ".herdr", "worktrees")
 
 
 CLOSE_WAIT = 10.0  # seconds a closed tab's processes get to leave the worktree folder
-REMOVE_TRIES = 20  # git worktree remove, again while Windows still locks the folder (a closed tab's processes take seconds to go: seen live)
-REMOVE_POLL = 0.5
 
 
 def norm_path(p):
@@ -375,14 +342,6 @@ def worktree_list(repo):
     return [tuple(f) for f in found]
 
 
-def registered(repo, path):
-    """Whether git lists `path` as a worktree of `repo`."""
-    if not repo:
-        return False
-    want = norm_path(path)
-    return any(norm_path(p) == want for p, _ in worktree_list(repo))
-
-
 def checkout_of(repo, branch):
     """The folder of a linked worktree of `repo` that has `branch` checked out (wherever it
     is: an older OKe made them elsewhere), or None. The main checkout never counts."""
@@ -393,7 +352,7 @@ def checkout_of(repo, branch):
 
 
 def toplevel(path):
-    """The top folder of the git checkout `path` is in (a job's path may be a subfolder)."""
+    """The top folder of the git checkout `path` is in (a session's path may be a subfolder)."""
     code, out, _ = git("-C", path, "rev-parse", "--show-toplevel")
     out = out.strip()
     return os.path.normpath(out) if code == 0 and out else path
@@ -450,7 +409,7 @@ def git_worktree_add(repo, path, branch, start=None):
         raise HerdrError("worktree_failed", err.strip())
 
 
-def git_worktree_remove(path, main=None, force=False):
+def git_worktree_remove(path, main=None):
     """Remove the git worktree at `path`; its branch stays (as herdr does). `main`: the main
     checkout, when known. A folder already gone has only git's record of it dropped."""
     if main is None:
@@ -460,7 +419,7 @@ def git_worktree_remove(path, main=None, force=False):
         return
     # Run from the main checkout: on Windows git cannot delete the folder it runs in.
     # Without --force, git refuses a worktree with changes, like herdr does.
-    code, _, err = git(*(["-C", main, "worktree", "remove"] + (["--force"] if force else []) + [path]))
+    code, _, err = git("-C", main, "worktree", "remove", path)
     if code != 0:
         raise HerdrError("worktree_failed", err.strip())
 
@@ -479,159 +438,43 @@ def wait_closed(wid):
         time.sleep(0.25)
 
 
-LOCKED = ("permission denied", "resource busy", "being used by another process",
-          "directory not empty", "invalid argument")
-
-
-def ours_to_delete(path, repo, was_registered):
-    """Whether OKe may delete what is left of `path` itself: a folder where OKe makes
-    worktrees, or one git listed as a worktree of `repo` when the removal began."""
-    p = norm_path(path)
-    roots = [norm_path(WORKTREES_ROOT)] + ([norm_path(os.path.join(repo, ".claude", "worktrees"))] if repo else [])
-    return was_registered or any(p.startswith(r + "/") for r in roots)
-
-
-def writable_again(func, path, _exc):
-    """shutil.rmtree's onerror: Windows will not delete a read-only file (git makes its
-    object files read-only); clear the bit and try once more. A file still locked stays."""
-    try:
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
-    except OSError:
-        pass
-
-
-def remove_checkout(path, repo, force):
-    """`git worktree remove` of `path`, again for a while when Windows still locks the folder.
-    git deletes the checkout's files and its own record of it even when some file stays
-    locked; from then on git knows no worktree there ("is not a working tree"), and what is
-    left is deleted directly, until it is gone or the tries run out. An empty folder (what an
-    earlier removal left while Windows held it) is only taken away."""
-    was_registered = registered(repo, path)
-    by_hand = False
-    for attempt in range(REMOVE_TRIES):
-        if attempt:
-            time.sleep(REMOVE_POLL)
-        if not os.path.isdir(path):
-            forget_worktree(repo, path)
-            return
-        if not os.listdir(path):
-            try:
-                os.rmdir(path)
-            except OSError:
-                continue  # Windows still holds it: again
-            forget_worktree(repo, path)
-            return
-        if not os.path.exists(os.path.join(path, ".git")):
-            if not (attempt or force or was_registered):
-                # not git's leftover from a try here: files nobody said to throw away
-                raise HerdrError("worktree_failed", "%s is no git checkout: not deleted without --force" % path)
-            by_hand = True  # git started and left the rest; it would not touch it again
-        if not by_hand:
-            try:
-                git_worktree_remove(path, repo, force=force)
-                return
-            except HerdrError as e:
-                text = e.message.lower()
-                if "not a working tree" in text and was_registered:
-                    by_hand = True
-                elif not any(m in text for m in LOCKED):
-                    raise
-                continue
-        if not ours_to_delete(path, repo, was_registered):
-            raise HerdrError("worktree_failed", "%s is no worktree OKe made: not deleted" % path)
-        shutil.rmtree(path, onerror=writable_again)
-        forget_worktree(repo, path)
-        if not os.path.isdir(path):
-            return
-    raise HerdrError("worktree_failed", "could not delete %s: a file in it is still in use" % path)
-
-
 class HerdrRuntime(object):
-    """What the OKe domain needs from a runtime, done with herdr panes. A place is a
+    """What launch.py needs from a runtime, done with herdr panes. A place is a
     herdr pane id. Errors are HerdrError with herdr's own codes."""
 
     name = "herdr"
 
-    def inside(self):
-        return os.environ.get("HERDR_ENV") == "1"
-
-    def whoami(self):
-        """The calling session's place: its herdr pane."""
-        return os.environ.get("HERDR_PANE_ID")
-
-    def missing(self):
-        return missing_commands()
-
-    def agents(self):
-        return list_agents()
-
-    def agent(self, name):
-        return herdr("agent", "get", name).get("agent", {})
-
-    def screen(self, name):
-        return herdr_text("agent", "read", name, "--source", "visible", "--lines", "40")
-
     def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
         return start_agent(name, place, argv, prompt, trusted, registered)
-
-    def split(self, near, cwd):
-        """A new pane right of pane `near`."""
-        return herdr("pane", "split", "--pane", near, "--direction", "right",
-                     "--cwd", cwd, "--no-focus")["pane"]["pane_id"]
 
     def place_cwd(self, place):
         return herdr("pane", "get", place).get("pane", {}).get("cwd") or ""
 
-    def place_exists(self, place):
-        return pane_exists(place)
-
-    def place_id(self, place):
-        return terminal_of(place)
-
     def close(self, place):
         herdr("pane", "close", place)
-
-    def keys(self, name, keys):
-        herdr("agent", "send-keys", name, *keys)
 
     def attach(self, name):
         """Show the agent to the user: herdr focuses its pane."""
         herdr("agent", "focus", name)
 
-    def place_for_pm(self, folder, label, near=None):
-        """A place for a new PM: a tab named `label` in the orchestrator's workspace (pane `near`, else the
-        caller's own pane), beside the orchestrator's tab; outside any workspace, as for a repository."""
-        near = near or os.environ.get("HERDR_PANE_ID")
-        ws = None
-        if near:
-            ws = herdr_or({}, "pane", "get", near).get("pane", {}).get("workspace_id")
-        if not ws:
-            return self.place_for_repo(folder, label)
-        made = herdr("tab", "create", "--workspace", ws, "--cwd", folder, "--label", label, "--no-focus")
-        return made["root_pane"]["pane_id"]
-
-    def place_for_session(self, job, near=None):
-        """A place for a job's PM: a tab labelled with the job's name (`job`: {"name", "cwd", "folder", "git"}),
-        in folder `cwd`, the folder its job works in (team.pm_home). In git: a linked worktree (one OKe made for
-        the job, or one the user named), a tab in that worktree's own workspace, the child space under the
-        repository's, as the job's worker session had before; the main checkout, a tab in the repository's
-        workspace (repo_tab). A folder outside git: a tab in the workspace of a pane in that folder, else in the
-        orchestrator's (pane `near`). No folder yet: the orchestrator's workspace, as a PM of the job's role
-        took it before, its tab in the role's folder (`folder`): never the job's own, which `job archive` moves
-        (Windows refuses to move a folder a process runs in)."""
-        label, cwd = job["name"], job.get("cwd")
-        if not cwd or not os.path.isdir(cwd):
-            return self.place_for_pm(job["folder"], label, near)
-        if job.get("git"):
+    def place_for_session(self, session):
+        """A place for a work session: a tab labelled with its name (`session`: {"name", "cwd", "git"}) in folder
+        `cwd`. In git: repo_tab. A folder outside git: a tab in the workspace of a pane in that folder, else in
+        the caller's own workspace, else a new workspace."""
+        label, cwd = session["name"], session["cwd"]
+        if session.get("git"):
             return self.repo_tab(cwd, label)
         want = norm_path(cwd)
         inside = [p for p in herdr("pane", "list").get("panes", [])
                   if p.get("workspace_id") and path_inside(p.get("cwd"), want)]
-        if inside:
-            return reply_field(herdr("tab", "create", "--workspace", inside[0]["workspace_id"], "--cwd", cwd,
-                                     "--label", label, "--no-focus"), "root_pane", "pane_id")
-        return self.place_for_pm(cwd, label, near)
+        ws = inside[0]["workspace_id"] if inside else None
+        near = os.environ.get("HERDR_PANE_ID")
+        if not ws and near:
+            ws = herdr_or({}, "pane", "get", near).get("pane", {}).get("workspace_id")
+        if not ws:
+            return self.first_tab(herdr("workspace", "create", "--cwd", cwd, "--label", label, "--no-focus"), label)
+        return reply_field(herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label, "--no-focus"),
+                           "root_pane", "pane_id")
 
     def repo_tab(self, cwd, label):
         """A tab named `label` in folder `cwd` of a repository: a linked worktree's top folder gets a tab in that
@@ -650,23 +493,9 @@ class HerdrRuntime(object):
         return reply_field(herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label, "--no-focus"),
                            "root_pane", "pane_id")
 
-    def place_for_repo(self, repo, label):
-        """A place for a new PM: next to a pane already in `repo`, else a new workspace."""
-        want = norm_path(repo)
-        for p in herdr("pane", "list").get("panes", []):
-            if p.get("cwd") and norm_path(p["cwd"]) == want:
-                return self.split(p["pane_id"], repo)
-        return self.first_tab(herdr("workspace", "create", "--cwd", repo, "--label", label, "--no-focus"), label)
-
-    def name_tab(self, pane, label):
-        """Name the tab pane `pane` is in `label`. Unlike rename_tab a refusal raises: the caller reports it."""
-        tab = tab_of(pane)
-        if tab:
-            herdr("tab", "rename", tab, label)
-
     def first_tab(self, made, label):
         """The first pane of a workspace herdr just made (its reply `made`), its tab named `label` as well:
-        herdr names the workspace and numbers the tab (seen live: a worker's tab read `1`). Only a name: a
+        herdr names the workspace and numbers the tab (seen live: a tab read `1`). Only a name: a
         refusal, or a reply without the tab's id, changes nothing."""
         pane = reply_field(made, "root_pane", "pane_id")
         rename_tab(made["root_pane"].get("tab_id"), label)
@@ -676,7 +505,7 @@ class HerdrRuntime(object):
         """The workspace of repository `repo`'s own checkout (its top folder): the one herdr knows as that
         checkout, else the workspace of a pane in that folder; a new workspace named after the folder when
         there is none. herdr starts a new workspace with a shell pane: its id goes into list `made`, for the
-        caller to use or to close (seen live: an empty shell left in the repository after its job ended)."""
+        caller to use or to close (seen live: an empty shell left in the repository after its session ended)."""
         want = norm_path(repo)
         for w in workspaces if workspaces is not None else herdr("workspace", "list").get("workspaces", []):
             path = (w.get("worktree") or {}).get("checkout_path")
@@ -698,8 +527,8 @@ class HerdrRuntime(object):
         a new tab named `label` in the workspace already showing it (the user's, maybe: `worktree open`
         would rename it), else its own worktree workspace named `label`, which herdr shows under the
         repository's. A worktree herdr will not open there: a tab in the repository's workspace.
-        Returns id (that tab or workspace: what OKe closes with the job), place (its first pane), and spare:
-        the shell pane of a repository workspace opened for it, which OKe closes with the job (close_spare)."""
+        Returns id (that tab or workspace: what OKe closes with the session), place (its first pane), and spare:
+        the shell pane of a repository workspace opened for it, which OKe closes with the session (close_spare)."""
         workspaces = herdr("workspace", "list").get("workspaces", [])
         fresh = []
         ws = self.repo_space(root, workspaces, fresh)
@@ -732,16 +561,15 @@ class HerdrRuntime(object):
             return False  # gone already
         got = got.get("pane", {})
         if norm_path(got.get("cwd") or "") != norm_path(folder) or any(
-                a.get("pane_id") == pane for a in self.agents()):
+                a.get("pane_id") == pane for a in list_agents()):
             return False
         return herdr_or(False, "pane", "close", pane) is not False
 
-    def worktree_create(self, repo, branch, label, start=None, near=None):
+    def worktree_create(self, repo, branch, label, start=None):
         """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch
         starts at `start`, else HEAD; a worktree already there on `branch` is reused) and
         show it under the workspace of the repository's main checkout, opening that workspace first
-        when there is none (open_worktree). `near` is unused: the place follows the repository.
-        Returns id (the tab, or the workspace: to close it), path, place (its first pane)."""
+        when there is none (open_worktree). Returns id (the tab, or the workspace: to close it), path, place (its first pane)."""
         top = toplevel(repo)
         path = checkout_of(repo, branch)  # reused wherever it is
         if path is None:
@@ -752,18 +580,12 @@ class HerdrRuntime(object):
         out["path"] = path
         return out
 
-    def tab_ids(self):
-        """The ids of the tabs and workspaces open now (those with a pane)."""
-        panes = herdr("pane", "list").get("panes", [])
-        return set(p[k] for p in panes for k in ("tab_id", "workspace_id") if p.get(k))
-
     def worktree_places(self, repo, path, own=()):
         """What to close for the worktree at `path`: the ids in `own` (the tabs and the
-        fallback workspace OKe opened for the job) of the open tabs and workspaces whose panes
+        fallback workspace OKe opened for the session) of the open tabs and workspaces whose panes
         all sit at or under `path`. Both must hold: a tab the user opened in the worktree is not
         OKe's, and herdr reuses ids after a restart, so a stored id alone may be another's now.
-        Never a tab with a pane elsewhere: the PM's tab may hold a reviewer split in the
-        worktree."""
+        Never a tab with a pane elsewhere."""
         want = norm_path(path)
         panes = herdr("pane", "list").get("panes", [])
 
@@ -786,7 +608,7 @@ class HerdrRuntime(object):
     def worktree_close(self, wid):
         """Close tab or workspace `wid` (a tab id has ":t"; one already gone counts as closed).
         Pass only an id that worktree_places found: herdr closes any id it is given. The folder
-        stays (remove_checkout removes it)."""
+        stays (git_worktree_remove removes it)."""
         try:
             herdr("tab" if ":t" in wid else "workspace", "close", wid)
             wait_closed(wid)

@@ -1,5 +1,4 @@
-"""OKe's core: what the commands share. Paths and config, state.json and its locks, the feedback log and
-timed commands. It imports nothing of team mode."""
+"""OKe's core: what the commands share. Paths and config, locks and timed commands."""
 import errno
 import io
 import json
@@ -9,30 +8,10 @@ import shutil
 import signal
 import subprocess
 import tempfile
-import sys
 import time
 
 import files
 from files import write_text_atomic
-
-RUNTIME_NAMES = ("herdr", "bg")  # team mode's runtimes, by the name state.json keeps
-
-
-EMPTY_STATE = {"orchestrator": {}, "pms": {}, "jobs": {}}
-# more top-level keys state.json keeps when it has them:
-# "closing": job PMs that closed their own job, closed once their turn ended; "cleans": `job clean`s and
-# "archives": `job archive`s, that wait for a job PM to be gone
-KEPT_KEYS = ("closing", "cleans", "archives")
-
-
-CURRENT_COMMAND = []  # the running command's first words, for the feedback log (set by main)
-
-
-def fail(message):
-    sys.stderr.write(message + "\n")
-    if CURRENT_COMMAND:
-        log_feedback("cli", "%s: %s" % (CURRENT_COMMAND[0], message))
-    return 1
 
 
 def native_path(path, windows=None):
@@ -62,68 +41,25 @@ def oke_home():
     home = os.environ.get("OKE_HOME") or os.path.join(os.path.expanduser("~"), ".oke")
     home = os.path.abspath(native_path(home))
     if not os.path.isdir(home):
-        os.makedirs(home, 0o700)  # agents' settings copies hold the user's env tokens
+        os.makedirs(home, 0o700)  # owner-only: what OKe keeps is the user's
     return home
 
 
 def load_config():
-    home = oke_home()
+    """OKe's defaults with ~/.oke/config.json laid over them."""
     config = {
-        "models": {"pm": "opus", "reviewer": "opus"},
-        "lean_launch": True,  # PMs skip the user's plugins, hooks and MCP servers
-        # effortLevel per role ("low" .. "max"); a lean child of a role left out uses the default
-        "effort": {},
-        "theme": "disco",  # the band's characters: disco (default), slime, mushroom, cute-dog, cute-cat, ... (README lists all)
-        "statusline": True,  # OKe's row on the status line, under the user's own statusLine command
-        "icons": "emoji",  # its icons: emoji, nerd (a Nerd Font's Font Awesome glyphs), plain (characters any font has)
-        # a PM, worker or reviewer compacts at a task boundary only from this much context used
-        "compact_min_percent": 30,
-        # minutes a PM (with its workers and reviewers), or a job's worker and reviewer, may do nothing while
-        # they owe an answer before OKe tells the one above (the orchestrator, the PM)
-        "watch_minutes": 10,
         "ask_wait_seconds": 300,  # a work session's question hook waits this long for the orchestrator's answer
         "inbox_wait_seconds": 86400,  # how long a session's inbox watcher waits for a note
         "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
-        "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
-        # `learn`, basic mode's learning: learn.LEARN_DEFAULTS, which learn.settings lays it over
     }
-    user = read_json(os.path.join(home, "config.json"), {})
+    user = read_json(os.path.join(oke_home(), "config.json"), {})
     if isinstance(user, dict):
-        models = user.pop("models", None)
-        effort = user.pop("effort", None)
         config.update(user)
-        if isinstance(effort, dict):
-            config["effort"] = effort
-        if isinstance(models, dict):
-            config["models"].update(models)
     return config
 
 
-def read_header(path):
-    """Return the `key: value` lines above the first `---`, or None."""
-    text = read_text(path, None)
-    return None if text is None else parse_header(text)
-
-
-def parse_header(text):
-    """The `key: value` lines of `text` above its first `---` (a `seq` as a number), or None when it has none."""
-    header = {}
-    for line in text.splitlines():
-        if line.strip() == "---":
-            if "seq" in header:
-                try:
-                    header["seq"] = int(header["seq"])
-                except ValueError:
-                    pass
-            return header
-        if ":" in line:
-            key, value = line.split(":", 1)
-            header[key.strip()] = value.strip()
-    return None
-
-
 def write_json_atomic(path, obj):
-    # fsync: a crash must not leave state.json empty
+    # fsync: a crash must not leave the file empty
     write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + u"\n", fsync=True)
 
 
@@ -146,50 +82,8 @@ def read_json(path, default):
         return default
 
 
-def state_path():
-    return os.path.join(oke_home(), "state.json")
-
-
-class StateError(Exception):
+class LockError(Exception):
     pass
-
-
-def load_state(recover=False):
-    """Only `oke status` (run by the orchestrator, the single writer) passes
-    recover=True and may set a broken state.json aside."""
-    path = state_path()
-    state = json.loads(json.dumps(EMPTY_STATE))
-    if not os.path.exists(path):
-        return state
-    try:
-        text = files.read_text(path)  # tried again while a writer swaps it in (Windows)
-    except (IOError, OSError) as e:
-        raise StateError("cannot read state.json right now: %s" % e)
-    except ValueError:
-        text = ""  # no UTF-8: unreadable, as text that is no JSON is
-    try:
-        loaded = json.loads(text)
-        if not isinstance(loaded, dict):
-            raise ValueError("not an object")
-    except ValueError:
-        if not recover:
-            raise StateError("state.json is unreadable: run `$OKE status` in the orchestrator")
-        os.replace(path, path + ".bad")
-        state["_recovered"] = True
-        return state
-    for key in EMPTY_STATE:
-        if isinstance(loaded.get(key), dict):
-            state[key] = loaded[key]
-    if loaded.get("runtime") in RUNTIME_NAMES:
-        state["runtime"] = loaded["runtime"]
-    for key in KEPT_KEYS:
-        if key in loaded:
-            state[key] = loaded[key]
-    return state
-
-
-def save_state(state):
-    write_json_atomic(state_path(), dict((k, v) for k, v in state.items() if k != "_recovered"))
 
 
 def lock_path(name):
@@ -219,15 +113,10 @@ def try_lock(name):
         os.close(fd)
         if e.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK, errno.EDEADLK):
             return False  # held by another process (msvcrt says EACCES or EDEADLK)
-        raise StateError("cannot lock %s (%s): OKE_HOME needs a file system with locks "
-                         "(an NFS home without lockd fails here)" % (path, e))
+        raise LockError("cannot lock %s (%s): OKE_HOME needs a file system with locks "
+                        "(an NFS home without lockd fails here)" % (path, e))
     _lock_fds[path] = fd
     return True
-
-
-def holds(name):
-    """True when this process holds lock `name`."""
-    return lock_path(name) in _lock_fds
 
 
 def wait_lock(name, timeout):
@@ -255,29 +144,21 @@ def unlock(name):
 
 
 class locked(object):
-    """Hold a lock around a read-modify-write of state.json: the
-    mods' ticks, spawn and the orchestrator all write them now."""
+    """Hold lock `name` around a read-modify-write of a state file (work.json: `locked("work")`)."""
 
-    def __init__(self, name="records", timeout=30):
+    def __init__(self, name, timeout=30):
         self.name, self.timeout = name, timeout
 
     def __enter__(self):
         if not wait_lock(self.name, self.timeout):
-            raise StateError("lock %s is held by another OKe process" % self.name)
+            raise LockError("lock %s is held by another OKe process" % self.name)
 
     def __exit__(self, *exc):
         unlock(self.name)
 
 
-def slug(text, limit=24):
-    s = re.sub(r"[^a-z0-9-]", "-", text.lower())
-    s = re.sub(r"-+", "-", s).strip("-")
-    if not s or not s[0].isalpha():
-        s = "x" + s
-    return s[:limit].rstrip("-")
-
-
 def plugin_root():
+    """The folder holding .claude-plugin/plugin.json: the one above bin/."""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -288,149 +169,6 @@ def claude_config_dir():
 def user_json(path):
     data = read_json(path, {})
     return data if isinstance(data, dict) else {}
-
-
-ICON_SETS = ("emoji", "nerd", "plain")
-
-
-# bytes of feedback.jsonl the repeat check reads, not the whole log: 50 entries of the longest text (500
-# characters, at most 4 bytes each in UTF-8) with their other fields fit
-FEEDBACK_TAIL = 128 * 1024
-FEEDBACK_REPEAT = 600  # seconds: the same line of the same kind within this is counted once
-
-
-def log_crash(where, e):
-    """A failure OKe goes on without (a hook, an optional part of a screen), kept as OKe feedback so it is
-    seen and fixed, never silent. Never raises."""
-    return log_feedback("cli", "%s failed: %s: %s" % (where, type(e).__name__, e))
-
-
-def feedback_path():
-    return os.path.join(oke_home(), "feedback.jsonl")
-
-
-def read_feedback(tail=None):
-    """The entries of ~/.oke/feedback.jsonl, oldest first (a torn or hand-edited line is skipped). `tail`: read
-    only the file's last `tail` bytes, for a caller that wants the newest entries of a log that only grows."""
-    entries = []
-    try:
-        with io.open(feedback_path(), "rb") as f:
-            if tail is not None:
-                f.seek(0, os.SEEK_END)
-                start = max(0, f.tell() - tail)
-                f.seek(start)
-                if start:
-                    f.readline()  # most likely the end of a line cut in two: not an entry
-            for line in f:
-                try:
-                    e = json.loads(line.decode("utf-8", "replace"))
-                except ValueError:
-                    continue
-                if isinstance(e, dict):
-                    entries.append(e)
-    except (IOError, OSError):
-        pass
-    return entries
-
-
-def log_feedback(kind, text, who=None, job=None):
-    """One line of OKe feedback (a problem or wish about OKe itself) into ~/.oke/feedback.jsonl, local only.
-    The same kind and text within FEEDBACK_REPEAT is skipped. Never raises: a log must not stop the work."""
-    text = " ".join(str(text or "").split())[:500]
-    if not text:
-        return False
-    try:
-        path = feedback_path()
-        now = time.time()
-        for old in read_feedback(FEEDBACK_TAIL)[-50:]:
-            if old.get("kind") == kind and old.get("text") == text \
-                    and isinstance(old.get("ts"), (int, float)) and now - old["ts"] < FEEDBACK_REPEAT:
-                return False
-        entry = {"ts": round(now), "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)),
-                 "kind": kind, "text": text}
-        if who:
-            entry["from"] = who
-        if job:
-            entry["job"] = job
-        if not os.path.isdir(os.path.dirname(path)):
-            os.makedirs(os.path.dirname(path))
-        with io.open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        return True
-    except Exception:  # noqa: BLE001 - a torn or hand-edited log line must never stop a command
-        return False
-
-
-def pm_dir(name):
-    """A PM's own folder, also its session's working folder."""
-    return os.path.join(oke_home(), "pms", name)
-
-
-PM_NAME = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
-
-
-def pm_name_problem(name):
-    """Why `name` cannot name a PM, or None."""
-    if not PM_NAME.match(name or ""):
-        return "bad PM name %r: lowercase letters, digits and -, at most 24, starting with a letter" % name
-    if name in ("orchestrator", ORCH_NAME, "shared") or re.search(r"-(w\d+|rv\d*)$", name):
-        return ("PM name %r is taken by OKe (the orchestrator, the shared wiki, or a worker or reviewer name)"
-                % name)
-    return None
-
-
-def under(path, folder):
-    path, folder = path.rstrip("/"), folder.rstrip("/")  # a drive root c:/ compares as c:
-    return path == folder or path.startswith(folder + "/")
-
-
-def real_dir(path):
-    """`path` normalized with its links resolved, as git resolves a checkout's top (on Windows, realpath
-    also makes 8.3 short names such as KNOWLE~1 long)."""
-    return normalize_path(os.path.realpath(os.path.abspath(native_path(path))))
-
-
-def write_pm_assignment(state, name, bump=True):
-    """The PM's standing assignment, which OKe keeps: who it is, written again at each start (`bump` False keeps its seq)."""
-    folder = pm_dir(name)
-    if not os.path.isdir(folder):
-        os.makedirs(folder)
-    path = os.path.join(folder, "assignment.md")
-    old = (read_header(path) or {}).get("seq")
-    if not bump and isinstance(old, int):
-        old -= 1
-    lines = [u"agent: %s" % name, u"role: pm", u"parent: orchestrator",
-             u"cwd: %s" % folder.replace("\\", "/"),
-             u"seq: %d" % ((old + 1) if isinstance(old, int) else 1), u"---", u"## Goal",
-             u"You are PM %s." % name]
-    write_text_atomic(path, u"\n".join(lines).rstrip(u"\n") + u"\n")
-    return path
-
-
-ORCH_NAME = "oke-orch"
-
-
-def all_keys(state):
-    """Every PM name: those that exist, and those a job still names."""
-    return sorted(set(state["pms"]) | set(j.get("pm") for j in state["jobs"].values() if j.get("pm")))
-
-
-def records(state):
-    """Every recorded OKe agent as (role, name, key, record): the orchestrator, and each job's PM session
-    (role "pm", name the job's name, key the job's role: `jobs[job]["session"]`)."""
-    out = [("orchestrator", "orchestrator", None, state["orchestrator"])]
-    for job in sorted(state["jobs"]):
-        info = state["jobs"][job]
-        rec = info.get("session") if isinstance(info, dict) else None
-        if isinstance(rec, dict) and rec.get("agent"):
-            out.append(("pm", job, info.get("pm"), rec))
-    return out
-
-
-def stdin_text():
-    """What a caller piped in (`-`), read as UTF-8 whatever the console's code page is."""
-    data = getattr(sys.stdin, "buffer", sys.stdin).read()
-    return data.decode("utf-8-sig", "replace") if isinstance(data, bytes) else data
 
 
 GIT_TIMEOUT = 300  # seconds for one git command OKe runs itself
@@ -474,8 +212,7 @@ def child_env():
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS")
     keep_prefix = ("CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_", "CLAUDE_CODE_DISABLE_")
     return dict((k, v) for k, v in os.environ.items()
-                if k not in ("OKE_FOLDER", "OKE_ROLE") and (k in keep or k.startswith(keep_prefix)
-                                          or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT"))))
+                if k in keep or k.startswith(keep_prefix) or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT")))
 
 
 def run_timed(argv, timeout=GIT_TIMEOUT, input=None, **kw):

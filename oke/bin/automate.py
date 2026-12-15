@@ -414,12 +414,10 @@ def run_status(folder):
     return line, failed
 
 
-def cmd(args, home=None, native=None):
-    """`oke automate ...`: prints JSON (run prints its log line). Returns the exit code.
-    `native` turns a Git Bash /c/x path into one Windows takes. Both default to core's; team.py still passes
-    them, from before automate imported core."""
-    home = home or oke_home()
-    native = native or native_path
+def cmd(args):
+    """`oke automate ...`: prints JSON (run prints its log line). Returns the exit code."""
+    home = oke_home()
+    native = native_path  # a Git Bash /c/x path as one Windows takes
     try:
         if args.action == "run":
             target = args.target
