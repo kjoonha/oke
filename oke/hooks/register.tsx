@@ -517,9 +517,6 @@ async function tick($: any, fresh = false) {
     icons = typeof out.icons === 'string' ? out.icons : icons
     pmStats = out.self && typeof out.self === 'object' ? out.self : null
     agentName = out.agent ?? null
-    // every folder in the names the guards compare (the tool call's paths are rewritten to them):
-    // oke.py resolves some through their links (seen live: a PM refused its own job folder)
-    if (folder) folder = canonPaths(folder, aliases)
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
     // the role a job PM works for: its wiki is the one its workers get. The tick may name it (`pm`); else the
     // board row (its role's) that holds its job
@@ -1908,7 +1905,9 @@ export const register: Register = on => {
   on('tool.call', async ($, e: any, next) => {
       if (aliases.length) {
         const fix: Record<string, string> = {}
-        for (const k of ['file_path', 'notebook_path', 'path', 'command']) {
+        // the file guards (stateDenied, reviewFilesDenied) compare these with OKe's home as OKe names it. A
+        // command, or a search tool's `path`, is compared by no guard since d9dfb50 and 7e47edc: it runs as written
+        for (const k of ['file_path', 'notebook_path']) {
           if (typeof e[k] === 'string' && canonPaths(e[k], aliases) !== e[k]) fix[k] = canonPaths(e[k], aliases)
         }
         if (Object.keys(fix).length) e = { ...e, ...fix }
