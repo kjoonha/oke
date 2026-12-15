@@ -558,6 +558,24 @@ def timed_out(p):
     return bool(getattr(p, "timed_out", False))
 
 
+def text_of(data):
+    """A child's output as text, with Unix line ends."""
+    return data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def git(*args, **kw):
+    """(exit code, stdout, stderr) of `git <args>`, stopped after GIT_TIMEOUT: a git that hangs (a
+    credential prompt, a lock) must not freeze OKe. One that was stopped says so in its stderr."""
+    timeout = kw.pop("timeout", GIT_TIMEOUT)
+    p = run_timed(["git"] + list(args), timeout, stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    err = text_of(p.stderr)
+    if timed_out(p):
+        err = (err.rstrip() + "\n" if err.strip() else "") + "git %s did not answer in %d s: OKe stopped it" % (
+            " ".join(args[:2]), timeout)
+    return p.returncode, text_of(p.stdout), err
+
+
 def call_timed(argv, timeout=GIT_TIMEOUT, **kw):
     """subprocess.call with a time limit: TIMED_OUT when it ran over (it is killed)."""
     try:

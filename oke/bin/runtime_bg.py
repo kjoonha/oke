@@ -13,9 +13,9 @@ import re
 import subprocess
 import time
 
-from core import child_env, claude_argv, read_json, run_timed, timed_out
+from core import child_env, claude_argv, git, read_json, run_timed, text_of, timed_out
 from files import write_private
-from runtime_herdr import HerdrError, git, git_worktree_add, text_of
+from runtime_herdr import HerdrError, git_worktree_add
 
 # terminal escapes in `claude logs`: CSI, OSC (ended by BEL or ST), and two-byte ones
 ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")

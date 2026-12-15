@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 
-from core import GIT_TIMEOUT, log_feedback, run_timed, timed_out
+from core import git, log_feedback, run_timed, text_of, timed_out
 
 # herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
 # worktree workspaces; an older herdr is named by `oke status` (missing_commands)
@@ -50,24 +50,6 @@ def run_herdr(args):
         raise HerdrError("herdr_unavailable", "herdr %s did not answer in %d s"
                          % (" ".join(args[:2]), HERDR_TIMEOUT))
     return p.returncode, text_of(p.stdout), text_of(p.stderr)
-
-
-def text_of(data):
-    """A child's output as text, with Unix line ends."""
-    return data.decode("utf-8", "replace").replace("\r\n", "\n")
-
-
-def git(*args, **kw):
-    """(exit code, stdout, stderr) of `git <args>`, stopped after GIT_TIMEOUT: a git that hangs (a
-    credential prompt, a lock) must not freeze OKe. One that was stopped says so in its stderr."""
-    timeout = kw.pop("timeout", GIT_TIMEOUT)
-    p = run_timed(["git"] + list(args), timeout, stdin=subprocess.DEVNULL,
-                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
-    err = text_of(p.stderr)
-    if timed_out(p):
-        err = (err.rstrip() + "\n" if err.strip() else "") + "git %s did not answer in %d s: OKe stopped it" % (
-            " ".join(args[:2]), timeout)
-    return p.returncode, text_of(p.stdout), err
 
 
 def parse_json(text):
