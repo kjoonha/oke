@@ -3,9 +3,11 @@ import argparse
 import json
 import sys
 
+import core
+import inbox
 import work
 
-WORDS = ("sessions", "level", "handoff")
+WORDS = ("sessions", "level", "handoff", "inbox")
 
 
 class Parser(argparse.ArgumentParser):
@@ -31,6 +33,11 @@ def build_parser():
     ho.add_argument("value", nargs="?")
     ho.add_argument("--default", metavar="on|off", help="the setting of new sessions")
     ho.set_defaults(func=cmd_handoff)
+    ib = sub.add_parser("inbox", help="a session's note inbox")
+    ibs = ib.add_subparsers(dest="inbox_cmd")
+    iw = ibs.add_parser("wait", help="wait for notes; print them to stderr and exit 2 (wakes the session)")
+    iw.add_argument("owner", help="a work session name, or orchestrator")
+    iw.set_defaults(func=cmd_inbox_wait)
     return parser
 
 
@@ -110,6 +117,23 @@ def cmd_handoff(args):
         return 0
     work.set_handoff(args.name, parse_on_off(args.value))
     return 0
+
+
+def cmd_inbox_wait(args):
+    seconds = core.load_config().get("inbox_wait_seconds", 86400)
+    notes = inbox.wait(args.owner, float(seconds))
+    if not notes:
+        return 0
+    data = inbox.render(notes).encode("utf-8")
+    # The waking hook reads stderr bytes as UTF-8; print would garble Korean on a cp949 console.
+    buf = getattr(sys.stderr, "buffer", None)
+    if buf is not None:
+        buf.write(data)
+        buf.flush()
+    else:
+        sys.stderr.write(data.decode("utf-8"))
+        sys.stderr.flush()
+    return 2
 
 
 def main(argv):

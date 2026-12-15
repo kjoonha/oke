@@ -7,7 +7,7 @@ The orchestration words run in cli.py; every other command runs in team.py
 import io
 import sys
 
-NEW_WORDS = ("sessions", "level", "handoff")
+NEW_WORDS = ("sessions", "level", "handoff", "inbox")
 
 
 def main(argv=None):
