@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
+import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied, textDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -1889,7 +1889,7 @@ test('the board takes a color scheme theme\'s colors, and gives each PM a coat o
 test('an OKe subagent is told how to log a problem with OKe itself', () => {
   const line = feedbackLine('"py" "C:/oke/bin/oke.py"')
   expect(line.startsWith('## OKe feedback\nIf OKe itself')).toBe(true)
-  expect(line).toContain('`"py" "C:/oke/bin/oke.py" feedback --from <your role> --job <job> "<what happened>"`')
+  expect(line).toContain("`\"py\" \"C:/oke/bin/oke.py\" feedback --from <your role> --job <job> '<what happened>'`")
   expect(line).toContain('go on with your work')
 })
 
@@ -2142,4 +2142,37 @@ test('an unquoted heredoc whose text holds a backtick or $( is refused; a quoted
   // the second of two heredocs on a line, and a quoted body whose text names another heredoc
   expect(heredocDenied("cat <<'A' <<B\n`a`\nA\n`b`\nB")).not.toBeNull()
   expect(heredocDenied("cat <<'A'\ncat <<B\n`b`\nB\nA")).toBeNull()
+})
+
+test('text for OKe that the shell would change is refused: unquoted heredoc, double quotes, PowerShell', () => {
+  const oke = 'python3 "/home/u/oke/bin/oke.py"'
+  const bash = (c: string) => textDenied('Bash', c)
+  const ps = (c: string) => textDenied('PowerShell', c)
+  // an unquoted heredoc: $50, $NAME and \ escapes are changed even with no backtick (seen live: "over 0")
+  expect(bash(`${oke} job note fix-a --stdin <<EOF\n10% off orders over $50\nEOF`)).toContain("<<'EOF'")
+  expect(bash(`${oke} job note fix-a --stdin <<EOF\npath C:\\\\Users\nEOF`)).not.toBeNull()
+  expect(bash(`${oke} job note fix-a --stdin <<'EOF'\nover $50, \`x\`, $(y \\\\\nEOF`)).toBeNull()
+  expect(bash(`${oke} job note fix-a --stdin <<EOF\nplain words\nEOF`)).toBeNull()
+  // another command keeps its $NAME: only backticks and $( are refused there
+  expect(bash('cat <<EOF > a.sh\nexport P=$HOME\nEOF')).toBeNull()
+  expect(bash('cat <<EOF > a.md\nrun `x`\nEOF')).not.toBeNull()
+  // double quotes: a code span, $( ) or $5 is refused; escaped ones, single quotes, paths and $HOME pass
+  expect(bash(`${oke} feedback --from pm "Run \`pytest -q\` first"`)).toContain('single quotes')
+  expect(bash(`${oke} job note fix-a --text "costs $5 now"`)).not.toBeNull()
+  expect(bash(`${oke} job note fix-a --text "see $(date)"`)).not.toBeNull()
+  expect(bash(`${oke} feedback --from pm 'Run \`pytest -q\` for $5'`)).toBeNull()
+  expect(bash(`${oke} job note fix-a --text "Run \\\`x\\\` for \\$5"`)).toBeNull()
+  expect(bash(`${oke} job path fix-a --path "$HOME/work/shop"`)).toBeNull()
+  expect(bash('echo "Run `x`"')).toBeNull()  // not OKe's text
+  // a double quote inside a quoted heredoc's text is no argument
+  expect(bash(`${oke} job note fix-a --stdin <<'EOF'\nhe said "use \`x\`"\nEOF`)).toBeNull()
+  // PowerShell: @"..."@ and double quotes expand; @'...'@ and single quotes do not; `" is an escaped quote
+  expect(ps(`@"\nover $50, \`x\`\n"@ | & ${oke} job note fix-a --stdin`)).toContain("@'")
+  expect(ps(`@'\nover $50, \`x\`\n'@ | & ${oke} job note fix-a --stdin`)).toBeNull()
+  expect(ps(`& ${oke} feedback --from pm "Run \`pytest\` first"`)).not.toBeNull()
+  expect(ps(`& ${oke} feedback --from pm "costs $5"`)).not.toBeNull()
+  expect(ps(`& ${oke} feedback --from pm "he said \`"hi\`""`)).toBeNull()
+  expect(ps(`& ${oke} feedback --from pm 'Run \`pytest\` for $5'`)).toBeNull()
+  expect(ps(`& ${oke} job path fix-a --path "$env:USERPROFILE\\shop"`)).toBeNull()
+  expect(ps('Write-Output "Run `x`"')).toBeNull()  // not OKe's text
 })

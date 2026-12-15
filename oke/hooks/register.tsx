@@ -220,7 +220,7 @@ export function wantsSnapshot(e: any): boolean {
 
 /** The line every OKe subagent gets: how to log a problem with OKe itself (`cmd` runs `oke.py`). */
 export function feedbackLine(cmd: string): string {
-  return `## OKe feedback\nIf OKe itself gets in your way (a tool you needed was not given, an OKe rule or command blocked or misled you), log one line with \`${cmd} feedback --from <your role> --job <job> "<what happened>"\` (in PowerShell, put \`& \` before it) and go on with your work. Only problems with OKe, not with the task.`
+  return `## OKe feedback\nIf OKe itself gets in your way (a tool you needed was not given, an OKe rule or command blocked or misled you), log one line with \`${cmd} feedback --from <your role> --job <job> '<what happened>'\` (in PowerShell, put \`& \` before it) and go on with your work. Only problems with OKe, not with the task.`
 }
 
 /** Log one automatic OKe feedback line (a guard's refusal); fire and forget, never throws. */
@@ -943,14 +943,24 @@ const QUESTIONS = ['question', 'blocked', 'failed', 'handover', 'plan', 'design'
 const HEREDOC_DENY = "OKe refused this command: a heredoc with an unquoted delimiter (<<EOF) runs what its text holds " +
   "in backticks or $( ) as commands, so the text changes, and Claude Code may stop to ask the user about it. " +
   "Send the same command again with the delimiter quoted (<<'EOF'); nothing else changes."
+const OKE_HEREDOC_DENY = "OKe refused this command: its text goes in a heredoc with an unquoted delimiter (<<EOF), where " +
+  "the shell changes it ($50 and $NAME are replaced, backticks and $( ) run as commands, \\ escapes are read). " +
+  "Send the same command again with the delimiter quoted (<<'EOF'); nothing else changes."
+const OKE_QUOTED_DENY = "OKe refused this command: the shell changes text in double quotes (backticks and $( ) run as " +
+  "commands, $5 is replaced). Put the text in single quotes instead ('...', a ' in it written '\\''), or, for a " +
+  "command that reads `--text -` (`job note`: `--stdin`), on stdin after a quoted heredoc (<<'EOF')."
+const OKE_PS_DENY = "OKe refused this command: PowerShell changes text in @\"...\"@ and in double quotes ($name and $( ) " +
+  "are replaced, backticks are escapes). Put the text in single quotes instead ('...', a ' in it doubled ''), or, " +
+  "for a command that reads `--text -` (`job note`: `--stdin`), pipe it from a single-quoted here-string: @' on its " +
+  "own line, the text, '@ at the start of a line, then `| & <the same oke command>`."
 
-/** The refusal for a bash command with a heredoc whose delimiter is unquoted and whose text holds a backtick or
- * `$(`, else null. The shell runs those as commands (markdown's code spans become commands), and a text the
- * shell reads differently than Claude Code parsed it stops the session at a permission question that bypass
- * mode does not skip. A quoted delimiter (<<'EOF', <<"EOF", <<\EOF) keeps the text as it is. */
-export function heredocDenied(command: string): string | null {
+/** A bash command's heredocs (their bodies, and whether the delimiter was quoted) and its other lines. */
+function heredocsOf(command: string): { bodies: { quoted: boolean, text: string }[], rest: string } {
   const lines = command.split('\n')
+  const bodies: { quoted: boolean, text: string }[] = []
+  const rest: string[] = []
   for (let i = 0; i < lines.length; i++) {
+    rest.push(lines[i])
     // a shift in arithmetic, $((1<<2)) or ((x << y)), is no heredoc: its `<<` sits inside an unclosed `((`
     const inMath = (at: number) => {
       const before = lines[i].slice(0, at)
@@ -962,14 +972,98 @@ export function heredocDenied(command: string): string | null {
     // a line's heredocs take the lines after it, one body after the other
     let j = i + 1
     for (const m of ops) {
-      const quoted = /['"\\]/.test(m[2])
       const delim = m[2].replace(/['"\\]/g, '')
       const body: string[] = []
       while (j < lines.length && (m[1] ? lines[j].replace(/^\t+/, '') : lines[j]).replace(/\r$/, '') !== delim) body.push(lines[j++])
       j++
-      if (!quoted && /`|\$\(/.test(body.join('\n'))) return HEREDOC_DENY
+      bodies.push({ quoted: /['"\\]/.test(m[2]), text: body.join('\n') })
     }
     i = j - 1
+  }
+  return { bodies, rest: rest.join('\n') }
+}
+
+/** The refusal for a bash command with a heredoc whose delimiter is unquoted and whose text holds a backtick or
+ * `$(`, else null. The shell runs those as commands (markdown's code spans become commands), and a text the
+ * shell reads differently than Claude Code parsed it stops the session at a permission question that bypass
+ * mode does not skip. A quoted delimiter (<<'EOF', <<"EOF", <<\EOF) keeps the text as it is. `oke`: the
+ * command runs OKe, whose text is never meant for the shell: any `$`, backtick or backslash in it is refused. */
+export function heredocDenied(command: string, oke = false): string | null {
+  for (const b of heredocsOf(command).bodies) {
+    if (b.quoted) continue
+    if (oke && /[`$\\]/.test(b.text)) return OKE_HEREDOC_DENY
+    if (/`|\$\(/.test(b.text)) return HEREDOC_DENY
+  }
+  return null
+}
+
+/** The text of each double-quoted string in bash `s` (outside single quotes and comments), escapes kept. */
+function bashDoubleQuoted(s: string): string[] {
+  const out: string[] = []
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') i++
+    else if (c === "'") { const j = s.indexOf("'", i + 1); i = j < 0 ? s.length : j }
+    else if (c === '#' && (i === 0 || /\s/.test(s[i - 1]))) { const j = s.indexOf('\n', i); i = j < 0 ? s.length : j }
+    else if (c === '"') {
+      let j = i + 1
+      while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1
+      out.push(s.slice(i + 1, j))
+      i = j
+    }
+  }
+  return out
+}
+
+/** PowerShell `s`: the bodies of its @"..."@ here-strings, and the text of its other double-quoted strings. */
+function psStrings(s: string): { expanding: string[], quoted: string[] } {
+  const expanding: string[] = []
+  const rest: string[] = []
+  const lines = s.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const open = /@(["'])\s*\r?$/.exec(lines[i])
+    rest.push(open ? lines[i].slice(0, open.index) : lines[i])
+    if (!open) continue
+    const body: string[] = []
+    let j = i + 1
+    while (j < lines.length && !lines[j].startsWith(open[1] + '@')) body.push(lines[j++])
+    if (open[1] === '"') expanding.push(body.join('\n'))
+    if (j < lines.length) rest.push(lines[j].slice(2))
+    i = j
+  }
+  const quoted: string[] = []
+  const r = rest.join('\n')
+  for (let i = 0; i < r.length; i++) {
+    const c = r[i]
+    if (c === '`') i++
+    else if (c === "'") { let j = i + 1; while (j < r.length && !(r[j] === "'" && r[j + 1] !== "'")) j += r[j] === "'" ? 2 : 1; i = j }
+    else if (c === '#' && (i === 0 || /\s/.test(r[i - 1]))) { const j = r.indexOf('\n', i); i = j < 0 ? r.length : j }
+    else if (c === '"') {
+      let j = i + 1
+      while (j < r.length && !(r[j] === '"' && r[j + 1] !== '"')) j += r[j] === '`' || r[j] === '"' ? 2 : 1
+      quoted.push(r.slice(i + 1, j))
+      i = j
+    }
+  }
+  return { expanding, quoted }
+}
+
+/** The refusal for a shell command whose text the shell would change before it reaches OKe (or, for any
+ * command, a heredoc that would stop the session at Claude Code's question: heredocDenied), else null. */
+export function textDenied(tool: string, command: string, bin?: string): string | null {
+  const oke = runsOke(command, bin)
+  if (tool === 'Bash' || tool === 'Monitor') {
+    const heredoc = heredocDenied(command, oke)
+    if (heredoc || !oke) return heredoc
+    // a code span, $( ) or $5 in a double-quoted argument: escaped ones (\`, \$) are kept as they are
+    const bad = bashDoubleQuoted(heredocsOf(command).rest).some(t => /`|\$\(|\$\d/.test(t.replace(/\\[\s\S]/g, '')))
+    return bad ? OKE_QUOTED_DENY : null
+  }
+  if (tool === 'PowerShell' && oke) {
+    const { expanding, quoted } = psStrings(command)
+    if (expanding.some(t => /[`$]/.test(t))) return OKE_PS_DENY
+    // `" is the escaped quote: only another backtick is a code span's
+    if (quoted.some(t => /`(?!")|\$\(|\$\d/.test(t))) return OKE_PS_DENY
   }
   return null
 }
@@ -1940,10 +2034,10 @@ export const register: Register = on => {
           return refuse(`${e.tool} refused to ${role}${sub ? ' subagent' : ''}: ${denied}`, denied)
         }
       }
-      if (role && (e.tool === 'Bash' || e.tool === 'Monitor') && typeof e.command === 'string') {
-        const denied = heredocDenied(e.command)
+      if (role && SHELL_TOOLS.includes(e.tool) && typeof e.command === 'string') {
+        const denied = textDenied(e.tool, e.command, okeBin($))
         if (denied) {
-          return refuse(`${e.tool} refused to ${role}${sub ? ' subagent' : ''}: unquoted heredoc`, denied)
+          return refuse(`${e.tool} refused to ${role}${sub ? ' subagent' : ''}: text the shell would change`, denied)
         }
       }
       if (role === 'pm' && e.tool === 'SendMessage' && typeof e.to === 'string' && e.to) {
