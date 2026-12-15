@@ -1504,17 +1504,7 @@ def cmd_export(args):
     if not bundle["soul"] and not bundle["memory"] and not bundle["rules"] and not bundle["pages"]:
         sys.stderr.write("warning: PM %s's wiki at %s is empty: the bundle holds nothing\n"
                          % (args.name, folder.replace("\\", "/")))
-    if not args.output:
-        sys.stdout.write(text)
-        return 0
-    try:
-        with io.open(args.output, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-    except (IOError, OSError) as e:
-        return core.fail("cannot write %s: %s" % (args.output, e))
-    print(json.dumps({"name": args.name, "file": args.output, "memory": len(bundle["memory"]),
-                      "pages": len(bundle["pages"])}, ensure_ascii=False))
-    return 0
+    return write_export(args, text, {"memory": len(bundle["memory"]), "pages": len(bundle["pages"])})
 
 
 def export_agents_md(args, folder):
@@ -1536,6 +1526,11 @@ def export_agents_md(args, folder):
             parts += ["## %s" % n[:-3].replace("-", " "), ""] + (["Read when: " + head, ""] if head else []) + \
                      [l for l in (lines[1:] if head else lines)] + [""]
     text = NL.join(parts).rstrip() + NL
+    return write_export(args, text, {"format": "agents-md", "memory": len(memory), "pages": len(w.pages(folder))})
+
+
+def write_export(args, text, counts):
+    """`text` to stdout, or to `--output` and then one JSON line: the PM, the file and `counts`."""
     if not args.output:
         sys.stdout.write(text)
         return 0
@@ -1544,8 +1539,7 @@ def export_agents_md(args, folder):
             f.write(text)
     except (IOError, OSError) as e:
         return core.fail("cannot write %s: %s" % (args.output, e))
-    print(json.dumps({"name": args.name, "file": args.output, "format": "agents-md", "memory": len(memory),
-                      "pages": len(w.pages(folder))}, ensure_ascii=False))
+    print(json.dumps(dict({"name": args.name, "file": args.output}, **counts), ensure_ascii=False))
     return 0
 
 
@@ -1955,11 +1949,8 @@ def newest_learned(count):
 
 def same_local_day(stamp, day):
     """Whether a UTC log stamp falls on local date `day` (a time.strftime("%Y-%m-%d") string)."""
-    try:
-        t = calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ"))
-    except ValueError:
-        return False
-    return time.strftime("%Y-%m-%d", time.localtime(t)) == day
+    t = parse_stamp(stamp)
+    return t is not None and time.strftime("%Y-%m-%d", time.localtime(t)) == day
 
 
 def memory_use(pm):
