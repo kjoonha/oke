@@ -13,7 +13,7 @@ import stat
 import subprocess
 import time
 
-from core import GIT_TIMEOUT, run_timed, timed_out
+from core import git, log_feedback, run_timed, text_of, timed_out
 
 # herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start (start_agent relies on it), and
 # worktree workspaces; an older herdr is named by `oke status` (missing_commands)
@@ -52,24 +52,6 @@ def run_herdr(args):
     return p.returncode, text_of(p.stdout), text_of(p.stderr)
 
 
-def text_of(data):
-    """A child's output as text, with Unix line ends."""
-    return data.decode("utf-8", "replace").replace("\r\n", "\n")
-
-
-def git(*args, **kw):
-    """(exit code, stdout, stderr) of `git <args>`, stopped after GIT_TIMEOUT: a git that hangs (a
-    credential prompt, a lock) must not freeze OKe. One that was stopped says so in its stderr."""
-    timeout = kw.pop("timeout", GIT_TIMEOUT)
-    p = run_timed(["git"] + list(args), timeout, stdin=subprocess.DEVNULL,
-                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
-    err = text_of(p.stderr)
-    if timed_out(p):
-        err = (err.rstrip() + "\n" if err.strip() else "") + "git %s did not answer in %d s: OKe stopped it" % (
-            " ".join(args[:2]), timeout)
-    return p.returncode, text_of(p.stdout), err
-
-
 def parse_json(text):
     try:
         data = json.loads(text)
@@ -94,6 +76,17 @@ def herdr(*args):
     if data is None or "error" in data:
         raise_herdr_error(code, out, err)
     return data.get("result", {})
+
+
+def herdr_or(default, *args):
+    """herdr(*args), or `default` when herdr refuses the call (a pane gone, a worktree it will not open). An
+    unreachable herdr still raises: a caller must not take a dead herdr for a plain no."""
+    try:
+        return herdr(*args)
+    except HerdrError as e:
+        if e.code == "herdr_unavailable":
+            raise
+        return default
 
 
 def herdr_text(*args):
@@ -176,7 +169,9 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
     info = herdr("agent", "get", agent).get("agent", {})
     if info.get("agent_status") in ("idle", "done"):
         # Seen live: the prompt text sat in the input box with its Enter lost.
-        # Enter on an empty input does nothing, so one more is safe.
+        # Enter on an empty input does nothing, so one more is safe. Logged: once ba763dd waits for claude to be
+        # done starting, this may never happen again, and the feedback log says whether it does.
+        log_feedback("herdr", "the first prompt of %s needed a second Enter" % agent, job=agent)
         herdr("agent", "send-keys", agent, "enter")
         try:
             herdr("agent", "wait", agent, "--until", "working", "--until", "blocked", "--timeout", "20000")
@@ -196,6 +191,7 @@ def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: No
         info = herdr("agent", "get", agent).get("agent", {})
         if info.get("agent_status") not in ("idle", "done"):
             continue  # still starting, or at a dialog: herdr refuses a prompt now; look again
+        log_feedback("herdr", "the first prompt of %s was lost and typed again" % agent, job=agent)  # as the Enter
         try:
             herdr("agent", "prompt", agent, prompt,
                   "--wait", "--until", "working", "--until", "blocked", "--timeout", "20000")
@@ -270,14 +266,23 @@ def terminal_of(pane):
         return None
 
 
+def tab_of(pane):
+    """herdr's id of the tab pane `pane` is in, or None."""
+    return herdr("pane", "get", pane).get("pane", {}).get("tab_id")
+
+
+def rename_tab(tab, label):
+    """Name tab `tab` (None: no tab known) `label`. Only a name: any refusal is ignored, and a herdr gone
+    is said by the next call."""
+    if tab:
+        try:
+            herdr("tab", "rename", tab, label)
+        except HerdrError:
+            pass
+
+
 def pane_exists(pane):
-    try:
-        herdr("pane", "get", pane)
-        return True
-    except HerdrError as e:
-        if e.code == "herdr_unavailable":
-            raise
-        return False
+    return herdr_or(False, "pane", "get", pane) is not False
 
 
 WORKTREES_ROOT = os.path.join(os.path.expanduser("~"), ".herdr", "worktrees")
@@ -600,11 +605,7 @@ class HerdrRuntime(object):
         near = near or os.environ.get("HERDR_PANE_ID")
         ws = None
         if near:
-            try:
-                ws = herdr("pane", "get", near).get("pane", {}).get("workspace_id")
-            except HerdrError as e:
-                if e.code == "herdr_unavailable":
-                    raise
+            ws = herdr_or({}, "pane", "get", near).get("pane", {}).get("workspace_id")
         if not ws:
             return self.place_for_repo(folder, label)
         made = herdr("tab", "create", "--workspace", ws, "--cwd", folder, "--label", label, "--no-focus")
@@ -644,12 +645,7 @@ class HerdrRuntime(object):
         fresh = []
         ws = self.repo_space(main, made=fresh)
         if fresh and norm_path(cwd) == norm_path(main):
-            tab = herdr("pane", "get", fresh[0]).get("pane", {}).get("tab_id")
-            if tab:
-                try:
-                    herdr("tab", "rename", tab, label)
-                except HerdrError:
-                    pass  # only a name
+            rename_tab(tab_of(fresh[0]), label)
             return fresh[0]
         return reply_field(herdr("tab", "create", "--workspace", ws, "--cwd", cwd, "--label", label, "--no-focus"),
                            "root_pane", "pane_id")
@@ -663,8 +659,8 @@ class HerdrRuntime(object):
         return self.first_tab(herdr("workspace", "create", "--cwd", repo, "--label", label, "--no-focus"), label)
 
     def name_tab(self, pane, label):
-        """Name the tab pane `pane` is in `label`."""
-        tab = herdr("pane", "get", pane).get("pane", {}).get("tab_id")
+        """Name the tab pane `pane` is in `label`. Unlike rename_tab a refusal raises: the caller reports it."""
+        tab = tab_of(pane)
         if tab:
             herdr("tab", "rename", tab, label)
 
@@ -673,12 +669,7 @@ class HerdrRuntime(object):
         herdr names the workspace and numbers the tab (seen live: a worker's tab read `1`). Only a name: a
         refusal, or a reply without the tab's id, changes nothing."""
         pane = reply_field(made, "root_pane", "pane_id")
-        tab = made["root_pane"].get("tab_id")
-        if tab:
-            try:
-                herdr("tab", "rename", tab, label)
-            except HerdrError:
-                pass  # herdr gone: the next call says so
+        rename_tab(made["root_pane"].get("tab_id"), label)
         return pane
 
     def repo_space(self, repo, workspaces=None, made=None):
@@ -718,21 +709,13 @@ class HerdrRuntime(object):
                         if (w.get("worktree") or {}).get("checkout_path")
                         and norm_path(w["worktree"]["checkout_path"]) == want), None)
         if not open_ws:
-            try:
-                listed = herdr("worktree", "list", "--workspace", ws).get("worktrees", [])
-            except HerdrError as e:
-                if e.code == "herdr_unavailable":
-                    raise
-                listed = []
+            listed = herdr_or({}, "worktree", "list", "--workspace", ws).get("worktrees", [])
             open_ws = next((w.get("open_workspace_id") for w in listed
                             if w.get("path") and norm_path(w["path"]) == want and w.get("open_workspace_id")), None)
             if not open_ws:
-                try:
-                    made = herdr("worktree", "open", "--workspace", ws, "--path", path, "--label", label, "--no-focus")
-                except HerdrError as e:
-                    if e.code == "herdr_unavailable":
-                        raise
-                    made = None  # herdr refused it there: a tab in the repository's workspace
+                # None: herdr refused it there, so a tab in the repository's workspace
+                made = herdr_or(None, "worktree", "open", "--workspace", ws, "--path", path, "--label", label,
+                                "--no-focus")
                 if made and not made.get("already_open"):
                     return dict({"id": reply_field(made, "workspace", "workspace_id"),
                                  "place": self.first_tab(made, label)}, **spare)
@@ -744,22 +727,14 @@ class HerdrRuntime(object):
     def close_spare(self, pane, folder):
         """Close `pane`, a repository workspace's first shell (open_worktree's spare), when it is still that:
         open, in `folder`, with no agent in it. A pane the user took over stays."""
-        try:
-            got = herdr("pane", "get", pane).get("pane", {})
-        except HerdrError as e:
-            if e.code == "herdr_unavailable":
-                raise
+        got = herdr_or(False, "pane", "get", pane)
+        if got is False:
             return False  # gone already
+        got = got.get("pane", {})
         if norm_path(got.get("cwd") or "") != norm_path(folder) or any(
                 a.get("pane_id") == pane for a in self.agents()):
             return False
-        try:
-            herdr("pane", "close", pane)
-        except HerdrError as e:
-            if e.code == "herdr_unavailable":
-                raise
-            return False
-        return True
+        return herdr_or(False, "pane", "close", pane) is not False
 
     def worktree_create(self, repo, branch, label, start=None, near=None):
         """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch

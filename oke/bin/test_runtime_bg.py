@@ -157,8 +157,10 @@ class TestBgRuntime(BgBase):
         os.environ.update({"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "x", "AI_AGENT": "d",
                            "CLAUDE_CONFIG_DIR": "/c", "PATH_KEEP_ME": "y",
                            "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t",
-                           "CLAUDE_CODE_SESSION_ID": "s"})
+                           "CLAUDE_CODE_SESSION_ID": "s", "OKE_ROLE": "pm", "OKE_FOLDER": "/h/jobs/j/pm"})
         env = core.child_env()
+        self.assertNotIn("OKE_ROLE", env)  # a job PM's own: what it starts is not that PM
+        self.assertNotIn("OKE_FOLDER", env)
         self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "1")  # the user's provider and login stay
         self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "t")
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", env)

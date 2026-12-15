@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
+import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -90,6 +90,24 @@ function answer(args: readonly string[]) {
 // OKe's record of this session (sessions/sid-1.json): what the mod reads to know a plain session is bound
 function sessionFile(on: any) {
   on('fs.read', () => (sessionRecord === null ? { deny: 'missing' } : { value: sessionRecord }))
+}
+
+/** Files as $.fs keeps them, each with a version: `fs.stat` tells it, and a write with `ifVersion` lands only
+ * while the file stands at it (0: only while absent). `key` spells a path as the test reads it. */
+function versionedFs(on: any, files: Record<string, string>, key = (p: string) => p) {
+  const versions: Record<string, number> = {}
+  on('fs.stat', (_: any, e: any) => key(e.path) in files
+    ? { value: { kind: 'file', size: files[key(e.path)]!.length, mtimeMs: 0, isLink: false, version: versions[key(e.path)] } }
+    : { deny: 'missing' })
+  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
+  on('fs.write', (_: any, e: any) => {
+    const k = key(e.path)
+    const now = k in files ? versions[k]! : 0
+    if (e.ifVersion !== undefined && e.ifVersion !== now) return { value: { isSet: false, version: now } }
+    files[k] = e.text
+    versions[k] = now + 1
+    return { value: e.ifVersion !== undefined ? { isSet: true, version: now + 1 } : undefined }
+  })
 }
 
 function engine(on: any, runs: Run[], prompts: string[]) {
@@ -256,8 +274,6 @@ test('a job or PM spins only while someone works on it now', () => {
   expect(jobActive({ job: 'j', phase: 'working', agents: w('idle') } as any)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'working', pending: 'question', agents: w('working') } as any)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'done', agents: w('working') } as any)).toBe(false)
-  expect(pmActive({ name: 'toy', key: 'toy', jobs: [{ job: 'j', phase: 'working', agents: w('working') }] } as any)).toBe(true)
-  expect(pmActive({ name: 'toy', key: 'toy', jobs: [] } as any)).toBe(false)
 })
 
 test('a role folds to one line and stays folded', async ($, on) => {
@@ -876,22 +892,33 @@ test('a finished turn writes the session cost to the agent folder', async ($, on
   expect(JSON.parse(usage!.text)).toEqual({ usd: 1.2 })
 })
 
+test('subagents ending their turns at once each keep their usage line', async ($, on) => {
+  // a plain read, then write, let the second writer overwrite the first one's line
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  engine(on, [], [])
+  const files: Record<string, string> = {}
+  versionedFs(on, files)
+  const usage = { model: 'm', input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await Promise.all(['a1', 'a2', 'a3'].map(agentId => $.turn.complete({ ...TURN, reason: 'answer', usage, agentId } as any)))
+  const csv = files[Object.keys(files).find(p => p.endsWith('usage.csv'))!]!
+  expect(csv.trim().split('\n').length).toBe(4)
+})
+
 test('each turn, a subagent turn too, adds a line to the agent usage.csv', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   engine(on, [], [])
-  let csv: string | null = null
-  on('fs.read', () => (csv === null ? { deny: 'missing' } : { value: csv }))
-  on('fs.write', (_: any, e: any) => {
-    if (/usage\.csv$/.test(e.path)) csv = e.text
-    return { value: undefined }
-  })
+  const files: Record<string, string> = {}
+  versionedFs(on, files)
   const usage = { model: 'claude-sonnet-5-5', input_tokens: 10, output_tokens: 20,
     cache_read_input_tokens: 300, cache_creation_input_tokens: 40 }
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.turn.complete({ ...TURN, reason: 'answer', usage } as any)
   await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'a1' } as any)
+  const csv = files[Object.keys(files).find(p => p.endsWith('usage.csv'))!]
   const lines = csv!.trim().split('\n')
   expect(lines[0]).toBe('time,model,input,output,cache_read,cache_write')
   expect(lines.length).toBe(3)
@@ -1034,15 +1061,11 @@ test('the orchestrator never compacts by itself', async ($, on) => {
   tickRole = 'pm'
 })
 
-test('the board reads a rule block plainly and counts what waits for the user', () => {
+test('the board reads a rule block plainly', () => {
   expect(pendingWords({ pending: 'blocked', oke_rule: true })).toBe('blocked by an OKe rule')
-
   expect(pendingWords({ pending: 'blocked' })).toBe('PM is blocked')
   expect(pendingWords({ pending: 'plan' })).toBe('your plan approval')
   expect(pendingWords({ pending: 'note' })).toBe('user note')
-  expect(todoLine([{ pending: 'report_done', phase: 'working' }, { pending: 'question', phase: 'working' },
-    { pending: 'blocked', phase: 'working' }, { pending: 'question', phase: 'done' }]))
-    .toBe('2 questions for you')
 })
 
 test('the orchestrator is refused OKe\'s state file, nothing else, git included', async ($, on) => {
@@ -1116,6 +1139,11 @@ test('the first prompt names the role and folder', () => {
   expect(promptRole('Call the Skill tool with the oke:worker skill. Do that first, '
     + 'then read your assignment file /h/jobs/j/j-w1/assignment.md and your board.md, and continue.')).toBeNull()
   expect(promptRole('please use the oke skill')).toBeNull()
+  // a job PM's settings name it from its start (team.agent_env)
+  expect(envRole('pm', 'C:\\Users\\A B\\.oke\\jobs\\j\\pm')).toEqual({ role: 'pm', folder: 'C:/Users/A B/.oke/jobs/j/pm' })
+  expect(envRole(undefined, '/h/jobs/j/pm')).toBeNull()
+  expect(envRole('pm', undefined)).toBeNull()
+  expect(envRole('orchestrator', '/h')).toBeNull()
   // a job PM: its folder is its job's (oke.py's FIRST_PROMPT)
   expect(promptRole('You are OKe PM fix-a, the PM of job fix-a only (role calc). Your oke:pm skill and your role\'s '
     + 'standing assignment are in your system prompt already: do not load the skill. Your job\'s assignment is '
@@ -1374,6 +1402,13 @@ test('binding a session and reading OKe\'s own files need no permission prompt, 
     `${py} "C:/evil/oke.py" be backend --session 1`, `node "${script}" be backend --session 1`,
     `${py} "${script}"`, `python3 /home/u/oke/bin/oke.py be backend --session 1`,
   ]) expect(ownOkeCommand(bad, script)).toBe(false)
+  // the launcher /oke:hire and /oke:memory use: `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" ...`
+  const launcher = 'C:/Users/u/.claude/plugins/oke/bin/oke'
+  for (const ok of [`sh "${launcher}" be backend --session 1a2b`, `sh ${launcher} pm list --json`, `bash "${launcher}" rules`])
+    expect([ok, ownOkeCommand(ok, script)]).toEqual([ok, true])
+  for (const bad of [`sh "${launcher}" forget "x"`, `sh "C:/evil/bin/oke" be backend --session 1`,
+    `sh "${launcher}" be backend --session 1; rm -rf ~`, `node "${launcher}" be backend --session 1`, `python3 "${launcher}" rules`])
+    expect([bad, ownOkeCommand(bad, script)]).toEqual([bad, false])
   expect(ownOkeCommand('python3 /home/u/oke/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(true)
   expect(ownOkeCommand('python3 /home/u/OKE/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(false)
 })
@@ -1661,11 +1696,7 @@ test('every subagent of a job PM has its turns in its job\'s usage.csv, so `oke 
   on('agent.spawn', () => ({ model: 'm', agentId: next }))
   const files: Record<string, string> = {}
   const key = (p: string) => String(p).replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')  // C:/oke on Windows, /oke elsewhere
-  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
-  on('fs.write', (_: any, e: any) => {
-    files[key(e.path)] = e.text
-    return { value: undefined }
-  })
+  versionedFs(on, files, key)
   const usage = { model: 'claude-sonnet-5-5', input_tokens: 10, output_tokens: 20,
     cache_read_input_tokens: 300, cache_creation_input_tokens: 40 }
   try {
@@ -2101,6 +2132,10 @@ test('an unquoted heredoc whose text holds a backtick or $( is refused; a quoted
   expect(heredocDenied('cat <<EOF > a.txt\nhello $HOME\nEOF')).toBeNull()
   expect(heredocDenied('cat <<< "`x`"')).toBeNull()
   expect(heredocDenied('echo $((1<<2))')).toBeNull()
+  // a shift is no heredoc, also when a later line holds $( or a backtick
+  expect(heredocDenied('x=$((1<<2))\necho "$(date)"')).toBeNull()
+  expect(heredocDenied('(( y = x << n ))\necho `date`')).toBeNull()
+  expect(heredocDenied('echo $((1<<2)); cat <<EOF\n`x`\nEOF')).not.toBeNull()
   // the second of two heredocs on a line, and a quoted body whose text names another heredoc
   expect(heredocDenied("cat <<'A' <<B\n`a`\nA\n`b`\nB")).not.toBeNull()
   expect(heredocDenied("cat <<'A'\ncat <<B\n`b`\nB\nA")).toBeNull()

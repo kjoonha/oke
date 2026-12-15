@@ -14,6 +14,7 @@ import re
 import shutil
 import time
 
+import files
 from files import write_text_atomic
 
 PAGE_CHARS = 6000
@@ -52,8 +53,7 @@ def check_name(page):
 def _read(path):
     """The text of `path` (a byte-order mark a Windows editor wrote is dropped), or None when it is missing."""
     try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            return f.read()
+        return files.read_text(path)
     except (IOError, OSError):
         return None
 
@@ -403,6 +403,12 @@ def _unique(rows, old, target):
                         % (len(hits), target, "\n".join("  %d. %s" % (k + 1, e) for k, (_, e) in enumerate(rows))
                            or "  (none)"), "no_match" if not hits else None)
     return hits[0]
+
+
+def entry_holding(wiki, target, old):
+    """The entry of memory.md, rules.md or user.md that `old` names (see `_unique`); WikiError when not one."""
+    rows = _rows(_lines(wiki, target))
+    return rows[_unique(rows, old, target)][1]
 
 
 def _save_memory(wiki, target, old_lines, lines, label, note, now):

@@ -593,15 +593,16 @@ class TestRunTimed(unittest.TestCase):
         self.assertEqual((own.returncode, oke.timed_out(own)), (124, False))
 
     def test_a_stopped_git_says_why(self):
+        import core
         import runtime_herdr
         stopped = subprocess.CompletedProcess(["git"], oke.TIMED_OUT, b"", b"")
         stopped.timed_out = True
-        real = runtime_herdr.run_timed
-        runtime_herdr.run_timed = lambda *a, **k: stopped
+        real = core.run_timed  # git lives in core; runtime_herdr.git is the same function
+        core.run_timed = lambda *a, **k: stopped
         try:
             code, out, err = runtime_herdr.git("branch", "-d", "oke/x")
         finally:
-            runtime_herdr.run_timed = real
+            core.run_timed = real
         self.assertEqual(code, oke.TIMED_OUT)
         self.assertIn("git branch -d did not answer", err)
 

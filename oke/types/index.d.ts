@@ -78,15 +78,11 @@ export type Learned = {
   memory?: Memory | null
 }
 
-/** When an agent's herdr status last changed, for the elapsed time shown beside it. */
-export type Since = { status: string; at: number }
-
 declare module 'claude-code' {
   interface PluginState {
     oke: {
       board: Shaped<BoardPm[]>
       expanded: Shaped<string[]>
-      since: Shaped<Record<string, Since>>
       todos: Shaped<Todo[]>
       /** Whether the band's folded job rows are open. */
       bandOpen: Shaped<boolean>

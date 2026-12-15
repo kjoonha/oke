@@ -14,6 +14,7 @@ import sys
 import time
 
 import wiki
+import files
 from files import write_text_atomic
 
 RUNTIME_NAMES = ("herdr", "bg")  # team mode's runtimes, by the name state.json keeps
@@ -102,11 +103,13 @@ def load_config():
 def read_header(path):
     """Return the `key: value` lines above the first `---`, or None."""
     text = read_text(path, None)
-    if text is None:
-        return None
-    lines = text.splitlines()
+    return None if text is None else parse_header(text)
+
+
+def parse_header(text):
+    """The `key: value` lines of `text` above its first `---` (a `seq` as a number), or None when it has none."""
     header = {}
-    for line in lines:
+    for line in text.splitlines():
         if line.strip() == "---":
             if "seq" in header:
                 try:
@@ -128,8 +131,7 @@ def write_json_atomic(path, obj):
 def read_text(path, default=""):
     """A text file's text (a BOM from a Windows editor dropped), or `default` when it cannot be read."""
     try:
-        with io.open(path, encoding="utf-8-sig") as f:
-            return f.read()
+        return files.read_text(path)
     except (IOError, OSError, ValueError):  # ValueError: UnicodeDecodeError
         return default
 
@@ -153,9 +155,6 @@ class StateError(Exception):
     pass
 
 
-STATE_READ_TRIES = 4
-
-
 def load_state(recover=False):
     """Only `oke status` (run by the orchestrator, the single writer) passes
     recover=True and may set a broken state.json aside."""
@@ -163,16 +162,12 @@ def load_state(recover=False):
     state = json.loads(json.dumps(EMPTY_STATE))
     if not os.path.exists(path):
         return state
-    for attempt in range(STATE_READ_TRIES):
-        try:
-            with io.open(path, encoding="utf-8") as f:
-                text = f.read()
-            break
-        except (IOError, OSError) as e:
-            # Windows: a read while a writer swaps the file in (os.replace) fails for a moment
-            if attempt == STATE_READ_TRIES - 1 or not os.path.exists(path):
-                raise StateError("cannot read state.json right now: %s" % e)
-            time.sleep(0.05)
+    try:
+        text = files.read_text(path)  # tried again while a writer swaps it in (Windows)
+    except (IOError, OSError) as e:
+        raise StateError("cannot read state.json right now: %s" % e)
+    except ValueError:
+        text = ""  # no UTF-8: unreadable, as text that is no JSON is
     try:
         loaded = json.loads(text)
         if not isinstance(loaded, dict):
@@ -299,6 +294,9 @@ def user_json(path):
 ICON_SETS = ("emoji", "nerd", "plain")
 
 
+# bytes of feedback.jsonl the repeat check reads, not the whole log: 50 entries of the longest text (500
+# characters, at most 4 bytes each in UTF-8) with their other fields fit
+FEEDBACK_TAIL = 128 * 1024
 FEEDBACK_REPEAT = 600  # seconds: the same line of the same kind within this is counted once
 
 
@@ -312,14 +310,21 @@ def feedback_path():
     return os.path.join(oke_home(), "feedback.jsonl")
 
 
-def read_feedback():
-    """The entries of ~/.oke/feedback.jsonl, oldest first (a torn or hand-edited line is skipped)."""
+def read_feedback(tail=None):
+    """The entries of ~/.oke/feedback.jsonl, oldest first (a torn or hand-edited line is skipped). `tail`: read
+    only the file's last `tail` bytes, for a caller that wants the newest entries of a log that only grows."""
     entries = []
     try:
-        with io.open(feedback_path(), encoding="utf-8", errors="replace") as f:
+        with io.open(feedback_path(), "rb") as f:
+            if tail is not None:
+                f.seek(0, os.SEEK_END)
+                start = max(0, f.tell() - tail)
+                f.seek(start)
+                if start:
+                    f.readline()  # most likely the end of a line cut in two: not an entry
             for line in f:
                 try:
-                    e = json.loads(line)
+                    e = json.loads(line.decode("utf-8", "replace"))
                 except ValueError:
                     continue
                 if isinstance(e, dict):
@@ -338,7 +343,7 @@ def log_feedback(kind, text, who=None, job=None):
     try:
         path = feedback_path()
         now = time.time()
-        for old in read_feedback()[-50:]:
+        for old in read_feedback(FEEDBACK_TAIL)[-50:]:
             if old.get("kind") == kind and old.get("text") == text \
                     and isinstance(old.get("ts"), (int, float)) and now - old["ts"] < FEEDBACK_REPEAT:
                 return False
@@ -520,7 +525,7 @@ def child_env():
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS")
     keep_prefix = ("CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_", "CLAUDE_CODE_DISABLE_")
     return dict((k, v) for k, v in os.environ.items()
-                if k != "OKE_FOLDER" and (k in keep or k.startswith(keep_prefix)
+                if k not in ("OKE_FOLDER", "OKE_ROLE") and (k in keep or k.startswith(keep_prefix)
                                           or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT"))))
 
 
@@ -565,6 +570,24 @@ def timed_out(p):
     return bool(getattr(p, "timed_out", False))
 
 
+def text_of(data):
+    """A child's output as text, with Unix line ends."""
+    return data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def git(*args, **kw):
+    """(exit code, stdout, stderr) of `git <args>`, stopped after GIT_TIMEOUT: a git that hangs (a
+    credential prompt, a lock) must not freeze OKe. One that was stopped says so in its stderr."""
+    timeout = kw.pop("timeout", GIT_TIMEOUT)
+    p = run_timed(["git"] + list(args), timeout, stdin=subprocess.DEVNULL,
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    err = text_of(p.stderr)
+    if timed_out(p):
+        err = (err.rstrip() + "\n" if err.strip() else "") + "git %s did not answer in %d s: OKe stopped it" % (
+            " ".join(args[:2]), timeout)
+    return p.returncode, text_of(p.stdout), err
+
+
 def call_timed(argv, timeout=GIT_TIMEOUT, **kw):
     """subprocess.call with a time limit: TIMED_OUT when it ran over (it is killed)."""
     try:
@@ -595,11 +618,9 @@ def kill_tree(p):
 
 # ---------------------------------------------------------------- basic mode's command line
 
-BASIC_COMMANDS = ("hook", "be", "learn", "learned", "forget", "undo", "why", "recall", "rules")
-
-
 def main_basic(argv):
-    """`oke <hook|be|learn|learned|forget|undo|why|recall> ...` with core and basic mode alone (oke.py sends them here)."""
+    """`oke <hook|be|learn|learned|forget|undo|why|recall|rules> ...` with core and basic mode alone (oke.py sends
+    them here)."""
     import argparse
     import basic
     parser = argparse.ArgumentParser(prog="oke")

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import files
 import team as oke
 import runtime_herdr
 from test_oke import SpawnBase
@@ -173,3 +174,46 @@ class TestInPlaceStaysInPlace(SpawnBase):
         self.assertIn("works in place", self.err)
 
 
+
+
+class TestSwappedFileReads(unittest.TestCase):
+    """A read while a writer swaps the file in fails for a moment on Windows: every shared file is read again,
+    not only state.json (a session record read as missing lost its PM binding)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def flaky_open(self, fails):
+        real = files.io.open
+        left = [fails]
+
+        def opener(path, *a, **kw):
+            if left[0] and str(path).endswith("x.json"):
+                left[0] -= 1
+                raise PermissionError(13, "being used by another process")
+            return real(path, *a, **kw)
+        return mock.patch.object(files.io, "open", opener)
+
+    def test_a_read_during_a_swap_is_tried_again(self):
+        import core
+        path = os.path.join(self.tmp, "x.json")
+        files.write_text_atomic(path, u'{"pm": "backend"}\n')
+        with self.flaky_open(2):
+            self.assertEqual(core.read_json(path, None), {"pm": "backend"})
+        with self.flaky_open(files.READ_TRIES):
+            self.assertIsNone(core.read_json(path, None))  # still held: the caller's default
+
+    def test_a_missing_file_is_not_waited_for(self):
+        with mock.patch.object(files.time, "sleep") as sleep:
+            with self.assertRaises(IOError):
+                files.read_text(os.path.join(self.tmp, "none.json"))
+        self.assertEqual(sleep.call_count, 0)
+
+    def test_a_private_file_is_written_whole(self):
+        path = os.path.join(self.tmp, "settings.json")
+        files.write_private(path, u"{}")
+        with mock.patch.object(files, "replace_file", side_effect=OSError("held")):
+            with self.assertRaises(OSError):
+                files.write_private(path, u'{"env": {}}')
+        self.assertEqual(files.read_text(path), u"{}")  # the old file stands; never an empty one

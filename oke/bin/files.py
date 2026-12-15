@@ -39,9 +39,25 @@ def write_text_atomic(path, text, fsync=False, private=False):
 
 
 def write_private(path, text):
-    """Write a file only its owner can read: it may hold the user's env tokens.
+    """Write a file only its owner can read: it may hold the user's env tokens. Whole or not at all, like every
+    other write: claude reads these settings as it starts, and must never find one empty.
     Windows ignores the mode; the user's profile folder already guards it there."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.chmod(path, 0o600)  # an older file kept its wider mode
-    with io.open(fd, "w", encoding="utf-8") as f:
-        f.write(text)
+    write_text_atomic(path, text, private=True)
+
+
+READ_TRIES = 4
+
+
+def read_text(path):
+    """The text of `path`, a byte-order mark a Windows editor wrote dropped. Raises IOError/OSError (and
+    ValueError for text that is no UTF-8) when it cannot be read. Every file OKe shares between processes is
+    swapped in whole (replace_file), and on Windows a read while a writer swaps it in fails for a moment: such a
+    read is tried again, unless the file is gone."""
+    for attempt in range(READ_TRIES):
+        try:
+            with io.open(path, encoding="utf-8-sig") as f:
+                return f.read()
+        except (IOError, OSError):
+            if attempt == READ_TRIES - 1 or not os.path.exists(path):
+                raise
+            time.sleep(0.05)
