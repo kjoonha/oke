@@ -28,6 +28,7 @@ const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, 
 
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
+let looked = false  // a look went through: a name new after it is a session that joined
 let python: string | null = null
 let sessionId: string | null = null
 
@@ -62,7 +63,9 @@ async function okeRun($: any, args: string[]): Promise<{ ok: boolean, stdout: st
 
 /** OKe's home: $OKE_HOME, else ~/.oke. */
 async function okeHome($: any): Promise<string> {
-  return (await $.env.get('OKE_HOME')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
+  const home = (await $.env.get('OKE_HOME')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
+  // a Git Bash style /c/x path as c:/x, as core.native_path reads it
+  return String(home).replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
 }
 
 /** Whether this session is OKe's orchestrator (work.json names its session): it looks with the pane closed too. */
@@ -90,11 +93,15 @@ async function look($: any): Promise<void> {
     if (!r.ok || !b || !Array.isArray(b.rows)) return
     await update($, work, () => b)
     const before = await read($, seen)
+    const first = !looked && Object.keys(before).length === 0
+    looked = true
     const now: Record<string, string> = {}
     for (const row of b.rows as BoardRow[]) {
       now[row.name] = row.state
       const was = before[row.name]
-      if (was !== undefined && was !== row.state && NOTIFY_STATES.includes(row.state)) {
+      // the very first look only learns what is there; after it, a session new to the board counts as a change too
+      const changed = was !== undefined ? was !== row.state : !first
+      if (changed && NOTIFY_STATES.includes(row.state)) {
         try {
           await $.ui.notify(`${row.name}: ${row.state}${row.line ? ` — ${row.line}` : ''}`, { title: 'OKe', key: `oke-${row.name}` })
         } catch {

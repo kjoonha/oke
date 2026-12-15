@@ -69,12 +69,26 @@ class TestRows(BoardBase):
         self.assertEqual((self.one("gamma")["state"], self.one("gamma")["line"]), ("working", ""))
 
     def test_state_stopped_on_error(self):
-        self.session(state="working", last=("error", "rate limited"))
+        self.session(state="done", last=("error", "rate limited"))
         self.assertEqual(self.one()["state"], "stopped")
         # not alive at all: stopped, whatever else holds
         self.session("beta", state=None, last=("turn-end", "Go on?"))
         inbox.open_ask("beta", "question", {"questions": [{"question": "Which?"}]})
         self.assertEqual(self.one("beta")["state"], "stopped")
+
+    def test_state_waiting_at_a_dialog(self):
+        # a permission dialog the orchestrator did not answer: claude agents says blocked
+        self.session(state="blocked", last=("turn-end", "Earlier report."))
+        r = self.one()
+        self.assertEqual((r["state"], r["line"]), ("waiting", "waiting at a dialog"))
+
+    def test_error_clears_once_it_runs_again(self):
+        self.session(state="working", last=("error", "rate limited"))
+        self.assertEqual(self.one()["state"], "working")
+        self.session("beta", state="done", last=("error", "rate limited"))
+        self.assertEqual((self.one("beta")["state"], self.one("beta")["line"]), ("stopped", "rate limited"))
+        self.session("gamma", state="blocked", last=("error", "rate limited"))
+        self.assertEqual(self.one("gamma")["state"], "waiting")
 
     def test_guesses_counted(self):
         self.session()

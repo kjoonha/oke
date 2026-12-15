@@ -68,9 +68,11 @@ export type BoardPm = { name: string; key: string; jobs: BoardJob[] }
 /** One work session's row on the board (`oke board --json`, bin/board.py). */
 export type BoardRow = {
   name: string
-  /** stopped > waiting > done > working, the first that holds. */
+  /** stopped > waiting > done > working, the first that holds. Known gap: an AskUserQuestion popup at level 1
+   * (no ask is held) shows idle in herdr, so it is waiting only when the last message ends with a question mark. */
   state: 'working' | 'waiting' | 'done' | 'stopped'
-  /** waiting: the question's first line; done: the last message's first line (80 characters at most). */
+  /** waiting: the ask's first line, "waiting at a dialog", or (by a question mark) the last message's last non-empty
+   * line; done: the last message's first line; stopped by an error: its first line (80 characters at most). */
   line: string
   level: number
   handoff: boolean

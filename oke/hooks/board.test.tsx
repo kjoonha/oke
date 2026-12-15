@@ -139,6 +139,23 @@ test('a session turning waiting or stopped notifies once', async ($, on) => {
   expect(notes.filter(n => n.includes('beta')).length).toBe(0)
 })
 
+test('a session that joins after the first look already waiting notifies; the first look never does', async ($, on) => {
+  const runs: Run[] = []
+  const notes: string[] = []
+  on('ui.notify', (_: any, e: any) => {
+    notes.push(JSON.stringify(e))
+    return { value: { isSent: true as const, channel: 'terminal_bell' as const } }
+  })
+  boardNow = { header: { orchestrator: 'alive', defaults: { level: 1, handoff: false } }, rows: [row('alpha', 'stopped')] }
+  const clock = await opened($, on, runs)
+  expect(notes.length).toBe(0)
+  boardNow = { ...boardNow, rows: [row('alpha', 'stopped'), row('gamma', 'waiting', { line: 'Go on?' })] }
+  await clock.advance(10_000)
+  await clock.advance(10_000)
+  expect(notes.filter(n => n.includes('gamma')).length).toBe(1)
+  expect(notes.filter(n => n.includes('alpha')).length).toBe(0)
+})
+
 test('the open board looks every 10 s', async ($, on) => {
   const runs: Run[] = []
   boardNow = { header: { orchestrator: 'alive', defaults: { level: 1, handoff: false } }, rows: [] }

@@ -1,8 +1,8 @@
 """The board: one row per work session, read from work.json, the asks, last.json and the log.
 
-A row's state, first match wins: stopped (not alive, or the last turn ended in an error),
-waiting (an open ask, or idle after a message whose last line asks something), done (idle),
-working. This module imports nothing of team mode.
+A row's state, first match wins: stopped (not alive, or idle after a turn that ended in an
+error), waiting (an open ask, at a dialog, or idle after a message whose last line asks
+something), done (idle), working. This module imports nothing of team mode.
 """
 import io
 import json
@@ -14,6 +14,7 @@ import work
 
 LINE_MAX = 80
 QUESTION_MARKS = (u"?", u"？")
+DIALOG_LINE = u"waiting at a dialog"
 
 
 def _first_line(text):
@@ -69,12 +70,16 @@ def _state(name, agent, last):
     message = last.get("message") if isinstance(last.get("message"), str) else u""
     if agent is None:
         return "stopped", u""
-    if last.get("kind") == "error":
+    status = agent.get("agent_status")
+    idle = status in ("idle", "done")
+    if idle and last.get("kind") == "error":  # an error clears once the session runs again
         return "stopped", _first_line(message)
     asks = inbox.pending_asks(name)
     if asks:
         return "waiting", _ask_line(asks[0])
-    if agent.get("agent_status") in ("idle", "done"):
+    if status == "blocked":  # at a dialog no one answered for it (a permission at level 1, or the wait ran out)
+        return "waiting", DIALOG_LINE
+    if idle:
         ask = _last_line(message)
         if ask.endswith(QUESTION_MARKS):
             return "waiting", ask[:LINE_MAX]
