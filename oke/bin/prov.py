@@ -71,13 +71,13 @@ def rels(folder):
 
 def texts(folder):
     """{rel: text} of the files whose lines get records."""
-    return dict((r, W._read(os.path.join(folder, *r.split("/")))) for r in rels(folder))
+    return dict((r, W.read_text(os.path.join(folder, *r.split("/")))) for r in rels(folder))
 
 
 # ---------------------------------------------------------------- git, without a subprocess
 
 def _first(path):
-    text = W._read(path)
+    text = W.read_text(path)
     return text.strip() if text is not None else None
 
 
@@ -114,7 +114,7 @@ def git_info(cwd):
         branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
         commit = _first(os.path.join(gitdir, *ref.split("/"))) or _first(os.path.join(common, *ref.split("/")))
         if not commit:
-            for l in (W._read(os.path.join(common, "packed-refs")) or "").splitlines():
+            for l in (W.read_text(os.path.join(common, "packed-refs")) or "").splitlines():
                 parts = l.split()
                 if len(parts) == 2 and parts[1] == ref and not l.startswith("#"):
                     commit = parts[0]
@@ -569,7 +569,7 @@ def attach(folder, items):
     n = [0]
 
     def go(meta):
-        have = dict((r, W._read(os.path.join(folder, *r.split("/")))) for r in set(i[0] for i in items))
+        have = dict((r, W.read_text(os.path.join(folder, *r.split("/")))) for r in set(i[0] for i in items))
         for rel, text, raw in items:
             k = key(rel, text)
             if k not in lines_of(rel, have.get(rel)):

@@ -1203,7 +1203,7 @@ def cmd_pm(args):
                      "places": state["pms"][name].get("places") or [],
                      "open_jobs": sorted(open_jobs(state, name)),
                      "pm_dir": pm_dir(name).replace("\\", "/"),
-                     "memory_lines": len(wiki._rows(wiki._lines(pm_wiki_path(name), "memory"))),
+                     "memory_lines": len(wiki.memory_entries(pm_wiki_path(name), "memory")),
                      # false: the role learned nothing yet, so there is nothing to consult it for
                      "knows": role_learned(name),
                      "learned": learned.get(name, [])}
