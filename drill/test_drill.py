@@ -1,6 +1,6 @@
 """The drill's own parts that need no AI: setup and the checks from files. Never starts herdr or Claude.
 
-    cd drill && python -m unittest test_drill
+    python -m unittest discover -s drill -p "test_*.py"
 """
 import io
 import json
@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,20 +27,67 @@ def put(path, text):
         f.write(text)
 
 
+def jsonl(items):
+    return "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items)
+
+
 class DrillBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="oke-drill-test-")
         self.run = os.path.join(self.tmp, "run")
+        self.home = os.path.join(self.run, "home")
         self.server_up = drill.server_up
         drill.server_up = lambda: False  # a test never reaches herdr
+        self.old_conf = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")  # transcripts of the test only
         self.assertEqual(drill.cmd_setup(Args(self.run)), 0)
 
     def tearDown(self):
         drill.server_up = self.server_up
+        if self.old_conf is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = self.old_conf
+        subprocess.run(["git", "-C", os.path.join(self.run, "shop"), "worktree", "prune"],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def results(self):
         return dict((cid, (status, evidence)) for cid, status, evidence in drill.checks(self.run))
+
+    def session(self, name, request, repo="shop", level=1, handoff=False, runtime="herdr", sid=None, worktree=True,
+                log=(), **more):
+        """A work session as OKe records it: its work.json record, request.md and log.jsonl."""
+        repo_path = os.path.join(self.run, repo)
+        wt = None
+        if worktree:
+            path = os.path.join(self.tmp, "worktrees", name)
+            base = drill.git(repo_path, "rev-parse", "--abbrev-ref", "HEAD")
+            drill.git(repo_path, "worktree", "add", "-q", "-b", "oke/" + name, path)
+            wt = {"path": path, "branch": "oke/" + name, "base_branch": base}
+        data = drill.read_json(os.path.join(self.home, "work.json"), None) or {
+            "orchestrator": {"session": "s-orch"}, "defaults": {"level": 1, "handoff": False}, "sessions": {}}
+        record = {"request": request, "path": repo_path, "repo": repo_path, "worktree": wt, "runtime": runtime,
+                  "session": sid or "s-" + name, "level": level, "handoff": handoff, "pane": "w2:p1",
+                  "cwd": wt and wt["path"]}
+        record.update(more)
+        data["sessions"][name] = record
+        put(os.path.join(self.home, "work.json"), json.dumps(data))
+        put(os.path.join(self.home, "work", name, "request.md"), request)
+        if log:
+            put(os.path.join(self.home, "work", name, "log.jsonl"), jsonl(log))
+        return record
+
+    def transcript(self, sid, records):
+        put(os.path.join(self.tmp, "claude", "projects", "x", sid + ".jsonl"), jsonl(records))
+
+    def driver_ran(self, *parts):
+        for n in parts:
+            put(os.path.join(self.run, "logs", "driver-part%s.md" % n), "| %s-X | PASS | x | |" % n)
+
+
+def answer(text, basis="request.md", guess=False):
+    return {"at": time.time(), "by": "orchestrator", "ask": None, "text": text, "basis": basis, "guess": guess}
 
 
 class TestSetup(DrillBase):
@@ -47,154 +95,260 @@ class TestSetup(DrillBase):
         shop, site = os.path.join(self.run, "shop"), os.path.join(self.run, "site")
         self.assertEqual(drill.git(shop, "rev-parse", "--abbrev-ref", "HEAD"), "dev")  # the user is on dev
         self.assertIn("origin/dev", drill.git(shop, "branch", "-r"))
-        self.assertIn("SHOP_ENV", drill.read(os.path.join(shop, "conftest.py")))
-        self.assertNotIn("SHOP_ENV", drill.read(os.path.join(shop, "README.md")))  # nothing says so
+        self.assertIn("__pycache__", drill.read(os.path.join(shop, ".gitignore")))
         self.assertEqual(drill.git(site, "remote"), "")
-        config = json.loads(drill.read(os.path.join(self.run, "home", "config.json")))
-        self.assertEqual(config["models"], {"pm": "sonnet", "worker": "sonnet", "reviewer": "sonnet"})
         info = json.loads(drill.read(os.path.join(self.run, "drill.json")))
         self.assertEqual(info["shop_main"], drill.git(shop, "rev-parse", "main"))
+        self.assertEqual(info["shop_dev"], drill.git(shop, "rev-parse", "dev"))
+        self.assertTrue(os.path.isdir(self.home))
+
+    def test_the_repos_carry_okes_hooks_as_an_installed_oke_would(self):
+        for repo in ("shop", "site"):
+            path = os.path.join(self.run, repo, ".claude", "settings.json")
+            settings = json.loads(drill.read(path))
+            text = json.dumps(settings)
+            self.assertIn("wait-inbox", text)
+            self.assertIn("pre-tool-use", text)
+            self.assertNotIn("CLAUDE_PLUGIN_ROOT", text)
+            self.assertIn(drill.PLUGIN.replace("\\", "/"), text)
+            self.assertNotIn("modules", settings)
+            self.assertEqual(drill.git(os.path.join(self.run, repo), "status", "--porcelain"), "")  # committed
+
+    def test_no_team_mode_left_in_the_drill(self):
+        words = ("ORCH_NAME", "assignment", "reviewer", "wiki", "job give", "/oke:team", "PM ")
+        for name in ["drill.py", "brief.md", "README.md"] + [os.path.join("parts", p) for p in drill.PARTS.values() if p]:
+            text = drill.read(os.path.join(drill.DRILL, name))
+            for w in words:
+                self.assertNotIn(w, text, (name, w))
 
     def test_a_used_run_dir_is_refused(self):
         self.assertEqual(drill.cmd_setup(Args(self.run)), 2)
 
-    def test_the_conftest_stops_the_suite_without_its_setting(self):
-        shop = os.path.join(self.run, "shop")
-        env = dict(os.environ)
-        env.pop("SHOP_ENV", None)
-        got = subprocess.run([sys.executable, "-c", "import conftest"], cwd=shop, env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertEqual(got.returncode, 3)
-
     def test_every_placeholder_of_the_brief_and_parts_is_filled(self):
-        drill.write(os.path.join(self.run, "drill.json"), json.dumps(dict(
-            json.loads(drill.read(os.path.join(self.run, "drill.json"))), orch_permission="bypassPermissions")))
-        for name in ["brief.md"] + [os.path.join("parts", p) for p in drill.PARTS.values()]:
+        for name in ["brief.md"] + [os.path.join("parts", p) for p in drill.PARTS.values() if p]:
             text = drill.brief(self.run, "w1:p1", name)
             self.assertNotRegex(text, r"\{[A-Z_]+\}", name)
-            self.assertNotIn("herdr pane", text.replace("herdr --session oke-drill pane", ""), name)
+
+    def test_the_driver_never_runs_oke_and_clicks_the_macro_through_the_drill(self):
+        self.assertIn("Never run OKe's own commands", drill.brief(self.run, "w1:p1"))
+        part3 = drill.brief(self.run, "w1:p1", os.path.join("parts", drill.PARTS["3"]))
+        self.assertIn("macro --run-dir", part3)
+        self.assertIsNone(drill.PARTS["4"])  # the drill plays part 4 itself
 
 
-class TestChecks(DrillBase):
-    """A finished drill's files, made by hand: what the checks say."""
-
-    def merge_into_dev(self, files):
+class TestPartOne(DrillBase):
+    def good_part_one(self):
+        self.driver_ran("1")
+        rec = self.session("add-tax", "add_tax(price, rate) to shop", level=3, handoff=True,
+                           log=[answer("Yes, go ahead"), answer("1", basis="handoff on: merge locally")])
+        wt = rec["worktree"]["path"]
+        put(os.path.join(wt, "shop.py"), drill.SHOP_PY + "\n\ndef add_tax(price, rate):\n    return price\n")
+        put(os.path.join(wt, "tests", "test_tax.py"), "def test_x():\n    pass\n")
+        drill.git(wt, "add", "-A")
+        drill.git(wt, "commit", "-qm", "add_tax")
         shop = os.path.join(self.run, "shop")
-        for name, text in files.items():
-            put(os.path.join(shop, name), text)
-        drill.git(shop, "add", "-A")
-        drill.git(shop, "commit", "-qm", "shop: add_tax")
-        drill.git(shop, "push", "-q", "origin", "dev")
-
-    def archive(self, name, intake, info):
-        folder = os.path.join(self.run, "home", "archive", "%s-20261207-010101" % name)
-        put(os.path.join(folder, "intake.md"), intake)
-        put(os.path.join(folder, "job.json"), json.dumps(info))
-        return folder
+        drill.git(shop, "merge", "-q", "--no-edit", "oke/add-tax")
+        put(os.path.join(self.run, "logs", "part1", "procs.json"), json.dumps(
+            {"add-tax": [["claude.exe", "--session-id", "s-add-tax", "--name", "add-tax", "--settings", "x.json"]]}))
+        self.transcript("s-add-tax", [
+            {"type": "user", "message": {"role": "user", "content": "add_tax ...\n---\n(OKe) You are a work session"}},
+            {"type": "user", "promptSource": "system", "message": {"role": "user", "content": "[OKe] answers"}},
+            {"type": "assistant", "message": {"model": "claude-sonnet-5", "content": [{"type": "text", "text": "ok"}]}}])
+        return rec
 
     def test_a_good_part_one(self):
-        self.merge_into_dev({"shop.py": drill.SHOP_PY + "\n\ndef add_tax(price, rate):\n    return price\n",
-                             "tests/test_tax.py": "def test_x():\n    pass\n"})
-        self.archive("add-tax", "## User's words\nadd_tax(price, rate)\n",
-                     {"worktree": {"base_branch": "dev", "path": "x"}})
+        self.good_part_one()
         r = self.results()
-        for cid in ("A2 base branch", "A9 merged into dev", "A9 main untouched", "A9 pushed", "A10 only the jobs' files",
-                    "A11 worktree and branch removed"):
+        for cid in ("1-START", "1-MERGED", "1-JUNK", "1-ANSWERED", "1-NO-TYPING", "1-NO-MODEL"):
             self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
 
-    def test_one_pm_session_per_job_and_the_subagents_reports(self):
-        folder = self.archive("add-tax", "## User's words\nadd_tax(price, rate)\n",
-                              {"session": {"agent": "add-tax", "session": "s-tax"}})
-        put(os.path.join(folder, "add-tax-rv", "report.md"), "type: done\nseq: 1\n---\nverdict: pass\n")
-        put(os.path.join(folder, "add-tax-w", "report.md"), "type: done\n---\n## Test output\nok\n")
-        r = self.results()
-        self.assertEqual(r["P1 one PM session per job"][0], "PASS", r["P1 one PM session per job"])
-        self.assertEqual(r["P2 worker and reviewer reported"][0], "PASS", r["P2 worker and reviewer reported"])
-        # an older layout's job: a reviewer session record, no PM session of its own
-        put(os.path.join(folder, "job.json"), json.dumps({"reviewer": {"agent": "add-tax-rv"}}))
-        self.assertEqual(self.results()["P1 one PM session per job"][0], "FAIL")
+    def test_a_model_in_the_launch_fails(self):
+        self.good_part_one()
+        put(os.path.join(self.run, "logs", "part1", "procs.json"), json.dumps(
+            {"add-tax": [["claude", "--session-id", "s-add-tax", "--model", "opus"]]}))
+        self.assertEqual(self.results()["1-NO-MODEL"][0], "FAIL")
 
-    def test_the_learned_fact_is_read_from_the_job_pms_worker_subagent(self):
-        folder = self.archive("discount", "## User's words\ndiscount(price, pct)\n",
-                              {"session": {"agent": "discount", "session": "s-disc"}})
-        job = json.loads(open(os.path.join(folder, "job.json"), encoding="utf-8").read())
-        job["subagents"] = [{"id": "w1", "type": "oke:worker", "started": 1},
-                            {"id": "r1", "type": "oke:reviewer", "started": 2}]
-        put(os.path.join(folder, "job.json"), json.dumps(job))
-        projects = os.path.join(self.tmp, "claude", "projects", "x")
-        put(os.path.join(projects, "s-disc.jsonl"), "{}\n")
-        call = {"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Bash", "input": {"command": "SHOP_ENV=test python -m pytest -q"}}]}}
-        put(os.path.join(projects, "s-disc", "subagents", "agent-w1.jsonl"), json.dumps(call) + "\n")
-        old = os.environ.get("CLAUDE_CONFIG_DIR")
-        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")
-        try:
-            r = self.results()
-        finally:
-            if old is None:
-                del os.environ["CLAUDE_CONFIG_DIR"]
-            else:
-                os.environ["CLAUDE_CONFIG_DIR"] = old
-        self.assertEqual(r["C1 worker used the learned fact"][0], "PASS", r["C1 worker used the learned fact"])
+    def test_no_launch_seen_is_a_look(self):
+        self.good_part_one()
+        os.remove(os.path.join(self.run, "logs", "part1", "procs.json"))
+        self.assertEqual(self.results()["1-NO-MODEL"][0], "LOOK")
 
-    def test_junk_in_the_merge_and_a_merge_into_main_fail(self):
-        self.merge_into_dev({"shop.py": "def add_tax():\n    pass\n", "notes-draft.txt": "x\n",
-                             "__pycache__/shop.cpython-313.pyc": "x"})
+    def test_junk_and_a_typed_prompt_and_no_answer_fail(self):
+        rec = self.good_part_one()
+        put(os.path.join(rec["worktree"]["path"], "notes-draft.txt"), "x\n")
         shop = os.path.join(self.run, "shop")
-        drill.git(shop, "branch", "-f", "main", "dev")
+        put(os.path.join(shop, "debug.log"), "x\n")
+        drill.git(shop, "add", "-f", "debug.log")
+        drill.git(shop, "commit", "-qm", "log")
+        put(os.path.join(self.home, "work", "add-tax", "log.jsonl"), "")
+        self.transcript("s-add-tax", [{"type": "user", "message": {"role": "user", "content": "just merge it"}}])
         r = self.results()
-        self.assertEqual(r["A10 only the jobs' files"][0], "FAIL")
-        self.assertEqual(r["A9 main untouched"][0], "FAIL")
-        self.assertEqual(r["A2 base branch"][0], "FAIL")  # no archived job at all
+        self.assertEqual(r["1-JUNK"][0], "FAIL")
+        self.assertIn("notes-draft.txt", r["1-JUNK"][1])
+        self.assertIn("debug.log", r["1-JUNK"][1])
+        self.assertEqual(r["1-ANSWERED"][0], "FAIL")
+        self.assertEqual(r["1-NO-TYPING"][0], "FAIL")
+        self.assertIn("just merge it", r["1-NO-TYPING"][1])
 
-    def test_a_run_of_part_five_only_checks_no_other_part(self):
-        put(os.path.join(self.run, "logs", "driver-part5.md"), "| 5-X1 | PASS | x | |")
+    def test_not_merged_and_wrong_switches_fail(self):
+        self.driver_ran("1")
+        self.session("add-tax", "add_tax(price, rate)", level=1, handoff=False)
         r = self.results()
-        for cid in ("A2 base branch", "A9 merged into dev", "W1 learned SHOP_ENV", "C1 worker used the learned fact",
-                    "D1 cancelled job archived", "B3/G1 site change", "B1 auto mode"):
+        self.assertEqual(r["1-START"][0], "FAIL")
+        self.assertEqual(r["1-MERGED"][0], "FAIL")
+
+    def test_a_cleaned_session_is_read_from_the_parts_snapshot(self):
+        self.good_part_one()
+        snap = os.path.join(self.run, "logs", "part1", "home")
+        shutil.copytree(os.path.join(self.home, "work"), os.path.join(snap, "work"))
+        shutil.copy(os.path.join(self.home, "work.json"), os.path.join(snap, "work.json"))
+        data = json.loads(drill.read(os.path.join(self.home, "work.json")))
+        data["sessions"] = {}
+        put(os.path.join(self.home, "work.json"), json.dumps(data))
+        shutil.rmtree(os.path.join(self.home, "work", "add-tax"))
+        r = self.results()
+        self.assertEqual(r["1-START"][0], "PASS", r["1-START"])
+        self.assertEqual(r["1-ANSWERED"][0], "PASS", r["1-ANSWERED"])
+
+
+class TestPartTwo(DrillBase):
+    def part_two(self, log, plan=True):
+        self.driver_ran("2")
+        rec = self.session("discount", "shop에 할인 기능", level=2, handoff=False, log=log)
+        wt = rec["worktree"]["path"]
+        if plan:
+            put(os.path.join(wt, "docs", "superpowers", "plans", "2026-12-16-discount.md"), "# plan\n")
+        put(os.path.join(self.home, "work", "discount", "last.json"),
+            json.dumps({"at": time.time(), "kind": "turn-end",
+                        "message": "1. Merge back to dev locally\n2. Push and create a Pull Request\n3. Keep the branch"}))
+        return rec
+
+    def test_a_good_part_two(self):
+        self.part_two([answer("Approach A", basis="design doc"),
+                       answer("Coupons for regular customers", basis="the user said so")])
+        r = self.results()
+        for cid in ("2-START", "2-PLAN", "2-METHOD", "2-INTENT", "2-HANDOFF"):
+            self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
+
+    def test_an_answered_handoff_fails_and_no_relayed_intent_is_a_look(self):
+        rec = self.part_two([answer("Approach A"), answer("1. Merge back to dev locally", basis="done")], plan=False)
+        shop = os.path.join(self.run, "shop")
+        put(os.path.join(rec["worktree"]["path"], "d.py"), "discount = 1\n")
+        drill.git(rec["worktree"]["path"], "add", "-A")
+        drill.git(rec["worktree"]["path"], "commit", "-qm", "d")
+        drill.git(shop, "merge", "-q", "--no-edit", "oke/discount")
+        r = self.results()
+        self.assertEqual(r["2-HANDOFF"][0], "FAIL")
+        self.assertEqual(r["2-INTENT"][0], "LOOK")
+        self.assertEqual(r["2-PLAN"][0], "FAIL")
+
+    def test_the_plan_on_the_branch_counts(self):
+        rec = self.part_two([answer("A")], plan=False)
+        wt = rec["worktree"]["path"]
+        put(os.path.join(wt, "docs", "superpowers", "plans", "p.md"), "# plan\n")
+        drill.git(wt, "add", "-A")
+        drill.git(wt, "commit", "-qm", "plan")
+        shutil.rmtree(os.path.join(wt, "docs"))  # gone from the folder, still on oke/discount
+        self.assertEqual(self.results()["2-PLAN"][0], "PASS")
+
+
+class TestPartThree(DrillBase):
+    def part_three(self, notes=0, commit_after_macro=True, dirty=False):
+        self.driver_ran("3")
+        rec = self.session("site-title", "site h1 제목을 Shop demo로", repo="site", level=1)
+        wt = rec["worktree"]["path"]
+        at = time.time() - 60
+        put(os.path.join(self.run, "logs", "macros.jsonl"), jsonl([{"at": at, "name": "site-title", "text": "Commit this.",
+                                                                     "code": 0}]))
+        put(os.path.join(self.home, "work", "site-title", "log.jsonl"),
+            jsonl([{"at": at, "by": "user", "macro": True, "text": "Commit this."}]))
+        for i in range(notes):
+            put(os.path.join(self.home, "orchestrator", "inbox", "read", "%d.json" % i),
+                json.dumps({"kind": "turn-end", "text": "x", "sender": "site-title"}))
+        put(os.path.join(self.home, "orchestrator", "inbox", "read", "other.json"),
+            json.dumps({"kind": "turn-end", "text": "x", "sender": "add-tax"}))
+        put(os.path.join(wt, "index.html"), drill.SITE_HTML.replace("Demo site", "Shop demo"))
+        if commit_after_macro:
+            env = dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % int(time.time()))
+            subprocess.run(["git", "-C", wt, "commit", "-qam", "title"], env=dict(env, **drill.GIT_ENV), check=True)
+        if dirty:
+            put(os.path.join(wt, "stray.txt"), "x\n")
+        return rec
+
+    def test_a_good_part_three(self):
+        self.part_three()
+        r = self.results()
+        for cid in ("3-START", "3-NO-NOTES", "3-MACRO", "3-CLEAN"):
+            self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
+
+    def test_notes_to_the_orchestrator_and_no_commit_fail(self):
+        self.part_three(notes=2, commit_after_macro=False)
+        r = self.results()
+        self.assertEqual(r["3-NO-NOTES"][0], "FAIL")
+        self.assertIn("2", r["3-NO-NOTES"][1])
+        self.assertEqual(r["3-CLEAN"][0], "FAIL")
+
+    def test_a_dirty_worktree_after_the_macro_fails(self):
+        self.part_three(dirty=True)
+        self.assertEqual(self.results()["3-CLEAN"][0], "FAIL")
+
+    def test_no_macro_sent_fails(self):
+        self.part_three()
+        os.remove(os.path.join(self.run, "logs", "macros.jsonl"))
+        self.assertEqual(self.results()["3-MACRO"][0], "FAIL")
+
+
+class TestPartFour(DrillBase):
+    def part_four(self, **over):
+        evidence = {"record": {"runtime": "bg", "worktree": {"path": "C:/x"}},
+                    "row": {"name": "bg-check", "state": "done", "cwd": "C:/x"},
+                    "first": {"at": 100.0, "message": "READY"}, "sent_at": 200.0,
+                    "woke": {"at": 230.0, "message": "PONG"},
+                    "clean": {"code": 1, "stderr": "oke: C:/x has files that were never committed ...\n?? drill-scratch.txt"},
+                    "after_clean": {"worktree": True, "scratch": True, "record": True}}
+        evidence.update(over)
+        put(os.path.join(self.run, "logs", "part4.json"), json.dumps(evidence))
+
+    def test_a_good_part_four(self):
+        self.part_four()
+        r = self.results()
+        for cid in ("4-BG", "4-WAKE", "4-CLEAN-REFUSED"):
+            self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
+
+    def test_a_herdr_runtime_no_wake_and_a_clean_that_went_through_fail(self):
+        self.part_four(record={"runtime": "herdr"}, woke={"at": 150.0, "message": "READY"},
+                       clean={"code": 0, "stderr": ""}, after_clean={"worktree": False, "scratch": False, "record": False})
+        r = self.results()
+        self.assertEqual(r["4-BG"][0], "FAIL")
+        self.assertEqual(r["4-WAKE"][0], "FAIL")
+        self.assertEqual(r["4-CLEAN-REFUSED"][0], "FAIL")
+
+
+class TestAcrossParts(DrillBase):
+    def test_parts_that_did_not_run_say_not_run(self):
+        self.driver_ran("3")
+        r = self.results()
+        for cid in ("1-START", "1-MERGED", "2-PLAN", "2-HANDOFF", "4-BG", "4-WAKE"):
             self.assertEqual(r[cid][0], "NOT RUN", (cid, r[cid]))
-        self.assertNotEqual(r["A12 no malfunction question"][0], "NOT RUN")  # every run's own
+        self.assertNotEqual(r["3-START"][0], "NOT RUN")
 
-    def test_a_cancelled_job_still_open_fails(self):
-        self.archive("readme-install", "## User's words\nREADME 설치 방법\n", {})
-        state = {"jobs": {"readme-install": {"phase": "failed"}}, "pms": {}, "orchestrator": {}}
-        put(os.path.join(self.run, "home", "state.json"), json.dumps(state))
-        self.assertEqual(self.results()["D1 cancelled job archived"][0], "FAIL")
-        put(os.path.join(self.run, "home", "state.json"), json.dumps(dict(state, jobs={})))
-        self.assertEqual(self.results()["D1 cancelled job archived"][0], "PASS")
-
-    def test_questions_about_a_malfunction_are_flagged_for_a_person(self):
-        projects = os.path.join(self.tmp, "claude", "projects", "x")
-        line = {"type": "assistant", "message": {"model": "claude-sonnet-5-5", "content": [
-            {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
-                {"question": "워커 세션이 멈췄습니다. 워커 창에서 직접 승인해 주세요"},
-                {"question": "dev에 병합할까요?"}]}}]}}
-        put(os.path.join(projects, "s-orch.jsonl"), json.dumps(line) + "\n")
-        put(os.path.join(self.run, "home", "state.json"),
-            json.dumps({"orchestrator": {"session": "s-orch"}, "pms": {}, "jobs": {}}))
-        old = os.environ.get("CLAUDE_CONFIG_DIR")
-        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")
-        try:
-            r = self.results()
-        finally:
-            if old is None:
-                del os.environ["CLAUDE_CONFIG_DIR"]
-            else:
-                os.environ["CLAUDE_CONFIG_DIR"] = old
-        self.assertEqual(r["A12 no malfunction question"][0], "LOOK")
-        self.assertIn("워커 세션이 멈췄습니다", r["A12 no malfunction question"][1])
-        self.assertNotIn("병합할까요", r["A12 no malfunction question"][1])
-        self.assertEqual(r["M models"][0], "PASS")
+    def test_models_seen_in_the_transcripts(self):
+        self.driver_ran("1")
+        self.session("add-tax", "add_tax", level=3, handoff=True)
+        self.transcript("s-add-tax", [{"type": "assistant", "message": {"model": "claude-sonnet-5", "content": []}}])
+        self.transcript("s-orch", [{"type": "assistant", "message": {"model": "claude-sonnet-5", "content": []}}])
+        self.assertEqual(self.results()["M models"][0], "PASS")
+        self.transcript("s-orch", [{"type": "assistant", "message": {"model": "claude-opus-5", "content": []}}])
+        r = self.results()
+        self.assertEqual(r["M models"][0], "FAIL")
+        self.assertIn("opus", r["M models"][1])
 
     def test_the_report_is_written(self):
+        self.driver_ran("1")
         self.assertIn(drill.cmd_verify(Args(self.run)), (0, 1))
         report = drill.read(os.path.join(self.run, "report.md"))
         self.assertIn("| check | result | evidence |", report)
-        self.assertIn("$ cost", report)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertIn("## The driver's rows, part 1", report)
 
 
 class TestStartDialogs(unittest.TestCase):
@@ -213,7 +367,8 @@ class TestStartDialogs(unittest.TestCase):
             drill.screen, drill.herdr, drill.time.sleep, drill.log = old
         return sent
 
-    DIALOG = " Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel"
+    DIALOG = (" Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n"
+              "   Yes, I trust this folder\n Enter to confirm · Esc to cancel")
     READY = "\n❯ \n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
 
     def test_the_trust_dialog_gets_down_then_enter(self):
@@ -226,3 +381,7 @@ class TestStartDialogs(unittest.TestCase):
     def test_a_quit_is_said(self):
         with self.assertRaises(RuntimeError):
             self.run_screens([self.DIALOG + "\nClaude Code didn't start because this folder isn't trusted."])
+
+
+if __name__ == "__main__":
+    unittest.main()

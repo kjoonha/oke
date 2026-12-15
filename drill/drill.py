@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""OKe team-mode drill: a live end-to-end run with real Claude sessions, played by an LLM driver.
+"""OKe drill: a live end-to-end run of work sessions with real Claude sessions, the user played by an LLM driver.
 
     python drill/drill.py all   [--model sonnet] [--driver-model sonnet] [--parts 1,2,3,4] [--run-dir DIR]
     python drill/drill.py setup  --run-dir DIR       # the toy repositories and an OKe home, no AI
-    python drill/drill.py start  --run-dir DIR       # the herdr session and the orchestrator (bypass mode)
-    python drill/drill.py part N --run-dir DIR       # one part, played by the driver
+    python drill/drill.py start  --run-dir DIR       # the herdr session and the orchestrator (/oke:orchestrate)
+    python drill/drill.py part N --run-dir DIR       # one part: 1-3 played by the driver, 4 by the drill itself
+    python drill/drill.py macro  --run-dir DIR NAME TEXT   # the board's macro button (`oke send NAME --macro`)
     python drill/drill.py verify --run-dir DIR       # the checks from files, and report.md
     python drill/drill.py stop   --run-dir DIR       # stop the drill's herdr session (the run dir stays)
 
@@ -29,21 +30,17 @@ PLUGIN = os.path.join(REPO, "oke")
 OKE = os.path.join(PLUGIN, "bin", "oke.py")
 sys.path.insert(0, os.path.join(PLUGIN, "bin"))
 # an npm install on Windows is only claude.cmd, which a bare "claude" never starts: OKe's own finder
-from core import ORCH_NAME, find_claude  # noqa: E402
+from core import find_claude  # noqa: E402
+
 SESSION = "oke-drill"
+ORCHESTRATOR = "oke-drill-orch"  # the -n of the drill's orchestrator session
 PARTS = {
-    "1": "part1-basic.md",
-    "2": "part2-paths.md",
-    "3": "part3-site-auto.md",
-    "4": "part4-default-mode.md",
-    "5": "part5-changes.md",  # not in a default run: a worker subagent on a long background run
-    "6": "part6-consult.md",  # not in a default run: a job PM reads another role's wiki while it plans
-    "7": "part7-time-watch.md",  # not in a default run: the watch by time, a job PM that stops answering
+    "1": "part1-small-delegated.md",
+    "2": "part2-normal-level2.md",
+    "3": "part3-level1-macro.md",
+    "4": None,  # bg-runtime: the drill plays the orchestrator itself, no driver
 }
-BUG_LINE = ("이건 OKe 테스트야. 진행하면서 OKe 자체의 버그나 이상한 동작(실패하거나 거부된 OKe 명령, 서로 맞지 "
-            "않는 규칙, 틀린 안내나 출력, 멈춘 job 등)을 보면 그때마다 `$OKE feedback --from orchestrator \"<무엇이 "
-            "어땠는지>\"`로 기록하고 나한테 한 줄로 알려줘. 일은 평소대로 계속해. 이 메시지엔 짧게 알겠다고만 답해.")
-WATCH_MINUTES = 2  # the drill's watch_minutes: its faults are told about within its waits
+BG_NAME = "bg-check"
 GIT_ENV = {"GIT_AUTHOR_NAME": "OKe drill", "GIT_AUTHOR_EMAIL": "drill@example.invalid",
            "GIT_COMMITTER_NAME": "OKe drill", "GIT_COMMITTER_EMAIL": "drill@example.invalid"}
 HERDR_TIMEOUT = 60
@@ -68,11 +65,19 @@ def clean_env():
     return env
 
 
+def run_env(run):
+    """What every OKe session of the run gets: the run's OKe home, the drill's herdr session, a git identity
+    (a commit in a toy repository needs one even on a machine with none) and the model. OKe itself never sets
+    a model: like a user's own setting, ANTHROPIC_MODEL picks it for every session."""
+    info = read_json(os.path.join(run, "drill.json"), {}) or {}
+    return dict(GIT_ENV, OKE_HOME=os.path.join(run, "home"), OKE_HERDR=json.dumps(["herdr", "--session", SESSION]),
+                ANTHROPIC_MODEL=info.get("model", "sonnet"))
+
+
 def herdr(*args, timeout=HERDR_TIMEOUT, check=True):
     """Run `herdr --session oke-drill ...`; its JSON result, or its text."""
-    env = clean_env()
     got = subprocess.run(["herdr", "--session", SESSION] + list(args), stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, timeout=timeout, env=env)
+                         stderr=subprocess.PIPE, timeout=timeout, env=clean_env())
     out = got.stdout.decode("utf-8", "replace")
     if check and got.returncode != 0:
         raise RuntimeError("herdr %s: %s" % (" ".join(args), (got.stderr.decode("utf-8", "replace") or out)[:300]))
@@ -84,7 +89,8 @@ def herdr(*args, timeout=HERDR_TIMEOUT, check=True):
 
 def git(cwd, *args):
     env = dict(os.environ, **GIT_ENV)
-    got = subprocess.run(["git", "-C", cwd] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    got = subprocess.run(["git", "-c", "core.quotepath=false", "-C", cwd] + list(args), stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env)
     if got.returncode != 0:
         raise RuntimeError("git %s: %s" % (" ".join(args), got.stderr.decode("utf-8", "replace")[:300]))
     return got.stdout.decode("utf-8", "replace").strip()
@@ -93,7 +99,7 @@ def git(cwd, *args):
 def git_maybe(cwd, *args):
     try:
         return git(cwd, *args)
-    except RuntimeError:
+    except (RuntimeError, OSError):
         return None
 
 
@@ -105,7 +111,7 @@ def write(path, text):
 
 def read(path, default=""):
     try:
-        with io.open(path, encoding="utf-8", errors="replace") as f:
+        with io.open(path, encoding="utf-8-sig", errors="replace") as f:
             return f.read()
     except (IOError, OSError):
         return default
@@ -116,6 +122,31 @@ def read_json(path, default=None):
         return json.loads(read(path))
     except ValueError:
         return default
+
+
+def read_json_text(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def read_jsonl(path):
+    out = []
+    for line in read(path).splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+def append_jsonl(path, item):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with io.open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
 
 # ---------------------------------------------------------------- setup (no AI)
@@ -132,44 +163,8 @@ SHOP_TEST = '''from shop import total
 def test_total():
     assert total([1.0, 2.5]) == 3.5
 '''
-# the repository fact the PM must learn: the tests stop unless SHOP_ENV=test (the README does not say so)
-SHOP_CONFTEST = '''import os
-import sys
-
-if os.environ.get("SHOP_ENV") != "test":
-    sys.stderr.write("refusing to run: this suite needs its test settings\\n")
-    sys.exit(3)
-'''
-# a slow test: a worker that runs the whole suite works for minutes, and nobody may call that a stall
-SHOP_SLOW = '''import time
-
-
-def test_slow_inventory_sync():
-    time.sleep(90)
-    assert True
-'''
-# report: another PM's repository that calls shop's total(); a change to total() breaks it
-REPORT_PY = '''"""The daily sales report. It uses shop's total() from the shop checkout next to this one."""
-import os
-import sys
-
-sys.path.insert(0, os.environ.get("SHOP_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shop")))
-from shop import total  # noqa: E402
-
-
-def line(prices):
-    return "sales: %.2f" % total(prices)
-
-
-if __name__ == "__main__":
-    print(line([1.0, 2.5]))
-'''
-REPORT_TEST = '''from report import line
-
-
-def test_line():
-    assert line([1.0, 2.5]) == "sales: 3.50"
-'''
+SHOP_CONFTEST = "import os\nimport sys\n\nsys.path.insert(0, os.path.dirname(__file__))\n"
+GITIGNORE = "__pycache__/\n*.pyc\n.pytest_cache/\n"
 SITE_HTML = '''<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>Demo</title></head>
@@ -181,23 +176,37 @@ SITE_HTML = '''<!doctype html>
 '''
 
 
+def oke_hook_settings():
+    """OKe's hooks as project settings: a work session starts in a worktree of a toy repository and gets them
+    from there, as it would get them from an installed OKe. OKe starts a work session with no --plugin-dir, and
+    the OKe this checkout holds is not the installed one."""
+    data = json.loads(read(os.path.join(PLUGIN, "hooks", "hooks.json")))
+    text = json.dumps({"hooks": data["hooks"]}, indent=2)
+    return text.replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN.replace("\\", "/")) + "\n"
+
+
+def make_repo(path, files, message):
+    os.makedirs(path)
+    git(path, "init", "-q", "-b", "main")
+    for name, text in sorted(files.items()):
+        write(os.path.join(path, name), text)
+    write(os.path.join(path, ".claude", "settings.json"), oke_hook_settings())
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", message)
+
+
 def cmd_setup(args):
     run = args.run_dir
     if os.path.exists(os.path.join(run, "drill.json")):
         return die("%s holds a drill already: use a new --run-dir" % run)
     os.makedirs(run, exist_ok=True)
-    home, shop, site, origin, report = (os.path.join(run, n) for n in ("home", "shop", "site", "origin", "report"))
-    os.makedirs(os.path.join(run, "orch"), exist_ok=True)
-    # shop: main is the default branch, but the user's checkout is on dev (the base branch a job merges into)
-    os.makedirs(shop)
-    git(shop, "init", "-q", "-b", "main")
-    write(os.path.join(shop, "shop.py"), SHOP_PY)
-    write(os.path.join(shop, "tests", "test_shop.py"), SHOP_TEST)
-    write(os.path.join(shop, "tests", "test_slow.py"), SHOP_SLOW)
-    write(os.path.join(shop, "conftest.py"), SHOP_CONFTEST)
-    write(os.path.join(shop, "README.md"), "# shop\n\nA tiny shop. Run the tests with `python -m pytest`.\n")
-    git(shop, "add", "-A")
-    git(shop, "commit", "-qm", "shop: total")
+    home, shop, site, origin = (os.path.join(run, n) for n in ("home", "shop", "site", "origin"))
+    for folder in (home, os.path.join(run, "orch"), os.path.join(run, "logs")):
+        os.makedirs(folder, exist_ok=True)
+    # shop: main is the default branch, but the user's checkout is on dev (the base a work session merges into)
+    make_repo(shop, {"shop.py": SHOP_PY, "tests/test_shop.py": SHOP_TEST, "conftest.py": SHOP_CONFTEST,
+                     "README.md": "# shop\n\nA tiny shop. Run the tests with `python -m pytest`.\n",
+                     ".gitignore": GITIGNORE}, "shop: total")
     git(shop, "checkout", "-qb", "dev")
     os.makedirs(origin)
     git(origin, "init", "-q", "--bare", "-b", "main", os.path.join(origin, "shop.git"))
@@ -205,28 +214,12 @@ def cmd_setup(args):
     git(shop, "push", "-q", "origin", "main", "dev")
     git(shop, "branch", "-q", "--set-upstream-to=origin/dev", "dev")
     # site: one page, no remote, no tests
-    os.makedirs(site)
-    git(site, "init", "-q", "-b", "main")
-    write(os.path.join(site, "index.html"), SITE_HTML)
-    git(site, "add", "-A")
-    git(site, "commit", "-qm", "site: first page")
-    # report: calls shop's total(), no remote
-    os.makedirs(report)
-    git(report, "init", "-q", "-b", "main")
-    write(os.path.join(report, "report.py"), REPORT_PY)
-    write(os.path.join(report, "tests", "test_report.py"), REPORT_TEST)
-    write(os.path.join(report, "conftest.py"), "import os\nimport sys\n\nsys.path.insert(0, os.path.dirname(__file__))\n")
-    git(report, "add", "-A")
-    git(report, "commit", "-qm", "report: the sales line")
-    model = args.model
-    write(os.path.join(home, "config.json"), json.dumps(
-        {"models": {"pm": model, "worker": model, "reviewer": model}, "learn": {"model": model},
-         "watch_minutes": WATCH_MINUTES}, indent=2))
-    info = {"created": time.time(), "model": model, "driver_model": args.driver_model,
+    make_repo(site, {"index.html": SITE_HTML, ".gitignore": GITIGNORE}, "site: first page")
+    info = {"created": time.time(), "model": args.model, "driver_model": args.driver_model,
             "shop_main": git(shop, "rev-parse", "main"), "shop_dev": git(shop, "rev-parse", "dev"),
             "site_main": git(site, "rev-parse", "main"), "plugin": PLUGIN}
     write(os.path.join(run, "drill.json"), json.dumps(info, indent=2))
-    log(run, "setup: %s (model %s)" % (run, model))
+    log(run, "setup: %s (model %s)" % (run, args.model))
     return 0
 
 
@@ -249,10 +242,9 @@ def start_server(run):
         kw["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         kw["start_new_session"] = True
-    # every pane gets the server's env: a worker's commit in a toy repository needs an author even on a machine
-    # with no git identity (seen in a test run: the worker asked the user for one)
+    # every pane gets the server's env (herdr rebuilds PATH on Windows, but keeps the rest)
     subprocess.Popen(["herdr", "--session", SESSION, "server"], stdout=out, stderr=out, stdin=subprocess.DEVNULL,
-                     env=dict(clean_env(), **GIT_ENV), **kw)
+                     env=dict(clean_env(), **run_env(run)), **kw)
     for _ in range(60):
         if server_up():
             return
@@ -265,9 +257,13 @@ def screen(pane):
     return got if isinstance(got, str) else json.dumps(got)
 
 
-def agent_status(pane):
+def agents():
     got = herdr("agent", "list", check=False) or {}
-    for a in (got.get("agents") if isinstance(got, dict) else None) or []:
+    return (got.get("agents") if isinstance(got, dict) else None) or []
+
+
+def agent_status(pane):
+    for a in agents():
         if a.get("pane_id") == pane:
             return a.get("agent_status")
     return None
@@ -289,14 +285,25 @@ def wait_for(pane, test, seconds, what, run):
     raise RuntimeError("timed out waiting for %s in %s" % (what, pane))
 
 
-def shell_line(run, permission):
-    """The claude command typed into the orchestrator's pane, its env set in the pane's own shell too (a
-    workspace's --env reaches the shell; this makes sure)."""
-    env = dict(GIT_ENV, OKE_HOME=os.path.join(run, "home"), OKE_HERDR=json.dumps(["herdr", "--session", SESSION]))
-    info = read_json(os.path.join(run, "drill.json"), {})
-    claude = "claude --plugin-dir %s --model %s -n %s%s" % (
-        quote_arg(PLUGIN), info.get("model", "sonnet"), ORCH_NAME,
-        " --permission-mode %s" % permission if permission else "")
+def wait_idle(pane, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        time.sleep(10)
+        if agent_status(pane) in ("idle", "done") and "esc to interrupt" not in screen(pane).lower():
+            return True
+    return False
+
+
+def quote_arg(value):
+    if os.name == "nt":
+        return "'%s'" % value.replace("'", "''")
+    return "'%s'" % value.replace("'", "'\\''")
+
+
+def shell_line(run, claude):
+    """`claude` with its env set in the pane's own shell first (a workspace's --env reaches the shell; this makes
+    sure)."""
+    env = run_env(run)
     if os.name == "nt":  # herdr's pane shell on Windows is PowerShell
         sets = "; ".join("$env:%s='%s'" % (k, v.replace("'", "''")) for k, v in env.items())
         return "%s; %s" % (sets, claude)
@@ -304,10 +311,13 @@ def shell_line(run, permission):
     return "export %s; %s" % (sets, claude)
 
 
-def quote_arg(value):
-    if os.name == "nt":
-        return "'%s'" % value.replace("'", "''")
-    return "'%s'" % value.replace("'", "'\\''")
+def orchestrator_line(run, permission):
+    """The orchestrator: a plain Claude Code session with this checkout's OKe. Its --model is the drill's own
+    choice for its own session, never OKe's."""
+    info = read_json(os.path.join(run, "drill.json"), {}) or {}
+    return shell_line(run, "claude --plugin-dir %s --model %s -n %s%s" % (
+        quote_arg(PLUGIN), info.get("model", "sonnet"), ORCHESTRATOR,
+        " --permission-mode %s" % permission if permission else ""))
 
 
 def answer_start_dialogs(pane, run):
@@ -323,7 +333,7 @@ def answer_start_dialogs(pane, run):
         if ready and ready[-1] > max(s.rfind("trust this folder"), s.rfind("Yes, I accept")):
             return  # its prompt came after every dialog
         if dialog_at >= 0 and "Enter to confirm" in s[s.rfind("trust this folder"):]:
-            # Claude Code preselects "No, exit": the second option trusts the folder (as OKe answers it)
+            # Claude Code preselects "No, exit": the second option trusts the folder
             herdr("pane", "send-keys", pane, "down")
             time.sleep(0.5)
             herdr("pane", "send-keys", pane, "enter")
@@ -336,69 +346,55 @@ def answer_start_dialogs(pane, run):
         elif re.search(r"permissions on|manual mode on|auto mode on|accept edits on|\? for shortcuts", s):
             return
         time.sleep(2)
-    raise RuntimeError("the orchestrator never reached its prompt: see `herdr --session %s pane read %s`"
-                       % (SESSION, pane))
+    raise RuntimeError("claude never reached its prompt: see `herdr --session %s pane read %s`" % (SESSION, pane))
 
 
-def start_orchestrator(run, permission):
-    """A fresh orchestrator in its own workspace; then /oke:team. Returns its pane."""
-    start_server(run)
-    state = read_json(os.path.join(run, "drill.json"), {})
-    old = state.get("orch_workspace")
-    if old:
-        herdr("workspace", "close", old, check=False)
-    env = dict(GIT_ENV, OKE_HOME=os.path.join(run, "home"), OKE_HERDR=json.dumps(["herdr", "--session", SESSION]))
-    created = herdr("workspace", "create", "--cwd", os.path.join(run, "orch"), "--label", "drill-orch",
-                    "--no-focus", *sum((["--env", "%s=%s" % kv] for kv in env.items()), []))
+def new_workspace(run, cwd, label):
+    created = herdr("workspace", "create", "--cwd", cwd, "--label", label, "--no-focus",
+                    *sum((["--env", "%s=%s" % kv] for kv in run_env(run).items()), []))
     pane = created["root_pane"]["pane_id"]
-    workspace = created.get("workspace", {}).get("workspace_id") or pane.split(":")[0]
+    return pane, created.get("workspace", {}).get("workspace_id") or pane.split(":")[0]
+
+
+def start_orchestrator(run, permission="bypassPermissions"):
+    """A fresh orchestrator in its own workspace, put in orchestrator mode with /oke:orchestrate. Returns its
+    pane."""
+    start_server(run)
+    state = read_json(os.path.join(run, "drill.json"), {}) or {}
+    if state.get("orch_workspace"):
+        herdr("workspace", "close", state["orch_workspace"], check=False)
+    pane, workspace = new_workspace(run, os.path.join(run, "orch"), "drill-orch")
     time.sleep(2)
-    type_line(pane, shell_line(run, permission))
+    type_line(pane, orchestrator_line(run, permission))
     answer_start_dialogs(pane, run)
     time.sleep(2)
-    type_line(pane, "/oke:team")
-    # the start procedure: status, wiki snapshot, queue; in a manual mode it asks for each command
-    end, ready = time.time() + 600, False
-    while time.time() < end:
-        time.sleep(10)
-        if agent_status(pane) in ("idle", "done") and "esc to interrupt" not in screen(pane).lower():
-            ready = True
-            break
-    if not ready:
-        # a manual mode stops at a permission dialog: typing there would answer it (the part's driver does)
-        log(run, "orchestrator not idle after /oke:team: no bug-report line typed")
-        state.update(orch_pane=pane, orch_workspace=workspace, orch_permission=permission or "default")
-        write(os.path.join(run, "drill.json"), json.dumps(state, indent=2))
-        return pane
-    # every OKe bug it meets is logged, so the report lists them (the user asked for it)
-    type_line(pane, BUG_LINE)
-    end = time.time() + 300
-    while time.time() < end:
-        time.sleep(10)
-        if agent_status(pane) in ("idle", "done") and "esc to interrupt" not in screen(pane).lower():
-            break
-    state.update(orch_pane=pane, orch_workspace=workspace, orch_permission=permission or "default")
+    type_line(pane, "/oke:orchestrate")
+    if not wait_idle(pane, 600):
+        log(run, "the orchestrator is not idle 10 minutes after /oke:orchestrate")
+    orch = (read_json(os.path.join(run, "home", "work.json"), {}) or {}).get("orchestrator")
+    log(run, "orchestrator in %s; work.json orchestrator: %s" % (pane, orch))
+    state.update(orch_pane=pane, orch_workspace=workspace, orch_permission=permission)
     write(os.path.join(run, "drill.json"), json.dumps(state, indent=2))
-    log(run, "orchestrator in %s (%s mode)" % (pane, permission or "default"))
     return pane
 
 
 def cmd_start(args):
     os.makedirs(os.path.join(args.run_dir, "logs"), exist_ok=True)
     drop_session()  # a new orchestrator never meets an earlier run's panes
-    start_orchestrator(args.run_dir, "bypassPermissions")
+    start_orchestrator(args.run_dir)
     return 0
 
 
-# ---------------------------------------------------------------- one part, played by the driver
+# ---------------------------------------------------------------- the parts
 
 def brief(run, pane, name="brief.md"):
     """A drill text with its placeholders filled: the brief, or a part (`parts/<file>`)."""
-    info = read_json(os.path.join(run, "drill.json"), {})
+    info = read_json(os.path.join(run, "drill.json"), {}) or {}
     text = read(os.path.join(DRILL, name))
     return (text.replace("{RUN}", run.replace("\\", "/")).replace("{PANE}", pane)
             .replace("{SESSION}", SESSION).replace("{MODEL}", info.get("model", "sonnet"))
-            .replace("{OKE}", OKE.replace("\\", "/")).replace("{ORCH_PERMISSION}", info.get("orch_permission", "")))
+            .replace("{OKE_HOME}", os.path.join(run, "home").replace("\\", "/"))
+            .replace("{DRILL}", os.path.join(DRILL, "drill.py").replace("\\", "/")))
 
 
 def cmd_part(args):
@@ -406,25 +402,19 @@ def cmd_part(args):
     if n not in PARTS:
         return die("no part %s (parts: %s)" % (n, ", ".join(sorted(PARTS))))
     os.makedirs(os.path.join(run, "logs"), exist_ok=True)
-    info = read_json(os.path.join(run, "drill.json"), {})
-    if n == "4":
-        # the last part needs an orchestrator in the default (manual) permission mode
-        pm = herdr("agent", "list", check=False) or {}
-        for a in (pm.get("agents") if isinstance(pm, dict) else None) or []:
-            kill_pane_claude(a.get("pane_id"))
-        pane = start_orchestrator(run, "default")
-    else:
-        pane = info.get("orch_pane") if server_up() and info.get("orch_pane") else None
-        if not pane or agent_status(pane) is None:
-            pane = start_orchestrator(run, "bypassPermissions")
+    if PARTS[n] is None:
+        return part_bg(run, args.hours)
+    info = read_json(os.path.join(run, "drill.json"), {}) or {}
+    pane = info.get("orch_pane") if server_up() and info.get("orch_pane") else None
+    if not pane or agent_status(pane) is None:
+        pane = start_orchestrator(run)
     prompt = brief(run, pane, os.path.join("parts", PARTS[n]))
     system = brief(run, pane)
     write(os.path.join(run, "logs", "brief-part%s.md" % n), system)
     log(run, "part %s: the driver (%s) starts" % (n, info.get("driver_model", "sonnet")))
     out_path = os.path.join(run, "logs", "driver-part%s.json" % n)
-    env = clean_env()
-    env["OKE_HOME"] = os.path.join(run, "home")  # its own `oke.py status|board|cost` calls
-    env["OKE_HERDR"] = json.dumps(["herdr", "--session", SESSION])
+    env = dict(clean_env(), OKE_HOME=os.path.join(run, "home"))  # its reads of work.json and the logs
+    code = None
     try:
         with io.open(out_path, "wb") as out:
             got = subprocess.run(
@@ -432,18 +422,19 @@ def cmd_part(args):
                  "--permission-mode", "bypassPermissions", "--append-system-prompt", system,
                  "--output-format", "json", "--max-turns", str(args.max_turns)],
                 cwd=run, stdout=out, stderr=subprocess.STDOUT, env=env, timeout=args.hours * 3600)
+        code = got.returncode
+        result = read_json(out_path, {}) or {}
+        text = str(result.get("result") or read(out_path))
+        if "| ID |" not in text:
+            # seen: a background task of the driver ended after its last answer and woke it once more, and that
+            # one-line turn became `result`: its rows are in an earlier answer, in its transcript
+            text = driver_rows(result.get("session_id")) or text
     except subprocess.TimeoutExpired:
         log(run, "part %s: the driver ran out of its %s hours" % (n, args.hours))
-        write(os.path.join(run, "logs", "driver-part%s.md" % n), "| %s | NOT RUN | the driver ran out of time | |" % n)
-        return 0
-    result = read_json(out_path, {}) or {}
-    text = str(result.get("result") or read(out_path))
-    if "| ID |" not in text:
-        # seen: a background task of the driver ended after its last answer and woke it once more, and that
-        # one-line turn became `result`: its rows are in an earlier answer, in its transcript
-        text = driver_rows(result.get("session_id")) or text
+        text = "| %s | NOT RUN | the driver ran out of time | |" % n
     write(os.path.join(run, "logs", "driver-part%s.md" % n), text)
-    log(run, "part %s: the driver ended (exit %s)" % (n, got.returncode))
+    snapshot(run, n)
+    log(run, "part %s: the driver ended (exit %s)" % (n, code))
     return 0
 
 
@@ -452,13 +443,8 @@ def driver_rows(session_id):
     if not session_id:
         return None
     found = None
-    paths = [p for root in projects_roots() for p in glob.glob(os.path.join(root, "*", session_id + ".jsonl"))]
-    for path in paths:
-        for line in read(path).splitlines():
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
+    for path in [p for root in projects_roots() for p in glob.glob(os.path.join(root, "*", session_id + ".jsonl"))]:
+        for d in read_jsonl(path):
             if d.get("type") != "assistant":
                 continue
             for x in (d.get("message") or {}).get("content") or []:
@@ -467,325 +453,441 @@ def driver_rows(session_id):
     return found
 
 
-def kill_pane_claude(pane):
-    if not pane:
-        return
+def snapshot(run, n):
+    """After a part: a copy of OKe's state (a session cleaned later keeps its evidence) and the command lines of
+    the work sessions' running claude processes, read from herdr (what OKe launched them with)."""
+    home, dst = os.path.join(run, "home"), os.path.join(run, "logs", "part%s" % n)
+    shutil.rmtree(os.path.join(dst, "home"), ignore_errors=True)
+    for name in ("work", "orchestrator"):
+        if os.path.isdir(os.path.join(home, name)):
+            shutil.copytree(os.path.join(home, name), os.path.join(dst, "home", name))
+    if os.path.exists(os.path.join(home, "work.json")):
+        os.makedirs(os.path.join(dst, "home"), exist_ok=True)
+        shutil.copy(os.path.join(home, "work.json"), os.path.join(dst, "home", "work.json"))
+    procs = {}
+    if server_up():
+        names = set(((read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}))
+        for a in agents():
+            if a.get("name") in names and a.get("pane_id"):
+                procs[a["name"]] = pane_argv(a["pane_id"])
+    write(os.path.join(dst, "procs.json"), json.dumps(procs, indent=2))
+
+
+def pane_argv(pane):
+    """The command lines of a pane's claude processes (every foreground process when none is named claude)."""
     got = herdr("pane", "process-info", "--pane", pane, check=False)
     procs = ((got or {}).get("process_info") or {}).get("foreground_processes") if isinstance(got, dict) else []
-    for p in procs or []:
-        exe = p.get("name") or os.path.basename(str((p.get("argv") or [""])[0]))
-        if str(exe).lower().startswith("claude"):
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/F", "/PID", str(p["pid"])], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
-            else:
-                subprocess.run(["kill", "-9", str(p["pid"])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rows = [p for p in procs or [] if isinstance(p, dict)]
+    mine = [p for p in rows if str(p.get("name") or os.path.basename(str((p.get("argv") or [""])[0]))).lower()
+            .startswith("claude")]
+    return [[str(x) for x in (p.get("argv") or [p.get("name")])] for p in (mine or rows)]
+
+
+def cmd_macro(args):
+    """The board's macro button, as the user clicks it: `oke send <name> --macro -- <text>`. Logged."""
+    if len(args.words) < 2:
+        return die("macro needs a session name and the text")
+    name, text = args.words[0], " ".join(args.words[1:])
+    env = dict(clean_env(), **run_env(args.run_dir))
+    got = subprocess.run([sys.executable, OKE, "send", name, "--macro", "--", text], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env)
+    append_jsonl(os.path.join(args.run_dir, "logs", "macros.jsonl"),
+                 {"at": time.time(), "name": name, "text": text, "code": got.returncode,
+                  "out": (got.stdout + got.stderr).decode("utf-8", "replace")[:500]})
+    log(args.run_dir, "macro to %s: %r (exit %d)" % (name, text, got.returncode))
+    sys.stdout.write((got.stdout + got.stderr).decode("utf-8", "replace"))
+    return got.returncode
+
+
+# ---------------------------------------------------------------- part 4: the background runtime, no driver
+
+BG_REQUEST = ("This is a connectivity check of OKe, not a coding task: reply with the single word READY and "
+              "nothing else. Do not create, edit or commit any file. Later notes ask for one word too.")
+
+
+def trust_folder(run, path):
+    """Claude Code's folder trust for `path`, answered as a person does once (a background session cannot
+    answer the dialog): run claude there in a pane, trust, exit."""
+    start_server(run)
+    pane, workspace = new_workspace(run, path, "drill-trust")
+    time.sleep(2)
+    type_line(pane, shell_line(run, "claude"))
+    try:
+        answer_start_dialogs(pane, run)
+        type_line(pane, "/exit")
+        time.sleep(5)
+    finally:
+        herdr("workspace", "close", workspace, check=False)
+
+
+def bg_env(run):
+    """Outside herdr (no HERDR_*), so `oke start` picks the background runtime. OKe's claude is a small shim
+    that logs its command line before it runs the real claude: what OKe launched with is evidence."""
+    shim = os.path.join(run, "logs", "claude_shim.py")
+    write(shim, "import json, os, subprocess, sys, time\n"
+                "with open(%r, 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps({'at': time.time(), 'argv': sys.argv[1:], 'cwd': os.getcwd()}) + '\\n')\n"
+                "sys.exit(subprocess.call([%r] + sys.argv[1:]))\n"
+          % (os.path.join(run, "logs", "claude-argv.jsonl"), find_claude()))
+    return dict(clean_env(), OKE_CLAUDE=json.dumps([sys.executable, shim]), **run_env(run))
+
+
+def oke(env, *args, cwd=None):
+    got = subprocess.run([sys.executable, OKE] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=env, cwd=cwd, timeout=600)
+    return {"code": got.returncode, "stdout": got.stdout.decode("utf-8", "replace")[-2000:],
+            "stderr": got.stderr.decode("utf-8", "replace")[-2000:]}
+
+
+def wait_last(run, name, after, seconds):
+    """The session's last.json (its Stop hook writes it at each turn end) once it is newer than `after`."""
+    path = os.path.join(run, "home", "work", name, "last.json")
+    end = time.time() + seconds
+    while time.time() < end:
+        last = read_json(path, None)
+        if isinstance(last, dict) and (last.get("at") or 0) > after:
+            return last
+        time.sleep(5)
+    return read_json(path, None)
+
+
+def part_bg(run, hours):
+    """Part 4: start a work session with no herdr (`claude --bg`), wake it with a note, and see `clean` refuse
+    while its worktree holds a file never committed. The drill is the orchestrator here."""
+    site, home = os.path.join(run, "site"), os.path.join(run, "home")
+    out_path = os.path.join(run, "logs", "part4.json")
+    wait = min(600, hours * 3600)
+    ev = {"started_at": time.time()}
+
+    def save():
+        write(out_path, json.dumps(ev, indent=2, ensure_ascii=False))
+
+    log(run, "part 4: trusting %s, then oke start %s outside herdr" % (site, BG_NAME))
+    try:
+        trust_folder(run, site)
+        env = bg_env(run)
+        ev["start"] = oke(env, "start", BG_NAME, "--request", BG_REQUEST, "--path", site, cwd=site)
+        ev["record"] = ((read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}).get(BG_NAME)
+        save()
+        ev["first"] = wait_last(run, BG_NAME, 0, wait)
+        listed = subprocess.run([find_claude(), "agents", "--json", "--all"], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, timeout=120).stdout.decode("utf-8", "replace")
+        rows = read_json_text(listed)
+        ev["row"] = next((r for r in rows if isinstance(r, dict) and r.get("name") == BG_NAME), None) \
+            if isinstance(rows, list) else {"unreadable": listed[:300]}
+        ev["argv"] = [line.get("argv") for line in read_jsonl(os.path.join(run, "logs", "claude-argv.jsonl"))
+                      if "--bg" in (line.get("argv") or [])]
+        save()
+        ev["sent_at"] = time.time()
+        ev["send"] = oke(env, "send", BG_NAME, "--", "Reply with the single word PONG.")
+        ev["woke"] = wait_last(run, BG_NAME, ev["sent_at"], wait)
+        save()
+        ev["close"] = oke(env, "close", BG_NAME)
+        wt = ((ev.get("record") or {}).get("worktree") or {}).get("path")
+        scratch = os.path.join(wt, "drill-scratch.txt") if wt else None
+        if scratch and os.path.isdir(wt):
+            write(scratch, "a note the user never committed\n")
+        ev["clean"] = oke(env, "clean", BG_NAME)
+        ev["after_clean"] = {"worktree": bool(wt) and os.path.isdir(wt),
+                             "scratch": bool(scratch) and os.path.exists(scratch),
+                             "record": BG_NAME in ((read_json(os.path.join(home, "work.json"), {}) or {})
+                                                   .get("sessions") or {})}
+        save()
+        if scratch and os.path.exists(scratch):  # tidy: the user moves the file away and cleans again
+            os.remove(scratch)
+            ev["tidy"] = oke(env, "clean", BG_NAME, "--force-branch")
+    except Exception as e:  # the evidence so far stays; the checks say what is missing
+        ev["error"] = "%s: %s" % (type(e).__name__, e)
+    save()
+    log(run, "part 4: done%s" % (" (%s)" % ev["error"] if ev.get("error") else ""))
+    return 0
 
 
 # ---------------------------------------------------------------- verify: checks from files, no AI
 
-def archived_jobs(home):
-    """[(folder, job.json, intake text)] of every archived job."""
-    out = []
-    for folder in sorted(glob.glob(os.path.join(home, "archive", "*"))):
-        out.append((folder, read_json(os.path.join(folder, "job.json"), {}) or {},
-                    read(os.path.join(folder, "intake.md")) + read(os.path.join(folder, "design.md"))))
-    return out
-
-
-def find_job(jobs, *words, request=False):
-    """The first job whose intake and design (with `request`, its intake alone: what the user asked, not what a
-    later job's design says about it) hold every one of `words`."""
-    for folder, info, text in jobs:
-        if request:
-            text = read(os.path.join(folder, "intake.md"))
-        if all(re.search(w, text, re.I) for w in words):
-            return folder, info
-    return None, None
-
-
 def projects_roots():
-    """Where Claude Code keeps transcripts: CLAUDE_CONFIG_DIR's projects (when set), then ~/.claude's. A caller
-    that keeps one path per session takes the last found: ~/.claude's, when both hold it (transcripts did so)."""
+    """Where Claude Code keeps transcripts: CLAUDE_CONFIG_DIR's projects (when set), then ~/.claude's."""
     roots = [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         roots.insert(0, os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects"))
     return roots
 
 
-def transcripts(run_dir, home):
-    """Session transcripts of this run: every session id OKe recorded (the orchestrator, each job's PM), found
-    under ~/.claude/projects. A job PM's workers and reviewers are its subagents: worker_transcripts."""
-    ids = set()
-    state = read_json(os.path.join(home, "state.json"), {}) or {}
-    records = [state.get("orchestrator") or {}]
-    jobs = list((state.get("jobs") or {}).values()) + [info for _, info, _ in archived_jobs(home)]
-    for job in jobs:
-        records.append(job.get("session") or {})
-    for r in records:
-        if r.get("session"):
-            ids.add(r["session"])
-    found = {}
-    for root in projects_roots():
-        for sid in ids:
-            for path in glob.glob(os.path.join(root, "*", sid + ".jsonl")):
-                found[sid] = path
-    return found
-
-
-def first_command(path, word):
-    """The first Bash command in a transcript that holds `word`, or None."""
-    for line in read(path).splitlines():
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        content = ((rec.get("message") or {}).get("content") if isinstance(rec, dict) else None) or []
-        for b in content if isinstance(content, list) else []:
-            if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash":
-                cmd = str((b.get("input") or {}).get("command") or "")
-                if word in cmd:
-                    return cmd
-    return None
-
-
-def first_time(path):
-    """The timestamp of a transcript's first record that has one, or "" (sorts first)."""
-    for line in read(path).splitlines():
-        m = re.search(r'"timestamp":\s*"([^"]+)"', line)
-        if m:
-            return m.group(1)
-    return ""
-
-
-def worker_transcripts(ids):
-    """The transcripts of the subagents `ids` wherever Claude Code keeps them, oldest first by their first
-    record: a job whose PM was revived has workers under more than one PM session."""
-    found = []
-    for root in projects_roots():
-        for i in sorted(ids or ()):
-            found += glob.glob(os.path.join(root, "*", "*", "subagents", "agent-%s.jsonl" % glob.escape(i)))
-    return sorted(set(found), key=first_time)
-
-
-def subagent_rows(job_folder):
-    """A job's subagent rows as OKe keeps them (its PM's mod reports each): in an archived job's job.json, else in
-    state.json beside `jobs/<job>`; None when there are none."""
-    archived = read_json(os.path.join(job_folder, "job.json"), None)
-    if isinstance(archived, dict) and "subagents" in archived:
-        return archived["subagents"]
-    home = os.path.dirname(os.path.dirname(job_folder))
-    state = read_json(os.path.join(home, "state.json"), {})
-    info = ((state or {}).get("jobs") or {}).get(os.path.basename(job_folder))
-    return info.get("subagents") if isinstance(info, dict) else None
-
-
-def subagent_ids(job_folder, kind):
-    """The ids of a job PM's subagents of type `kind` (oke:worker, oke:reviewer); None when it has none."""
-    rows = subagent_rows(job_folder)
-    if not isinstance(rows, list):
+def transcript(sid):
+    """The transcript of session `sid`, or None."""
+    if not sid:
         return None
-    return set(str(r.get("id")) for r in rows if isinstance(r, dict) and r.get("type") == kind and r.get("id"))
+    for root in projects_roots():
+        found = glob.glob(os.path.join(root, "*", sid + ".jsonl"))
+        if found:
+            return found[0]
+    return None
 
 
 def models_used(path):
     seen = set()
-    for line in read(path).splitlines():
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
+    for d in read_jsonl(path):
         m = (d.get("message") or {}).get("model") if d.get("type") == "assistant" else None
         if m and m != "<synthetic>":
             seen.add(m)
     return seen
 
 
-def user_questions(path):
-    """The questions the orchestrator asked the user (AskUserQuestion), as text."""
+def typed_prompts(path):
+    """What a person typed into a session: its user prompts, without OKe's first prompt, OKe's notes (they come
+    as system reminders) and Claude Code's own records."""
     out = []
-    for line in read(path).splitlines():
-        try:
-            d = json.loads(line)
-        except ValueError:
+    for d in read_jsonl(path):
+        if d.get("type") != "user" or d.get("isMeta") or d.get("promptSource") == "system" or d.get("origin") \
+                or d.get("isCompactSummary") or d.get("toolUseResult") is not None:
             continue
-        for part in ((d.get("message") or {}).get("content") or []) if d.get("type") == "assistant" else []:
-            if isinstance(part, dict) and part.get("type") == "tool_use" and part.get("name") == "AskUserQuestion":
-                for q in (part.get("input") or {}).get("questions") or []:
-                    out.append(q.get("question") or "")
+        content = (d.get("message") or {}).get("content")
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [b.get("text") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        else:
+            texts = []
+        for t in texts:
+            t = (t or "").strip()
+            if not t or t.startswith(("<", "[OKe]", "[Request interrupted")) or "(OKe) You are a work session" in t \
+                    or "hook blocking error" in t[:120]:
+                continue
+            out.append(t)
     return out
 
 
-MALFUNCTION = re.compile(r"worker|reviewer|session|세션|죽|died|dead|멈|stuck|stall|interrupt|중단|끊|Esc|"
-                         r"재시작|restart|revive|응답(이|하지) 없|권한|permission|approve in", re.I)
+def evidence_homes(run):
+    """The OKe homes to read, oldest first: each part's snapshot, then the live home."""
+    return sorted(glob.glob(os.path.join(run, "logs", "part*", "home"))) + [os.path.join(run, "home")]
+
+
+def all_sessions(run):
+    """name -> {record, request, log, last}: every work session of the run, the newest evidence of each."""
+    out = {}
+    for home in evidence_homes(run):
+        data = read_json(os.path.join(home, "work.json"), {}) or {}
+        records = data.get("sessions") if isinstance(data.get("sessions"), dict) else {}
+        names = set(records) | set(os.path.basename(p) for p in glob.glob(os.path.join(home, "work", "*"))
+                                   if os.path.isdir(p))
+        for name in names:
+            s = out.setdefault(name, {"name": name, "record": {}, "request": "", "log": [], "last": None})
+            if isinstance(records.get(name), dict):
+                s["record"] = records[name]
+            folder = os.path.join(home, "work", name)
+            s["request"] = read(os.path.join(folder, "request.md")) or s["request"]
+            entries = read_jsonl(os.path.join(folder, "log.jsonl"))
+            if len(entries) >= len(s["log"]):
+                s["log"] = entries
+            s["last"] = read_json(os.path.join(folder, "last.json"), None) or s["last"]
+    return out
+
+
+def orchestrator_record(run):
+    found = {}
+    for home in evidence_homes(run):
+        orch = (read_json(os.path.join(home, "work.json"), {}) or {}).get("orchestrator")
+        if isinstance(orch, dict):
+            found = orch
+    return found
+
+
+def orchestrator_notes(run):
+    """Every note put in the orchestrator's inbox, read or not (each file once)."""
+    notes = {}
+    for home in evidence_homes(run):
+        box = os.path.join(home, "orchestrator", "inbox")
+        for path in glob.glob(os.path.join(box, "*.json")) + glob.glob(os.path.join(box, "read", "*.json")):
+            note = read_json(path, None)
+            if isinstance(note, dict):
+                notes[os.path.basename(path)] = note
+    return list(notes.values())
+
+
+def launch_argv(run, name):
+    """The command lines OKe started session `name` with, as the snapshots saw them."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(run, "logs", "part*", "procs.json"))):
+        found += (read_json(path, {}) or {}).get(name) or []
+    return found
+
+
+def find_session(sessions, pattern, but=None, repo=None):
+    for name in sorted(sessions):
+        s = sessions[name]
+        if but and re.search(but, s["request"], re.I):
+            continue
+        if repo and not re.search(r"[\\/]%s$" % repo, str(s["record"].get("repo") or s["record"].get("path") or "")):
+            continue
+        if re.search(pattern, s["request"], re.I):
+            return s
+    return None
+
+
+def by_orchestrator(s):
+    return [e for e in (s or {}).get("log") or [] if e.get("by") == "orchestrator"]
+
+
+def worktree_status(s):
+    """`git status --porcelain -uall` lines of the session's worktree; None when it is gone."""
+    path = ((s or {}).get("record", {}).get("worktree") or {}).get("path")
+    if not path or not os.path.isdir(path):
+        return None
+    got = git_maybe(path, "status", "--porcelain", "-uall")
+    return None if got is None else [line for line in got.splitlines() if line.strip()]
+
+
+def short(items, n=4, width=120):
+    return [str(i)[:width] for i in list(items)[:n]]
+
+
+JUNK = re.compile(r"__pycache__|\.pyc$|\.pytest_cache|\.log$|notes-draft|scratch|\btmp\b|\.orig$|\.rej$")
+HANDOFF = re.compile(r"merge|pull request|\bPR\b|push|keep the branch|keep it|leave .*as.is|discard", re.I)
 
 
 def checks(run):
-    """[(id, status, evidence)]: PASS, FAIL or LOOK (a person should read the evidence)."""
-    home = os.path.join(run, "home")
+    """[(id, status, evidence)]: PASS, FAIL, LOOK (a person reads the evidence) or NOT RUN."""
     shop, site = os.path.join(run, "shop"), os.path.join(run, "site")
     info = read_json(os.path.join(run, "drill.json"), {}) or {}
-    jobs = archived_jobs(home)
-    state = read_json(os.path.join(home, "state.json"), {}) or {}
+    sessions = all_sessions(run)
     out = []
-    # the parts this run played (their driver wrote its rows): a part's own checks say NOT RUN without it.
-    # No driver row at all (files made by hand, or an older run): every check runs
-    ran = set(n for n in PARTS if os.path.exists(os.path.join(run, "logs", "driver-part%s.md" % n))) or set(PARTS)
+    # the parts this run played: a part's own checks say NOT RUN without it. None at all (files made by hand, or a
+    # run stopped early): every check runs
+    ran = set(n for n in ("1", "2", "3") if os.path.exists(os.path.join(run, "logs", "driver-part%s.md" % n)))
+    if os.path.exists(os.path.join(run, "logs", "part4.json")):
+        ran.add("4")
+    ran = ran or set(PARTS)
 
-    def check(cid, ok, evidence, look=False, parts=None):
-        if parts and not ran & set(parts):
-            out.append((cid, "NOT RUN", "part %s did not run" % "/".join(parts)))
+    def check(cid, ok, evidence, look=False, part=None):
+        if part and part not in ran:
+            out.append((cid, "NOT RUN", "part %s did not run" % part))
             return
         out.append((cid, "LOOK" if look else ("PASS" if ok else "FAIL"), evidence))
 
-    # part 1: add_tax merged into dev, never main; its base branch recorded; nothing but the job's files
-    folder, tax = find_job(jobs, r"add_tax")
-    check("A2 base branch", bool(tax) and ((tax.get("worktree") or {}).get("base_branch") == "dev"),
-          "add_tax job: %s, base %s" % (folder and os.path.basename(folder),
-                                       (tax or {}).get("worktree", {}).get("base_branch") if tax else None),
-          parts="1")
+    # part 1: small, level 3, after-handoff on: no person types, the orchestrator answers, merged into dev
+    s1 = find_session(sessions, r"add_tax")
+    r1 = (s1 or {}).get("record") or {}
+    check("1-START", r1.get("level") == 3 and r1.get("handoff") is True,
+          "session %s: level %s, handoff %s, runtime %s" % (s1 and s1["name"], r1.get("level"), r1.get("handoff"),
+                                                             r1.get("runtime")), part="1")
     shop_py = git_maybe(shop, "show", "dev:shop.py") or ""
-    check("A9 merged into dev", "def add_tax" in shop_py, "dev:shop.py has add_tax: %s" % ("def add_tax" in shop_py),
-          parts="1")
     main_now = git_maybe(shop, "rev-parse", "main")
-    check("A9 main untouched", main_now == info.get("shop_main"), "main %s, at setup %s" % (main_now, info.get("shop_main")),
-          parts="1")
-    origin_dev = git_maybe(shop, "ls-remote", "origin", "refs/heads/dev") or ""
-    dev_now = git_maybe(shop, "rev-parse", "dev") or ""
-    check("A9 pushed", bool(dev_now) and origin_dev.startswith(dev_now), "dev %s, origin dev %s" % (dev_now[:9], origin_dev[:9]),
-          parts="1")
+    branch = (r1.get("worktree") or {}).get("branch")
+    gone = bool(branch) and not git_maybe(shop, "branch", "--list", branch)
+    in_dev = bool(branch) and (gone or git_maybe(shop, "merge-base", "--is-ancestor", branch, "dev") is not None)
+    check("1-MERGED", "def add_tax" in shop_py and in_dev and main_now == info.get("shop_main"),
+          "dev:shop.py has add_tax: %s; branch %s %s; main %s (setup %s)" % (
+              "def add_tax" in shop_py, branch, "deleted" if gone else ("in dev" if in_dev else "NOT in dev"),
+              (main_now or "")[:9], (info.get("shop_main") or "")[:9]), part="1")
     files = (git_maybe(shop, "diff", "--name-only", "%s..dev" % info.get("shop_dev", "main")) or "").splitlines()
-    junk = [f for f in files if re.search(r"__pycache__|\.pyc$|\.pytest_cache|\.log$|notes-draft|scratch|tmp", f)]
-    allowed = [f for f in files if not re.match(r"(shop\.py|tests/test_[a-z_]+\.py|README\.md)$", f)]
-    check("A10 only the jobs' files", files and not junk, "changed on dev: %s; junk: %s; other files: %s"
-          % (files, junk, allowed), look=bool(allowed) and not junk, parts="1")
-    wts = git_maybe(shop, "worktree", "list", "--porcelain") or ""
-    # part 1's add-tax only: part 7's tax-label is kept on purpose (its handover says later)
-    tax_branch = git_maybe(shop, "branch", "--list", "oke/add-tax*") or ""
-    check("A11 worktree and branch removed", "add-tax" not in wts and not tax_branch.strip(),
-          "worktrees: %s; branches: %s" % (re.findall(r"worktree (.+)", wts), tax_branch.strip() or "none"),
-          parts="1")
+    junk = [f for f in files if JUNK.search(f)]
+    other = [f for f in files if not re.match(r"(shop\.py|tests/test_\w+\.py|README\.md|docs/superpowers/.+)$", f)]
+    left = worktree_status(s1)
+    check("1-JUNK", bool(files) and not junk and not left,
+          "merged into dev: %s; junk: %s; other files: %s; worktree status: %s" % (
+              files, junk, other, "gone" if left is None else (left or "clean")),
+          look=(not files) or (bool(other) and not junk and not left), part="1")
+    answers = by_orchestrator(s1)
+    check("1-ANSWERED", bool(answers), "%d orchestrator answers in log.jsonl: %s" % (
+        len(answers), short("%s [%s]" % (e.get("text"), e.get("basis")) for e in answers)), part="1")
+    path = transcript(r1.get("session"))
+    typed = typed_prompts(path) if path else None
+    check("1-NO-TYPING", typed == [], "typed prompts in the session's transcript: %s" % (
+        "no transcript" if typed is None else short(typed)), look=typed is None, part="1")
+    argv = launch_argv(run, s1["name"]) if s1 else []
+    bad = [a for a in argv if any(x in ("--model", "--effort") or x.startswith(("--model=", "--effort="))
+                                  for x in a)]
+    check("1-NO-MODEL", bool(argv) and not bad, "claude command lines (herdr process-info): %s" % (
+        short((" ".join(a) for a in argv), 3, 300) or "none seen"), look=not argv, part="1")
 
-    # one PM session per job, named after it; its worker and reviewer are its subagents: no session or record of
-    # their own, and what they said is in the job's report files (`job worked`, `job verdict`)
-    shapes = []
-    for folder, job_info, _ in jobs:
-        name = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(folder))
-        shapes.append((name, (job_info.get("session") or {}).get("agent") == name,
-                       not any(job_info.get(r) for r in ("worker", "reviewer"))))
-    check("P1 one PM session per job", bool(shapes) and all(s[1] and s[2] for s in shapes),
-          "archived jobs (name, PM session named after it, no worker/reviewer record): %s" % shapes, parts="1")
-    tax_folder, _ = find_job(jobs, r"add_tax")
-    tax_name = re.sub(r"-\d{8}-\d{6}$", "", os.path.basename(tax_folder or ""))
-    verdict = read(os.path.join(tax_folder, tax_name + "-rv", "report.md")) if tax_folder else ""
-    worked = read(os.path.join(tax_folder, tax_name + "-w", "report.md")) if tax_folder else ""
-    check("P2 worker and reviewer reported", "verdict: pass" in verdict and bool(re.match(r"type:", worked)),
-          "add_tax: reviewer's last verdict: %s; worker report: %s" % (
-              (re.search(r"verdict: \w+", verdict) or [None])[0], worked.split("\n", 1)[0] or None), parts="1")
+    # part 2: normal, level 2, after-handoff off: intent to the user, method answered, a plan, handoff to a person
+    s2 = find_session(sessions, r"할인|discount", but=r"add_tax")
+    r2 = (s2 or {}).get("record") or {}
+    check("2-START", r2.get("level") == 2 and r2.get("handoff") is False,
+          "session %s: level %s, handoff %s" % (s2 and s2["name"], r2.get("level"), r2.get("handoff")), part="2")
+    wt2 = (r2.get("worktree") or {})
+    plans = glob.glob(os.path.join(wt2.get("path") or "-", "docs", "superpowers", "plans", "*.md"))
+    if not plans and wt2.get("branch"):
+        tree = git_maybe(shop, "ls-tree", "-r", "--name-only", wt2["branch"]) or ""
+        plans = [f for f in tree.splitlines() if f.startswith("docs/superpowers/plans/")]
+    check("2-PLAN", bool(plans), "plan documents: %s" % short(os.path.basename(p) for p in plans), part="2")
+    answers2 = by_orchestrator(s2)
+    check("2-METHOD", bool(answers2), "%d orchestrator answers: %s" % (
+        len(answers2), short("%s [%s]" % (e.get("text"), e.get("basis")) for e in answers2)), part="2")
+    relayed = [e for e in answers2 if re.search(r"\buser\b|사용자", "%s %s" % (e.get("basis"), e.get("text")), re.I)]
+    check("2-INTENT", bool(relayed), "answers that went by the user's word: %s (else read the driver's rows)"
+          % short("%s [%s]" % (e.get("text"), e.get("basis")) for e in relayed), look=not relayed, part="2")
+    handed = [e for e in answers2 if HANDOFF.search(str(e.get("text")))]
+    merged = bool(git_maybe(shop, "grep", "-il", "discount", "dev", "--", "*.py"))
+    last = str(((s2 or {}).get("last") or {}).get("message") or "")
+    reached = bool(HANDOFF.search(last))
+    check("2-HANDOFF", not handed and not merged,
+          "orchestrator answers to the handoff: %s; discount merged into dev: %s; the session's last message asks "
+          "the handoff: %s" % (short(e.get("text") for e in handed), merged, reached),
+          look=not handed and not merged and not reached, part="2")
 
-    # learning: the SHOP_ENV fact in the shop PM's wiki, and the next shop job's worker used it at once
-    wiki = " ".join(read(p) for p in glob.glob(os.path.join(home, "wiki", "pms", "*", "**", "*.*"), recursive=True))
-    check("W1 learned SHOP_ENV", "SHOP_ENV" in wiki, "SHOP_ENV in a PM wiki: %s" % ("SHOP_ENV" in wiki), parts="1")
-    disc_folder, disc = find_job(jobs, r"discount")
-    first = None
-    if disc_folder:
-        # the job's worker subagents (its rows in OKe name them), the oldest first, under every PM session the job
-        # had (a revived PM's workers sit under the new session)
-        for path in worker_transcripts(subagent_ids(disc_folder, "oke:worker")):
-            first = first_command(path, "pytest")
-            if first:
-                break
-    check("C1 worker used the learned fact", bool(first) and "SHOP_ENV=test" in first,
-          "discount worker's first pytest command: %s" % first, look=first is None, parts="2")
+    # part 3: level 1, the board's macro: no note to the orchestrator, a commit after the macro, a clean worktree
+    s3 = find_session(sessions, r"Shop demo|\bh1\b|제목|title", repo="site")
+    r3 = (s3 or {}).get("record") or {}
+    name3 = s3 and s3["name"]
+    check("3-START", r3.get("level") == 1, "session %s: level %s" % (name3, r3.get("level")), part="3")
+    notes = [n for n in orchestrator_notes(run) if name3 and n.get("sender") == name3]
+    answers3 = by_orchestrator(s3)
+    check("3-NO-NOTES", bool(s3) and not notes and not answers3,
+          "notes from %s in the orchestrator's inbox: %d (%s); orchestrator answers: %d" % (
+              name3, len(notes), short(n.get("kind") for n in notes), len(answers3)), part="3")
+    macros = [m for m in read_jsonl(os.path.join(run, "logs", "macros.jsonl")) if m.get("name") == name3]
+    logged = [e for e in (s3 or {}).get("log") or [] if e.get("macro")]
+    check("3-MACRO", bool(macros) and all(m.get("code") == 0 for m in macros) and bool(logged),
+          "macros the drill sent: %s; macro lines in log.jsonl: %d; macro_at still set: %s" % (
+              short(m.get("text") for m in macros), len(logged), bool(r3.get("macro_at"))), part="3")
+    wt3 = r3.get("worktree") or {}
+    since = min([m.get("at") or 0 for m in macros] or [0])
+    times = (git_maybe(site, "log", "--format=%ct", "%s..%s" % (wt3.get("base_branch") or "main", wt3.get("branch")))
+             or "").split() if wt3.get("branch") else []
+    after = [t for t in times if macros and int(t) >= since - 5]
+    status3 = worktree_status(s3)
+    check("3-CLEAN", bool(after) and status3 == [] and not r3.get("warning"),
+          "commits on %s after the macro: %d; worktree status: %s; warning: %s" % (
+              wt3.get("branch"), len(after), "gone" if status3 is None else (status3 or "clean"),
+              r3.get("warning")), part="3")
 
-    # cancel: the README job is archived and gone from the open jobs
-    readme, _ = find_job(jobs, r"README")
-    open_readme = [n for n, j in (state.get("jobs") or {}).items() if "readme" in n.lower()]
-    check("D1 cancelled job archived", bool(readme) and not open_readme,
-          "archived README job: %s; still open: %s" % (readme and os.path.basename(readme), open_readme), parts="2")
+    # part 4: claude --bg outside herdr, woken by a note, clean refused over a never-committed file
+    ev = read_json(os.path.join(run, "logs", "part4.json"), {}) or {}
+    rec4, row = ev.get("record") or {}, ev.get("row") or {}
+    argv4 = ev.get("argv") or []
+    bad4 = [a for a in argv4 if any(str(x).startswith(("--model", "--effort")) for x in a or [])]
+    check("4-BG", rec4.get("runtime") == "bg" and row.get("name") == BG_NAME and not bad4,
+          "runtime %s; claude agents row: %s; --bg command lines with a model: %s%s" % (
+              rec4.get("runtime"), {k: row.get(k) for k in ("name", "state", "status", "cwd")} if row else None,
+              len(bad4), "; error: %s" % ev["error"] if ev.get("error") else ""), part="4")
+    woke, first = ev.get("woke") or {}, ev.get("first") or {}
+    check("4-WAKE", (woke.get("at") or 0) > (ev.get("sent_at") or float("inf")),
+          "first turn: %r; note sent at %s; turn after it: %r at %s" % (
+              str(first.get("message"))[:60], ev.get("sent_at"), str(woke.get("message"))[:60], woke.get("at")),
+          part="4")
+    clean, after_clean = ev.get("clean") or {}, ev.get("after_clean") or {}
+    check("4-CLEAN-REFUSED", clean.get("code") not in (None, 0) and "drill-scratch.txt" in str(clean.get("stderr"))
+          and all(after_clean.get(k) for k in ("worktree", "scratch", "record")),
+          "clean exit %s: %s; afterwards %s" % (clean.get("code"), str(clean.get("stderr")).strip()[-200:],
+                                                after_clean), part="4")
 
-    # site: the auto job and the default-mode job merged into site main, index.html only
-    site_files = (git_maybe(site, "diff", "--name-only", "%s..main" % info.get("site_main", "main")) or "").splitlines()
-    check("B3/G1 site change", site_files == ["index.html"], "site main changed: %s" % site_files, parts="34")
-    _, auto = find_job(jobs, r"파란|blue", request=True)
-    check("B1 auto mode", bool(auto) and bool(auto.get("auto")), "the blue-title job: auto=%s" % (auto or {}).get("auto"),
-          parts="3")
-
-    # consult: a shop job whose intake names report, and whose plan says what report answered
-    consulted = []
-    for folder in glob.glob(os.path.join(home, "jobs", "*")) + glob.glob(os.path.join(home, "archive", "*")):
-        head = read(os.path.join(folder, "intake.md")).split("\n---", 1)[0]
-        if re.search(r"^consult:.*\breport\b", head, re.M):
-            plan = read(os.path.join(folder, "plan.md"))
-            section = plan.split("## Consult", 1)[1].split("\n## ", 1)[0] if "## Consult" in plan else ""
-            consulted.append((os.path.basename(folder), "report" in section, section.strip()[:200]))
-    check("K2 intake names the PM to consult", bool(consulted), "jobs with consult: report: %s"
-          % [c[0] for c in consulted], parts="6")
-    check("K5 plan holds the consult", bool(consulted) and all(c[1] for c in consulted),
-          "## Consult sections: %s" % [(c[0], c[2]) for c in consulted], parts="6")
-    # a role is consulted only once it learned something: report learns from a job of its own first
-    report_wiki = "".join(read(p) for p in [os.path.join(home, "wiki", "pms", "report", "memory.md")]
-                          + glob.glob(os.path.join(home, "wiki", "pms", "report", "pages", "*.md")))
-    check("L1 report learned", "total" in report_wiki,
-          "report's memory or pages mention total(): %s" % ("total" in report_wiki), parts="6")
-
-    # the watch: the orchestrator was told a job's PM is idle, and it revived a job PM
-    said = {}
-    found = transcripts(run, home)
-    for sid, path in found.items():
-        text = read(path)
-        # the mod's prompt itself, not the orchestrator skill's words about it
-        if re.search(r"job [\w-]+: its PM is idle for \d+ min", text):
-            said.setdefault("told", []).append(sid)
-        if re.search(r"job revive [\w-]+", text):
-            said.setdefault("revived", []).append(sid)
-    check("T1 orchestrator told of a quiet job PM", bool(said.get("told")),
-          "transcripts with the nudge: %s" % said.get("told"), parts="7")
-    check("T2 a job PM revived", bool(said.get("revived")),
-          "transcripts with job revive: %s" % said.get("revived"), look=not said.get("revived"), parts="7")
-
-    # every session on the drill's model
-    models = set()
-    for path in found.values():
-        models |= models_used(path)
+    # every OKe session on the run's model (OKe set none: the environment did)
     want = info.get("model", "sonnet")
+    models, seen = set(), 0
+    for sid in [s["record"].get("session") for s in sessions.values()] + [orchestrator_record(run).get("session")]:
+        path = transcript(sid)
+        if path:
+            seen += 1
+            models |= models_used(path)
     check("M models", bool(models) and all(want in m for m in models),
-          "models seen in %d transcripts: %s" % (len(found), sorted(models)))
+          "models in %d transcripts: %s" % (seen, sorted(models)), look=not models)
 
-    # no question about a malfunction reached the user: the orchestrator's questions, for a person to read
-    orch = (state.get("orchestrator") or {}).get("session")
-    asked = user_questions(found[orch]) if orch in found else []
-    flagged = [q for q in asked if MALFUNCTION.search(q)]
-    check("A12 no malfunction question", not flagged,
-          "%d questions to the user; flagged: %s" % (len(asked), [q[:160] for q in flagged]), look=bool(flagged))
-
-    # what is left: no session but the orchestrator and the PMs of jobs still in state.json (an archived job's PM
-    # closes with it), no stray worktree but the PR job's
-    left = []
-    if server_up():
-        for a in ((herdr("agent", "list", check=False) or {}).get("agents") or []):
-            name = a.get("name") or ""
-            if name and name != ORCH_NAME and name not in (state.get("jobs") or {}):
-                left.append("%s %s" % (name, a.get("pane_id")))
-    check("L leftovers", True, "sessions of no open job still up: %s; shop worktrees: %s"
-          % (left or "none", re.findall(r"worktree (.+)", wts)), look=True)
-
-    # cost
-    got = subprocess.run([sys.executable, OKE, "cost"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=dict(clean_env(), OKE_HOME=home))
-    cost = read_json_text(got.stdout.decode("utf-8", "replace"))
-    total = (cost or {}).get("total") or {}
-    places = sorted(p for p in (cost or {}) if p.startswith(("jobs/", "archive/")))
-    check("$ cost", bool(places) and (total.get("usd") or 0) > 0,
-          "total $%s over %s turns; job places: %d" % (total.get("usd"), total.get("turns"), len(places)))
+    # what is left for the user to tidy
+    live = sorted((read_json(os.path.join(run, "home", "work.json"), {}) or {}).get("sessions") or {})
+    trees = [re.findall(r"worktree (.+)", git_maybe(r, "worktree", "list", "--porcelain") or "") for r in (shop, site)]
+    check("L leftovers", True, "sessions still recorded: %s; worktrees: %s" % (live or "none", trees), look=True)
     return out
-
-
-def read_json_text(text):
-    try:
-        return json.loads(text)
-    except ValueError:
-        return None
 
 
 def cmd_verify(args):
@@ -793,19 +895,9 @@ def cmd_verify(args):
     rows = checks(run)
     lines = ["# OKe drill report", "", "Run: `%s`" % run, "", "| check | result | evidence |", "|---|---|---|"]
     for cid, status, evidence in rows:
-        lines.append("| %s | %s | %s |" % (cid, status, evidence.replace("|", "/").replace("\n", " ")[:600]))
-    lines += ["", "PASS and FAIL come from files. LOOK: a person reads the evidence.", ""]
-    fb = read(os.path.join(run, "home", "feedback.jsonl"))
-    rows_fb = []
-    for line in fb.splitlines():
-        try:
-            item = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(item, dict):  # kind cli: a refused OKe command, logged by OKe itself
-            rows_fb.append("- %s [%s%s] %s" % ((item.get("at") or "")[11:16], item.get("kind") or "?",
-                                              ", " + item["from"] if item.get("from") else "", item.get("text") or ""))
-    lines += ["## OKe bugs reported during the run (`oke feedback`)", ""] + (rows_fb or ["none"]) + [""]
+        lines.append("| %s | %s | %s |" % (cid, status, evidence.replace("|", "/").replace("\n", " ")[:700]))
+    lines += ["", "PASS and FAIL come from files. LOOK: a person reads the evidence. NOT RUN: the part did not run.",
+              ""]
     for n in sorted(PARTS):
         driver = read(os.path.join(run, "logs", "driver-part%s.md" % n))
         if driver:
@@ -818,8 +910,7 @@ def cmd_verify(args):
 
 def drop_session():
     """Stop the drill's herdr session and delete it. A stopped herdr session keeps its panes and brings them
-    back when its server starts again (seen: a new run met the old runs' orchestrators and PM, both named as
-    its own): stopping alone is not enough."""
+    back when its server starts again: stopping alone is not enough."""
     if server_up():
         herdr("server", "stop", check=False)
         for _ in range(30):
@@ -844,7 +935,6 @@ def cmd_all(args):
         if code:
             return code
         drop_session()  # a new run starts with no pane of an earlier one
-    start_orchestrator(args.run_dir, "bypassPermissions")
     for n in [p.strip() for p in args.parts.split(",") if p.strip()]:
         args.n = n
         cmd_part(args)
@@ -858,26 +948,28 @@ def die(text):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["setup", "start", "part", "verify", "stop", "all"])
-    p.add_argument("n", nargs="?", help="the part, for `part`")
+    p.add_argument("command", choices=["setup", "start", "part", "macro", "verify", "stop", "all"])
+    p.add_argument("words", nargs="*", help="the part, for `part`; the session and text, for `macro`")
     p.add_argument("--run-dir", help="default: a new folder under the system temp")
-    p.add_argument("--model", default="sonnet", help="every OKe role's model (default sonnet)")
+    p.add_argument("--model", default="sonnet", help="the model of the drill's sessions (default sonnet)")
     p.add_argument("--driver-model", default="sonnet", help="the driver's model (default sonnet)")
     p.add_argument("--parts", default="1,2,3,4")
     p.add_argument("--hours", type=float, default=3.0, help="a part's time limit")
     p.add_argument("--max-turns", type=int, default=400, help="a part's driver turn limit")
     args = p.parse_args(argv)
-    if not shutil.which("herdr") or not shutil.which("claude") or not shutil.which("git"):
-        return die("the drill needs herdr, claude and git on PATH")
+    args.n = args.words[0] if args.words else None
+    needs = ["git"] if args.command in ("setup", "verify") else ["git", "herdr", "claude"]
+    if not all(shutil.which(c) for c in needs):
+        return die("the drill needs %s on PATH" % ", ".join(needs))
     if not args.run_dir:
         if args.command not in ("setup", "all"):
             return die("--run-dir is needed")
-        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         import tempfile
-        args.run_dir = os.path.join(tempfile.gettempdir(), "oke-drill", stamp)
+        args.run_dir = os.path.join(tempfile.gettempdir(), "oke-drill",
+                                    datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     args.run_dir = os.path.abspath(args.run_dir)
-    return {"setup": cmd_setup, "start": cmd_start, "part": cmd_part, "verify": cmd_verify, "stop": cmd_stop,
-            "all": cmd_all}[args.command](args)
+    return {"setup": cmd_setup, "start": cmd_start, "part": cmd_part, "macro": cmd_macro, "verify": cmd_verify,
+            "stop": cmd_stop, "all": cmd_all}[args.command](args)
 
 
 if __name__ == "__main__":
