@@ -17,6 +17,12 @@ import work
 
 # a note's kind: say, answer, question, permission, turn-end or error
 _last = [0]
+ASK_WAIT_MAX = 300  # hooks.json kills a hook at 360 s; never wait so long that close_ask is skipped
+# An ask older than this is closed: its hook was killed (Esc, or the hook timeout) before close_ask ran.
+ASK_STALE = ASK_WAIT_MAX + 60
+READ_KEEP = 7 * 86400  # seconds a delivered note stays in inbox/read/
+ALIVE_EVERY = 60.0  # seconds between a watcher's looks at whether its owner still runs
+_pruned = set()  # the inboxes whose read/ this process pruned
 
 
 def owner_dir(owner):
@@ -52,8 +58,28 @@ def post(owner, kind, text, sender, ask=None, macro=False):
     return name
 
 
-def take(owner):
-    """The notes this caller claimed, oldest first. A note another watcher renamed first is skipped."""
+def _prune(read):
+    """Delivered notes older than READ_KEEP go, once per inbox and process."""
+    if read in _pruned:
+        return
+    _pruned.add(read)
+    try:
+        names = os.listdir(read)
+    except OSError:
+        return
+    old = time.time() - READ_KEEP
+    for n in names:
+        path = os.path.join(read, n)
+        try:
+            if os.path.getmtime(path) < old:
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def take(owner, names_out=None):
+    """The notes this caller claimed, oldest first. A note another watcher renamed first is skipped; one that cannot
+    be read after the rename goes back for the next look. `names_out` gets the claimed file names (for put_back)."""
     folder = inbox_dir(owner)
     try:
         names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
@@ -62,6 +88,7 @@ def take(owner):
     read = os.path.join(folder, "read")
     if names and not os.path.isdir(read):
         os.makedirs(read, exist_ok=True)
+    _prune(read)
     notes = []
     for name in names:
         dst = os.path.join(read, name)
@@ -72,7 +99,21 @@ def take(owner):
         note = _read(dst)
         if isinstance(note, dict):
             notes.append(note)
+            if names_out is not None:
+                names_out.append(name)
+        else:
+            put_back(owner, [name])
     return notes
+
+
+def put_back(owner, names):
+    """Return claimed notes to the inbox: they were not delivered."""
+    folder = inbox_dir(owner)
+    for name in names:
+        try:
+            os.rename(os.path.join(folder, "read", name), os.path.join(folder, name))
+        except OSError:
+            pass
 
 
 def _watcher_path(owner):
@@ -84,15 +125,32 @@ def _mine(owner, token):
     return not isinstance(saved, dict) or saved.get("token") == token
 
 
-def wait(owner, timeout, poll=1.0):
-    """Wait for notes; `[]` on timeout or when a newer watcher took over."""
+def hand_over(owner):
+    """A fresh token in the inbox: its current watcher quits without taking anything."""
+    files.write_text_atomic(_watcher_path(owner), json.dumps({"pid": None, "token": "handed-over-" + _stamp()}))
+
+
+def wait(owner, timeout, poll=1.0, alive=None, alive_every=ALIVE_EVERY, names_out=None):
+    """Wait for notes; `[]` on timeout, when a newer watcher took over, or when `alive()` said no twice in a row
+    (looks `alive_every` seconds apart; a look that fails counts as alive): an orphan watcher must not take notes
+    its dead session would never see."""
     token = "%d-%s" % (os.getpid(), _stamp())
     files.write_text_atomic(_watcher_path(owner), json.dumps({"pid": os.getpid(), "token": token}))
     deadline = time.time() + timeout
+    next_look = time.time() + alive_every
+    misses = 0
     while True:
         if not _mine(owner, token):
             return []
-        notes = take(owner)
+        if alive is not None and time.time() >= next_look:
+            next_look = time.time() + alive_every
+            try:
+                misses = 0 if alive() else misses + 1
+            except Exception:
+                misses = 0
+            if misses >= 2:
+                return []
+        notes = take(owner, names_out)
         if notes:
             return notes
         left = deadline - time.time()
@@ -142,7 +200,13 @@ def open_ask(name, kind, payload):
     return ask_id
 
 
+def _stale(ask):
+    at = ask.get("at")
+    return isinstance(at, (int, float)) and time.time() - at > ASK_STALE
+
+
 def pending_asks(name):
+    """The open asks; an ask its killed hook left behind is closed here."""
     try:
         names = sorted(os.listdir(asks_dir(name)))
     except OSError:
@@ -154,13 +218,19 @@ def pending_asks(name):
                 continue
             ask = _read(os.path.join(asks_dir(name), n))
             if isinstance(ask, dict):
+                if _stale(ask):
+                    close_ask(name, n[:-5])
+                    continue
                 out.append(ask)
     return out
 
 
 def answer_ask(name, ask_id, answer):
-    """Write the answer; False (and no answer file left) when the ask is already closed."""
-    if not os.path.exists(_ask_path(name, ask_id)):
+    """Write the answer; False (and no answer file left) when the ask is already closed, or stale."""
+    ask = _read(_ask_path(name, ask_id))
+    if not isinstance(ask, dict) or _stale(ask):
+        if isinstance(ask, dict):
+            close_ask(name, ask_id)
         return False
     core.write_json_atomic(_answer_path(name, ask_id), answer)
     if not os.path.exists(_ask_path(name, ask_id)):

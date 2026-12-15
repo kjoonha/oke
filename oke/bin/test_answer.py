@@ -128,6 +128,88 @@ class TestSend(HookBase):
         self.assertEqual(log_lines("alpha")[0]["text"], "/commit")
 
 
+class TestTypedWords(HookBase):
+    """The user's own words reach a herdr session as typed input: hook text reads as an automated event."""
+
+    def setUp(self):
+        super(TestTypedWords, self).setUp()
+        import runtime_herdr
+        self._pause = runtime_herdr.TYPE_PAUSE
+        runtime_herdr.TYPE_PAUSE = 0
+        self.addCleanup(setattr, runtime_herdr, "TYPE_PAUSE", self._pause)
+
+    def herdr_session(self, agents=None, **more):
+        self.session(runtime="herdr", agent="alpha")
+        if agents is None:
+            agents = [{"name": "alpha", "pane_id": "w1:p2", "agent_status": "working"}]
+        scenario = {"agent list": [{"stdout": json.dumps({"result": {"agents": agents}})}],
+                    "pane send-text": [{"stdout": ""}], "pane send-keys": [{"stdout": ""}]}
+        scenario.update(more)
+        self.fake_herdr(scenario)
+
+    def calls(self):
+        path = os.path.join(self.herdr_dir, "calls.log")
+        if not os.path.exists(path):
+            return []
+        with io.open(path, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def test_board_macro_is_typed_into_the_pane(self):
+        self.herdr_session()
+        self.assertEqual(self.cli("send", "alpha", "--macro", "--from", "user", "--", "Commit this."), 0)
+        typed = [c for c in self.calls() if c[:2] in (["pane", "send-text"], ["pane", "send-keys"])]
+        self.assertEqual(typed, [["pane", "send-text", "w1:p2", "Commit this."],
+                                 ["pane", "send-keys", "w1:p2", "enter"]])
+        self.assertEqual(inbox.take("alpha"), [])  # no hook note as well
+        record = work.get_session(work.load_work(), "alpha")
+        self.assertIsInstance(record["macro_at"], float)
+        self.assertIsInstance(record["macro_delivered_at"], float)  # stamped at typing: the next Stop checks
+        self.assertEqual(log_lines("alpha")[0]["text"], "Commit this.")
+        self.assertIn("typed", self.out)
+
+    def test_orchestrator_words_stay_notes(self):
+        self.herdr_session()
+        self.cli("send", "alpha", "--from", "orchestrator", "--", "The premise changed: x")
+        self.assertFalse([c for c in self.calls() if c[:1] == ["pane"]])
+        self.assertEqual([n["sender"] for n in inbox.take("alpha")], ["orchestrator"])
+
+    def test_no_live_pane_falls_back_to_a_note(self):
+        self.herdr_session(agents=[])
+        self.cli("send", "alpha", "--macro", "--from", "user", "--", "Commit this.")
+        self.assertFalse([c for c in self.calls() if c[:1] == ["pane"]])
+        self.assertEqual([n["text"] for n in inbox.take("alpha")], ["Commit this."])
+        self.assertIsNone(work.get_session(work.load_work(), "alpha").get("macro_delivered_at"))
+
+    def test_failed_typing_falls_back_to_a_note(self):
+        self.herdr_session(**{"pane send-text": [{"stderr": json.dumps({"error": {"code": "pane_not_found",
+                                                                                   "message": "gone"}}),
+                                                  "exit": 1}]})
+        self.cli("send", "alpha", "--from", "user", "--", "hi")
+        self.assertEqual([n["text"] for n in inbox.take("alpha")], ["hi"])
+
+    def test_bg_session_gets_a_note(self):
+        self.session(runtime="bg")
+        self.cli("send", "alpha", "--from", "user", "--", "hi")
+        self.assertEqual([n["sender"] for n in inbox.take("alpha")], ["user"])
+
+    def test_several_lines_go_as_a_note(self):
+        self.herdr_session()
+        self.cli("send", "alpha", "--from", "user", "--", "one\ntwo")
+        self.assertFalse([c for c in self.calls() if c[:1] == ["pane"]])
+        self.assertEqual(len(inbox.take("alpha")), 1)
+
+    def test_sender_defaults_to_orchestrator_in_the_orchestrator(self):
+        self.herdr_session()
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-o"
+        self.cli("send", "alpha", "--", "hi")
+        self.assertFalse([c for c in self.calls() if c[:1] == ["pane"]])
+        self.assertEqual([n["sender"] for n in inbox.take("alpha")], ["orchestrator"])
+
+    def test_unknown_sender_refused(self):
+        self.session()
+        self.assertEqual(self.cli("send", "alpha", "--from", "bob", "--", "hi"), 1)
+
+
 class TestMacroTiming(HookBase):
     def stop_input(self):
         return {"hook_event_name": "Stop", "session_id": "s-alpha", "last_assistant_message": "m"}
@@ -192,7 +274,8 @@ class TestHookCaps(HookBase):
             self.assertIsNone(hooks.pre_tool_use(self.ask_input(), env))
         finally:
             inbox.wait_answer = orig
-        self.assertEqual(seen, [300])
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(299 < seen[0] <= 300)
 
     def test_wait_inbox_failure_exits_zero(self):
         self.session()

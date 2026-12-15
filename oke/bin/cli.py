@@ -70,12 +70,16 @@ def build_parser():
     an.add_argument("--json", action="store_true", help="the text is a JSON object of question: answer")
     an.add_argument("--basis", default="", metavar="TEXT")
     an.add_argument("--guess", action="store_true")
+    an.add_argument("--pass", dest="pass_", action="store_true",
+                    help="hand the held question (--ask ID) to the user at once: the popup or dialog shows")
     an.add_argument("text", nargs="*")
     an.set_defaults(func=cmd_answer)
     sd = sub.add_parser("send", help="send a note to a work session")
     sd.add_argument("name")
     sd.add_argument("--macro", action="store_true")
-    sd.add_argument("--from", dest="sender", default="user", metavar="WHO")
+    sd.add_argument("--from", dest="sender", choices=work.SENDERS, metavar="user|orchestrator",
+                    help="who speaks (default: orchestrator inside the orchestrator, else user); the user's words "
+                         "are typed into a herdr session")
     sd.add_argument("text", nargs="*")
     sd.set_defaults(func=cmd_send)
     bd = sub.add_parser("board", help="one row per work session: its state, level and handoff")
@@ -99,6 +103,11 @@ def cmd_orchestrate(args):
 
 def cmd_answer(args):
     text = rest(args)
+    if args.pass_:
+        if not args.ask:
+            return fail("--pass needs --ask ID")
+        work.pass_ask(args.name, args.ask, basis=args.basis)
+        return 0
     if not text:
         return fail("answer needs the text after --")
     work.answer(args.name, text, ask=args.ask, basis=args.basis, guess=args.guess, as_json=args.json)
@@ -115,7 +124,8 @@ def cmd_send(args):
     text = rest(args)
     if not text:
         return fail("send needs the text after --")
-    work.send(args.name, text, sender=args.sender, macro=args.macro)
+    typed = work.send(args.name, text, sender=args.sender or work.default_sender(), macro=args.macro)
+    say("typed into %s" % args.name if typed else "sent to %s as a note" % args.name)
     return 0
 
 
@@ -201,9 +211,28 @@ def cmd_inbox_wait(args):
     return inbox_wait(args.owner)
 
 
-def inbox_wait(owner):
+def owner_alive(owner, session_id=None):
+    """Whether the inbox's owner still runs: the registered orchestrator (still this caller's session, when known),
+    or the work session of that name."""
+    def alive():
+        data = work.load_work()
+        if owner == "orchestrator":
+            orch = data.get("orchestrator")
+            if not isinstance(orch, dict) or (session_id and orch.get("session") != session_id):
+                return False
+            return work.orchestrator_alive(data)
+        record = (data.get("sessions") or {}).get(owner)
+        if not isinstance(record, dict):
+            return False
+        record.setdefault("name", owner)
+        return work.alive(record)
+    return alive
+
+
+def inbox_wait(owner, session_id=None):
     seconds = core.load_config().get("inbox_wait_seconds", 86400)
-    notes = inbox.wait(owner, float(seconds))
+    names = []
+    notes = inbox.wait(owner, float(seconds), alive=owner_alive(owner, session_id), names_out=names)
     if not notes:
         return 0
     if owner != "orchestrator":
@@ -211,25 +240,30 @@ def inbox_wait(owner):
             work.mark_macro_delivered(owner, notes)
         except Exception as e:  # the notes are already taken: deliver them anyway
             sys.stderr.write(u"oke: could not stamp the macro delivery: %s\n" % e)
-    data = inbox.render(notes).encode("utf-8")
-    # The waking hook reads stderr bytes as UTF-8; print would garble Korean on a cp949 console.
-    buf = getattr(sys.stderr, "buffer", None)
-    if buf is not None:
-        buf.write(data)
-        buf.flush()
-    else:
-        sys.stderr.write(data.decode("utf-8"))
-        sys.stderr.flush()
+    try:
+        data = inbox.render(notes).encode("utf-8")
+        # The waking hook reads stderr bytes as UTF-8; print would garble Korean on a cp949 console.
+        buf = getattr(sys.stderr, "buffer", None)
+        if buf is not None:
+            buf.write(data)
+            buf.flush()
+        else:
+            sys.stderr.write(data.decode("utf-8"))
+            sys.stderr.flush()
+    except Exception:
+        inbox.put_back(owner, names)  # not delivered: the next watcher takes them
+        raise
     return 2
 
 
 def cmd_hook(args):
     if args.event == "wait-inbox":
-        owner = hooks.wait_owner(hooks.read_input(), os.environ)
+        hook_input = hooks.read_input()
+        owner = hooks.wait_owner(hook_input, os.environ)
         if not owner:
             return 0
         try:
-            return inbox_wait(owner)
+            return inbox_wait(owner, hook_input.get("session_id"))
         except Exception as e:  # never a traceback, never exit 2 without notes
             sys.stderr.write(u"oke hook wait-inbox: %s\n" % e)
             return 0

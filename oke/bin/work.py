@@ -181,16 +181,20 @@ def _now():
 
 def orchestrate(env=None):
     """Record the calling Claude Code session as the one orchestrator (replaces any earlier one)."""
+    import inbox
     env = os.environ if env is None else env
     sid = env.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
         raise WorkError("run this from inside a Claude Code session")
+    if env.get("OKE_WORK"):
+        raise WorkError("this is OKe's work session %s: run /oke:orchestrate in a session of your own" % env["OKE_WORK"])
     pane = env.get("HERDR_PANE_ID") if env.get("HERDR_ENV") == "1" or env.get("HERDR_PANE_ID") else None
     runtime = "herdr" if pane else "bg"
     with core.locked("work"):
         data = load_work()
         data["orchestrator"] = {"session": sid, "pane": pane or None, "runtime": runtime, "at": _now()}
         save_work(data)
+        inbox.hand_over("orchestrator")  # the old orchestrator's watcher quits; this one's starts at its turn end
     return {"orchestrator": data["orchestrator"], "sessions": [{"name": n, "level": level_of(data, n), "handoff": handoff_of(data, n)}
                                                        for n in sorted(data["sessions"])]}
 
@@ -214,6 +218,8 @@ def _question_answer(ask, text, as_json):
             raise WorkError("--json needs a JSON object of question: answer")
         if not isinstance(obj, dict) or not obj:
             raise WorkError("--json needs a JSON object of question: answer")
+        if any(v is None or (isinstance(v, list) and any(x is None for x in v)) for v in obj.values()):
+            raise WorkError("--json answers cannot be null: give each question its answer text")
         bad = [k for k in obj if k not in texts]
         if bad:
             raise WorkError("not a question of this ask: %s; the questions are: %s" % (
@@ -236,6 +242,18 @@ def _permission_answer(text):
     return out
 
 
+def pass_ask(name, ask, basis=""):
+    """Hand a held question to the person at once: the empty answer makes the hook let the popup or dialog show."""
+    import inbox
+    with core.locked("work"):
+        get_session(load_work(), name)
+    if not ask or not any(a.get("id") == ask for a in inbox.pending_asks(name)) or not inbox.answer_ask(name, ask, {}):
+        raise WorkError("ask %s of %s is no longer open: the question is with the user already, or answered"
+                        % (ask, name))
+    log_event(name, {"at": _now(), "by": "orchestrator", "ask": ask, "pass": True, "text": "", "basis": basis,
+                     "guess": False})
+
+
 def answer(name, text, ask=None, basis="", guess=False, as_json=False):
     import inbox
     with core.locked("work"):
@@ -256,18 +274,59 @@ def answer(name, text, ask=None, basis="", guess=False, as_json=False):
                      "guess": bool(guess)})
 
 
+SENDERS = ("user", "orchestrator")
+
+
+def default_sender(env=None):
+    """orchestrator when the registered orchestrator runs this, else user (the board passes --from user)."""
+    env = os.environ if env is None else env
+    kind, _ = caller({}, {"session_id": env.get("CLAUDE_CODE_SESSION_ID")})
+    return "orchestrator" if kind == "orchestrator" else "user"
+
+
+def type_into(record, text):
+    """Type the user's own words into the session's herdr pane and submit them, as the user would: Claude Code
+    shows text a hook delivers as an automated event, not as the user's input. True when typed. A background
+    session, one herdr does not list, a herdr error or text of several lines (Enter would cut it) give False."""
+    if record.get("runtime") != "herdr" or "\n" in text or "\r" in text:
+        return False
+    try:
+        agent = next((a for a in runtime_herdr.list_agents() if same_agent(record, a)), None)
+        if not agent or not agent.get("pane_id"):
+            return False
+        runtime_herdr.type_line(agent["pane_id"], text)
+    except (runtime_herdr.HerdrError, ValueError, AttributeError, TypeError):
+        return False
+    return True
+
+
 def send(name, text, sender="user", macro=False):
+    """The user's words are typed into a herdr session; everything else (and the user's words where nothing can be
+    typed) goes as a note. Returns True when typed."""
     import inbox
+    if sender not in SENDERS:
+        raise WorkError("--from is user or orchestrator")
     with core.locked("work"):
         data = load_work()
-        get_session(data, name)
+        record = dict(get_session(data, name))
         if macro:
             data["sessions"][name]["macro_at"] = _now()
             data["sessions"][name].pop("macro_delivered_at", None)
+            data["sessions"][name].pop("warning", None)  # a new macro: the last one's warning is old news
             save_work(data)
-    inbox.post(name, "say", text, sender, macro=macro)
+    typed = sender == "user" and type_into(record, text)
+    if typed and macro:
+        with core.locked("work"):
+            data = load_work()
+            rec = data["sessions"].get(name)
+            if isinstance(rec, dict) and rec.get("macro_at"):
+                rec["macro_delivered_at"] = _now()
+                save_work(data)
+    if not typed:
+        inbox.post(name, "say", text, sender, macro=macro)
     if macro:
-        log_event(name, {"at": _now(), "by": sender, "macro": True, "text": text})
+        log_event(name, {"at": _now(), "by": sender, "macro": True, "text": text, "typed": typed})
+    return typed
 
 
 def mark_macro_delivered(name, notes):

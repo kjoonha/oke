@@ -17,7 +17,8 @@ import core
 import inbox
 import work
 
-ASK_WAIT_MAX = 300  # hooks.json kills a hook at 360 s; never wait so long that close_ask is skipped
+ASK_WAIT_MAX = inbox.ASK_WAIT_MAX  # hooks.json kills a hook at 360 s; never wait so long that close_ask is skipped
+FIELD_MAX = 1500  # characters of one tool_input field a permission note shows; the ask file has the rest
 EVENTS = ("pre-tool-use", "permission-request", "stop", "stop-failure", "wait-inbox")
 PATH_KEYS = {"Edit": ("file_path",), "MultiEdit": ("file_path",), "Write": ("file_path",),
              "NotebookEdit": ("notebook_path",), "Read": ("file_path", "path"),
@@ -49,6 +50,8 @@ def write_output(obj):
 
 
 def _absolute(path, windows):
+    if path.startswith("~"):
+        return True  # a home path: never under the worktree (outside_worktree judges it as it is)
     if windows:
         return bool(re.match(r"^[a-z]:/", path)) or path.startswith("/")
     return path.startswith("/")
@@ -85,13 +88,18 @@ def _gate(hook_input, env):
     return name
 
 
-def _ask(name, kind, payload, text):
-    """Hold the hook until the orchestrator answers or ask_wait_seconds pass (then None)."""
+def _ask(name, kind, payload, text, started):
+    """Hold the hook until the orchestrator answers or ask_wait_seconds pass (then None). The time since `started`
+    (the hook's start: the gate's look at the live sessions) counts against the wait. `text` may be a function of
+    the ask file's path. An empty answer ({}: `oke answer --pass`) hands the question to the person at once."""
     ask_id = inbox.open_ask(name, kind, payload)
     try:
+        if callable(text):
+            text = text(os.path.join(inbox.asks_dir(name), ask_id + ".json"))
         inbox.post("orchestrator", kind, text, name, ask=ask_id)
-        seconds = min(float(core.load_config().get("ask_wait_seconds", 300)), ASK_WAIT_MAX)
-        answer = inbox.wait_answer(name, ask_id, seconds)
+        seconds = min(float(core.load_config().get("ask_wait_seconds", 300)),
+                      ASK_WAIT_MAX - (time.time() - started))
+        answer = inbox.wait_answer(name, ask_id, max(seconds, 0))
     finally:
         inbox.close_ask(name, ask_id)
     return answer if isinstance(answer, dict) else None
@@ -111,6 +119,7 @@ def _question_text(questions):
 
 
 def pre_tool_use(hook_input, env):
+    started = time.time()
     if hook_input.get("tool_name", "AskUserQuestion") != "AskUserQuestion":
         return None
     name = _gate(hook_input, env)
@@ -118,7 +127,7 @@ def pre_tool_use(hook_input, env):
         return None
     tool_input = hook_input.get("tool_input") if isinstance(hook_input.get("tool_input"), dict) else {}
     questions = tool_input.get("questions")
-    answer = _ask(name, "question", {"questions": questions}, _question_text(questions))
+    answer = _ask(name, "question", {"questions": questions}, _question_text(questions), started)
     answers = answer.get("answers") if answer else None
     if not isinstance(answers, dict) or not answers:
         return None
@@ -127,7 +136,32 @@ def pre_tool_use(hook_input, env):
                                    "updatedInput": {"questions": questions, "answers": flat}}}
 
 
+def _short_input(tool_input):
+    """tool_input with each string field cut to FIELD_MAX characters, and whether anything was cut."""
+    cut = [False]
+
+    def short(v):
+        if isinstance(v, str) and len(v) > FIELD_MAX:
+            cut[0] = True
+            return v[:FIELD_MAX] + u"\u2026"
+        if isinstance(v, dict):
+            return dict((k, short(x)) for k, x in v.items())
+        if isinstance(v, list):
+            return [short(x) for x in v]
+        return v
+    return short(tool_input), cut[0]
+
+
+def _permission_text(tool, tool_input):
+    shown, cut = _short_input(tool_input)
+    head = u"%s wants permission: %s" % (tool, json.dumps(shown, ensure_ascii=False))
+    if not cut:
+        return head
+    return lambda path: head + u"\n(long fields cut at %d characters; the whole input is in %s)" % (FIELD_MAX, path)
+
+
 def permission_request(hook_input, env):
+    started = time.time()
     tool = hook_input.get("tool_name")
     if tool == "AskUserQuestion":
         return None  # PreToolUse already held this question; never wait twice
@@ -139,8 +173,8 @@ def permission_request(hook_input, env):
     wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
     if outside_worktree(tool, tool_input, wt.get("path") or record.get("cwd")):
         return None
-    text = u"%s wants permission: %s" % (tool, json.dumps(tool_input, ensure_ascii=False))
-    answer = _ask(name, "permission", {"tool_name": tool, "tool_input": tool_input}, text)
+    answer = _ask(name, "permission", {"tool_name": tool, "tool_input": tool_input},
+                  _permission_text(tool, tool_input), started)
     behavior = answer.get("behavior") if answer else None
     if behavior not in ("allow", "deny"):
         return None
@@ -168,7 +202,7 @@ def stop(hook_input, env):
     message = hook_input.get("last_assistant_message")
     message = message if isinstance(message, str) else ""
     _write_last(name, "turn-end", message)
-    macro = False
+    macro = warned = False
     with core.locked("work"):
         data = work.load_work()
         record = (data.get("sessions") or {}).get(name)
@@ -177,8 +211,9 @@ def stop(hook_input, env):
             record.pop("macro_delivered_at")
             work.save_work(data)
             macro = True
-    if macro:
-        post_macro_check(name)
+        warned = isinstance(record, dict) and bool(record.get("warning"))
+    if macro or warned:
+        post_macro_check(name, flag=macro)
     _tell_orchestrator(name, "turn-end", message)
     return None
 
@@ -194,8 +229,9 @@ def stop_failure(hook_input, env):
     return None
 
 
-def post_macro_check(name):
-    """A warning in the record when the worktree holds anything uncommitted after a macro."""
+def post_macro_check(name, flag=True):
+    """A warning in the record when the worktree holds anything uncommitted after a macro (`flag`); a clean worktree
+    clears an earlier warning."""
     record = work.get_session(work.load_work(), name)
     wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
     root = wt.get("path") or record.get("cwd")
@@ -207,7 +243,13 @@ def post_macro_check(name):
     except (OSError, subprocess.CalledProcessError):
         return None
     status = out.decode("utf-8", "replace").strip()
-    if not status:
+    if not status or not flag:
+        if not status:
+            with core.locked("work"):
+                data = work.load_work()
+                record = data["sessions"].get(name)
+                if isinstance(record, dict) and record.pop("warning", None) is not None:
+                    work.save_work(data)
         return None
     warning = u"uncommitted changes after the macro:\n%s" % status
     with core.locked("work"):
