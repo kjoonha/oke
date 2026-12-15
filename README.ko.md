@@ -75,7 +75,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 | herdr 안 | 새 herdr 탭(포커스는 옮기지 않음). worktree의 space에 뜬다. worktree는 `~/.herdr/worktrees/<저장소>/` 아래에 생긴다. |
 | herdr 밖 | 백그라운드 세션(`claude --bg`). `claude agents`로 목록을 보고, `claude attach <이름>`으로 들어간다. worktree는 `<저장소>/.claude/worktrees/` 아래에 생긴다. |
 
-일이 끝나면 orchestrator에게 닫아 달라고 한다(탭이나 백그라운드 세션). 또는 정리해 달라고 한다(worktree, merge된 브랜치, 기록). 정리는 커밋된 적 없는 파일을 지우지 않는다. 거절하고 그 목록을 보여 준다.
+일이 끝나면 orchestrator에게 닫아 달라고 한다(탭이나 백그라운드 세션). 또는 정리해 달라고 한다(worktree, merge된 브랜치, 기록). 정리는 커밋된 적 없는 파일을 지우지 않는다. 거절하고 그 목록을 보여 준다. 남은 것이 git이 무시하는 파일뿐이면(`__pycache__/`, `node_modules/`, `.claude/settings.local.json`) 내가 직접 `oke clean <이름> --discard-ignored`를 실행할 수 있다. orchestrator는 이것을 쓰지 않는다.
 
 ## 크기와 superpowers 흐름
 
@@ -107,7 +107,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 새 세션은 기본값으로 시작한다. 세션마다 언제든 바꿀 수 있다. 보드에서, 또는 orchestrator에게 말로("login-fix는 3단계로", "전부 인계 켜").
 
-orchestrator는 이것을 보고 답한다. 내 원래 요청, 그 세션의 설계와 계획, 이전 결정, 저장소의 CLAUDE.md. 대신 답할 때마다 이유와 함께 기록한다. 그래서 훑어보고 뒤집을 수 있다. 뒤집으면 orchestrator가 그 세션에 전제가 바뀌었다고 알린다.
+orchestrator는 이것을 보고 답한다. 내 원래 요청, 그 세션의 설계와 계획, 이전 결정, 저장소의 CLAUDE.md. 대신 답할 때마다 이유와 함께 `~/.oke/work/<이름>/log.jsonl`에 기록하고, 마지막 답은 보드의 그 세션 줄 아래에 보인다. 그래서 훑어보고 뒤집을 수 있다. 뒤집으면 orchestrator가 그 세션에 전제가 바뀌었다고 알린다.
 
 **단계와 상관없이 늘 나에게 오는 것:**
 
@@ -115,22 +115,24 @@ orchestrator는 이것을 보고 답한다. 내 원래 요청, 그 세션의 설
 - 인계가 아닌 외부 전송(웹, 이슈, 댓글, 배포)
 - 되돌릴 수 없는 일(discard, 커밋된 적 없는 파일 지우기, `reset --hard`, 강제 push)
 
-orchestrator가 없거나, 5분(`ask_wait_seconds`, 기본 300) 안에 답하지 않으면 물음은 평소처럼 나에게 온다.
+orchestrator가 팝업 물음이나 권한 요청을 나에게 올리면, 그 세션에 바로 뜬다. orchestrator가 없거나, 5분(`ask_wait_seconds`, 기본 300) 안에 답하지 않으면 물음은 평소처럼 나에게 온다.
 
 ## 보드
 
 `/oke:board`를 치면 pane이 열린다. 작업 세션마다 한 줄이다.
 
 - 상태: **working**(일하는 중), **waiting**(기다림, 무엇을 묻는지 한 줄), **done**(끝남, 마지막 메시지 첫 줄), **stopped**(멈춤, 꺼졌거나 오류로 멈춤)
-- 추정으로 답한 수
+- 추정으로 답한 수, orchestrator의 마지막 답
 - **L1 / L2 / L3**: 단계. 누르면 다음 단계로 간다.
 - **handoff on / off**: 인계 스위치
 - 매크로: **commit**("Commit this."), **merge**("Merge this."), **review**("Get a code review of this.")
 - **go**: 그 세션으로 간다(herdr 탭, 또는 `claude attach` 줄을 보여 줌).
 
-맨 위 줄은 orchestrator가 떠 있는지, 새 세션의 기본값이 무엇인지 보여 준다. 세션이 기다리기 시작하거나 멈추면 알림이 한 번 뜬다.
+맨 위 줄은 orchestrator가 떠 있는지, 새 세션의 기본값이 무엇인지 보여 준다. 세션이 기다리기 시작하거나 멈추면 알림이 한 번 뜬다. 새 추정이 생겨도 한 번 뜬다.
 
-매크로는 세션에 넣는 쪽지다. 일은 세션이 자기 맥락으로 한다. 그 뒤 OKe는 worktree에 커밋 안 된 변경이 남았는지 본다. 남았으면 그 줄에 경고를 띄운다.
+매크로는 내 말을 세션에 넣는 것이다. 일은 세션이 자기 맥락으로 한다. 그 뒤 OKe는 worktree에 커밋 안 된 변경이 남았는지 본다. 남았으면 worktree가 깨끗해질 때까지 그 줄에 경고를 띄운다.
+
+herdr 안에서는 매크로를 세션 pane에 직접 입력하고 보낸다. 내가 친 것과 같다. herdr 밖에서는 입력할 pane이 없으므로 매크로(그리고 `oke send`로 보낸 말)가 hook 메시지로 들어간다. Claude Code는 hook 메시지를 자동 이벤트로 표시하므로, 세션이 앞선 지시(예: "내가 말할 때까지 커밋하지 마")와 부딪히는 말은 따르지 않을 수 있다. 그럴 때는 `claude attach <이름>`으로 들어가서 직접 말한다.
 
 ## orchestrator
 

@@ -75,7 +75,7 @@ Where the session runs:
 | inside herdr | in a new herdr tab (not focused), in the worktree's workspace. Worktrees go under `~/.herdr/worktrees/<repo>/`. |
 | outside herdr | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
 
-When a session is done, ask the orchestrator to close it (its tab or background session) or clean it (its worktree, a merged branch and its record). Clean never deletes files that were never committed: it refuses and lists them.
+When a session is done, ask the orchestrator to close it (its tab or background session) or clean it (its worktree, a merged branch and its record). Clean never deletes files that were never committed: it refuses and lists them. If the only files left are ones git ignores (`__pycache__/`, `node_modules/`, `.claude/settings.local.json`), you can run `oke clean <name> --discard-ignored` yourself; the orchestrator never does.
 
 ## Size and the superpowers flow
 
@@ -107,7 +107,7 @@ Sessions ask the way they would ask you: approve this design, pick an approach, 
 
 New sessions take the defaults; change one session at any time on the board or by telling the orchestrator ("set login-fix to level 3", "turn handoff on for all").
 
-The orchestrator answers from your original request, the session's design and plan, earlier decisions and the repository's CLAUDE.md. Each answer it gives is logged with its reason, so you can look and reverse it. If you reverse one, it tells the session that the premise changed.
+The orchestrator answers from your original request, the session's design and plan, earlier decisions and the repository's CLAUDE.md. Each answer it gives is logged with its reason in `~/.oke/work/<name>/log.jsonl`, and the board shows the last one under the session's row, so you can look and reverse it. If you reverse one, it tells the session that the premise changed.
 
 **Always yours, at any level:**
 
@@ -115,22 +115,24 @@ The orchestrator answers from your original request, the session's design and pl
 - sending anything out that is not the handoff (the web, issues, comments, a deploy),
 - anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push).
 
-If no orchestrator is running, or it does not answer within 5 minutes (`ask_wait_seconds`, default 300), the question comes to you as usual.
+When the orchestrator raises a popup question or a permission to you, it shows in the session at once. If no orchestrator is running, or it does not answer within 5 minutes (`ask_wait_seconds`, default 300), the question comes to you as usual.
 
 ## The board
 
 `/oke:board` opens a pane with one row per work session:
 
 - its state: **working**, **waiting** (and what it asks, in one line), **done** (and the first line of its last message), or **stopped** (not running, or stopped on an error),
-- how many answers were guesses,
+- how many answers were guesses, and the orchestrator's last answer,
 - **L1 / L2 / L3**: the level (click to move to the next one),
 - **handoff on / off**,
 - macros: **commit** ("Commit this."), **merge** ("Merge this."), **review** ("Get a code review of this."),
 - **go**: open that session (its herdr tab, or the `claude attach` line).
 
-The top line shows whether an orchestrator is running, and the defaults for new sessions. A session that starts waiting or stops raises one notification.
+The top line shows whether an orchestrator is running, and the defaults for new sessions. A session that starts waiting or stops raises one notification, and so does each new guess.
 
-A macro is a note sent into the session. The session does the work itself, with its own context. Afterwards OKe checks whether the worktree was left with uncommitted changes, and if so shows a warning on that row.
+A macro is your own words, sent into the session. The session does the work itself, with its own context. Afterwards OKe checks whether the worktree was left with uncommitted changes, and if so shows a warning on that row until the worktree is clean.
+
+In herdr, a macro is typed into the session's pane and submitted, as if you typed it. Outside herdr there is no pane to type into, so a macro (or anything you send with `oke send`) arrives as a hook message. Claude Code marks hook messages as automated, so a session may decline one that conflicts with an earlier instruction (say, "don't commit until I say"). Then open it with `claude attach <name>` and say it directly.
 
 ## The orchestrator
 

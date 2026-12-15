@@ -35,6 +35,8 @@ Level <n>, after-handoff <on|off>. Answer: oke answer <name> [--ask <id>] --basi
 
 Kinds: `question` (a popup question), `permission` (a tool needs approval), `turn-end` (the session's turn ended: read its last message, which may be a plain-text question such as a design or plan approval, or a finished report), `error`.
 
+A turn-end whose last message asks nothing (a report, an acknowledgement): do nothing. No answer, no send: a reply wakes the session, whose next turn end wakes you again.
+
 Act by the session's level (in the note):
 
 - Level 1: no notes come. The user answers everything.
@@ -54,7 +56,11 @@ The handoff question (merge locally / push and open a PR / leave as is) is answe
 
 ## Raising to the user
 
-Say it in one line to the user and do nothing else: no answer, no send. If they do not answer in time, the popup goes to them as usual.
+Say it in one line to the user. If the note has an ask id, also run `$OKE answer <name> --ask <id> --pass --basis "<why it is the user's>"`: the popup or permission dialog then shows in the session at once, for the user to answer there (without it the session waits up to 5 minutes). Do nothing else: no answer, no send.
+
+## Passing on the user's answer
+
+When the user answers to you a question you raised (a turn-end question; a passed ask they answer in the session itself), pass it on with `$OKE answer <name> --basis "the user's words" -- "<their answer>"`: it is logged as the user's decision. Never relay it with `send`.
 
 ## When the user's answer overturns yours
 
@@ -69,7 +75,7 @@ If the user reverses an answer you gave for them (or a guess), send the session:
 
 ## Macros
 
-For a short command such as "commit this", send it as a macro: `$OKE send <name> --macro -- "<words>"`.
+For a short command such as "commit this", send it as a macro: `$OKE send <name> --macro --from orchestrator -- "<words>"`. Always pass `--from orchestrator` to `send`: only the board sends as the user.
 
 ## Commands
 
@@ -79,7 +85,8 @@ $OKE board [--json]                         # the board: one row per session (st
 $OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--size small|normal|large] [--level 1|2|3] [--handoff on|off]
 $OKE attach <name> | close <name> | clean <name>
 $OKE answer <name> [--ask ID] [--json] --basis TEXT [--guess] -- <text>
-$OKE send <name> [--macro] [--from orchestrator] -- <text>
+$OKE answer <name> --ask ID --pass --basis TEXT  # hand the held question to the user
+$OKE send <name> [--macro] --from orchestrator -- <text>
 ```
 
-Answer forms: a permission ask takes `allow` or `deny: <reason>`. Several questions take `$OKE answer <name> --ask <id> --json --basis "..." -- '{"<question>": "<label>"}'` (`--json` is a flag; the JSON follows `--` like any answer text; a multiple-choice answer joins its labels with ", "). `clean` refuses and lists files if the worktree holds never-committed files: tell the user, never force it.
+Answer forms: a permission ask takes `allow` or `deny: <reason>`. Several questions take `$OKE answer <name> --ask <id> --json --basis "..." -- '{"<question>": "<label>"}'` (`--json` is a flag; the JSON follows `--` like any answer text; a multiple-choice answer joins its labels with ", "). `clean` refuses and lists files if the worktree holds never-committed files: tell the user, never force it. Never pass `--discard-ignored`: deleting files is the user's call, and they run it themselves.
