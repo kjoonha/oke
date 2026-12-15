@@ -3167,10 +3167,7 @@ def cmd_job(args):
         # closed for good: its PM's session closes and its folder goes to the archive (seen live: a
         # cancelled job stayed open, and the orchestrator brought it up at every start). Its worktree stays when it
         # holds work (goes_with_pm): commits its base lacks or files in no commit
-        try:
-            res = archive_job(args.slug)
-        except (IOError, OSError, StateError) as e:
-            res = {"job": args.slug, "error": str(e)}
+        res = archive_quietly(args.slug)
         out = {"job": args.slug, "cancelled": True}
         if res.get("error"):
             out["archive_failed"] = "%s: run `$OKE job archive %s` again later" % (res["error"], args.slug)
@@ -3208,6 +3205,14 @@ def move_job(args):
         return 0
     with locked():
         return job_locked(args)
+
+
+def archive_quietly(job):
+    """archive_job, with what it raised (StateError: a held lock) as its result's `error`."""
+    try:
+        return archive_job(job)
+    except (IOError, OSError, StateError) as e:
+        return {"job": job, "error": str(e)}
 
 
 def archive_job(job):
@@ -3850,10 +3855,12 @@ def commits_ahead(cwd, base, branch):
     return int(n.strip()) if code == 0 and n.strip().isdigit() else None
 
 
-def branch_merged(cwd, base, branch):
+def branch_merged(cwd, base, branch, ahead=None):
     """Is `branch` merged into `base`: no commit of its own, or squash-merged (every file it changed is in `base`
-    as it has it; git counts that branch unmerged)?"""
-    return commits_ahead(cwd, base, branch) == 0 or squash_merged(cwd, base, branch)
+    as it has it; git counts that branch unmerged)? `ahead`: commits_ahead's count, when the caller has it."""
+    if ahead is None:
+        ahead = commits_ahead(cwd, base, branch)
+    return ahead == 0 or squash_merged(cwd, base, branch)
 
 
 def hands_over(info):
@@ -3930,8 +3937,8 @@ def branch_state(job, info):
     out.update(branch=branch, base=base)
     out["ahead"] = commits_ahead(cwd, base, branch)  # None: base unknown
     out["pushed"] = git_out(cwd, "rev-parse", "-q", "--verify", "refs/remotes/origin/" + branch)[0] == 0
-    # merged as `job clean` counts it: a squash merge too
-    out["merged"] = (out["ahead"] == 0 or bool(out["ahead"]) and squash_merged(cwd, base, branch)) \
+    # merged as `job clean` counts it: a squash merge too; never into a base git does not know (ahead None)
+    out["merged"] = out["ahead"] is not None and branch_merged(cwd, base, branch, ahead=out["ahead"]) \
         and not out["uncommitted"] and bool(info.get("worked") or info.get("reviewed"))
     if out["pushed"] and shutil.which("gh"):
         try:
@@ -4079,11 +4086,8 @@ def cmd_job_handover(args):
             before = state["jobs"][args.slug].get("handover")
             state["jobs"][args.slug]["handover"] = "close"
             save_state(state)
-        try:
-            res = archive_job(args.slug)
-        except (IOError, OSError, StateError) as e:  # the user's choice goes back (StateError: a held lock)
-            res = {"job": args.slug, "error": str(e)}
-        if res.get("error"):
+        res = archive_quietly(args.slug)
+        if res.get("error"):  # the user's choice goes back
             with locked():
                 state = load_state()
                 if args.slug in state["jobs"]:
@@ -4496,11 +4500,14 @@ def cmd_reviewer(args):
                 "run it yourself." % (shlex.quote(cwd), " ".join(shlex.quote(f) for f in files))]
         # --files and the listing are both paths from the job's folder (a subfolder of the checkout too)
         mine = set(same_file_path(f) for f in files)
-        new = [f for f in untracked_files(native_path(cwd), below=True)
-               if same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m)]
+
+        def is_mine(f):
+            """A file named, or one inside a folder named."""
+            f = same_file_path(f)
+            return f in mine or any(f.startswith(m + "/") for m in mine if m)
+        new = [f for f in untracked_files(native_path(cwd), below=True) if is_mine(f)]
         # a file the job changed and the PM did not name would not be in the review
-        others = [f for f in changed_files(native_path(cwd))
-                  if not (same_file_path(f) in mine or any(same_file_path(f).startswith(m + "/") for m in mine if m))]
+        others = [f for f in changed_files(native_path(cwd)) if not is_mine(f)]
     if new:
         what += ["New files (not in the diff: read each whole):"] + ["- %s" % f for f in new]
     if others:
@@ -5022,8 +5029,9 @@ def archive_locked(state, job):
         if job != slug(job) or not os.path.isdir(os.path.join(home, "jobs", job)):
             return {"job": job, "error": "unknown job: %s" % job}
         state["jobs"][job] = {}
-    if archive_refusal(job, state):
-        return {"job": job, "error": archive_refusal(job, state)}
+    refusal = archive_refusal(job, state)
+    if refusal:
+        return {"job": job, "error": refusal}
     src = os.path.join(home, "jobs", job)
     dst = os.path.join(home, "archive", "%s-%s" % (job, time.strftime("%Y%m%d-%H%M%S")))
     key = state["jobs"][job].get("pm")
@@ -5192,11 +5200,11 @@ def phase_locked(state, job, phase):
             "branch, or cancel this job and start it under another name"))
         if problem:
             return problem
-    if phase == "done" and note_block(job, info):
-        return note_block(job, info)
-    if phase == "done" and not is_answer(info) and review_block(job):
+    if phase == "done":
         # done tells the user the work is ready: seen live, a PM reported a job done that nobody reviewed
-        return review_block(job)
+        block = note_block(job, info) or (None if is_answer(info) else review_block(job))
+        if block:
+            return block
     info.update(phase=phase, phase_at=time.time())
     if phase == "working":
         info["worked"] = True  # a later re-plan does not undo the edits already made
@@ -5577,9 +5585,10 @@ def pending_item(name, job):
     if rtype == "done" and note_block(name, job):
         rtype = None  # the user spoke after it: that report is not the PM's answer to their words
         mtime = None
+    question = pm_question_problem(name) if rtype == "question" else None
     if seq is not None and job.get("sent_seq") != seq:
         kind, since, mark = "unsent", job.get("phase_at"), seq  # written, never sent
-    elif rtype == "question" and pm_question_problem(name):
+    elif question:
         kind, since, mark = "rewrite", mtime, seq  # it cannot go to the user as it is: back to the PM
     elif rtype in ("question", "blocked", "failed"):
         kind, since, mark = rtype, mtime, seq
@@ -5598,15 +5607,18 @@ def pending_item(name, job):
     item = {"job": name, "kind": kind, "rank": PENDING_RANKS[kind], "since": since or 0, "key": key}
     if kind == "blocked" and report.get("rule"):
         item["oke_rule"] = report["rule"]  # an OKe rule stops the work, not a dialog: a bug for OKe's maintainer
-    if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job) and review_block(name):
+    block = None
+    if kind == "report_done" and phase in ("working", "reviewing") and not is_answer(job):
+        block = review_block(name)
+    if block:
         item["text"] = ("PM %s reported job %s done, but %s. Never commit it yourself. Give the PM "
                         "`kind: answer`: \"Have it reviewed, then report done again.\""
-                        % (job.get("pm"), name, review_block(name)))
+                        % (job.get("pm"), name, block))
     if kind == "rewrite":
         # SendMessage goes to the job PM, named after the job (its role has no session)
         item["text"] = ("Job %s's question cannot go to the user as it is (%s). SendMessage %s `Job %s: "
                         "rewrite %s: <why>`, never ask the user it" % (
-                            name, pm_question_problem(name).split(" ", 1)[1], name, name,
+                            name, question.split(" ", 1)[1], name, name,
                             os.path.join(pm_job_dir(name), "report.md").replace("\\", "/")))
     if kind == "design_reply":
         item["text"] = ("PM %s answered about job %s's design: read its report and go on with the design "
@@ -5924,17 +5936,13 @@ def main(argv=None):
     except StateError as e:
         return fail(str(e))
     except HerdrError as e:
-        if e.code != "herdr_unavailable":
-            try:
-                who = places().name
-            except Exception:  # noqa: BLE001 - only the message's first word
-                who = "runtime"
-            return fail("%s error: %s" % (who, e))
-        # exit 2: the runtime itself is unreachable. Callers must not read this as "agent gone".
         try:
             who = places().name
         except Exception:  # noqa: BLE001 - only the message's first word
             who = "runtime"
+        if e.code != "herdr_unavailable":
+            return fail("%s error: %s" % (who, e))
+        # exit 2: the runtime itself is unreachable. Callers must not read this as "agent gone".
         sys.stderr.write("%s unavailable: %s\n" % (who, e.message))
         return 2
     except Exception as e:  # noqa: BLE001 - logged as OKe feedback, then raised as before
