@@ -15,8 +15,8 @@ import runtime_herdr
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 LEVELS = (1, 2, 3)
-RECORD_FIELDS = ("request", "path", "repo", "worktree", "size", "runtime", "pane", "session", "cwd",
-                 "level", "handoff", "started")
+RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "level", "handoff",
+                 "started")
 
 
 class WorkError(Exception):

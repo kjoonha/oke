@@ -186,12 +186,12 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         except (ValueError, HerdrError, TypeError, OSError):
             return False
 
-    def save(pane=None, sid=None):
+    def save(sid=None):
         with core.locked("work"):
             data = work.load_work()
             record = work.new_record(
-                data, agent=name, request=request, path=path, repo=top, worktree=wt, size=size,
-                runtime=rt.name, pane=pane or place, session=sid or session, cwd=cwd,
+                data, agent=name, request=request, path=path, repo=top, worktree=wt,
+                runtime=rt.name, session=sid or session, cwd=cwd,
                 started=time.strftime("%Y-%m-%dT%H:%M:%S"))
             if level is not None:
                 record["level"] = level
@@ -206,7 +206,7 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         got = rt.start(name, place, argv, prompt, trusted, save)
         got = got if isinstance(got, dict) else {}
         sid = runtime_herdr.session_of(got)
-        save(got.get("pane_id"), sid if isinstance(sid, str) and sid else None)
+        save(sid if isinstance(sid, str) and sid else None)
     except Exception as e:
         roll_back()
         if isinstance(e, work.WorkError):

@@ -156,7 +156,6 @@ class TestStart(LaunchBase):
         self.assertTrue(os.path.isdir(wt["path"]))
         self.assertEqual(rec["cwd"], wt["path"])
         self.assertEqual(rec["agent"], "a")
-        self.assertEqual(rec["size"], "small")
         self.assertIn("Size: small", self.rt.started()[4])
 
     def base(self, repo):
@@ -208,7 +207,6 @@ class TestStart(LaunchBase):
         self.assertEqual(rec["runtime"], "bg")
         self.assertEqual(calls[0][1], rec["worktree"]["path"])
         self.assertIn(os.path.join(".claude", "worktrees", "oke-a"), rec["worktree"]["path"])
-        self.assertEqual(rec["pane"], "id-1")
 
     def test_start_refuses_taken_name(self):
         repo = self.git_repo("r")
@@ -415,14 +413,14 @@ class TestClean(LaunchBase):
 
 
 class TestAttachClose(LaunchBase):
-    def record(self, runtime, pane="p1"):
+    def record(self, runtime):
         with core.locked("work"):
             data = work.load_work()
-            data["sessions"]["a"] = work.new_record(data, agent="a", runtime=runtime, pane=pane, session="s-a")
+            data["sessions"]["a"] = work.new_record(data, agent="a", runtime=runtime, session="s-a")
             work.save_work(data)
 
     def test_attach_bg_hint(self):
-        self.record("bg", "id-s-a")
+        self.record("bg")
         self.fake_agents([row("a", "s-a")])
         self.assertIn("claude attach", launch.attach("a"))
 
@@ -468,7 +466,8 @@ class TestCli(LaunchBase):
         self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", repo, "--size", "small",
                                   "--level", "2", "--handoff", "on"), 0, self.err)
         rec = work.load_work()["sessions"]["a"]
-        self.assertEqual((rec["level"], rec["handoff"], rec["size"]), (2, True, "small"))
+        self.assertEqual((rec["level"], rec["handoff"]), (2, True))
+        self.assertIn("Size: small", self.rt.started()[4])
 
     def test_start_request_file(self):
         p = self.path("req.txt")
