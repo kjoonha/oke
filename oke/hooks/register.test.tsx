@@ -92,6 +92,24 @@ function sessionFile(on: any) {
   on('fs.read', () => (sessionRecord === null ? { deny: 'missing' } : { value: sessionRecord }))
 }
 
+/** Files as $.fs keeps them, each with a version: `fs.stat` tells it, and a write with `ifVersion` lands only
+ * while the file stands at it (0: only while absent). `key` spells a path as the test reads it. */
+function versionedFs(on: any, files: Record<string, string>, key = (p: string) => p) {
+  const versions: Record<string, number> = {}
+  on('fs.stat', (_: any, e: any) => key(e.path) in files
+    ? { value: { kind: 'file', size: files[key(e.path)]!.length, mtimeMs: 0, isLink: false, version: versions[key(e.path)] } }
+    : { deny: 'missing' })
+  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
+  on('fs.write', (_: any, e: any) => {
+    const k = key(e.path)
+    const now = k in files ? versions[k]! : 0
+    if (e.ifVersion !== undefined && e.ifVersion !== now) return { value: { isSet: false, version: now } }
+    files[k] = e.text
+    versions[k] = now + 1
+    return { value: e.ifVersion !== undefined ? { isSet: true, version: now + 1 } : undefined }
+  })
+}
+
 function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
@@ -876,22 +894,33 @@ test('a finished turn writes the session cost to the agent folder', async ($, on
   expect(JSON.parse(usage!.text)).toEqual({ usd: 1.2 })
 })
 
+test('subagents ending their turns at once each keep their usage line', async ($, on) => {
+  // a plain read, then write, let the second writer overwrite the first one's line
+  mock.clock(on)
+  mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
+  engine(on, [], [])
+  const files: Record<string, string> = {}
+  versionedFs(on, files)
+  const usage = { model: 'm', input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await Promise.all(['a1', 'a2', 'a3'].map(agentId => $.turn.complete({ ...TURN, reason: 'answer', usage, agentId } as any)))
+  const csv = files[Object.keys(files).find(p => p.endsWith('usage.csv'))!]!
+  expect(csv.trim().split('\n').length).toBe(4)
+})
+
 test('each turn, a subagent turn too, adds a line to the agent usage.csv', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   engine(on, [], [])
-  let csv: string | null = null
-  on('fs.read', () => (csv === null ? { deny: 'missing' } : { value: csv }))
-  on('fs.write', (_: any, e: any) => {
-    if (/usage\.csv$/.test(e.path)) csv = e.text
-    return { value: undefined }
-  })
+  const files: Record<string, string> = {}
+  versionedFs(on, files)
   const usage = { model: 'claude-sonnet-5-5', input_tokens: 10, output_tokens: 20,
     cache_read_input_tokens: 300, cache_creation_input_tokens: 40 }
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.turn.complete({ ...TURN, reason: 'answer', usage } as any)
   await $.turn.complete({ ...TURN, reason: 'answer', usage, agentId: 'a1' } as any)
+  const csv = files[Object.keys(files).find(p => p.endsWith('usage.csv'))!]
   const lines = csv!.trim().split('\n')
   expect(lines[0]).toBe('time,model,input,output,cache_read,cache_write')
   expect(lines.length).toBe(3)
@@ -1673,11 +1702,7 @@ test('every subagent of a job PM has its turns in its job\'s usage.csv, so `oke 
   on('agent.spawn', () => ({ model: 'm', agentId: next }))
   const files: Record<string, string> = {}
   const key = (p: string) => String(p).replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')  // C:/oke on Windows, /oke elsewhere
-  on('fs.read', (_: any, e: any) => (key(e.path) in files ? { value: files[key(e.path)]! } : { deny: 'missing' }))
-  on('fs.write', (_: any, e: any) => {
-    files[key(e.path)] = e.text
-    return { value: undefined }
-  })
+  versionedFs(on, files, key)
   const usage = { model: 'claude-sonnet-5-5', input_tokens: 10, output_tokens: 20,
     cache_read_input_tokens: 300, cache_creation_input_tokens: 40 }
   try {

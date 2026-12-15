@@ -842,6 +842,23 @@ async function compactAtBoundary($: any): Promise<boolean> {
 
 const USAGE_HEAD = 'time,model,input,output,cache_read,cache_write'
 
+/** `line` added to the file at `path` (made with `head` as its first line): written only while the file is as it
+ * was read, and read again when another writer came first. A job PM's subagents end their turns at the same time,
+ * into one job's usage.csv: a plain read and write let one of them overwrite another's line. */
+export async function appendLine($: any, path: string, head: string, line: string, tries = 5) {
+  for (let i = 0; i < tries; i++) {
+    let version = 0  // missing: written only while it still is
+    try {
+      version = (await $.fs.stat(path)).version ?? -1
+    } catch {}
+    const old = version === 0 ? `${head}\n` : await $.fs.read(path)
+    const text = `${old}${old.endsWith('\n') ? '' : '\n'}${line}\n`
+    if (version < 0) return void await $.fs.write(path, text)  // no version to write on: a plain write
+    const r = await $.fs.write(path, text, { ifVersion: version })
+    if (r?.isSet !== false) return
+  }
+}
+
 /** One line per turn in the agent's usage.csv (the orchestrator's in the OKe home), which
  * `oke cost` adds up. Every subagent of a job PM (its workers, reviewers, research) works for its one job:
  * its turns go into that job's folder (archived with it); the PM's own turns stay in its folder. */
@@ -856,13 +873,7 @@ async function logUsage($: any, e: any) {
   const line = [new Date().toISOString(), u.model ?? '', u.input_tokens ?? 0, u.output_tokens ?? 0,
     u.cache_read_input_tokens ?? 0, u.cache_creation_input_tokens ?? 0].join(',')
   try {
-    let old = ''
-    try {
-      old = await $.fs.read(path)
-    } catch {
-      old = `${USAGE_HEAD}\n`
-    }
-    await $.fs.write(path, `${old}${old.endsWith('\n') ? '' : '\n'}${line}\n`)
+    await appendLine($, path, USAGE_HEAD, line)
   } catch {
     // a missed line only makes the totals read lower
   }
