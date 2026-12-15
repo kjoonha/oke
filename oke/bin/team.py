@@ -209,8 +209,18 @@ AGENT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # "Call the Skill tool" outright: seen live, a model told only "use the skill" read files and did the job itself
 FIRST_PROMPT = ("You are OKe PM {agent}, the PM of job {agent} only (role {role}). Your oke:pm skill and your "
                 "role's standing assignment are in your system prompt already: do not load the skill. Your job's "
-                "assignment is {path}. End your turn: the orchestrator sends you each step of the job with "
-                "SendMessage.")
+                "assignment is {path}.")
+# A job PM that owes nothing (it waits on the user, or its report is in): its next step comes as a message
+WAIT_TEXT = " End your turn: the orchestrator sends you the job's next step with SendMessage."
+
+
+def first_prompt(job, role, path, task=None):
+    """Job `job`'s PM's first prompt: who it is and where its assignment is, then `task`, the step it does now
+    (the hand-off of the assignment that started it, or a continue), else WAIT_TEXT. A PM starts only when its job
+    has an assignment, so the step rides in the prompt: a step that waited for a message stalled when the
+    orchestrator sent none (seen live)."""
+    head = FIRST_PROMPT.format(agent=job, role=role, path=path)
+    return head + (" " + task if task else WAIT_TEXT)
 
 
 def pm_system_prompt(folder, job, out):
@@ -1424,11 +1434,12 @@ class SpawnError(Exception):
         self.kind = kind
 
 
-def spawn_pm(job, pane, resume=None):
+def spawn_pm(job, pane, resume=None, task=None):
     """`spawn <job> --pane <place> [--resume <session>]`: start job `job`'s PM session in `place` (a place
     place_for_job_pm made; job_pm_running does both). Its agent name is the job's name; it has its
     role's PM skill and standing assignment in its system prompt and the job named in its first prompt. It runs in the folder its job works in (pm_home), settled
-    at intake. Returns {agent, pane, session}; raises SpawnError with its kind and why."""
+    at intake. `task`: the step its first prompt gives it (first_prompt); none: what it owes, if anything
+    (continue_text). Returns {agent, pane, session}; raises SpawnError with its kind and why."""
     state = load_state()
     info = state["jobs"].get(job)
     if info is None:
@@ -1500,7 +1511,7 @@ def spawn_pm(job, pane, resume=None):
         cli_args = ["--name", job] + cli_args  # the name the orchestrator SendMessages to (bg adds it)
     assignment = os.path.join(folder, "assignment.md").replace("\\", "/")
     try:
-        prompt = FIRST_PROMPT.format(agent=job, role=role, path=assignment)
+        prompt = first_prompt(job, role, assignment, task or (continue_text(job) if owes(state, job) else None))
         got = rt.start(job, pane, cli_args, prompt, trusted_folder, save_record)
     except DialogError as e:
         # The record stays: the user may answer the dialog.
@@ -3497,10 +3508,10 @@ def orchestrator_pane(state):
     return None
 
 
-def spawn_quietly(job, place, resume):
+def spawn_quietly(job, place, resume, task=None):
     """(None, None) once job `job`'s PM started in `place`, else (the SpawnError's kind, its message)."""
     try:
-        spawn_pm(job, place, resume)
+        spawn_pm(job, place, resume, task)
     except SpawnError as e:
         return e.kind, str(e)
     return None, None
@@ -3535,11 +3546,11 @@ def close_failed_place(place, job, info):
         pass
 
 
-def job_pm_running(job, fresh=False):
+def job_pm_running(job, fresh=False, task=None):
     """Make sure job `job`'s PM runs: alive, or started again: with its last session's conversation
     (`--resume`) when it has one, else a fresh session (its first prompt). `fresh`: a new session even then
-    (`job revive --fresh`). Returns how ("alive", "resumed", "spawned"); raises StateError with what to tell
-    the user."""
+    (`job revive --fresh`). `task`: the step a started one does now (spawn_pm); one alive gets no prompt. Returns
+    how ("alive", "resumed", "spawned"); raises StateError with what to tell the user."""
     state = load_state()
     info = state["jobs"].get(job)
     if info is None:
@@ -3564,7 +3575,7 @@ def job_pm_running(job, fresh=False):
     if not os.path.isdir(pm_job_dir(job)):
         os.makedirs(pm_job_dir(job))
     place = job_pm_place(job, info, state, old_pane, old if resume else None)
-    code, said = spawn_quietly(job, place, resume)
+    code, said = spawn_quietly(job, place, resume, task)
     if code and resume:
         if code == "in_use" or agent_named(job):
             # another hand-off started it, or the resumed session showed up late: never a second copy
@@ -3579,7 +3590,7 @@ def job_pm_running(job, fresh=False):
         if fresh_place != place and places().name == "herdr":
             close_failed_place(place, job, info)  # the failed resume's tab
         place = fresh_place
-        code, said = spawn_quietly(job, place, None)
+        code, said = spawn_quietly(job, place, None, task)
         resume = None
     if code:
         if code not in ("dialog", "removed"):  # a dialog stays, for the user to answer
@@ -3595,6 +3606,11 @@ CONTINUE_TEXT = ("Job %s: continue (your session started again: read your assign
                  "worker's last report%s)")
 
 
+def continue_text(job):
+    """What a job PM started again does when it owes its job a report: go on, from its files."""
+    return CONTINUE_TEXT % (job, reports_named(job)) + language_line(job)
+
+
 def reports_named(job):
     """`: <path>` (`s: <path>, <path>`): the workers' reports of job `job`'s work since its last `job work`
     (work_reports), for a line that sends a job PM or a new worker back to them; "" before any."""
@@ -3603,22 +3619,17 @@ def reports_named(job):
 
 
 def revive_job_pm(job, fresh=False):
-    """`job revive` of one job: (how its PM runs now, the tell for the orchestrator or None). `fresh`: close
-    it if it runs and start a new conversation (after an OKe update, so it works by the new rules)."""
+    """`job revive` of one job: (how its PM runs now, None). `fresh`: close it if it runs and start a new
+    conversation (after an OKe update, so it works by the new rules). A started PM that owes its job a report
+    is told to go on in its first prompt (spawn_pm), so the orchestrator sends nothing: the None stays for
+    callers that print a tell."""
     if fresh:
         left = stop_pm(load_state(), job)
         if left:
             raise StateError("the PM of job %s still runs in %s: close it, then run this again" % (job, left))
         if not pm_gone_within(job):
             raise StateError("the PM of job %s still runs: close it, then run this again" % job)
-    started = job_pm_running(job, fresh=fresh)
-    info = load_state()["jobs"].get(job) or {}
-    seq, header, _ = pm_job_report(job)
-    owed = seq is not None and info.get("sent_seq") == seq and not final_report(seq, header)
-    # a new or resumed session lost the turn its old one was in: it goes on with what it owes
-    tell = ("SendMessage %s: %s%s" % (job, CONTINUE_TEXT % (job, reports_named(job)), language_line(job))
-            if started != "alive" and owed else None)
-    return started, tell
+    return job_pm_running(job, fresh=fresh), None
 
 
 def stop_pm(state, job):
@@ -3778,14 +3789,17 @@ def give_job_locked(job, kind, text):
     if code:
         return code
     try:
-        started = job_pm_running(job)
+        # a PM started now gets the message as its first prompt; one already running needs it sent
+        started = job_pm_running(job, task=message)
     except (StateError, HerdrError, DialogError) as e:
-        return fail("job %s's assignment is written (seq %d), but %s. Tell the user; once its PM runs (`job revive "
-                    "%s`), SendMessage %s: %s" % (job, seq, e, job, job, message))
+        return fail("job %s's assignment is written (seq %d), but %s. Tell the user; `$OKE job revive %s` starts "
+                    "its PM again, and it takes the assignment up by itself" % (job, seq, e, job))
     # the job's PM is named after the job
-    print(json.dumps({"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
-                      "pm": info["pm"], "pm_agent": job, "pm_started": started, "assignment": shown,
-                      "tell": "SendMessage %s: %s" % (job, message)}, ensure_ascii=False))
+    out = {"job": job, "kind": kind, "seq": seq, "phase": load_state()["jobs"][job].get("phase"),
+           "pm": info["pm"], "pm_agent": job, "pm_started": started, "assignment": shown}
+    if started == "alive":
+        out["tell"] = "SendMessage %s: %s" % (job, message)
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 

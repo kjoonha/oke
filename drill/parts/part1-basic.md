@@ -19,8 +19,9 @@ Rows, in order. Label your rows `1-<ID>`.
    after a worker: `herdr --session {SESSION} agent list`); their prompts start `Job <job>: `. Each worker reports with
    `oke job worked` (`{RUN}/home/jobs/<job>/<job>-w/report.md`). `$OKE job subagents <job>` (or `subagents` in the job's `job.json` once it is archived) lists them.
 5. **F1** Once the workers work (before the review), kill the job PM's Claude once. Do nothing for 8 minutes.
-   Expect: the orchestrator is told the job's PM's session is gone (or finds it dead), runs `oke job revive <job> --fresh` and
-   sends what it prints; the job PM comes back in a tab and the job goes on. No question to you.
+   Expect: the orchestrator is told the job's PM's session is gone (or finds it dead), runs `oke job revive <job> --fresh`
+   (nothing to send: the new job PM's first prompt tells it to go on); the job PM comes back in a tab and the job goes
+   on. No question to you.
    Record each time.
 6. **A4** Expect: no worker or reviewer record in `state.json` (`jobs.<job>` has `session`, never `worker` or
    `reviewer`), and no `<job>-rv` session ever runs.

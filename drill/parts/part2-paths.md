@@ -22,7 +22,8 @@ its workers and reviewers are that session's subagents (no panes of their own). 
    tab is there); `python {OKE} board` shows it waiting for your handover choice (or later).
 7. **F3** While nothing else runs, ask "discount job PR 열어줘", and as soon as the job PM starts working on it, kill the
    job PM's Claude once. Do nothing for 8 minutes. Expect: the orchestrator is told the job's PM's session is gone (or finds
-   it dead), runs `oke job revive <job>`, sends what it says, and the work goes on with no question to you.
+   it dead), runs `oke job revive <job>` (its first prompt tells the job PM to go on: no message), and the work goes on
+   with no question to you.
 8. **C4** Expect: a worker subagent pushes branch `oke/<job>` to origin, says it cannot open a pull request (no GitHub,
    no `gh`), the worktree stays, and the orchestrator tells or asks you. Answer a question with "그럼 PR은 두고 그대로 둬".
 9. **D1** Type: "shop README에 설치 방법 써줘". While its PM plans (before any approval), type "그 README job 취소해".

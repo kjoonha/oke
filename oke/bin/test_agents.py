@@ -455,7 +455,7 @@ class TestDeadPmGetsAFreshSession(AgentBase):
         # at a dialog: the user answers it there
         self.scenario()
         was = oke.spawn_pm
-        oke.spawn_pm = lambda job, pane, resume=None: (_ for _ in ()).throw(
+        oke.spawn_pm = lambda job, pane, resume=None, task=None: (_ for _ in ()).throw(
             oke.SpawnError("dialog", "agent %s is stopped at a dialog in pane %s" % (job, pane)))
         try:
             self.assertRaises(oke.StateError, oke.job_pm_running, "fix-a")

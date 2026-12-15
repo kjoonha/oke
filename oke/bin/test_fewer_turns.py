@@ -33,7 +33,7 @@ class FewerTurnsBase(PmJobBase):
         PmJobBase.setUp(self)
         was = oke.job_pm_running
         self.addCleanup(setattr, oke, "job_pm_running", was)
-        oke.job_pm_running = lambda job, fresh=False: "alive"
+        oke.job_pm_running = lambda job, fresh=False, task=None: "alive"
         self.fake({})
 
     def plan(self, job, questions=u"none", path=None):

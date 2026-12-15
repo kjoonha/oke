@@ -195,7 +195,7 @@ class TestSpawnInBg(BgBase):
         job = self.assignment("pm-toy", "pm")
         os.makedirs(oke.pm_job_dir(job))  # where the job PM runs while its job has no path
         path = os.path.join(oke.pm_job_dir(job), "assignment.md").replace("\\", "/")
-        prompt = oke.FIRST_PROMPT.format(agent=job, role=oke.repo_key(self.repo), path=path)
+        prompt = oke.first_prompt(job, oke.repo_key(self.repo), path)  # it owes nothing yet: it waits
         self.fake({"agents --json": [OUT("[]"), OUT("[]"), OUT(json.dumps(ROWS))],
                    prompt: [OUT("started")]})
         self.assertEqual(self.cli("spawn", job, "--pane", oke.pm_job_dir(job)), 0, self.err)  # as job_pm_running gives it
@@ -219,7 +219,7 @@ class TestSpawnInBg(BgBase):
         codes = list(spawn_codes)
         oke.pm_alive = lambda state, name: False
 
-        def spawn(job, pane, resume=None):
+        def spawn(job, pane, resume=None, task=None):
             seen.append(resume)
             if codes.pop(0):
                 raise oke.SpawnError("failed", "spawn of %s failed" % job)

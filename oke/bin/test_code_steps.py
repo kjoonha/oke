@@ -91,8 +91,11 @@ class TestPmStart(SpawnBase):
 
 
 class TestFirstJobBeforeTheStart(FewerTurnsBase):
-    def test_the_first_give_starts_the_job_pm_then_the_orchestrator_sends_it_the_job(self):
-        def start(job, fresh=False):
+    def test_the_first_give_starts_the_job_pm_with_the_job_in_its_first_prompt(self):
+        tasks = []
+
+        def start(job, fresh=False, task=None):
+            tasks.append(task)
             state = oke.load_state()
             state["jobs"][job]["session"] = {"agent": job, "pane": "w1:p9", "session": "s-2"}
             oke.save_state(state)
@@ -102,9 +105,9 @@ class TestFirstJobBeforeTheStart(FewerTurnsBase):
         self.assertEqual(self.as_orchestrator(["job", "give", "fix-b", "plan"]), 0, self.err)
         out = json.loads(self.out.strip().splitlines()[-1])
         self.assertEqual((out["pm_started"], out["pm_agent"]), ("spawned", "fix-b"))
-        # started first, then the orchestrator sends it the job itself, by the job's name
-        self.assertTrue(out["tell"].startswith(u"SendMessage fix-b: Job fix-b: assignment updated (seq 1)"), out)
-        self.assertNotIn("for each of", out["tell"])  # its other jobs have PMs of their own
+        # the job rides in the started PM's first prompt: the orchestrator sends nothing
+        self.assertTrue(tasks[-1].startswith(u"Job fix-b: assignment updated (seq 1)"), tasks)
+        self.assertNotIn("tell", out)
 
 
 class TestIntakeInThePlanMessage(FewerTurnsBase):

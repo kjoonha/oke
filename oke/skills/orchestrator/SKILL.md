@@ -123,7 +123,7 @@ Every instruction to a PM about a job is one command, also an answer:
 $OKE job give <job> <design|plan|answer|curate> [--text "<details>"]
 ```
 
-`--text -` reads the details from stdin (use it for anything long or with quotes). Give stdin text with a quoted heredoc (`<<'EOF'`, never `<<EOF`): an unquoted one runs the text's backticks and `$(` as commands, and OKe refuses it. `answer` and `curate` need them: the user's answer, in their words, or what to curate. OKe sets the phase the kind belongs to (`plan`: `planning`; see "Flow"), writes the job's assignment and makes sure the PM runs. A refusal changes nothing: show the user its message. The first `job give` of a job starts its job PM (its path must be set by then: Intake step 4). It prints `seq`, `phase`, `pm`, `pm_started` and `tell`: send what `tell` says right away, with SendMessage, exactly as given (`SendMessage <job>: <message>`: the job PM's name is the job's). When it fails after writing the assignment (the job PM could not be started), show the user its message: it says what to send once the job PM runs (`$OKE job revive <job>` starts it again).
+`--text -` reads the details from stdin (use it for anything long or with quotes). Give stdin text with a quoted heredoc (`<<'EOF'`, never `<<EOF`): an unquoted one runs the text's backticks and `$(` as commands, and OKe refuses it. `answer` and `curate` need them: the user's answer, in their words, or what to curate. OKe sets the phase the kind belongs to (`plan`: `planning`; see "Flow"), writes the job's assignment and makes sure the PM runs. A refusal changes nothing: show the user its message. The first `job give` of a job starts its job PM (its path must be set by then: Intake step 4). It prints `seq`, `phase`, `pm` and `pm_started`. A job PM it started (`pm_started` `spawned` or `resumed`) has the step in its first prompt: send nothing. One that was running (`alive`) gets a `tell` too: send what it says right away, with SendMessage, exactly as given (`SendMessage <job>: <message>`: the job PM's name is the job's). When it fails after writing the assignment (the job PM could not be started), show the user its message; `$OKE job revive <job>` starts the job PM again, and it takes the assignment up by itself.
 
 ## Wait
 
@@ -135,7 +135,7 @@ OKe's mod watches every job PM for you, as herdr sees its session. A job PM owes
 | `finished <job> (an answer...)` | OKe finished an answer job (done, then archive); the PM's report follows the line. Act as "Flow" says for a PM's answer, with no `job finish` |
 | `job <job>: its PM is idle for <n> min and owes a report` | Run the queue first (the prompt holds it): a report the PM wrote and never told is there now; act on it. Nothing there: SendMessage it `Job <job>: continue` (it may never have got its assignment). The line comes again after another idle period: then read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/stuck-agent.md` for the job PM (its screen, an error, starting it again with `$OKE job revive <job> --fresh`). Never ask the user about it |
 | `job <job>: its PM waits at a dialog or a question` | Read and follow `${CLAUDE_PLUGIN_ROOT}/skills/pm/references/stuck-agent.md` for the job PM: read its screen (`$OKE read <job>`) and handle the dialog as it says |
-| `job <job>: its PM's session is gone` | Run the queue first. Then start it again: `$OKE job revive <job> --fresh`, then send the message its `tell` names (the new PM waits for it); tell the user in one line. When revive fails, show the user its message; to drop the job, cancel it (see "Giving up") |
+| `job <job>: its PM's session is gone` | Run the queue first. Then start it again: `$OKE job revive <job> --fresh` (the new PM goes on with what it owes by itself: send it nothing); tell the user in one line. When revive fails, show the user its message; to drop the job, cancel it (see "Giving up") |
 
 ## Queue
 
@@ -170,7 +170,7 @@ The user may ask to create, rename or remove a PM at any time.
 - Change what a PM is for, only when the user asks: `$OKE pm soul <name> --about "<description>"`. A running PM sees it from its next start.
 - Rename or remove: read and follow `${CLAUDE_PLUGIN_ROOT}/skills/orchestrator/references/pms.md`.
 - Another PM to consult for an open job, when the user asks and it `knows` (one that learned nothing: say so, as in step 4): add it to the `consult:` line of the job's intake.md (Edit) and `$OKE job give <job> answer --text "Consult PM <it> too: <what the user said>"` (its job PM reads that role's wiki).
-- After an OKe update (the user says so): `$OKE pm revive <pm> --fresh` for each PM with open jobs starts each of its job PMs again as a new session on the new rules (a running one too); send each line its `tell` lists. One job's PM alone: `$OKE job revive <job> --fresh`.
+- After an OKe update (the user says so): `$OKE pm revive <pm> --fresh` for each PM with open jobs starts each of its job PMs again as a new session on the new rules (a running one too); each goes on with what it owes by itself. One job's PM alone: `$OKE job revive <job> --fresh`.
 
 ## Giving up
 

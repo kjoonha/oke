@@ -197,7 +197,7 @@ class TestLifecycle(JobPmBase):
         self.assertIn("--session-id", self.rt.started[0][2])
         self.assertTrue(any("could not be resumed" in e.get("text", "") for e in oke.read_feedback()))
 
-    def test_job_revive_tells_it_to_continue_what_it_owes(self):
+    def test_job_revive_starts_it_on_what_it_owes(self):
         self.record()
         os.makedirs(oke.pm_job_dir("fix-a"))
         self.put(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), "job: fix-a\nseq: 1\n---\n")
@@ -207,14 +207,33 @@ class TestLifecycle(JobPmBase):
         code, out = self.run_cli("job", "revive", "fix-a")
         self.assertEqual(code, 0, self.err)
         self.assertEqual((out["pm_started"], out["pm_agent"]), ("resumed", "fix-a"))
-        self.assertTrue(out["tell"].startswith("SendMessage fix-a: Job fix-a: continue"))
+        self.assertNotIn("tell", out)
+        self.assertIn("Job fix-a: continue", self.rt.started[-1][3])  # in its first prompt, not a message
         code, out = self.run_cli("job", "revive", "fix-a")  # it runs: nothing to tell
         self.assertEqual((out["pm_started"], out.get("tell")), ("alive", None))
         code, out = self.run_cli("pm", "revive", self.role, "--fresh")
         self.assertEqual(code, 0, self.err)
         self.assertEqual(out["jobs"], {"fix-a": "spawned"})
         self.assertIn("fix-a-id", self.rt.closed)
-        self.assertEqual(len(out["tell"]), 1)
+        self.assertEqual(out["tell"], [])
+        self.assertIn("Job fix-a: continue", self.rt.started[-1][3])
+
+    def test_a_job_pm_started_again_while_it_owes_nothing_waits(self):
+        # its report is in (it waits on the user): a step to go on with would redo it
+        self.record()
+        os.makedirs(oke.pm_job_dir("fix-a"))
+        self.put(os.path.join(oke.pm_job_dir("fix-a"), "assignment.md"), "job: fix-a\nseq: 1\n---\n")
+        self.put(os.path.join(oke.pm_job_dir("fix-a"), "report.md"), "job: fix-a\nseq: 1\ntype: done\n---\n")
+        s = oke.load_state()
+        s["jobs"]["fix-a"]["sent_seq"] = 1
+        s["jobs"]["fix-a"]["seen"] = "done:1"  # passed on to the orchestrator
+        oke.save_state(s)
+        self.assertFalse(oke.owes(oke.load_state(), "fix-a"))
+        code, out = self.run_cli("job", "revive", "fix-a", "--fresh")
+        self.assertEqual((code, out["pm_started"]), (0, "spawned"), self.err)
+        prompt = self.rt.started[-1][3]
+        self.assertTrue(prompt.endswith(oke.WAIT_TEXT), prompt)
+        self.assertNotIn("continue", prompt)
 
     def test_a_started_again_job_pm_is_told_the_users_language(self):
         # seen live: a PM revived fresh wrote English to a Korean-speaking user
@@ -227,8 +246,9 @@ class TestLifecycle(JobPmBase):
         oke.save_state(s)
         code, out = self.run_cli("job", "revive", "fix-a", "--fresh")
         self.assertEqual((code, out["pm_started"]), (0, "spawned"), self.err)
-        self.assertIn(u"language of the job's intake", out["tell"])
-        self.assertIn(u"\"제목을 파랗게 해 줘\"", out["tell"])
+        prompt = self.rt.started[-1][3]
+        self.assertIn(u"language of the job's intake", prompt)
+        self.assertIn(u"\"제목을 파랗게 해 줘\"", prompt)
         argv = self.rt.started[-1][2]
         system = io.open(argv[argv.index("--append-system-prompt-file") + 1], encoding="utf-8").read()
         self.assertIn(u"\"제목을 파랗게 해 줘\"", system)  # every start carries it, the first one too
@@ -325,13 +345,21 @@ class TestLifecycle(JobPmBase):
 
 
 class TestGive(JobPmBase):
-    def test_the_first_give_starts_the_job_pm_and_tells_it_by_the_jobs_name(self):
+    def test_the_first_give_starts_the_job_pm_with_its_step_in_the_first_prompt(self):
+        # seen live: a PM told to end its turn and wait sat idle when the orchestrator sent no message
         code, out = self.run_cli("job", "give", "fix-a", "plan")
         self.assertEqual(code, 0, self.err)
         self.assertEqual((out["pm"], out["pm_agent"], out["pm_started"]), (self.role, "fix-a", "spawned"))
-        self.assertTrue(out["tell"].startswith("SendMessage fix-a: Job fix-a: assignment updated (seq 1)."))
-        self.assertNotIn("then SendMessage", out["tell"])
+        self.assertNotIn("tell", out)  # nothing for the orchestrator to send
+        prompt = self.rt.started[-1][3]
+        self.assertIn("Job fix-a: assignment updated (seq 1).", prompt)
+        self.assertNotIn("End your turn", prompt)
         self.assertEqual(oke.load_state()["jobs"]["fix-a"]["session"]["agent"], "fix-a")
+        # the next step reaches the running PM as a message: the orchestrator sends it
+        code, out = self.run_cli("job", "give", "fix-a", "answer", "--text", "yes")
+        self.assertEqual((code, out["pm_started"]), (0, "alive"), self.err)
+        self.assertTrue(out["tell"].startswith("SendMessage fix-a: Job fix-a: assignment updated (seq 2)."))
+        self.assertEqual(len(self.rt.started), 1)
 
     def test_a_plan_needs_the_path_first_unless_the_job_reads_no_folder(self):
         self.assertEqual(self.cli("job", "new", "ask-b", "--pm", self.role), 0, self.err)
@@ -360,8 +388,9 @@ class TestGive(JobPmBase):
                  "consult: report, data\n---\n## User's words\nfix a\n")
         code, out = self.run_cli("job", "give", "fix-a", "plan")
         self.assertEqual(code, 0, self.err)
-        self.assertIn("Consult PMs: report (wiki: %s)" % oke.pm_wiki_path("report").replace("\\", "/"), out["tell"])
-        self.assertIn("read their wikis, never write them", out["tell"])
+        prompt = self.rt.started[-1][3]  # the step rides in the started PM's first prompt
+        self.assertIn("Consult PMs: report (wiki: %s)" % oke.pm_wiki_path("report").replace("\\", "/"), prompt)
+        self.assertIn("read their wikis, never write them", prompt)
 
     def test_job_new_refuses_to_consult_a_role_that_learned_nothing(self):
         # seen live: a role with only its soul line was recommended and consulted; the design said what it
