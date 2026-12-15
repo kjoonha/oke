@@ -938,16 +938,6 @@ export function pendingWords(job: { pending: string | null, oke_rule?: boolean }
 const ASKS_USER = ['question', 'blocked', 'failed']
 /** The board's "To do for you" count: every decision the person makes. */
 const QUESTIONS = ['question', 'blocked', 'failed', 'handover', 'plan', 'design']
-/** The frame's label for the user's own words (none before intake: the job's name is not theirs). */
-export const SAID = 'You said: '
-
-/** "N questions for you" from the board's jobs. */
-export function todoLine(jobs: { pending: string | null, phase: string, handover?: string | null }[]): string {
-  // a done job waiting for its handover choice waits on the person too
-  const open = jobs.filter(j => j.phase !== 'done' && j.phase !== 'failed' || j.handover === 'waiting')
-  const k = open.filter(j => j.pending && QUESTIONS.includes(j.pending)).length
-  return `${k} question${k === 1 ? '' : 's'} for you`
-}
 
 
 const HEREDOC_DENY = "OKe refused this command: a heredoc with an unquoted delimiter (<<EOF) runs what its text holds " +
@@ -1042,14 +1032,8 @@ function section(board: string, title: string, max: number): string[] {
     .slice(0, max)
 }
 
-/** How a job's note (oke.py's job_notes: kind, text, by) shows on its card: mark and color by kind. */
-const noteMarks = (): Record<string, [string, string]> => ({
-  decide: ['?', INK.yellow],
-  blocked: ['✗', INK.red],
-  check: ['!', INK.magenta],
-  decided: ['✓', INK.cyan],
-})
-const NOTES = noteMarks()
+/** A job's note's mark on its card, by kind (oke.py's job_notes: kind, text, by); its color is the board's. */
+const NOTE_MARKS: Record<string, string> = { decide: '?', blocked: '✗', check: '!', decided: '✓' }
 
 const TASK_TOOLS = ['TaskCreate', 'TaskUpdate', 'TodoWrite']
 
@@ -1191,11 +1175,6 @@ export function jobActive(j: BoardJob): boolean {
   return (j.subagents ?? 0) > 0 || j.agents.some(n => n.status === 'working')
 }
 
-/** A role's section that works now: one of its jobs' PMs or subagents does. */
-export function pmActive(r: BoardPm): boolean {
-  return r.jobs.some(j => jobActive(j))
-}
-
 /** The widest progress bar, in columns: every job's bar is this wide, its steps share it. */
 /** The board's own calm palette, the mockup's, whatever the theme: one accent, the rest by brightness. */
 const BOARD: Ink = {
@@ -1209,13 +1188,10 @@ const BOARD_MAX = BAR_MAX + 2
 const CREW_PAD = 10
 /** The inside width of the Show Status button's frame: its label and a column each side. */
 const STATUS_LABEL = ' ▸ Show Status '.length
-/** What the user put off ("later"), as they read it. */
-const LATER_WORDS: Record<string, string> = {
-  design: 'approve the design', plan: 'approve the plan', handover: 'choose the handover',
-}
 /** What a job waits on the person for, as its tag reads: the thing to do, not the queue's word. */
 const ASK_WORDS: Record<string, string> = {
-  ...LATER_WORDS, question: 'answer the PM', blocked: 'PM is blocked', failed: 'PM reports a failure',
+  design: 'approve the design', plan: 'approve the plan', handover: 'choose the handover',
+  question: 'answer the PM', blocked: 'PM is blocked', failed: 'PM reports a failure',
 }
 /** `a` hex color mixed toward `b` by `t` (0..1). */
 const hexMix = (a: string, b: string, t: number) =>
@@ -1766,7 +1742,6 @@ function retint(name: string | null) {
   tinted = known(name)
   Object.assign(INK, inkOf(name))
   Object.assign(STATUS, statusMarks())
-  Object.assign(NOTES, noteMarks())
 }
 
 /** A PM's color on the board: its place among the board's PMs picks a coat. */
@@ -2313,7 +2288,7 @@ export const register: Register = on => {
 
     // a job's notes, as oke.py's job_notes read them from its PM's board.md and its subagents' reports
     const noteRows = (notes: [string, string, string][]) => notes.map(([kind, text]) => {
-      const [mark] = NOTES[kind] ?? ['!']
+      const mark = NOTE_MARKS[kind] ?? '!'
       const noteColor = /decide/.test(kind) ? BOARD.yellow : /block/.test(kind) ? BOARD.red : BOARD.magenta
       return <Text wrap="wrap">{chip(`${mark} ${kind}`, noteColor)}<Text color={BOARD.white}>{` ${text}`}</Text></Text>
     })

@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, pmActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, todoLine, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
+import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -274,8 +274,6 @@ test('a job or PM spins only while someone works on it now', () => {
   expect(jobActive({ job: 'j', phase: 'working', agents: w('idle') } as any)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'working', pending: 'question', agents: w('working') } as any)).toBe(false)
   expect(jobActive({ job: 'j', phase: 'done', agents: w('working') } as any)).toBe(false)
-  expect(pmActive({ name: 'toy', key: 'toy', jobs: [{ job: 'j', phase: 'working', agents: w('working') }] } as any)).toBe(true)
-  expect(pmActive({ name: 'toy', key: 'toy', jobs: [] } as any)).toBe(false)
 })
 
 test('a role folds to one line and stays folded', async ($, on) => {
@@ -1063,15 +1061,11 @@ test('the orchestrator never compacts by itself', async ($, on) => {
   tickRole = 'pm'
 })
 
-test('the board reads a rule block plainly and counts what waits for the user', () => {
+test('the board reads a rule block plainly', () => {
   expect(pendingWords({ pending: 'blocked', oke_rule: true })).toBe('blocked by an OKe rule')
-
   expect(pendingWords({ pending: 'blocked' })).toBe('PM is blocked')
   expect(pendingWords({ pending: 'plan' })).toBe('your plan approval')
   expect(pendingWords({ pending: 'note' })).toBe('user note')
-  expect(todoLine([{ pending: 'report_done', phase: 'working' }, { pending: 'question', phase: 'working' },
-    { pending: 'blocked', phase: 'working' }, { pending: 'question', phase: 'done' }]))
-    .toBe('2 questions for you')
 })
 
 test('the orchestrator is refused OKe\'s state file, nothing else, git included', async ($, on) => {
