@@ -6,7 +6,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardJob, BoardNode, BoardPm, Learned, Memory, Todo } from '../types'
+import type { BoardJob, BoardNode, BoardPm, Todo } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -19,12 +19,6 @@ const expanded = atom({ plugin: 'oke', key: 'expanded' } as const, [] as string[
 const todos = atom({ plugin: 'oke', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
 const answeredSeen = atom({ plugin: 'oke', key: 'answered' } as const, [] as string[], { shape: 'answered-1' })
 const bandOpen = atom({ plugin: 'oke', key: 'bandOpen' } as const, false as boolean, { shape: 'band-open-1' })
-// what this plain session's PM learned, as `oke learned --session <id> --json` printed it; null: not bound
-const learned = atom({ plugin: 'oke', key: 'learned' } as const, null as Learned | null, { shape: 'learned-1' })
-// the band's learned list is open
-const learnedOpen = atom({ plugin: 'oke', key: 'learnedOpen' } as const, false as boolean, { shape: 'learned-open-1' })
-// the PM's learned lines the open band lists
-const LEARNED_SHOWN = 5
 // the board's PM sections the user folded, by name
 const folded = atom({ plugin: 'oke', key: 'folded' } as const, [] as string[], { shape: 'folded-1' })
 // a job PM's worker and reviewer subagents: each one's secret key, by subagent id. Its `--by` carries it and its
@@ -52,8 +46,6 @@ let aliases: [string, string][] = []
 let theme: string | null = null  // config.json `theme`: the band's characters
 let statusOn = true  // config.json `statusline`: OKe's row on the status line
 let icons = 'emoji'  // config.json `icons`: emoji, nerd or plain
-// a PM's own memory.md and what it learned today (tick), for the status line
-let pmStats: { memory?: Memory | null, today?: number } | null = null
 let statusDrawn = false  // the status line carries OKe's row: the band leaves its own status line out
 let bandId: string | null = null
 let mood: Mood = 'rest'
@@ -65,12 +57,9 @@ let agentName: string | null = null
 // false once the main loop's turn ended, true from the next prompt; null after a reload
 // (unknown: nothing is put in until the next turn ends)
 let inTurn: boolean | null = null
-let firstAsked = false  // this process asked oke for the wiki lines of its first prompt once bound (oke keeps it once per session)
 // a job PM's one open job (tick): its phase, and the reviewer's prompt `job review` printed for its current round
 export type JobInfo = { phase: string, reviewer_prompt?: string | null }
 let jobInfo: Record<string, JobInfo> = {}
-// the role whose wiki a job PM's worker subagents get (the tick's `pm`, else the board row that holds its job)
-let wikiName: string | null = null
 // the model and effort per subagent type a job PM's Agent call gets (the tick's `subagents`: config `models`
 // and `effort` of worker and reviewer)
 export type SubagentSettings = Record<string, { model?: string, effort?: string }>
@@ -221,18 +210,6 @@ export function canonPaths(text: string, aliases: [string, string][]): string {
   return out
 }
 
-// a PM's subagents whose prompt gets the wikis' snapshot: they start with no context of the PM's
-// (a fork inherits it; the researcher and Explore need no memory). A worker gets it as its session's
-// assignment did; a reviewer gets no wiki: it judges the change by what it reads, not by what anyone remembers
-const SNAPSHOT_TYPES = ['general-purpose', WORKER]
-const SNAPSHOT_HEAD = '## Memory snapshot'
-
-/** Whether a PM's Agent call `e` starts a subagent that gets the wikis' snapshot in its prompt. */
-export function wantsSnapshot(e: any): boolean {
-  return SNAPSHOT_TYPES.includes(String(e?.subagent_type ?? 'general-purpose'))
-    && !String(e?.prompt ?? '').includes(SNAPSHOT_HEAD)
-}
-
 /** The line every OKe subagent gets: how to log a problem with OKe itself (`cmd` runs `oke.py`). */
 export function feedbackLine(cmd: string): string {
   return `## OKe feedback\nIf OKe itself gets in your way (a tool you needed was not given, an OKe rule or command blocked or misled you), log one line with \`${cmd} feedback --from <your role> --job <job> '<what happened>'\` (in PowerShell, put \`& \` before it) and go on with your work. Only problems with OKe, not with the task.`
@@ -241,11 +218,6 @@ export function feedbackLine(cmd: string): string {
 /** Log one automatic OKe feedback line (a guard's refusal); fire and forget, never throws. */
 function logFeedback($: any, kind: string, text: string, who?: string): void {
   void okeCall($, ['feedback', '--auto', kind, ...(who ? ['--from', who] : []), '-'], { stdin: text }).catch(() => {})
-}
-
-/** The prompt with the snapshot `text` (from `oke wiki snapshot`) at its end. */
-export function withSnapshot(prompt: string, text: string): string {
-  return prompt.includes(SNAPSHOT_HEAD) || !text.trim() ? prompt : `${prompt.replace(/\s+$/, '')}\n\n${text.trim()}\n`
 }
 
 /** The id of the subagent loop a tool call runs in, absent on the main loop. */
@@ -280,34 +252,6 @@ function python3Oke(command: string): boolean {
 export function withPython(command: string, py: string | null): string {
   if (py !== 'python') return command
   return command.replace(PYTHON3_OKE, '$1python')
-}
-
-/** The OKe commands a session may run with no permission prompt: binding itself to a PM (`be`, which basic
- * mode asks of every session) and commands that only read OKe's own files. Changing memory (`forget`,
- * `undo`, `learn pause`) still goes through the person's permission mode. */
-// `rules` reads only when nothing but `list` and `--pm <name>` follow it: argparse takes `add` or `remove`
-// anywhere after the options, and those change what every session follows
-const OWN_COMMANDS = /^(?:be|learned|why|recall|rules(?:\s+(?:list|--pm\s+\S+))*$|learn\s+status|pm\s+list|wiki\s+read)(?:\s|$)/
-
-function unquote(s: string): string {
-  return /^(["']).*\1$/.test(s) ? s.slice(1, -1) : s
-}
-
-/** Whether `command` is `<python> <this plugin's oke.py> <one of OWN_COMMANDS>`, or the launcher the skills and
- * commands use, `sh <this plugin's bin/oke> <one of OWN_COMMANDS>`, and nothing else: no shell operator,
- * substitution or redirection, so no other command rides along. `script`: okeScript's path (the launcher is
- * `oke` beside it). */
-export function ownOkeCommand(command: string, script: string): boolean {
-  const c = command.trim()
-  if (/[;&|`$<>(){}\n\r]/.test(c)) return false
-  const m = c.match(/^("[^"]+"|'[^']+'|\S+)\s+("[^"]+"|'[^']+'|\S+)\s+(.+)$/)
-  if (!m) return false
-  const exe = fwd(unquote(m[1]!)).split('/').pop()!.toLowerCase()
-  const target = /^python(?:3(?:\.\d+)?)?(?:\.exe)?$/.test(exe) ? fwd(script)
-    : /^(?:ba)?sh(?:\.exe)?$/.test(exe) ? fwd(script).replace(/\.py$/, '') : null
-  if (!target) return false
-  const same = (a: string, b: string) => /^[a-z]:\//i.test(b) ? a.toLowerCase() === b.toLowerCase() : a === b
-  return same(fwd(unquote(m[2]!)), target) && OWN_COMMANDS.test(m[3]!)
 }
 
 /** The Python that runs here, found once: python3, else python; null when neither does. */
@@ -395,110 +339,6 @@ async function okeCall($: any, args: string[], mine?: { stdin?: string }): Promi
   }
 }
 
-/** A plain session's learned summary into `learned`: the PM it is bound to and what that PM learned today.
- * Nothing (not bound, no OKe, a failing CLI) clears it; it never throws. */
-async function refreshLearned($: any): Promise<void> {
-  // one call runs at a time; a call made meanwhile waits for it and the run goes once more, so the newest answer stays
-  if (learnedRun) {
-    learnedAgain = true
-    return learnedRun
-  }
-  learnedRun = (async () => {
-    do {
-      learnedAgain = false
-      await refreshLearnedOnce($)
-    } while (learnedAgain)
-  })().finally(() => { learnedRun = null })
-  return learnedRun
-}
-/** The X of a learned fact: OKe forgets that one entry, and the line shows what was removed. */
-async function forget($: any, text: string): Promise<void> {
-  const pm = (await read($, learned))?.pm
-  if (!pm || !(await oke($, ['forget', text, '--pm', pm]))) return $.ui.status('OKe: could not forget that')
-  await refreshLearned($)
-}
-let learnedRun: Promise<void> | null = null
-let learnedAgain = false
-
-async function refreshLearnedOnce($: any): Promise<void> {
-  if (role !== null || !sessionId) return
-  try {
-    let next: Learned | null = null
-    if (await sessionBound($)) {
-      const out = await oke($, ['learned', '--session', sessionId, '--json', '--limit', String(LEARNED_SHOWN)])
-      if (out && typeof out.pm === 'string' && out.pm) {
-        if (typeof out.statusline === 'boolean') statusOn = out.statusline
-        if (typeof out.icons === 'string') icons = out.icons
-        if (typeof out.theme === 'string') retint(theme = out.theme)
-        next = {
-          pm: out.pm, today: Number(out.today) || 0, cost: Number(out.cost) || 0, notice: String(out.notice ?? ''),
-          memory: memoryOf(out.memory),
-          lines: Array.isArray(out.lines) ? out.lines.map((l: any) => ({ text: String(l?.text ?? ''), forget: String(l?.forget ?? l?.text ?? ''), removed: l?.action === 'remove' })) : [],
-        }
-      }
-    }
-    // the same answer redraws nothing; a notice is said once, so the refresh that finds none brings the normal line back
-    await update($, learned, old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
-  } catch {
-    // a failing call or write leaves the line as it was
-  }
-}
-
-/** What the PM this plain session works as learned in other sessions since its last prompt, for the model
- * beside the prompt; null when nothing. Python runs only when learned.log grew past what the session has
- * seen (`sessions/<id>.seen`, which `oke hook prompt` keeps), so a prompt with no news costs one stat. */
-async function learnedNews($: any): Promise<string | null> {
-  if (role !== null || !sessionId) return null
-  try {
-    if (!(await sessionBound($))) return null
-    const base = await okeBase($)
-    const size = (await $.fs.stat(nativePath(`${base}/learn/learned.log`)))?.size
-    let seen: number | null = null
-    try {
-      seen = Number(String(await $.fs.read(nativePath(`${base}/sessions/${sessionId}.seen`))).trim())
-    } catch {
-      seen = null  // not looked yet: oke starts it at the log's end
-    }
-    if (seen !== null && Number.isFinite(seen) && seen === size) return null
-    const out = await oke($, ['hook', 'prompt'], { stdin: JSON.stringify({ session_id: sessionId }) })
-    const text = out?.hookSpecificOutput?.additionalContext
-    return typeof text === 'string' && text ? text : null
-  } catch {
-    return null  // no log yet, or a failing call: the prompt goes in as it is
-  }
-}
-
-/** On a bound plain session's first prompt, the lines of its PM's wikis that fit the prompt and that its
- * snapshot left out (memory.md has no cap); null when none. Asked once per process; oke answers once per session. */
-async function firstRecall($: any, text: string): Promise<string | null> {
-  if (role !== null || !sessionId || firstAsked || !text.trim()) return null
-  try {
-    // a session that binds itself during its first turn (`oke be`) gets the lines with its first prompt after
-    if (!(await sessionBound($))) return null
-    firstAsked = true
-    const out = await oke($, ['hook', 'first-prompt'], { stdin: JSON.stringify({ session_id: sessionId, prompt: text }) })
-    const got = out?.hookSpecificOutput?.additionalContext
-    return typeof got === 'string' && got ? got : null
-  } catch {
-    return null  // a failing call: the prompt goes in as it is
-  }
-}
-
-/** A memory size as oke.py prints it ({chars, cap}), else null. */
-function memoryOf(m: any): Memory | null {
-  return m && Number(m.cap) > 0 ? { chars: Number(m.chars) || 0, cap: Number(m.cap) } : null
-}
-
-/** Whether this session's record in OKe's home names a PM: read directly, so an unbound session runs no python. */
-async function sessionBound($: any): Promise<boolean> {
-  try {
-    const path = nativePath(`${await okeBase($)}/sessions/${sessionId}.json`)
-    return Boolean(JSON.parse(String(await $.fs.read(path)))?.pm)
-  } catch {
-    return false  // no record yet: not bound
-  }
-}
-
 /** Whether OKe runs on this machine at all: without its state.json no session is an
  * OKe agent, and the many plain sessions need not run python. */
 async function okeRunning($: any): Promise<boolean> {
@@ -538,15 +378,9 @@ async function tick($: any, fresh = false) {
     retint(theme)
     statusOn = out.statusline ?? statusOn
     icons = typeof out.icons === 'string' ? out.icons : icons
-    pmStats = out.self && typeof out.self === 'object' ? out.self : null
     agentName = out.agent ?? null
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
     subagentCfg = out.subagents && typeof out.subagents === 'object' ? out.subagents : {}
-    // the role a job PM works for: its wiki is the one its workers get. The tick may name it (`pm`); else the
-    // board row (its role's) that holds its job
-    const mine = pmJob(jobInfo)
-    const row = Array.isArray(out.board) ? (out.board as BoardPm[]).find(r => r.jobs?.some(j => j.job === mine)) : null
-    wikiName = role !== 'pm' ? null : typeof out.pm === 'string' && out.pm ? out.pm : row?.name ?? wikiName
     eventsOffset = out.events_offset
     // the watch tells the orchestrator only: a job PM's subagents are its own to watch
     if (role === 'orchestrator') noteNudges(Array.isArray(out.nudges) ? out.nudges : [])
@@ -1220,10 +1054,10 @@ function statusParts(role: string, tree: BoardPm[], self: Self): Part[] {
 
 const isOpen = (j: BoardJob) => j.phase !== 'done' && j.phase !== 'failed'
 
-/** What OKe's status line row shows: who works (a PM, or the orchestrator), the context and memory used,
- * facts learned today and, for the orchestrator, who waits on the person and what runs. */
+/** What OKe's status line row shows: who works (a PM, or the orchestrator), the context used
+ * and, for the orchestrator, who waits on the person and what runs. */
 export type StatusBits = {
-  who: string, orchestrator?: boolean, ctx?: number, memory?: Memory | null, today?: number, cost?: number,
+  who: string, orchestrator?: boolean, ctx?: number, cost?: number,
   waits?: number, working?: number, jobs?: number,
 }
 type Bit = Part & { color?: string }
@@ -1231,12 +1065,12 @@ type Bit = Part & { color?: string }
 /** The status line's icons per config `icons`: emoji; nerd, a Nerd Font's Font Awesome glyphs (the same code points in
  * every Nerd Font version); plain, characters any font has. */
 export const ICONS: Record<string, Record<string, string>> = {
-  emoji: { oke: '🎼', who: '👤', waits: '🙋', ctx: '💬', mem: '🧠', today: '✨', working: '🏃', jobs: '📦', cost: '💲' },
+  emoji: { oke: '🎼', who: '👤', waits: '🙋', ctx: '💬', working: '🏃', jobs: '📦', cost: '💲' },
   nerd: {
-    oke: '\uf001', who: '\uf007', waits: '\uf0f3', ctx: '\uf075', mem: '\uf1c0', today: '\uf005', working: '\uf013',
+    oke: '\uf001', who: '\uf007', waits: '\uf0f3', ctx: '\uf075', working: '\uf013',
     jobs: '\uf1b2', cost: '\uf155',
   },
-  plain: { oke: '♪', who: '@', waits: '?', ctx: 'ctx', mem: 'mem', today: '+', working: '>', jobs: '#', cost: '$' },
+  plain: { oke: '♪', who: '@', waits: '?', ctx: 'ctx', working: '>', jobs: '#', cost: '$' },
 }
 
 /** A percentage's color: green while there is room, yellow when it gets full, red near the top. */
@@ -1244,14 +1078,11 @@ const level = (p: number) => (p < 60 ? INK.green : p < 85 ? INK.yellow : INK.red
 
 /** The row's parts, in emoji and numbers; a higher `drop` goes first when the row is too narrow. */
 export function statusBits(b: StatusBits, set: string = icons): Bit[] {
-  const mem = b.memory ? Math.round(100 * b.memory.chars / b.memory.cap) : null
   const I = ICONS[set] ?? ICONS.emoji!
   const bits: (Bit | null)[] = [
     { text: b.orchestrator ? `${I.oke} OKe` : `${I.who} ${b.who}`, drop: 0, color: INK.lavender },
     b.waits ? { text: `${I.waits} ${b.waits}`, drop: 1, color: INK.yellow } : null,
     b.ctx !== undefined ? { text: `${I.ctx} ${b.ctx}%`, drop: 2, color: level(b.ctx) } : null,
-    mem !== null ? { text: `${I.mem} ${mem}%`, drop: 3, color: level(mem) } : null,
-    b.today ? { text: `${I.today} ${b.today}`, drop: 4, color: INK.magenta } : null,
     b.working ? { text: `${I.working} ${b.working}`, drop: 5, color: INK.cyan } : null,
     b.jobs ? { text: `${I.jobs} ${b.jobs}`, drop: 5, color: INK.cyan } : null,
     b.cost ? { text: `${I.cost}${set === 'nerd' ? ' ' : ''}${b.cost.toFixed(2)}`, drop: 7, color: INK.dim } : null,
@@ -1901,17 +1732,14 @@ function moodOf(tree: BoardPm[], working: boolean): Mood {
 
 /** What OKe's status line row shows for this session, or null: a session that is no OKe PM or orchestrator. */
 async function statusOf($: any): Promise<StatusBits | null> {
-  // a session that is no OKe agent and bound to no PM asks nothing more: every session draws the status line
-  const got = role === null ? await read($, learned) : null
-  if (role === null && !got) return null
+  if (role === null) return null
   const me = await selfUsage($)
   const ctx = me.percent
   const at = (n: number | undefined) => (typeof n === 'number' ? Math.round(n) : undefined)
-  if (got) return { who: got.pm, ctx: at(ctx), memory: got.memory ?? null, today: got.today, cost: got.cost }
   const tree = await read($, board)
   if (role === 'pm' && agentName) {
     const jobs = tree.flatMap(r => r.jobs).filter(isOpen).length
-    return { who: agentName, ctx: at(ctx), memory: pmStats?.memory ?? null, today: pmStats?.today, jobs }
+    return { who: agentName, ctx: at(ctx), jobs }
   }
   if (role !== 'orchestrator') return null
   const open = tree.flatMap(r => r.jobs.filter(isOpen))
@@ -1982,8 +1810,6 @@ export const register: Register = on => {
       if (role !== 'orchestrator') return tick($)
       return tick($).then(() => flushWaits($))
     })
-    // a plain session's learned line: now, and after each turn (in turn.complete)
-    await refreshLearned($)
     // The conductor moves while there is something to show; rest breathes at half speed.
     $.clock.every(400, () => {
       if (!bandId || mood === 'stop') return
@@ -2077,17 +1903,6 @@ export const register: Register = on => {
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
         // a worker's and a reviewer's model and effort are the user's (config), whatever the PM passed
         e = withSubagentSettings(e, subagentCfg)
-        // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
-        const wiki = wikiName ?? agentName
-        if (wiki && wantsSnapshot(e)) {
-          const snap = await oke($, ['wiki', 'snapshot', '--wiki', wiki])
-          const py = await findPython($)
-          const cmd = py ? `"${py}" "${okeScript($)}"` : ''
-          if (typeof snap?.text === 'string') {
-            const text = cmd ? `${snap.text.trim()}\n\n${feedbackLine(cmd)}` : snap.text
-            e = { ...e, prompt: withSnapshot(String(e.prompt ?? ''), text) }
-          }
-        }
       }
       const ran: any = await next(e)
       // a popup the user dismissed: it did ask, so the end of the turn nudges nothing it was about
@@ -2114,40 +1929,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
-    if (!role) {
-      // a plain session bound to a PM: one line of what the PM learned today, opening to its last lines
-      const got = await read($, learned)
-      if (!got) return next(e)
-      const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
-      const open = await read($, learnedOpen)
-      // a notice (a new PM, the session's first fact, the daily cap) gets the theme's character, waving, for as
-      // long as the line says it: a moment, then the band is one quiet line again
-      bandId = got.notice ? e.requestId : null
-      if (got.notice) mood = 'wave'
-      const line = (
-        <Box flexDirection="column">
-          <Button key="learned" plain onPress={() => void update($, learnedOpen, v => !v)}>
-            <Text dimColor wrap="truncate-end"><Text color="magenta">✦</Text>{got.notice
-              ? ` ${got.notice.replace(/\s+/g, ' ')}`
-              : ` ${got.pm} · learned ${got.today} today${got.cost > 0 ? ` · $${got.cost.toFixed(2)}` : ''}`}</Text>
-          </Button>
-          {open ? got.lines.slice(-LEARNED_SHOWN).map((l, i) => (
-            <Box key={`fact-${i}`}>
-              <Text dimColor wrap="truncate-end">{`• ${l.text.replace(/\s+/g, ' ')}`}</Text>
-              {l.removed ? '' : <Button key={`forget-${i}`} label=" ✕" onPress={() => void forget($, l.forget)} />}
-            </Box>
-          )) : null}
-        </Box>
-      )
-      if (!got.notice) return line
-      return (
-        <Box flexDirection="row">
-          <Raster key="conductor" columns={W} rows={4} cells={frameCells('wave', frame)} />
-          <Box flexDirection="column" marginLeft={1} justifyContent="center">{line}</Box>
-        </Box>
-      )
-    }
+    if (e.props.hasSurvey || !role) return next(e)
     const { Box, Text, Raster, Button } = $.ui.resolve(e) as any
     const tree = await read($, board)
     const unfolded = await read($, bandOpen)
@@ -2310,25 +2092,10 @@ export const register: Register = on => {
     // its first prompt names it too: a background session in a folder not trusted yet gets no settings env
     const said = role === null ? promptRole(String((e as any).text ?? '')) : null
     if (said) await nameRole($, said)
-    // a plain session: what its PM learned elsewhere goes in beside the prompt (the mod, not a hook, so a
-    // prompt with no news starts no Python)
-    const found = await firstRecall($, String((e as any).text ?? ''))
-    const news = await learnedNews($)
-    const extra = [found, news].filter((t): t is string => Boolean(t))
-    if (extra.length) return next({ ...e, context: [...((e as any).context ?? []), ...extra] } as any)
     return next(e)
   })
 
-  // binding a session to its PM, and reading OKe's own files, asks the person nothing
-  on('tool.check', { tool: 'Bash' }, async ($, e: any, next) => {
-    const command = String(e.input?.command ?? '')
-    return ownOkeCommand(command, okeScript($))
-      ? { decision: 'allow', reason: 'OKe binds the session to its PM or reads its own files' }
-      : next(e)
-  })
-
   on('turn.complete', async ($, e: any, next) => {
-    if (e.agentId === undefined) void refreshLearned($)
     // a subagent's turn ends with its own turn.complete: compaction is the main loop's
     if (e.agentId !== undefined) {
       await logUsage($, e)  // subagents' turns too: they are part of the agent's cost

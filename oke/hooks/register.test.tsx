@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, wantsSnapshot, withPython, withSnapshot, withSubagentSettings, ownOkeCommand, heredocDenied, textDenied } from './register'
+import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, withPython, withSubagentSettings, heredocDenied, textDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -42,12 +42,7 @@ let contexts: (readonly string[] | undefined)[] = []  // the context each prompt
 let tickGate: Promise<void> | null = null  // while set, an oke tick hangs until it resolves
 let gatedTick = ''  // what such a tick prints: what oke.py knew as it started
 let gateHit = false  // a tick hangs on the gate
-let learnedOut: any = { pm: null, today: 0, lines: [] }  // oke learned --session <id> --json
-let learnedGate: Promise<void> | null = null  // while set, an oke learned answers (as it was asked) only once it resolves
-let sessionRecord: string | null = null  // sessions/sid-1.json in OKe's home; null: no such file
 let lastOpen: any = null  // what the board's ui.open asked for
-let snapshotOut: any = null  // oke wiki snapshot: {"text": ...} as oke.py prints it; null: the default answer
-let promptHookOut: any = {}  // oke hook prompt: what a plain session's PM learned elsewhere
 let subRows: Record<string, any[]> = {}  // oke job subagent: each job's rows, as OKe keeps them
 let backgroundCalls: any[] = []  // oke job background: what each call said (its stdin, or `none`)
 let subagentGate: Promise<void> | null = null  // while set, an oke job subagent hangs until it resolves
@@ -60,10 +55,7 @@ function answer(args: readonly string[]) {
     const orch = tickRole === 'orchestrator'
     return { role: tickRole, agent: unrecorded ? null : tickRole === 'pm' ? 'pm-toy' : 'calc-sub-w1', folder: orch ? null : tickFolder, home: 'C:/oke', events: [], events_offset: 0, aliases: tickAliases, board: tickRole === 'worker' || (tickRole === null && !args.includes('--board')) ? null : tickBoard, job_info: tickJobs, nudges: orch || tickRole === 'pm' ? tickNudges : undefined }
   }
-  if (args[0] === 'learned') return learnedOut
-  if (args[0] === 'hook' && args[1] === 'prompt') return promptHookOut
   // as oke.py prints them
-  if (args[0] === 'wiki' && args[1] === 'snapshot' && snapshotOut) return snapshotOut
   if (args[0] === 'pending') return { items: pendingItems }
   if (args[0] === 'job' && args[1] === 'subagent') {
     const [job, id] = [args[2]!, args[3]!]
@@ -85,11 +77,6 @@ function answer(args: readonly string[]) {
   }
   if (args[0] === 'boundary') return { role: tickRole, answered: answeredNow, next: nextWork, min_percent: 30 }
   return {}
-}
-
-// OKe's record of this session (sessions/sid-1.json): what the mod reads to know a plain session is bound
-function sessionFile(on: any) {
-  on('fs.read', () => (sessionRecord === null ? { deny: 'missing' } : { value: sessionRecord }))
 }
 
 /** Files as $.fs keeps them, each with a version: `fs.stat` tells it, and a write with `ifVersion` lands only
@@ -114,11 +101,6 @@ function engine(on: any, runs: Run[], prompts: string[]) {
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init })
     if (noPython3 && e.argv[0] === 'python3') return { value: { exitCode: 9009, stdout: '', stderr: 'Python was not found' } }
-    if (e.argv[2] === 'learned' && learnedOut === 'fail') return { value: { exitCode: 2, stdout: '', stderr: 'boom' } }
-    if (e.argv[2] === 'learned' && learnedGate) {
-      const stdout = JSON.stringify(learnedOut)
-      return learnedGate.then(() => ({ value: { exitCode: 0, stdout, stderr: '' } }))
-    }
     if (e.argv[2] === 'tick' && tickGate) {
       gateHit = true
       const stdout = gatedTick
@@ -532,307 +514,6 @@ test('the band shows the mascot, the status line and the org chart', async ($, o
   expect(await ui.find({ type: 'Text', text: /calc-add/ })).toBeFalsy()  // done: off the chart
   await ui.unmount()
   tickRole = 'pm'
-})
-
-const LEARNED = { pm: 'toy', today: 3, lines: [1, 2, 3, 4, 5, 6].map(n => ({ time: 't', pm: 'toy', target: 'x', text: `fact ${n}`, session: 's' })) }
-
-test('a plain session bound to a PM shows what it learned today, opening to its last lines', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  learnedOut = LEARNED
-  sessionRecord = '{"pm": "toy"}'
-  const runs: Run[] = []
-  sessionFile(on)
-  engine(on, runs, [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    expect(runs.some(r => r.argv.slice(2).join(' ') === 'learned --session sid-1 --json --limit 5')).toBe(true)
-    const ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /toy · learned 3 today/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /fact 6/ })).toBeFalsy()
-    await ui.press({ key: 'learned' })
-    expect(await ui.find({ type: 'Text', text: '• fact 6' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: '• fact 2' })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: '• fact 1' })).toBeFalsy()
-    await ui.unmount()
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('a plain session searches its PM\'s wikis with its first prompt once, gets its PM\'s news beside a prompt, and a later prompt with no news runs no python', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1', OKE_HOME: 'C:/oke' })
-  tickRole = null as any
-  learnedOut = LEARNED
-  let record = '{"pm": "toy"}'
-  let seen: string | null = '120\n'
-  on('fs.read', (_: any, e: any) => {
-    const p = String(e.path)
-    if (p.endsWith('sid-1.seen')) return seen === null ? { deny: 'missing' } : { value: seen }
-    return p.endsWith('sid-1.json') ? { value: record } : { deny: 'missing' }
-  })
-  on('fs.stat', (_: any, e: any) => (String(e.path).endsWith('learned.log')
-    ? { value: { kind: 'file', size: 120, mtimeMs: 0, isLink: false } } : { deny: 'missing' }))
-  const runs: Run[] = []
-  contexts = []
-  engine(on, runs, [])
-  const hooks = () => runs.filter(r => r.argv[2] === 'hook')
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await $.prompt.submit({ text: 'go' } as any)  // the first prompt: one search of the PM's wikis
-    expect(hooks().map(h => h.argv.slice(2))).toEqual([['hook', 'first-prompt']])
-    expect(JSON.parse(String(hooks()[0]!.init?.stdin))).toEqual({ session_id: 'sid-1', prompt: 'go' })
-    expect(contexts.at(-1) ?? []).toEqual([])
-    await $.prompt.submit({ text: 'again' } as any)  // seen is the log's size: nothing new, no python
-    expect(hooks().length).toBe(1)
-    seen = '80\n'
-    promptHookOut = { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'OKe: your PM toy learned this in another session:\n- use pnpm' } }
-    await $.prompt.submit({ text: 'go on' } as any)
-    expect(hooks().length).toBe(2)
-    expect(hooks()[1]!.argv.slice(2)).toEqual(['hook', 'prompt'])
-    expect(JSON.parse(String(hooks()[1]!.init?.stdin))).toEqual({ session_id: 'sid-1' })
-    expect(contexts.at(-1)).toEqual(['OKe: your PM toy learned this in another session:\n- use pnpm'])
-    record = '{"pm": null}'  // unbound: never asked
-    await $.prompt.submit({ text: 'and more' } as any)
-    expect(hooks().length).toBe(2)
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    promptHookOut = {}
-    tickRole = 'pm'
-  }
-})
-
-test('a session that binds itself in its first turn searches its PM\'s wikis with the first prompt after', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1', OKE_HOME: 'C:/oke' })
-  tickRole = null as any
-  let record = '{"pm": null}'
-  on('fs.read', (_: any, e: any) => (String(e.path).endsWith('sid-1.json') ? { value: record } : { deny: 'missing' }))
-  on('fs.stat', () => ({ deny: 'missing' }))
-  const runs: Run[] = []
-  contexts = []
-  engine(on, runs, [])
-  const asked = () => runs.filter(r => r.argv[2] === 'hook' && r.argv[3] === 'first-prompt')
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await $.prompt.submit({ text: 'fix the login bug' } as any)  // unbound: the turn runs `oke be backend`
-    expect(asked().length).toBe(0)
-    record = '{"pm": "backend"}'
-    await $.prompt.submit({ text: 'and the session timeout' } as any)
-    expect(asked().length).toBe(1)
-    expect(JSON.parse(String(asked()[0]!.init?.stdin))).toEqual({ session_id: 'sid-1', prompt: 'and the session timeout' })
-    await $.prompt.submit({ text: 'thanks' } as any)
-    expect(asked().length).toBe(1)  // once
-  } finally {
-    tickRole = 'pm'
-  }
-})
-
-test('a notice in a plain session\'s band brings the theme\'s character for that moment', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  learnedOut = { ...LEARNED, notice: 'new PM toy: the toy app' }
-  sessionRecord = '{"pm": "toy"}'
-  sessionFile(on)
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    let ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /new PM toy/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Raster' })).toBeTruthy()
-    await ui.unmount()
-    learnedOut = LEARNED
-    await $.turn.complete(TURN as any)
-    ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /toy · learned 3 today/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Raster' })).toBeFalsy()
-    await ui.unmount()
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('an idle bound session runs oke learned at session.start and after a turn, never on a timer', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  learnedOut = LEARNED
-  sessionRecord = '{"pm": "toy"}'
-  const runs: Run[] = []
-  sessionFile(on)
-  engine(on, runs, [])
-  const calls = () => runs.filter(r => r.argv[2] === 'learned').length
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    expect(calls()).toBe(1)
-    await clock.advance(65_000)
-    expect(calls()).toBe(1)
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    await clock.settle()
-    expect(calls()).toBe(2)
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('two overlapping learned refreshes leave the newer answer', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  learnedOut = { ...LEARNED, today: 1 }
-  sessionRecord = '{"pm": "toy"}'
-  sessionFile(on)
-  engine(on, [], [])
-  let release = () => {}
-  learnedGate = new Promise<void>(resolve => { release = resolve })
-  try {
-    const started = $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    await clock.settle()
-    learnedOut = { ...LEARNED, today: 2 }
-    await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-    await clock.settle()
-    release()
-    await started
-    await clock.settle()
-    const ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /toy · learned 2 today/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /learned 1 today/ })).toBeFalsy()
-    await ui.unmount()
-  } finally {
-    learnedGate = null
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('a learned fact with a newline stays one row', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  learnedOut = { pm: 'toy', today: 1, lines: [{ text: 'first\nsecond  part' }] }
-  sessionRecord = '{"pm": "toy"}'
-  sessionFile(on)
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount(BAND)
-    await ui.press({ key: 'learned' })
-    expect(await ui.find({ type: 'Text', text: '• first second part' })).toBeTruthy()
-    await ui.unmount()
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('the band shows today\'s cost, a notice once, and a fact\'s X runs oke forget', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  learnedOut = { pm: 'toy', today: 2, cost: 0.0412, notice: 'new PM toy: the toy shop', lines: [
-    { text: 'fact a', forget: 'fact a' }, { text: 'page t: line b (+1 lines)', forget: 'line b' }, { text: 'removed: fact c', action: 'remove' }] }
-  sessionRecord = '{"pm": "toy"}'
-  const runs: Run[] = []
-  sessionFile(on)
-  engine(on, runs, [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /new PM toy: the toy shop/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /learned 2 today/ })).toBeFalsy()
-    // the next refresh finds no notice: the normal line, with the cost
-    learnedOut = { ...learnedOut, notice: undefined }
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    expect(await ui.find({ type: 'Text', text: /toy · learned 2 today · \$0\.04/ })).toBeTruthy()
-    await ui.press({ key: 'learned' })
-    expect(await ui.find({ type: 'Text', text: '• removed: fact c' })).toBeTruthy()
-    expect(await ui.find({ key: 'forget-2' })).toBeFalsy()
-    await ui.press({ key: 'forget-1' })
-    expect(runs.some(r => r.argv.slice(2).join(' ') === 'forget line b --pm toy')).toBe(true)
-    await ui.unmount()
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('a plain session with no PM, or a failing learned call, shows no line', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  sessionFile(on)
-  engine(on, [], [])
-  sessionRecord = '{"pm": "toy"}'
-  try {
-    for (const out of [{ pm: null, today: 0, lines: [] }, 'fail']) {
-      learnedOut = out
-      await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-      const ui = await $.ui.mount(BAND)
-      expect(await ui.find({ type: 'Text', text: /learned/ })).toBeFalsy()
-      await ui.unmount()
-    }
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('an unbound plain session never calls oke learned', async ($, on) => {
-  const clock = mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = null as any
-  learnedOut = LEARNED
-  const runs: Run[] = []
-  sessionFile(on)
-  engine(on, runs, [])
-  try {
-    for (const record of [null, '{"pm": null}']) {
-      sessionRecord = record
-      await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-      await clock.advance(65_000)
-      await $.turn.complete({ ...TURN, reason: 'answer' } as any)
-      const ui = await $.ui.mount(BAND)
-      expect(await ui.find({ type: 'Text', text: /learned/ })).toBeFalsy()
-      await ui.unmount()
-    }
-    expect(runs.some(r => r.argv.includes('learned'))).toBe(false)
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    sessionRecord = null
-    tickRole = 'pm'
-  }
-})
-
-test('a team session shows no learned line', async ($, on) => {
-  mock.clock(on)
-  mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-  tickRole = 'orchestrator'
-  learnedOut = LEARNED
-  sessionFile(on)
-  engine(on, [], [])
-  try {
-    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-    const ui = await $.ui.mount(BAND)
-    expect(await ui.find({ type: 'Text', text: /learned/ })).toBeFalsy()
-    expect(await ui.find({ type: 'Text', text: /your turn!/ })).toBeTruthy()
-    await ui.unmount()
-  } finally {
-    learnedOut = { pm: null, today: 0, lines: [] }
-    tickRole = 'pm'
-  }
 })
 
 test('a narrow band drops the least needed parts of the status line first', async ($, on) => {
@@ -1384,48 +1065,6 @@ test('every shell tool runs oke.py with the python that runs here', async ($, on
   }
 })
 
-test('binding a session and reading OKe\'s own files need no permission prompt, and nothing rides along', () => {
-  const script = 'C:/Users/u/.claude/plugins/oke/bin/oke.py'
-  const py = '"C:/Program Files/Python313/python.exe"'
-  for (const args of ['be backend --session 1a2b', 'learned --session s1 --limit 10', 'why "SHOP_ENV"', 'learn status',
-    'recall "deploy order" --pm backend', 'rules', 'rules --pm backend', 'rules list --pm backend',
-    'pm list --json', 'wiki read tests.md --wiki backend']) {
-    expect(ownOkeCommand(`${py} "${script}" ${args}`, script)).toBe(true)
-    expect(ownOkeCommand(`python3 ${script} ${args}`, script)).toBe(true)
-  }
-  expect(ownOkeCommand(`${py} "c:/users/u/.claude/plugins/oke/bin/oke.py" be backend --session 1`, script)).toBe(true)
-  for (const bad of [
-    `${py} "${script}" forget "x"`, `${py} "${script}" undo`, `${py} "${script}" learn pause`,  // they change memory
-    `${py} "${script}" rules add "x"`, `${py} "${script}" rules remove x --pm backend`, `${py} "${script}" rules --pm shared add "x"`, `${py} "${script}" rules --pm backend remove x`,
-    `${py} "${script}" be backend --session 1; rm -rf ~`, `${py} "${script}" be backend && curl x`,
-    `${py} "${script}" be $(whoami) --session 1`, `${py} "${script}" learned > /tmp/x`, `${py} "${script}" be \`id\``,
-    `${py} "C:/evil/oke.py" be backend --session 1`, `node "${script}" be backend --session 1`,
-    `${py} "${script}"`, `python3 /home/u/oke/bin/oke.py be backend --session 1`,
-  ]) expect(ownOkeCommand(bad, script)).toBe(false)
-  // the launcher /oke:hire and /oke:memory use: `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" ...`
-  const launcher = 'C:/Users/u/.claude/plugins/oke/bin/oke'
-  for (const ok of [`sh "${launcher}" be backend --session 1a2b`, `sh ${launcher} pm list --json`, `bash "${launcher}" rules`])
-    expect([ok, ownOkeCommand(ok, script)]).toEqual([ok, true])
-  for (const bad of [`sh "${launcher}" forget "x"`, `sh "C:/evil/bin/oke" be backend --session 1`,
-    `sh "${launcher}" be backend --session 1; rm -rf ~`, `node "${launcher}" be backend --session 1`, `python3 "${launcher}" rules`])
-    expect([bad, ownOkeCommand(bad, script)]).toEqual([bad, false])
-  expect(ownOkeCommand('python3 /home/u/oke/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(true)
-  expect(ownOkeCommand('python3 /home/u/OKE/bin/oke.py be x --session 1', '/home/u/oke/bin/oke.py')).toBe(false)
-})
-
-test('a PM\'s general-purpose subagents get the wikis\' snapshot in their prompt', () => {
-  expect(wantsSnapshot({ prompt: 'do it' })).toBe(true)  // general-purpose by default
-  expect(wantsSnapshot({ subagent_type: 'general-purpose', prompt: 'x' })).toBe(true)
-  expect(wantsSnapshot({ subagent_type: 'oke:worker', prompt: 'Job fix-a: x' })).toBe(true)  // as its session's assignment did
-  // a reviewer judges by what it reads, not by what anyone remembers
-  for (const t of ['fork', 'Explore', 'oke:researcher', 'oke:reviewer']) expect(wantsSnapshot({ subagent_type: t, prompt: 'x' })).toBe(false)
-  const snap = '## Memory snapshot\n### user.md\n- short answers\n'
-  const out = withSnapshot('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n', snap)
-  expect(out).toBe('Review: C:/oke/jobs/fix-a/fix-a-rv/assignment.md\n\n## Memory snapshot\n### user.md\n- short answers\n')
-  expect(withSnapshot(out, snap)).toBe(out)  // once
-  expect(wantsSnapshot({ prompt: out })).toBe(false)
-})
-
 test('a path through a symbolic link is read as the path OKe names', () => {
   const aliases: [string, string][] = [['/user/adp/users/kjha/home/.oke', '/user/kjha/.oke']]
   expect(canonPaths('/user/adp/users/kjha/home/.oke/jobs/a/a-rv/report.md', aliases))
@@ -1492,12 +1131,11 @@ test('only a job PM starts a worker or a reviewer, each for its job; a reviewer 
   }
 })
 
-test('a job PM\'s Agent calls: a worker gets its role\'s wiki, a reviewer of the round `job review` just opened goes', async ($, on) => {
+test('a job PM\'s Agent calls: a worker of its job, a reviewer of the round `job review` just opened goes', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w1:p5' })
   tickRole = 'pm'
   tickJobs = { 'calc-sub': { cwd: 'C:/r', phase: 'working', review_round: null } }
-  snapshotOut = { text: '## Memory snapshot\n### toy\n- run pytest -q' }
   const runs: Run[] = []
   engine(on, runs, [])
   const started: any[] = []
@@ -1509,9 +1147,6 @@ test('a job PM\'s Agent calls: a worker gets its role\'s wiki, a reviewer of the
   try {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     expect((await call({ tool: 'Agent', subagent_type: 'oke:worker', prompt: 'Job calc-sub: add sub' })).deny).toBeUndefined()
-    // the role's wiki (the board row that holds its job: toy), not the job PM's own name
-    expect(runs.some(r => r.argv.slice(2).join(' ') === 'wiki snapshot --wiki toy')).toBe(true)
-    expect(started.at(-1).prompt).toMatch(/^Job calc-sub: add sub\n\n## Memory snapshot/)
     expect((await call({ tool: 'Agent', subagent_type: 'oke:worker', prompt: 'Job calc-add: add' })).deny).toMatch(/Job calc-sub:/)
     // `job review` opened round 1 a moment ago: the 10 s tick has not seen it, the guard asks oke.py again
     const line = 'Job calc-sub r1: review C:/oke/jobs/calc-sub/review-1/assignment.md. Your oke command: py oke.py'
@@ -1519,13 +1154,11 @@ test('a job PM\'s Agent calls: a worker gets its role\'s wiki, a reviewer of the
     const n = started.length
     expect((await call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: line })).deny).toBeUndefined()
     expect(started.length).toBe(n + 1)
-    expect(started.at(-1).prompt).not.toMatch(/Memory snapshot/)  // a reviewer gets no wiki
     expect((await call({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'Job calc-sub r1: check the tests only' })).deny)
       .toMatch(/job review calc-sub/)
     expect(started.length).toBe(n + 1)
   } finally {
     tickJobs = {}
-    snapshotOut = null
   }
 })
 
@@ -1777,13 +1410,12 @@ const REVIEW_ANSWER = 'type: done\nseq: 1\n---\nverdict: pass\n## Check command\
 const plainText = (s: string | null) => String(s ?? '').replace(/\x1b\[[0-9;]*m/g, '')
 
 test('the status line row: emoji and numbers, the least needed dropped first, under the command\'s own rows', () => {
-  const bits = statusBits({ who: 'toy', ctx: 38, memory: { chars: 716, cap: 2200 }, today: 7, cost: 0.43 })
-  expect(bits.map(b => b.text)).toEqual(['👤 toy', '💬 38%', '🧠 33%', '✨ 7', '💲0.43'])
-  expect(plainText(statusRow(bits))).toBe('👤 toy  💬 38%  🧠 33%  ✨ 7  💲0.43')
+  const bits = statusBits({ who: 'toy', ctx: 38, cost: 0.43 })
+  expect(bits.map(b => b.text)).toEqual(['👤 toy', '💬 38%', '💲0.43'])
+  expect(plainText(statusRow(bits))).toBe('👤 toy  💬 38%  💲0.43')
   expect(statusRow(bits)).toMatch(/\x1b\[38;2;\d+;\d+;\d+m👤 toy\x1b\[39m/)
   // an emoji takes two cells: 20 cells keep who and the context
   expect(plainText(statusRow(bits, 20))).toBe('👤 toy  💬 38%')
-  expect(statusBits({ who: 'toy', today: 0 }).map(b => b.text)).toEqual(['👤 toy'])  // nothing learned: no ✨
   const team = statusBits({ who: 'OKe', orchestrator: true, ctx: 90, waits: 1, working: 2 })
   expect(team.map(b => b.text)).toEqual(['🎼 OKe', '🙋 1', '💬 90%', '🏃 2'])
   expect(team[2]!.color).not.toBe(statusBits({ who: 'x', ctx: 10 })[1]!.color)  // nearly full: another color
@@ -1796,40 +1428,6 @@ const STATUS_LINE = {
   plugin: 'oke', component: 'StatusLine', requestId: 'status', surface: 'terminal',
   props: { text: 'their line', isManaged: false, isWorking: false, maxRows: 3, columns: 80 },
 } as any
-
-for (const on_ of [true, false]) {
-  test(`a plain session bound to a PM ${on_ ? 'gets' : 'with statusline false gets no'} OKe row on its status line`, async ($, on) => {
-    mock.clock(on)
-    mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
-    tickRole = null as any
-    learnedOut = { ...LEARNED, memory: { chars: 1100, cap: 2200 }, statusline: on_ }
-    sessionRecord = '{"pm": "toy"}'
-    sessionFile(on)
-    engine(on, [], [])
-    let drawn: string | null = null
-    on('ui.render', { component: 'StatusLine' }, (_: any, e: any, next: any) => {
-      drawn = e.props.text
-      return next(e)
-    })
-    try {
-      await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-      const ui = await $.ui.mount(STATUS_LINE)
-      expect(plainText(drawn)).toBe(on_ ? 'their line\n👤 toy  💬 34%  🧠 50%  ✨ 3' : 'their line')
-      await ui.unmount()
-      if (on_) {
-        // no row to spare: after the command's row, in what that row leaves of the width
-        const long = 'x'.repeat(60)
-        const one = await $.ui.mount({ ...STATUS_LINE, props: { ...STATUS_LINE.props, text: long, maxRows: 1 } })
-        expect(plainText(drawn)).toBe(`${long}  👤 toy  💬 34%`)
-        await one.unmount()
-      }
-    } finally {
-      learnedOut = { pm: null, today: 0, lines: [] }
-      sessionRecord = null
-      tickRole = 'pm'
-    }
-  })
-}
 
 test('the orchestrator\'s status line row: who waits on the person, what runs, each PM', async ($, on) => {
   mock.clock(on)

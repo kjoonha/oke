@@ -65,19 +65,6 @@ export type BoardJob = {
 /** A role's line: its jobs (a role has no session of its own: each job has its job PM). */
 export type BoardPm = { name: string; key: string; jobs: BoardJob[] }
 
-/** A PM's memory.md: its characters and its cap. */
-export type Memory = { chars: number; cap: number }
-
-/** What a plain session's PM learned, as `oke learned --session <id> --json` printed it. */
-export type Learned = {
-  pm: string
-  today: number
-  cost: number
-  notice: string
-  lines: { text: string; forget: string; removed: boolean }[]
-  memory?: Memory | null
-}
-
 declare module 'claude-code' {
   interface PluginState {
     oke: {
@@ -94,10 +81,6 @@ declare module 'claude-code' {
       who: Shaped<{ role: string, folder: string | null, named: boolean } | null>
       /** Done jobs whose sparks still fly on the board, by when they stop (epoch ms). */
       cheer: Shaped<Record<string, number>>
-      /** What a plain session's PM learned (`oke learned --session <id> --json`); null: not bound. */
-      learned: Shaped<Learned | null>
-      /** Whether the band's learned lines are open. */
-      learnedOpen: Shaped<boolean>
       /** A job PM's worker and reviewer subagents' secret keys, by subagent id (their `--by`). */
       keys: Shaped<Record<string, string>>
       /** This session's subagents' types, by subagent id (the newest 200), as agent.spawn gave them. */
