@@ -94,16 +94,16 @@ Optional; only the values you set override the defaults. `learn`, `wiki_path` an
 
 ```json
 {
-  "models": {"pm": "opus", "reviewer": "opus"},
+  "models": {"pm": "opus", "worker": "sonnet", "reviewer": "opus"},
   "lean_launch": true,
-  "effort": {"pm": "high"}
+  "effort": {"pm": "high", "worker": "medium", "reviewer": "high"}
 }
 ```
 
 - `lean_launch`: start PMs without your plugins, hooks and MCP servers (`--setting-sources project,local --strict-mcp-config`). Only the herdr hooks, your `PreToolUse` hooks, `permissions.deny` and `env` from your `settings.json` are copied into the agent's `lean-settings.json` (readable only by you; `job archive` deletes it). `permissions.ask` is not copied. This cuts the starting context from about 76k to 40k tokens. A PM also gets only its core tools (`--tools`, about 15k tokens at start), which its subagents share (`oke.py extras` lists the extra tools, MCP servers and plugins there are). A job that needs some of them names them in its intake's or plan's header (`mcp:`, `plugins:`, `tools:`, comma separated, as `extras` prints them): its job PM starts with them, and its worker and reviewer subagents get them from it. The job PM's `oke job work <job> --mcp/--plugins/--tools` records more on the job; they apply after `oke job revive <job> --fresh`. Set it to `false` if the agents need all your personal settings.
-- `models`: the model of a job PM (`pm`), of its reviewer subagents (`reviewer`) and its workers (`worker`). Default `opus`.
-- `allowed_models`: the models an assignment's `model:` line may pick; any other falls back to the role's model from `models`. Default `[]` (any). A reviewer always runs on `models.reviewer` (`opus`, `sonnet`, `haiku` or a full model id, used as it is), whatever model the PM passes.
-- `effort`: the effort level per role (`pm`): `low`, `medium`, `high`, `xhigh` or `max`. With `lean_launch`, a role left out runs at Claude Code's default effort, not at the `effortLevel` of your own settings; without it, PMs read your settings.
+- `models`: the model of a job PM (`pm`), of its worker subagents (`worker`) and of its reviewer subagents (`reviewer`). Defaults: `pm` and `reviewer` `opus`; `worker` unset. `pm` takes an alias or a full model id. `worker` and `reviewer` take only an alias (`opus`, `sonnet`, `haiku`, `fable`), as Claude Code's Agent tool does: the mod puts it in each Agent call that starts an `oke:worker` or `oke:reviewer`, whatever model the PM passed. A role that is unset, `null` or a full model id runs on the job PM's model.
+- `allowed_models`: the models an assignment's `model:` line may pick; any other falls back to the role's model from `models`. Default `[]` (any). It limits only the job PM's model.
+- `effort`: the effort level per role (`pm`, `worker`, `reviewer`): `low`, `medium`, `high`, `xhigh` or `max`. The PM's is its `--effort`; a worker's and a reviewer's the mod puts in their Agent call, as with `models`. A role left out: with `lean_launch`, a PM runs at Claude Code's default effort, not at the `effortLevel` of your own settings (without it, PMs read your settings); a worker or a reviewer at its PM's. The values take effect at the PM's next watcher round (`oke tick`), with no restart.
 - `compact_min_percent`: when a job PM has written the report for a task, its mod compacts its context, keeping what its next work on the job needs and dropping the finished task's details. It does so only when at least this percentage of the context is used. Default `30`. Turning auto-compact off in Claude Code turns this off too.
 - `watch_minutes`: how long an agent that owes an answer may do nothing before OKe tells the one in charge (a job PM, with its subagents, to the orchestrator), and again each such period. Default `10`. A single command that runs longer is told about once a period; the one told asks and goes on.
 

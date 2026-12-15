@@ -721,6 +721,27 @@ def cmd_rt(args):
 
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort`
+# the models a subagent's Agent call takes: its `model` is one of these aliases, never a full model id
+SUBAGENT_MODELS = ("opus", "sonnet", "haiku", "fable")
+SUBAGENT_ROLES = {"worker": "oke:worker", "reviewer": "oke:reviewer"}
+
+
+def subagent_settings(config):
+    """What the mod puts in a job PM's Agent call per subagent type: config `models` and `effort` of
+    `worker` and `reviewer`, {"oke:worker": {"model": .., "effort": ..}, ...}. A value the Agent tool would
+    refuse (a full model id, an unknown effort) is left out: that subagent keeps its PM's."""
+    models = config.get("models") or {}
+    efforts = config.get("effort") or {}
+    out = {}
+    for role, agent_type in SUBAGENT_ROLES.items():
+        one = {}
+        if models.get(role) in SUBAGENT_MODELS:
+            one["model"] = models[role]
+        if efforts.get(role) in EFFORTS:
+            one["effort"] = efforts[role]
+        if one:
+            out[agent_type] = one
+    return out
 
 
 def launch_args(config, home, plugin_dir, resume=None, folder=None, header=None, extra_dirs=()):
@@ -2868,6 +2889,7 @@ def cmd_tick(args):
                 log_crash("the status line's memory", e)
                 out["self"] = None
             out["nudges"] = []  # a stuck subagent is the job PM's own to see
+            out["subagents"] = subagent_settings(config)  # the model and effort the mod gives its subagents
         if role == "orchestrator":
             close_later(agents)  # job PMs whose own command closed their job, once their turn ended
             archive_later()  # job folders whose job PM still ran at their archive, once it is gone

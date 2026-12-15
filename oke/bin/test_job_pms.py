@@ -465,6 +465,8 @@ class TestTickAndWatch(JobPmBase):
         self.assertEqual(out["job_info"]["fix-a"]["phase"], "intake")
         self.assertEqual(out["nudges"], [])
         self.assertEqual([j["job"] for r in out["board"] for j in r["jobs"]], ["fix-a"])
+        # the default reviewer model reaches the mod, which puts it in the PM's Agent call
+        self.assertEqual(out["subagents"], {"oke:reviewer": {"model": "opus"}})
 
     def test_the_orchestrator_is_told_of_an_idle_job_pm_per_job(self):
         self.record(session="s-job")

@@ -71,6 +71,10 @@ export type JobInfo = { phase: string, reviewer_prompt?: string | null }
 let jobInfo: Record<string, JobInfo> = {}
 // the role whose wiki a job PM's worker subagents get (the tick's `pm`, else the board row that holds its job)
 let wikiName: string | null = null
+// the model and effort per subagent type a job PM's Agent call gets (the tick's `subagents`: config `models`
+// and `effort` of worker and reviewer)
+export type SubagentSettings = Record<string, { model?: string, effort?: string }>
+let subagentCfg: SubagentSettings = {}
 
 /** A job PM's one job: the one key of its job_info; null for anyone else, or a PM whose job is closed. */
 export function pmJob(info: Record<string, JobInfo>): string | null {
@@ -80,6 +84,17 @@ export function pmJob(info: Record<string, JobInfo>): string | null {
 
 const WORKER = 'oke:worker'
 const REVIEWER = 'oke:reviewer'
+
+/** The Agent call `e` with the model and effort config gives its subagent type, over what the PM passed: the
+ * user's choice per role, not the PM's. A type config names nothing for keeps the call as it is. */
+export function withSubagentSettings(e: any, cfg: SubagentSettings): any {
+  const one = cfg?.[String(e?.subagent_type ?? '')]
+  if (!one) return e
+  const fix: Record<string, string> = {}
+  if (typeof one.model === 'string' && one.model && e.model !== one.model) fix.model = one.model
+  if (typeof one.effort === 'string' && one.effort && e.effort !== one.effort) fix.effort = one.effort
+  return Object.keys(fix).length ? { ...e, ...fix } : e
+}
 
 /** The refusal for an Agent call starting `type` with `prompt`, else null. Only a job PM starts a worker or a
  * reviewer, each for its own job; a reviewer only with the prompt `job review` printed for the job's current
@@ -526,6 +541,7 @@ async function tick($: any, fresh = false) {
     pmStats = out.self && typeof out.self === 'object' ? out.self : null
     agentName = out.agent ?? null
     jobInfo = out.job_info && typeof out.job_info === 'object' ? out.job_info : {}
+    subagentCfg = out.subagents && typeof out.subagents === 'object' ? out.subagents : {}
     // the role a job PM works for: its wiki is the one its workers get. The tick may name it (`pm`); else the
     // board row (its role's) that holds its job
     const mine = pmJob(jobInfo)
@@ -2059,6 +2075,8 @@ export const register: Register = on => {
         }
       }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
+        // a worker's and a reviewer's model and effort are the user's (config), whatever the PM passed
+        e = withSubagentSettings(e, subagentCfg)
         // as a session's assignment does, its prompt carries what the wikis hold now (frozen for it)
         const wiki = wikiName ?? agentName
         if (wiki && wantsSnapshot(e)) {

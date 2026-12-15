@@ -58,7 +58,7 @@ class TestAllowedModels(SpawnBase):
         self.assertEqual(oke.load_config()["allowed_models"], [])
 
     def test_review_subagents_run_on_opus_by_default_and_no_worker_model_is_kept(self):
-        # the mod gives every review subagent models.reviewer (tick's reviewer_model)
+        # the mod gives every review subagent models.reviewer (the tick's `subagents`)
         models = oke.load_config()["models"]
         self.assertEqual(models["reviewer"], "opus")
         self.assertNotIn("worker", models)

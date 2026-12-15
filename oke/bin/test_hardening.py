@@ -106,6 +106,16 @@ class TestClaudeDevFixes(unittest.TestCase):
         self.assertNotIn("--effort", oke.launch_args(dict(self.config, effort={"orchestrator": "max"}), self.home, "/p"))
         self.assertNotIn("--effort", oke.launch_args(dict(c, effort={"pm": "huge"}), self.home, "/p"))
 
+    def test_subagent_settings_per_role(self):
+        c = {"models": {"pm": "opus", "worker": "sonnet", "reviewer": "opus"},
+             "effort": {"pm": "high", "worker": "medium", "reviewer": "xhigh"}}
+        self.assertEqual(oke.subagent_settings(c), {"oke:worker": {"model": "sonnet", "effort": "medium"},
+                                                    "oke:reviewer": {"model": "opus", "effort": "xhigh"}})
+        # what the Agent tool would refuse is left out: a full model id, an unknown effort, a null
+        c = {"models": {"worker": "claude-sonnet-5-5", "reviewer": None}, "effort": {"worker": "huge", "reviewer": "low"}}
+        self.assertEqual(oke.subagent_settings(c), {"oke:reviewer": {"effort": "low"}})
+        self.assertEqual(oke.subagent_settings({"models": {}, "effort": {}}), {})
+
 
 if __name__ == "__main__":
     unittest.main()

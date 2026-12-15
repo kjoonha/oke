@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, wantsSnapshot, withPython, withSnapshot, ownOkeCommand, heredocDenied, textDenied } from './register'
+import { THEME_NAMES, crewRows, jobTag, stepCells, stepLabels, reportGuard, normCommand, runsOke, reviewFilesDenied, stateDenied, sendDenied, pmJob, spawnDenied, newNudges, nudgeLine, okeLine, feedbackLine, inkOf, pmInks, statusBits, statusRow, withOkeRow, jobActive, canonPaths, framesOf, lastJson, paletteOf, pendingWords, promptRole, envRole, wantsSnapshot, withPython, withSnapshot, withSubagentSettings, ownOkeCommand, heredocDenied, textDenied } from './register'
 
 type Run = { argv: readonly string[], init?: { env?: Record<string, string>, stdin?: string } }
 
@@ -2175,4 +2175,17 @@ test('text for OKe that the shell would change is refused: unquoted heredoc, dou
   expect(ps(`& ${oke} feedback --from pm 'Run \`pytest\` for $5'`)).toBeNull()
   expect(ps(`& ${oke} job path fix-a --path "$env:USERPROFILE\\shop"`)).toBeNull()
   expect(ps('Write-Output "Run `x`"')).toBeNull()  // not OKe's text
+})
+
+test('a worker and a reviewer get the model and effort config names for them, over what the PM passed', () => {
+  const cfg = { 'oke:worker': { model: 'sonnet', effort: 'medium' }, 'oke:reviewer': { model: 'opus' } }
+  const w = withSubagentSettings({ tool: 'Agent', subagent_type: 'oke:worker', prompt: 'Job a: x', model: 'haiku' }, cfg)
+  expect([w.model, w.effort, w.prompt]).toEqual(['sonnet', 'medium', 'Job a: x'])
+  const r = withSubagentSettings({ tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'p', effort: 'low' }, cfg)
+  expect([r.model, r.effort]).toEqual(['opus', 'low'])  // an effort config leaves out stays the PM's
+  const other = { tool: 'Agent', subagent_type: 'Explore', prompt: 'p' }
+  expect(withSubagentSettings(other, cfg)).toBe(other)  // any other subagent: as the PM called it
+  const same = { tool: 'Agent', subagent_type: 'oke:reviewer', prompt: 'p', model: 'opus' }
+  expect(withSubagentSettings(same, cfg)).toBe(same)
+  expect(withSubagentSettings(same, {})).toBe(same)
 })
