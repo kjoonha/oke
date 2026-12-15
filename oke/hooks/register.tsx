@@ -235,7 +235,7 @@ export function withSnapshot(prompt: string, text: string): string {
 
 /** The id of the subagent loop a tool call runs in, absent on the main loop. */
 function loopId(e: any): string | undefined {
-  return e?.agentId ?? e?.agent_id ?? undefined
+  return e?.agentId ?? undefined
 }
 
 /** Did an AskUserQuestion call come back with the user's answers? */
@@ -2141,8 +2141,7 @@ export const register: Register = on => {
   // a job PM's subagent (a worker, a reviewer, research): a row in its job in OKe (`job subagent`), which the board
   // counts; a resumed one (a SendMessage follow-up) runs again
   on('agent.spawn', async ($, e: any, next) => {
-    // a spawn of the mod's own may come with the Agent tool's field name
-    const type = e.fork ? 'fork' : String(e.subagentType ?? e.subagent_type ?? '')
+    const type = e.fork ? 'fork' : String(e.subagentType ?? '')
     const r: any = await next(e)
     const id = r?.agentId ? String(r.agentId) : e.resume?.agentId ? String(e.resume.agentId) : null
     // a resume (a SendMessage follow-up) names no type: the one it was spawned as stays
@@ -2177,21 +2176,21 @@ export const register: Register = on => {
   // a job PM's turn ended: the background work it still has running (shells, subagents, monitors), as Claude Code
   // lists it, goes to OKe (`job background`). OKe's watch reads it: a PM idle while its own background work
   // runs is waiting on purpose (that work's end starts its next turn), not stuck
-  on('classic.Stop' as any, async ($: any, e: any, next: any) => {
+  on('classic.Stop', async ($, e: any, next) => {
     noteBackground($, e)
     return next(e)
   })
   // a turn that ended another way (an API error, an interrupt) leaves no list, nor does one that starts: an old
   // one says nothing
-  on('classic.StopFailure' as any, async ($: any, e: any, next: any) => {
+  on('classic.StopFailure', async ($, e: any, next) => {
     noteBackground($, null)
     return next(e)
   })
-  on('classic.Interrupt' as any, async ($: any, e: any, next: any) => {
+  on('classic.Interrupt', async ($, e: any, next) => {
     noteBackground($, null)
     return next(e)
   })
-  on('classic.UserPromptSubmit' as any, async ($: any, e: any, next: any) => {
+  on('classic.UserPromptSubmit', async ($, e: any, next) => {
     noteBackground($, null)
     return next(e)
   })
