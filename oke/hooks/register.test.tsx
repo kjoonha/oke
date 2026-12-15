@@ -1617,6 +1617,8 @@ test('a job\'s bar shares one width among its steps, and its tag and crew read a
   expect(three.map(c => c.bar).join('').length).toBe(48)
   expect(five.map(c => c.name.trim())).toEqual(['plan', 'work', 'review', 'handover', 'done'])
   expect(five[1]!.bold).toBe(true)
+  // each name centred over its bar (nine columns, then a gap): odd room leaves the extra column on the right
+  expect(five.map(c => c.name)).toEqual(['  plan    ', '  work    ', ' review   ', 'handover  ', '  done    '])
   // every name when each fits its cell, else only the one it is on
   expect(stepLabels(five, 1).map(l => l.text).join('')).toBe(five.map(c => c.name).join(''))
   const tight = stepCells(job({}), false, 20)
@@ -1850,7 +1852,7 @@ test('the orchestrator\'s status line row: who waits on the person, what runs, e
   }
 })
 
-test('a job card: Show Status in a frame, a go button to its job PM, on the board\'s own dark ground', async ($, on) => {
+test('a job card: Show Status with no frame, a go button to its job PM, on the board\'s own dark ground', async ($, on) => {
   mock.clock(on)
   mock.env(on, { HERDR_PANE_ID: 'w7:p1' })
   tickRole = 'orchestrator'
@@ -1861,9 +1863,10 @@ test('a job card: Show Status in a frame, a go button to its job PM, on the boar
     expect(lastOpen?.backgroundColor).toBe('#15141b')
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     const all = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text as string)
-    expect((await all()).some(t => /^│ ▸ Show Status │$/.test(t))).toBe(true)
+    expect((await all()).some(t => t === '▸ Show Status')).toBe(true)
+    expect((await all()).some(t => /[╭╰│]/.test(t))).toBe(false)  // no frame around it
     await ui.press({ key: 'open-job:calc-sub' })
-    expect((await all()).some(t => /^│ ▾ Hide Status │$/.test(t))).toBe(true)
+    expect((await all()).some(t => t === '▾ Hide Status')).toBe(true)
     await ui.press({ key: 'go-job:calc-sub' })
     expect(runs.some(r => r.argv.slice(2).join(' ') === 'attach calc-sub')).toBe(true)  // its job PM, named after it
     await ui.unmount()

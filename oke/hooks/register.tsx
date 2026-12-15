@@ -1186,8 +1186,6 @@ const BAR_MAX = 58  // six steps of nine columns: `handover` and a gap fit, as i
 const BOARD_MAX = BAR_MAX + 2
 /** The column the state of a job's PM, worker and reviewer starts at. */
 const CREW_PAD = 10
-/** The inside width of the Show Status button's frame: its label and a column each side. */
-const STATUS_LABEL = ' ▸ Show Status '.length
 /** What a job waits on the person for, as its tag reads: the thing to do, not the queue's word. */
 const ASK_WORDS: Record<string, string> = {
   design: 'approve the design', plan: 'approve the plan', handover: 'choose the handover',
@@ -1226,7 +1224,9 @@ export function stepCells(job: BoardJob, asking: boolean, width: number): { name
     const bar = here && job.later ? hexMix(BOARD.yellow, BOARD.ink, 0.55) : color
     // a short bar with soft ends, as the mockup's rounded ones: ╺━━━╸
     const line = cell >= 4 ? `╺${'━'.repeat(cell - 3)}╸` : '━'.repeat(Math.max(1, cell - 1))
-    return { name: name.padEnd(cell), bar: `${line} `, color, barColor: bar, bold: here }
+    // its name centred over its bar (the cell less the gap after the bar); one too long starts at the cell
+    const left = Math.max(0, Math.floor((cell - 1 - name.length) / 2))
+    return { name: (' '.repeat(left) + name).padEnd(cell), bar: `${line} `, color, barColor: bar, bold: here }
   })
 }
 
@@ -1234,10 +1234,10 @@ export function stepCells(job: BoardJob, asking: boolean, width: number): { name
  * the step it is on, from its own cell on: a name cut to two letters reads as nothing. */
 export function stepLabels(cells: { name: string, bold: boolean }[], at: number): { text: string, bold: boolean }[] {
   const cell = cells[0]?.name.length ?? 0
-  if (cells.every(c => c.name.trimEnd().length < cell)) return cells.map(c => ({ text: c.name, bold: c.bold }))
+  if (cells.every(c => c.name.trim().length < cell)) return cells.map(c => ({ text: c.name, bold: c.bold }))
   at = Math.max(0, Math.min(at, cells.length - 1))
   const room = cell * cells.length - at * cell
-  return [{ text: ' '.repeat(at * cell), bold: false }, { text: (cells[at]?.name.trimEnd() ?? '').slice(0, room), bold: !!cells[at]?.bold }]
+  return [{ text: ' '.repeat(at * cell), bold: false }, { text: (cells[at]?.name.trim() ?? '').slice(0, room), bold: !!cells[at]?.bold }]
 }
 
 function stepBar(Text: any, job: BoardJob, asking: boolean, width: number) {
@@ -2394,14 +2394,11 @@ export const register: Register = on => {
             </Box>
             <Box flexDirection="column" paddingLeft={2}>
               {stepBar(Text, job, asks(job), barWidth)}
-              <Box flexDirection="row" marginTop={1}>
-                {/* a framed button, as the mockup draws it: the frame is part of what the pointer presses */}
+              {/* right under the bar, no frame: a terminal cell cannot hold a line that hugs a word, and a box of
+                  ╭─╮ rows takes three rows of the board for one word */}
+              <Box flexDirection="row">
                 <Button key={`open-${key}`} plain onPress={() => toggle(key)}>
-                  <Box flexDirection="column">
-                    <Text color={BOARD.dim}>{`╭${'─'.repeat(STATUS_LABEL)}╮`}</Text>
-                    <Text><Text color={BOARD.dim}>│</Text><Text color={BOARD.white}>{` ${isOpenJob ? '▾ Hide Status' : '▸ Show Status'} `}</Text><Text color={BOARD.dim}>│</Text></Text>
-                    <Text color={BOARD.dim}>{`╰${'─'.repeat(STATUS_LABEL)}╯`}</Text>
-                  </Box>
+                  <Text color={BOARD.white}>{isOpenJob ? '▾ Hide Status' : '▸ Show Status'}</Text>
                 </Button>
               </Box>
               {isOpenJob
