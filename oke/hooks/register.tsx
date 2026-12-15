@@ -1903,6 +1903,11 @@ export const register: Register = on => {
 
   // Each agent's own task list goes to its folder, where the board reads it.
   on('tool.call', async ($, e: any, next) => {
+      // a guard's refusal: logged as OKe feedback (`what` says who was refused what), `denied` to the model
+      const refuse = (what: string, denied: string) => {
+        logFeedback($, 'deny', what, agentName ?? undefined)
+        return { deny: denied }
+      }
       if (aliases.length) {
         const fix: Record<string, string> = {}
         // the file guards (stateDenied, reviewFilesDenied) compare these with OKe's home as OKe names it. A
@@ -1931,8 +1936,7 @@ export const register: Register = on => {
           denied = spawnDenied(role, jobInfo, type, String(e.prompt ?? ''))
         }
         if (denied) {
-          logFeedback($, 'deny', `${type} refused to ${role ?? 'a session'}: ${denied}`, agentName ?? undefined)
-          return { deny: denied }
+          return refuse(`${type} refused to ${role ?? 'a session'}: ${denied}`, denied)
         }
       }
       if (role && SHELL_TOOLS.includes(e.tool) && typeof e.command === 'string') {
@@ -1949,36 +1953,31 @@ export const register: Register = on => {
           await rowReady.get(String(sub))
         }
         if (denied) {
-          logFeedback($, 'deny', `${e.tool} refused to ${role}${sub ? ' subagent' : ''}: ${denied}`, agentName ?? undefined)
-          return { deny: denied }
+          return refuse(`${e.tool} refused to ${role}${sub ? ' subagent' : ''}: ${denied}`, denied)
         }
       }
       if (role && (e.tool === 'Bash' || e.tool === 'Monitor') && typeof e.command === 'string') {
         const denied = heredocDenied(e.command)
         if (denied) {
-          logFeedback($, 'deny', `${e.tool} refused to ${role}${sub ? ' subagent' : ''}: unquoted heredoc`, agentName ?? undefined)
-          return { deny: denied }
+          return refuse(`${e.tool} refused to ${role}${sub ? ' subagent' : ''}: unquoted heredoc`, denied)
         }
       }
       if (role === 'pm' && e.tool === 'SendMessage' && typeof e.to === 'string' && e.to) {
         const denied = sendDenied(e.to, await subagentType($, e.to))
         if (denied) {
-          logFeedback($, 'deny', `SendMessage refused to ${role}: ${denied}`, agentName ?? undefined)
-          return { deny: denied }
+          return refuse(`SendMessage refused to ${role}: ${denied}`, denied)
         }
       }
       if (role === 'pm') {
         const denied = reviewFilesDenied(e.tool, e, home)
         if (denied) {
-          logFeedback($, 'deny', `${e.tool} refused to ${role}: ${denied}`, agentName ?? undefined)
-          return { deny: denied }
+          return refuse(`${e.tool} refused to ${role}: ${denied}`, denied)
         }
       }
       if (role) {
         const denied = stateDenied(e.tool, e, home)
         if (denied) {
-          logFeedback($, 'deny', `${e.tool} refused to ${role}: ${denied}`, agentName ?? undefined)
-          return { deny: denied }
+          return refuse(`${e.tool} refused to ${role}: ${denied}`, denied)
         }
       }
       if (role === 'pm' && e.tool === 'Agent' && !sub) {
