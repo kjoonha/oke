@@ -405,6 +405,12 @@ def _unique(rows, old, target):
     return hits[0]
 
 
+def entry_holding(wiki, target, old):
+    """The entry of memory.md, rules.md or user.md that `old` names (see `_unique`); WikiError when not one."""
+    rows = _rows(_lines(wiki, target))
+    return rows[_unique(rows, old, target)][1]
+
+
 def _save_memory(wiki, target, old_lines, lines, label, note, now):
     """Write `lines`. Over the cap it is refused, unless it shrinks a file a person filled past it."""
     text = "".join(l + "\n" for l in lines)

@@ -780,8 +780,7 @@ def _remove_item(folder, item):
     if not piece:
         raise w.WikiError("a removal with an empty `remove`")
     if target != "page":
-        rows = w._rows(w._lines(folder, target))
-        gone = rows[w._unique(rows, piece, target)][1]
+        gone = w.entry_holding(folder, target, piece)
         w.memory_remove(folder, target, piece, "learn")
         return gone
     page = str(item.get("page") or "")
@@ -790,8 +789,8 @@ def _remove_item(folder, item):
     if not cur["text"]:
         raise w.WikiError("no page %s" % page)
     lines = cur["text"].splitlines()
-    hits = [i for i, l in enumerate(lines) if i > 0 and piece in " ".join(l.split())]
-    exact = [i for i in hits if BULLET.sub("", " ".join(lines[i].split())) == piece]
+    marks = [(i,) + page_line_holds(l, piece) for i, l in enumerate(lines) if i > 0]
+    hits, exact = [i for i, holds, _ in marks if holds], [i for i, _, whole in marks if whole]
     hits = exact if len(hits) > 1 and len(exact) == 1 else hits
     if len(hits) != 1:
         raise w.WikiError("`remove` stands on %d lines of %s: it names one line" % (len(hits), page))
@@ -802,6 +801,13 @@ def _remove_item(folder, item):
     else:
         w.write(folder, page, NL.join(rest).rstrip(NL) + NL, cur["base"], "learn", "removed: " + gone)
     return gone.lstrip("-* ").strip()
+
+
+def page_line_holds(line, piece):
+    """(whether page line `line` holds `piece`, whether it is `piece` whole) with spaces collapsed and, for the
+    second, its bullet aside: `forget` and a `remove` item pick the one equal line when a piece is on several."""
+    flat = " ".join(line.split())
+    return piece in flat, BULLET.sub("", flat) == piece
 
 
 def swap_part(entry, part, text):
@@ -815,9 +821,8 @@ def swap_part(entry, part, text):
 
 def fragment_text(w, folder, target, replaces, text):
     """The entry `memory_patch` writes: `text`, unless `replaces` is a piece of one entry and `text` only its new wording."""
-    rows = w._rows(w._lines(folder, target))
     try:
-        entry = rows[w._unique(rows, replaces, target)][1]
+        entry = w.entry_holding(folder, target, replaces)
     except w.WikiError:
         return text
     return swap_part(entry, replaces, text)
@@ -866,8 +871,7 @@ def said_later(folder, item, said):
                 return None
             rel, line = "pages/" + page, hits[0]
         else:
-            rows = w._rows(w._lines(folder, target))
-            rel, line = target + ".md", rows[w._unique(rows, replaces, target)][1]
+            rel, line = target + ".md", w.entry_holding(folder, target, replaces)
     except w.WikiError:
         return None
     rec = prov.lines(folder).get(prov.key(rel, line)) or {}
@@ -2111,12 +2115,12 @@ def locate(pm, piece):
     mine = shared if pm == SHARED else core.wiki_dir(pm)
     for target, folder in (("memory", mine), ("rules", mine), ("user", shared)):
         hits += [({"target": target}, folder, " ".join(e.split()) == piece)
-                 for _, e in w._rows(w._lines(folder, target)) if piece in " ".join(e.split())]
+                 for e in w.memory_entries(folder, target) if piece in " ".join(e.split())]
     for folder in ((mine,) if mine == shared else (mine, shared)):
         for name in w.pages(folder):
             lines = (w.read_text(w.page_path(folder, name)) or "").splitlines()[1:]
-            hits += [({"target": "page", "page": name}, folder, BULLET.sub("", " ".join(l.split())) == piece)
-                     for l in lines if piece in " ".join(l.split())]
+            hits += [({"target": "page", "page": name}, folder, whole)
+                     for holds, whole in (page_line_holds(l, piece) for l in lines) if holds]
     if len(hits) != 1:  # "Use uv" is also a piece of "Use uv for venvs": the one equal line is the one meant
         hits = [h for h in hits if h[2]] if len([h for h in hits if h[2]]) == 1 else hits
     if len(hits) != 1:
