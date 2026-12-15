@@ -331,15 +331,6 @@ class TestIdentityInBg(BgBase):
 
 
 class TestBoardAndScreen(BgBase):
-    def test_board_text(self):
-        os.environ["OKE_RUNTIME"] = "bg"
-        self.job("fix-a", "working")
-        self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
-        self.assertEqual(self.cli("board"), 0, self.err)
-        self.assertIn("To do for you: 0 questions", self.out)
-        self.assertRegex(self.out, r"  job fix-a: working \S \d+ min\n    plan \S \[work\] \S review \S handover \S done\n")
-        self.assertEqual(self.cli("board", "--full"), 0, self.err)
-
     def test_screen_strips_terminal_escapes(self):
         log = "\x1b[38;2;1;2;3mhello\x1b[K\n\x1b[mhello\nworld \x1b]0;t\x07\n"
         self.fake({"agents --json": [OUT(json.dumps(ROWS))], "logs": [OUT(log)]})

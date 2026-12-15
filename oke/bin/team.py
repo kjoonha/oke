@@ -5522,16 +5522,13 @@ def build_parser():
     cost.set_defaults(func=cmd_cost)
 
     for name, helptext in (("read", "the agent's screen"), ("keys", "press keys in the agent"),
-                           ("attach", "show the agent to the user"), ("close", "close a place"),
                            ("worktree", "create a job's worktree")):
         p = sub.add_parser(name, help=helptext)
         p.set_defaults(func=cmd_rt, rt=name)
-        if name in ("read", "keys", "attach"):
+        if name in ("read", "keys"):
             p.add_argument("agent")
         if name == "keys":
             p.add_argument("keys", nargs="+")
-        if name == "close":
-            p.add_argument("place")
         if name == "worktree":
             p.add_argument("job", nargs="?")
             p.add_argument("--force", action="store_true",
@@ -5560,9 +5557,6 @@ def build_parser():
     pm.set_defaults(func=cmd_pm)
 
 
-    board = sub.add_parser("board", help="the board as text, for hosts without the mod pane")
-    board.add_argument("--full", action="store_true", help="also each job's PM, agents, cost and tasks")
-    board.set_defaults(func=cmd_board)
 
 
     automate.add_parser(sub, lambda args: automate.cmd(args, oke_home(), native_path))

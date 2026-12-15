@@ -343,15 +343,7 @@ if __name__ == "__main__":
 
 
 class TestByName(AgentBase):
-    """`close`, `keys`, `read` and `attach` take an OKe agent's name, also after a herdr restart lost it."""
-
-    def test_close_by_a_pms_name_closes_the_pane_its_session_runs_in(self):
-        # seen live: `oke close <pm>` -> pane_not_found; only the pane id worked
-        self.fake({"agent list": [J({"agents": [AG(None, pane="w2C:p14", session="s-pm")]})],
-                   "pane close": [J({})]})
-        self.assertEqual(self.cli("close", "fix-a"), 0, self.err)
-        self.assertIn(["pane", "close", "w2C:p14"], self.calls())
-        self.assertEqual(json.loads(self.out), {"closed": "fix-a", "place": "w2C:p14"})
+    """`keys` and `read` take an OKe agent's name, also after a herdr restart lost it."""
 
     def test_keys_and_read_by_name_reach_a_session_herdr_knows_by_another_name(self):
         self.fake({"agent list": [J({"agents": [AG("claude-7", pane="w2C:p14", session="s-pm")]})],
@@ -360,24 +352,6 @@ class TestByName(AgentBase):
         self.assertIn(["agent", "send-keys", "claude-7", "esc"], self.calls())
         self.assertEqual(self.cli("read", "fix-a"), 0, self.err)
         self.assertEqual(self.out, "screen\n")
-
-    def test_close_by_name_of_an_agent_that_does_not_run_closes_nothing(self):
-        # found in review: its recorded pane may hold another agent after a herdr restart
-        self.fake({"agent list": [J({"agents": [AG("someone", pane="w1:p3", session="s-x")]})],
-                   "pane close": [J({})]})
-        self.assertEqual(self.cli("close", "fix-a"), 0, self.err)
-        self.assertEqual(json.loads(self.out), {"closed": "fix-a", "running": False})
-        self.assertFalse([c for c in self.calls() if c[:2] == ["pane", "close"]])
-
-    def test_the_word_orchestrator_names_no_agent(self):
-        self.fake({"pane close": [E("pane_not_found", "pane orchestrator not found")]})
-        self.assertEqual(self.cli("close", "orchestrator"), 1)
-        self.assertNotIn(["pane", "close", "w7:p1"], self.calls())
-
-    def test_attach_to_a_pm_that_does_not_run_says_how_to_start_it(self):
-        self.fake({"agent list": [J({"agents": []})], "agent focus": [E("agent_not_found", "fix-a")]})
-        self.assertEqual(self.cli("attach", "fix-a"), 1)
-        self.assertIn("job revive fix-a", json.loads(self.out)["hint"])
 
 
 class TestDeadPmGetsAFreshSession(AgentBase):

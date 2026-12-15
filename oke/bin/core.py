@@ -81,6 +81,9 @@ def load_config():
         # minutes a PM (with its workers and reviewers), or a job's worker and reviewer, may do nothing while
         # they owe an answer before OKe tells the one above (the orchestrator, the PM)
         "watch_minutes": 10,
+        "ask_wait_seconds": 300,  # a work session's question hook waits this long for the orchestrator's answer
+        "inbox_wait_seconds": 86400,  # how long a session's inbox watcher waits for a note
+        "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
         "allowed_models": [],  # the models an assignment's `model:` may pick; empty: any
         # `learn`, basic mode's learning: learn.LEARN_DEFAULTS, which learn.settings lays it over
     }

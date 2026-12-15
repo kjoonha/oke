@@ -15,18 +15,13 @@ class TestRuntimeCommands(SpawnBase):
     def argv(self):
         return [c["argv"] if isinstance(c, dict) else c for c in self.calls()]
 
-    def test_read_keys_attach_close(self):
-        self.fake({"agent read": [{"stdout": "screen\n", "exit": 0}], "agent send-keys": [J({})],
-                   "agent focus": [J({})], "pane close": [J({})]})
+    def test_read_keys(self):
+        self.fake({"agent read": [{"stdout": "screen\n", "exit": 0}], "agent send-keys": [J({})]})
         self.assertEqual(self.cli("read", "pm-a"), 0)
         self.assertEqual(self.out, "screen\n")
         self.assertEqual(self.cli("keys", "pm-a", "down", "enter"), 0)
-        self.assertEqual(self.cli("attach", "pm-a"), 0)
-        self.assertEqual(self.cli("close", "w1:p4"), 0)
         joined = [" ".join(a) for a in self.argv()]
         self.assertIn("agent send-keys pm-a down enter", joined)
-        self.assertIn("agent focus pm-a", joined)
-        self.assertIn("pane close w1:p4", joined)
 
     def pathless_job(self):
         """Job fix-a of PM pm-toy, with no path yet: its PM works in its role's folder (never the job's own,
@@ -366,9 +361,6 @@ class TestRuntimeCommands(SpawnBase):
                 shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
         raise oke.HerdrError("worktree_failed", "error: failed to delete '%s': Permission denied" % wt)
 
-    def test_herdr_refusal_is_exit_1(self):
-        self.fake({"agent focus": [E("agent_not_found")]})
-        self.assertEqual(self.cli("attach", "nobody"), 1)
 
 
 if __name__ == "__main__":
