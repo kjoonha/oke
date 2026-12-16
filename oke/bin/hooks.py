@@ -106,7 +106,9 @@ def _ask(name, kind, payload, text, started):
                       ASK_WAIT_MAX - (time.time() - started))
         answer = inbox.wait_answer(name, ask_id, max(seconds, 0))
     finally:
-        inbox.close_ask(name, ask_id)
+        late = inbox.close_ask(name, ask_id)
+    if answer is None:
+        answer = late  # written as the wait ran out: `oke answer` already said it went through
     return answer if isinstance(answer, dict) else None
 
 

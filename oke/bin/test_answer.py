@@ -70,9 +70,11 @@ class TestAnswer(HookBase):
         notes = inbox.take("alpha")
         self.assertEqual([(n["kind"], n["sender"], n["text"]) for n in notes],
                          [("answer", "orchestrator", u"네, 진행해")])
-        # a closed ask falls back to a note too
-        self.cli("answer", "alpha", "--ask", "gone", "--basis", "b", "--", "ok")
-        self.assertEqual(len(inbox.take("alpha")), 1)
+        # an answer to an ask that is closed reaches no one: it fails, and no note goes either
+        self.assertEqual(self.cli("answer", "alpha", "--ask", "gone", "--basis", "b", "--", "ok"), 1)
+        self.assertIn("ask gone of alpha is no longer open", self.err)
+        self.assertEqual(inbox.take("alpha"), [])
+        self.assertEqual(len(log_lines("alpha")), 1)  # only the note above was logged
 
     def test_answer_logs_basis_and_guess(self):
         self.session()
@@ -331,18 +333,46 @@ class TestFixRound(HookBase):
         b = inbox.open_ask("alpha", "permission", {})
         self.assertTrue(inbox.answer_ask("alpha", b, {"behavior": "allow"}))
 
-    def test_answer_falls_back_to_note_when_ask_closed_midway(self):
+    def test_answer_fails_when_ask_closed_midway(self):
         self.session()
         a = inbox.open_ask("alpha", "permission", {})
         orig = inbox.pending_asks
         inbox.pending_asks = lambda name: [{"id": a, "kind": "permission", "payload": {}}]
         inbox.close_ask("alpha", a)
         try:
-            self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--basis", "b", "--", "allow"), 0)
+            self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--basis", "b", "--", "allow"), 1)
         finally:
             inbox.pending_asks = orig
-        self.assertEqual([n["kind"] for n in inbox.take("alpha")], ["answer"])
+        self.assertIn("no longer open", self.err)
+        self.assertEqual(inbox.take("alpha"), [])
         self.assertEqual(os.listdir(inbox.asks_dir("alpha")), [])
+
+    def test_an_answer_written_as_the_wait_runs_out_is_used(self):
+        # the answer lands after the hook's last look but before it closes the ask: answer_ask said it went
+        # through, so the hook must take it, not delete it unread
+        env = self.session()
+        orig = inbox.wait_answer
+
+        def late(name, ask_id, timeout, poll=0.5):
+            self.assertTrue(inbox.answer_ask(name, ask_id, {"behavior": "deny", "message": "late"}))
+            return None  # the wait ran out first
+        inbox.wait_answer = late
+        try:
+            out = hooks.permission_request({"hook_event_name": "PermissionRequest", "session_id": "s-alpha",
+                                            "tool_name": "Bash", "tool_input": {"command": "x"}}, env)
+        finally:
+            inbox.wait_answer = orig
+        self.assertEqual(out["hookSpecificOutput"]["decision"], {"behavior": "deny", "message": "late"})
+        self.assertEqual(os.listdir(inbox.asks_dir("alpha")), [])
+
+    def test_close_ask_returns_the_answer_and_shuts_out_later_ones(self):
+        self.session()
+        a = inbox.open_ask("alpha", "permission", {})
+        self.assertIsNone(inbox.close_ask("alpha", a))
+        self.assertFalse(inbox.answer_ask("alpha", a, {"behavior": "allow"}))
+        b = inbox.open_ask("alpha", "permission", {})
+        self.assertTrue(inbox.answer_ask("alpha", b, {"behavior": "allow"}))
+        self.assertEqual(inbox.close_ask("alpha", b), {"behavior": "allow"})
 
     def test_stamp_failure_still_delivers_notes(self):
         self.session()

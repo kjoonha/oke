@@ -248,14 +248,19 @@ def _permission_answer(text):
     return out
 
 
+def closed_ask(name, ask):
+    return WorkError("ask %s of %s is no longer open (answered, passed to the user, or its wait ran out): nothing "
+                     "was sent. The question is with the user now; to tell the session something, answer without "
+                     "--ask" % (ask, name))
+
+
 def pass_ask(name, ask, basis=""):
     """Hand a held question to the person at once: the empty answer makes the hook let the popup or dialog show."""
     import inbox
     with core.locked("work"):
         get_session(load_work(), name)
     if not ask or not any(a.get("id") == ask for a in inbox.pending_asks(name)) or not inbox.answer_ask(name, ask, {}):
-        raise WorkError("ask %s of %s is no longer open: the question is with the user already, or answered"
-                        % (ask, name))
+        raise closed_ask(name, ask)
     log_event(name, {"at": _now(), "by": "orchestrator", "ask": ask, "pass": True, "text": "", "basis": basis,
                      "guess": False})
 
@@ -264,17 +269,17 @@ def answer(name, text, ask=None, basis="", guess=False, as_json=False):
     import inbox
     with core.locked("work"):
         get_session(load_work(), name)
-    open_ask = None
     if ask:
         open_ask = next((a for a in inbox.pending_asks(name) if a.get("id") == ask), None)
-    if open_ask is not None:
+        if open_ask is None:
+            raise closed_ask(name, ask)
         if open_ask.get("kind") == "permission":
             payload = _permission_answer(text)
         else:
             payload = _question_answer(open_ask, text, as_json)
         if not inbox.answer_ask(name, ask, payload):
-            open_ask = None
-    if open_ask is None:
+            raise closed_ask(name, ask)
+    else:
         inbox.post(name, "answer", text, "orchestrator")
     log_event(name, {"at": _now(), "by": "orchestrator", "ask": ask, "text": text, "basis": basis,
                      "guess": bool(guess)})

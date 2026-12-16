@@ -35,13 +35,14 @@ class TestStaleAsks(HookBase):
         self.assertEqual([a["id"] for a in inbox.pending_asks("alpha")], [new])
         self.assertFalse(os.path.exists(os.path.join(inbox.asks_dir("alpha"), old + ".json")))
 
-    def test_answer_to_a_stale_ask_is_a_note(self):
+    def test_answer_to_a_stale_ask_fails(self):
         self.session()
         a = inbox.open_ask("alpha", "permission", {})
         age_ask("alpha", a, inbox.ASK_WAIT_MAX + 61)
         self.assertFalse(inbox.answer_ask("alpha", a, {"behavior": "allow"}))
-        self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--basis", "b", "--", "allow"), 0)
-        self.assertEqual([n["kind"] for n in inbox.take("alpha")], ["answer"])
+        self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--basis", "b", "--", "allow"), 1)
+        self.assertIn("no longer open", self.err)
+        self.assertEqual(inbox.take("alpha"), [])
 
     def test_the_gate_time_counts_against_the_wait(self):
         env = self.session()

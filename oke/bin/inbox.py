@@ -225,21 +225,31 @@ def pending_asks(name):
     return out
 
 
-def answer_ask(name, ask_id, answer):
-    """Write the answer; False (and no answer file left) when the ask is already closed, or stale."""
-    ask = _read(_ask_path(name, ask_id))
-    if not isinstance(ask, dict) or _stale(ask):
-        if isinstance(ask, dict):
-            close_ask(name, ask_id)
-        return False
-    core.write_json_atomic(_answer_path(name, ask_id), answer)
-    if not os.path.exists(_ask_path(name, ask_id)):
+def _ask_lock(name):
+    """answer_ask and close_ask hold it: an answer is written only to an ask its hook has not closed yet, and the
+    close hands the hook any answer written before it."""
+    return core.locked("asks-" + name)
+
+
+def _remove_ask(name, ask_id):
+    for path in (_ask_path(name, ask_id), _answer_path(name, ask_id)):
         try:
-            os.remove(_answer_path(name, ask_id))
+            os.remove(path)
         except OSError:
             pass
-        return False
-    return True
+
+
+def answer_ask(name, ask_id, answer):
+    """Write the answer; False (nothing written) when the ask is already closed, or stale. True means its hook
+    gets it: from its wait, or from close_ask."""
+    with _ask_lock(name):
+        ask = _read(_ask_path(name, ask_id))
+        if not isinstance(ask, dict) or _stale(ask):
+            if isinstance(ask, dict):
+                _remove_ask(name, ask_id)
+            return False
+        core.write_json_atomic(_answer_path(name, ask_id), answer)
+        return True
 
 
 def wait_answer(name, ask_id, timeout, poll=0.5):
@@ -255,8 +265,9 @@ def wait_answer(name, ask_id, timeout, poll=0.5):
 
 
 def close_ask(name, ask_id):
-    for path in (_ask_path(name, ask_id), _answer_path(name, ask_id)):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    """Close the ask; returns the answer written before it closed (one that came after the hook's last look), or
+    None. No answer is taken after this."""
+    with _ask_lock(name):
+        answer = _read(_answer_path(name, ask_id))
+        _remove_ask(name, ask_id)
+    return answer
