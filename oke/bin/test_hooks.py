@@ -320,6 +320,15 @@ class TestPermission(HookBase):
 
 
 class TestHooksJson(unittest.TestCase):
+    def test_the_watch_starts_with_the_orchestrate_skill(self):
+        # a plugin skill's trigger is its qualified name (seen live: the bare `orchestrate` never fires)
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(hooks.__file__))), ".claude-plugin",
+                            "plugin.json")
+        with io.open(path, encoding="utf-8") as f:
+            [monitor] = json.load(f)["experimental"]["monitors"]
+        self.assertEqual(monitor["when"], "on-skill-invoke:oke:orchestrate")
+        self.assertEqual(monitor["command"], 'sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" watch')
+
     def test_only_the_two_holding_hooks(self):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(hooks.__file__))), "hooks", "hooks.json")
         with io.open(path, encoding="utf-8") as f:

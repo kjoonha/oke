@@ -10,7 +10,7 @@
         "name": "watch",
         "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" watch",
         "description": "OKe work sessions",
-        "when": "on-skill-invoke:orchestrate"
+        "when": "on-skill-invoke:oke:orchestrate"
       }
     ]
   }
