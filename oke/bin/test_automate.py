@@ -173,8 +173,6 @@ class TestCrontab(Base):
         self.assertEqual(self.add("ok", "every 7m"), 1)
         self.assertEqual(self.cli("add", "ok", "--schedule", "daily 03:00", "--cwd", os.path.join(self.tmp, "none"),
                                   "--prompt", "x"), 1)
-        self.assertEqual(self.cli("add", "ok", "--schedule", "daily 03:00", "--cwd", self.work,
-                                  "--prompt", "--dangerously-skip-permissions"), 1)
         self.assertEqual(self.crontab, [])
         self.assertFalse(os.path.exists(os.path.join(self.home, "automations")))
 
@@ -297,13 +295,23 @@ class TestRun(Base):
         self.assertEqual(self.cli("run", self.folder()), 0)
         args, cwd = self.claude[-1]
         self.assertEqual(cwd, self.work)
-        self.assertEqual(args[0], "Run the tests and fix what broke.")
-        self.assertEqual(args[1:3], ["--bg", "--name"])
-        self.assertTrue(args[3].startswith("auto-nightly-"))
-        self.assertEqual(args[4:8], ["--permission-mode", "acceptEdits", "--model", "sonnet"])
+        self.assertEqual(args[-2:], ["--", "Run the tests and fix what broke."])  # after `--`: never an option
+        self.assertEqual(args[0:2], ["--bg", "--name"])
+        self.assertTrue(args[2].startswith("auto-nightly-"))
+        self.assertEqual(args[3:7], ["--permission-mode", "acceptEdits", "--model", "sonnet"])
         settings = json.loads(args[args.index("--settings") + 1])
         self.assertEqual(settings["worktree"], {"bgIsolation": "none"})  # stays in the chosen folder
         self.assertEqual(os.environ["OKE_CLAUDE"], json.dumps([sys.executable]))
+
+    def test_a_prompt_that_starts_with_a_dash_is_still_the_prompt(self):
+        p = os.path.join(self.tmp, "prompt.txt")
+        with io.open(p, "w", encoding="utf-8") as f:
+            f.write(u"--help is broken: fix it")
+        self.assertEqual(self.cli("add", "nightly", "--schedule", "daily 03:00", "--cwd", self.work,
+                                  "--prompt-file", p), 0, self.err)
+        self.assertEqual(self.cli("run", self.folder()), 0)
+        args, _ = self.claude[-1]
+        self.assertEqual(args[-2:], ["--", "--help is broken: fix it"])
 
     def test_without_a_mode_the_users_own_setting_holds(self):
         self.add()

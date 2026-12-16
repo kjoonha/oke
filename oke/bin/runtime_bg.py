@@ -139,14 +139,15 @@ class BgRuntime(object):
     def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
         """Start `claude --bg` in folder `place`. A bg session cannot answer a dialog:
         an untrusted folder fails here, and `trusted` is not asked."""
-        # The prompt goes first: --allowedTools takes every word after it (seen live).
+        # The prompt goes last, after `--`: --allowedTools takes every word after it (seen live) up to `--`, and a
+        # prompt that starts with "-" is read as an option otherwise (seen live: the session started idle).
         argv = list(argv)
         if "--name" in argv:  # --bg is given the name below
             i = argv.index("--name")
             del argv[i:i + 2]
         argv = without_bypass(with_bg_settings(argv))
         try:
-            run_claude([prompt, "--bg", "--name", name] + argv, cwd=place)
+            run_claude(["--bg", "--name", name] + argv + ["--", prompt], cwd=place)
             registered()
             for _ in range(START_POLLS):
                 try:

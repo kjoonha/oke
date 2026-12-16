@@ -68,19 +68,22 @@ class TestBgRuntime(BgBase):
             self.rt.agent("nobody")
         self.assertEqual(c.exception.code, "agent_not_found")
 
-    def test_start_puts_prompt_first_and_adds_bg_settings(self):
+    def test_start_puts_prompt_last_after_dashes_and_adds_bg_settings(self):
         folder = self.path("agent")
         os.makedirs(folder)
         own = os.path.join(folder, "settings.json")
         with io.open(own, "w", encoding="utf-8") as f:
             f.write(json.dumps({"env": {"X": "1"}}))
-        self.fake({"go": [OUT("started")],
+        self.fake({"--bg": [OUT("started")],
                    "agents --json": [OUT("[]"), OUT(json.dumps(ROWS))]})
-        info = self.rt.start("fix-a", self.repo, ["--settings", own, "--allowedTools", "Bash"], "go",
+        # a prompt that starts with "-" would be read as an option (seen live: the session started idle)
+        info = self.rt.start("fix-a", self.repo, ["--settings", own, "--allowedTools", "Bash"], "- fix the bug",
                              trusted=lambda: False)
         self.assertEqual(info["pane_id"], "a1")
         start = self.argv()[0]
-        self.assertEqual(start[:4], ["go", "--bg", "--name", "fix-a"])
+        self.assertEqual(start[:3], ["--bg", "--name", "fix-a"])
+        # `--` ends the options, a variadic one like --allowedTools included
+        self.assertEqual(start[-2:], ["--", "- fix the bug"])
         with io.open(start[start.index("--settings") + 1], encoding="utf-8") as f:
             merged = json.load(f)
         self.assertEqual(merged["env"], {"X": "1"})

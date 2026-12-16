@@ -576,6 +576,23 @@ class TestAttachClose(LaunchBase):
         self.assertIn("a", work.load_work()["sessions"])
 
 
+class TestHerdrPrompt(LaunchBase):
+    def test_the_first_prompt_is_herdrs_text_argument_whatever_it_starts_with(self):
+        # herdr takes the word after the agent as the text, dashes and all (checked with herdr 0.9.5: a text
+        # "--bogus" or "-x y" there reached the agent lookup, while "-x y" after --wait was "unknown option");
+        # herdr has no `--` (it says "unknown option: --")
+        prompt = u"--help is broken: fix it"
+        ok = json.dumps({"id": "x", "result": {}})
+        self.fake_herdr({"agent start": [{"stdout": ok}], "agent wait": [{"stdout": ok}],
+                         "agent read": [{"stdout": ""}, {"stdout": prompt}], "agent prompt": [{"stdout": ok}],
+                         "agent get": [{"stdout": json.dumps({"result": {"agent": {"agent_status": "working"}}})}]})
+        launch.runtime_herdr.start_agent("a", "w1:p1", ["--name", "a"], prompt, trusted=lambda: False)
+        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
+            calls = [json.loads(l) for l in f if l.strip()]
+        prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
+        self.assertEqual([c[2:4] for c in prompts], [["a", prompt]])
+
+
 class TestCli(LaunchBase):
     def test_a_held_lock_is_one_line(self):
         held = core.wait_lock

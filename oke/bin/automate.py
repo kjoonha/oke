@@ -4,7 +4,7 @@ An automation is a folder $OKE_HOME/automations/<name>/ with automation.json (sc
 working folder, launch options), prompt.md (the prompt each run starts with) and
 run.log (one line per run; scheduler.log catches anything else a run prints).
 The OS scheduler (crontab, or Task Scheduler on Windows)
-calls `oke.py automate run <folder> --scheduled`, which starts `claude "<prompt>" --bg`
+calls `oke.py automate run <folder> --scheduled`, which starts `claude --bg ... -- "<prompt>"`
 in the working folder. A run is skipped while the previous run of the same automation
 still works or waits at a dialog.
 """
@@ -297,8 +297,6 @@ def add(home, name, schedule, cwd, prompt, mode=None, model=None):
         raise AutomateError("no such folder: %s" % cwd)
     if not (prompt or "").strip():
         raise AutomateError("the prompt is empty")
-    if prompt.lstrip().startswith("-"):
-        raise AutomateError("a prompt may not start with -: claude would read it as an option")
     info = {"name": name, "schedule": describe(s), "cwd": cwd, "permission_mode": mode,
             "model": model or None, "claude": claude_command(),
             "env": {} if windows() else dict((k, os.environ[k]) for k in SAVED_ENV if k in os.environ),
@@ -392,13 +390,14 @@ def run_status(folder):
             line = "%s skipped: %s is still running (claude attach %s)" % (stamp, busy[0], busy[0])
         else:
             session = "auto-%s-%s" % (name, time.strftime("%m%d-%H%M%S"))
-            args = [prompt, "--bg", "--name", session]
+            args = ["--bg", "--name", session]
             if info.get("permission_mode"):
                 args += ["--permission-mode", info["permission_mode"]]
             if info.get("model"):
                 args += ["--model", info["model"]]
-            # OKe's bg settings: no worktree of its own (it works in the chosen folder)
-            runtime_bg.run_claude(runtime_bg.with_bg_settings(args), cwd=info["cwd"])
+            # OKe's bg settings: no worktree of its own (it works in the chosen folder). The prompt goes after `--`:
+            # one that starts with "-" is never read as an option.
+            runtime_bg.run_claude(runtime_bg.with_bg_settings(args) + ["--", prompt], cwd=info["cwd"])
             line = "%s started %s in %s (claude attach %s)" % (stamp, session, info["cwd"], session)
         failed = False
     except HerdrError as e:
