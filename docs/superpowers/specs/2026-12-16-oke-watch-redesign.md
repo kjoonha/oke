@@ -41,9 +41,12 @@ Nothing carries words between the person and a session.
    - An always-human item (Q3's list) is released, and the orchestrator tells the user in one line which session is
      waiting, quoting the session's question as it is.
 6. **Popups are held by hooks only while it makes sense.** The work session's PreToolUse (AskUserQuestion) and
-   PermissionRequest hooks hold the call only if that session's switch for the current phase is on and the watch
-   heartbeat is fresh. While holding they keep checking: switch turned off, heartbeat gone stale or 300 s passed →
-   release. The hook only records the question in the held folder; it sends nothing anywhere.
+   PermissionRequest hooks hold the call only if either switch of that session is on and the watch heartbeat is
+   fresh. The hook cannot tell the phase (before or after the handoff), so it does not try: whether a held popup
+   belongs to a phase whose switch is on is the orchestrator's judgment, like the always-human list, and a popup of
+   a phase whose switch is off is released to the person. While holding the hook keeps checking: both switches
+   off, heartbeat gone stale, the hook's own process gone (Esc), or 300 s passed → release. The hook only records
+   the question (and its process id) in the held folder; it sends nothing anywhere.
 7. **Delegation line.** The first prompt says, before the user's request, that the user has delegated this work to
    the session named `oke-orchestrator`, whose messages speak for the user for this work, and that the user's own
    words come first. It is in every work session whatever the switches say; with a switch off the orchestrator

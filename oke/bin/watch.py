@@ -8,6 +8,7 @@ It refreshes a heartbeat file while it runs: a work session's hooks hold a popup
 import json
 import os
 import sys
+import threading
 import time
 
 import core
@@ -17,7 +18,8 @@ import runtime_herdr
 import transcript
 import work
 
-FRESH = 20.0  # seconds a heartbeat counts as fresh; the watch beats at every look (every few seconds)
+BEAT = 5.0  # seconds between heartbeats: a thread beats beside the looks, so a slow `claude agents` never stales it
+FRESH = 4 * BEAT  # seconds a heartbeat counts as fresh
 
 
 def heartbeat_path():
@@ -42,6 +44,9 @@ def watching(data=None):
 
 
 INTERVAL = 3.0  # seconds between looks
+# A watch whose loop has not come round for this long is stuck, and stops beating: the longest a look can take
+# (`claude agents` is killed at its timeout) and a pause, with room to spare.
+PROGRESS = runtime_bg.CLAUDE_TIMEOUT + 4 * INTERVAL
 _ERROR = "\0error"  # the key in `seen` of a failed look
 
 
@@ -83,21 +88,30 @@ def poll(seen, data=None, rows=None):
     session that ended a turn (idle), waits (on a dialog), has a new held popup, or exited; a busy session is
     news only with a held popup."""
     data = work.load_work() if data is None else data
+    lines = []
     if rows is None:
         try:
             rows = agent_rows()
         except work.LookError as e:
-            if seen.get(_ERROR):
-                return []
+            if not seen.get(_ERROR):
+                lines.append(u"watch: %s" % e)
             seen[_ERROR] = True
-            return [u"watch: %s" % e]
-    seen.pop(_ERROR, None)
-    lines = []
+    if rows is not None:
+        seen.pop(_ERROR, None)
     watched = [n for n in sorted(data["sessions"]) if work.any_switch(data, n)]
     for name in list(seen):
         if name not in watched and name != _ERROR:
             del seen[name]  # switched off: back on, it is news again
     for name in watched:
+        if rows is None:  # what runs is unknown: the held popups are still news
+            asks = held.pending_asks(name)
+            key = ("unknown", tuple(a.get("id") for a in asks))
+            if asks and seen.get(name) != key:
+                lines.append(u"%s: unknown" % name + u"".join(u", held %s %s" % (a.get("kind"), a.get("id"))
+                                                                 for a in asks))
+            if asks or name in seen:
+                seen[name] = key
+            continue
         state = status_of(row_of(work.get_session(data, name), rows))
         if state is None:
             if seen.get(name) not in (None, "exited"):
@@ -121,23 +135,53 @@ def poll(seen, data=None, rows=None):
     return lines
 
 
+def start_beating(session, progressed, every=BEAT):
+    """Beat the heartbeat every `every` seconds on a thread of its own, while `progressed()` (when the watch loop
+    last came round) is within PROGRESS. Returns the function that stops it."""
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            if time.time() - progressed() <= PROGRESS:
+                try:
+                    beat(session)
+                except (OSError, ValueError):
+                    pass  # the next beat tries again
+            stop.wait(every)
+    threading.Thread(target=loop, daemon=True).start()
+    return stop.set
+
+
 def run(session, out=None, sleep=time.sleep, interval=INTERVAL):
-    """Look every `interval` seconds and print each change, beating the heartbeat, until another session is the
-    orchestrator."""
+    """Look every `interval` seconds and print each change, while a thread beats the heartbeat, until another
+    session is the orchestrator. An error in one look is one line, and the watch goes on."""
     out = sys.stdout if out is None else out
     seen = {}
-    while True:
-        data = work.load_work()
-        orch = data.get("orchestrator")
-        if not isinstance(orch, dict) or orch.get("session") != session:
-            out.write(u"watch: this session is no longer the orchestrator: the watch stops\n")
+    progress = [time.time()]
+    said = [None]
+    beat(session)
+    stop = start_beating(session, lambda: progress[0])
+    try:
+        while True:
+            progress[0] = time.time()
+            try:
+                data = work.load_work()
+                orch = data.get("orchestrator")
+                if not isinstance(orch, dict) or orch.get("session") != session:
+                    out.write(u"watch: this session is no longer the orchestrator: the watch stops\n")
+                    out.flush()
+                    return 0
+                lines = poll(seen, data)
+                said[0] = None
+            except (core.LockError, OSError, ValueError) as e:
+                lines = [] if said[0] == str(e) else [u"watch: %s (the watch goes on)" % e]
+                said[0] = str(e)
+            for line in lines:
+                out.write(line + u"\n")
             out.flush()
-            return 0
-        beat(session)
-        for line in poll(seen, data):
-            out.write(line + u"\n")
-        out.flush()
-        sleep(interval)
+            sleep(interval)
+    finally:
+        stop()
 
 
 def _question_lines(questions):
@@ -157,10 +201,14 @@ def look(name):
     """What the orchestrator reads before it acts: the state, the held popups, the last message as it is."""
     data = work.load_work()
     record = work.get_session(data, name)
-    row = row_of(record, agent_rows())
-    state = status_of(row)
+    try:
+        row = row_of(record, agent_rows())
+        state = status_of(row)
+        shown = state_line(state)
+    except work.LookError:
+        row, state, shown = None, None, u"unknown"
     switches = u", ".join(u"%s %s" % (w, "on" if work.switch_of(data, name, w) else "off") for w in work.SWITCHES)
-    lines = [u"%s: %s   %s" % (name, state_line(state), switches)]
+    lines = [u"%s: %s   %s" % (name, shown, switches)]
     for a in held.pending_asks(name):
         payload = a.get("payload") if isinstance(a.get("payload"), dict) else {}
         lines.append(u"held %s %s:" % (a.get("kind"), a.get("id")))

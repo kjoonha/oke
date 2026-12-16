@@ -6,6 +6,7 @@ import unittest
 
 import core
 import held
+import runtime_bg
 import watch
 import work
 from test_transcript import assistant, text
@@ -94,6 +95,14 @@ class TestPoll(WatchBase):
         self.assertIn("cannot list the sessions", first[0])
         self.assertEqual(watch.poll(self.seen), [])
 
+    def test_a_failed_look_still_shows_held_popups(self):
+        self.session("a")
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+        self.assertEqual(len(watch.poll(self.seen)), 1)
+        ask = held.open_ask("a", "question", {"questions": []})
+        self.assertEqual(watch.poll(self.seen), ["a: unknown, held question %s" % ask])
+        self.assertEqual(watch.poll(self.seen), [])
+
 
 class TestRun(WatchBase):
     def test_beats_and_stops_when_replaced(self):
@@ -115,6 +124,54 @@ class TestRun(WatchBase):
         self.assertEqual(lines[0], "a: idle (turn ended)")
         self.assertIn("no longer the orchestrator", lines[-1])
         self.assertFalse(watch.watching())
+
+    def test_an_error_in_one_loop_is_one_line_and_the_watch_goes_on(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle")])
+        out = io.StringIO()
+        loops = []
+        real = watch.poll
+
+        def broken(seen, data=None):
+            raise core.LockError("work is locked")
+        watch.poll = broken
+        self.addCleanup(setattr, watch, "poll", real)
+
+        def sleep(_):
+            loops.append(1)
+            if len(loops) == 3:
+                watch.poll = real
+            if len(loops) == 4:
+                with core.locked("work"):
+                    data = work.load_work()
+                    data["orchestrator"] = {"session": "s-new"}
+                    work.save_work(data)
+        self.assertEqual(watch.run("s-o", out=out, sleep=sleep), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[0], "watch: work is locked (the watch goes on)")
+        self.assertEqual(lines[1], "a: idle (turn ended)")
+        self.assertEqual(len(lines), 3)
+
+    def test_a_slow_look_does_not_stale_the_heartbeat(self):
+        # `claude agents` may take up to its timeout: the heartbeat goes on beside it
+        self.session("a")
+        self.assertGreater(watch.PROGRESS, runtime_bg.CLAUDE_TIMEOUT)
+        stop = watch.start_beating("s-o", lambda: time.time() - 1, every=0.05)
+        try:
+            core.write_json_atomic(watch.heartbeat_path(), {"at": 0, "session": "s-o"})
+            time.sleep(0.3)
+            self.assertTrue(watch.watching())
+        finally:
+            stop()
+
+    def test_a_watch_stuck_past_its_poll_limit_stops_beating(self):
+        self.session("a")
+        stop = watch.start_beating("s-o", lambda: time.time() - watch.PROGRESS - 1, every=0.05)
+        try:
+            time.sleep(0.3)
+            self.assertFalse(watch.watching())
+        finally:
+            stop()
 
     def test_the_cli_needs_the_orchestrator(self):
         self.session("a")
@@ -169,6 +226,14 @@ class TestLook(WatchBase):
         self.transcript("s-a", [assistant("m1", text("Done."))])
         self.assertEqual(self.cli("look", "a"), 0, self.err)
         self.assertEqual(self.out, "a: stopped   before on, after off\nlast message:\nDone.\n")
+
+    def test_look_shows_a_held_question_when_the_sessions_cannot_be_listed(self):
+        self.session("a")
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+        ask = held.open_ask("a", "question", {"questions": [{"question": "Which?", "options": [{"label": "A"}]}]})
+        self.assertEqual(self.cli("look", "a"), 0, self.err)
+        self.assertEqual(self.out.splitlines()[:4], [
+            "a: unknown   before on, after off", "held question %s:" % ask, "  Q: Which?", "    - A"])
 
     def test_look_unknown_session(self):
         self.assertEqual(self.cli("look", "nobody"), 1)

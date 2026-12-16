@@ -12,7 +12,7 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 ## First
 
 1. Run `$OKE orchestrate`. This session is now the orchestrator (the OKe board mod names it `oke-orchestrator` once your turn ends: work sessions trust messages from that name).
-2. Start the watch with the Monitor tool: command `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" watch`, description `OKe work sessions`, the longest timeout. When it expires, start it again. Popups are held for you only while it runs.
+2. Start the watch with the Monitor tool: command `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" watch`, description `OKe work sessions`, `timeout_ms` at its maximum. When it expires, start it again at once: popups are held for you only while it runs.
 
 ## Starting work
 
@@ -26,7 +26,7 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
 2. Act, as the user would, within the switches (`look` shows them: **before** the handoff, **after** = the handoff and what follows):
    - A plain question or a step to take: SendMessage to the session's name, with `notify_when_idle: true`. Write it as the user's answer or instruction.
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
-   - Not yours to answer (an always-human item, a phase whose switch is off, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
+   - Not yours to answer (an always-human item, a popup of a phase whose switch is off: popups are held whatever the phase, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
    - A report, or nothing asked: do nothing.
 
 ## Always the user's
