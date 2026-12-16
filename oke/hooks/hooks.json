@@ -3,28 +3,6 @@
     "./board.tsx"
   ],
   "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook wait-inbox", "asyncRewake": true, "timeout": 86400}
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook stop"},
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook wait-inbox", "asyncRewake": true, "timeout": 86400}
-        ]
-      }
-    ],
-    "StopFailure": [
-      {
-        "hooks": [
-          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" hook stop-failure"}
-        ]
-      }
-    ],
     "PreToolUse": [
       {
         "matcher": "AskUserQuestion",

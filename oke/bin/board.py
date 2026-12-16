@@ -12,7 +12,7 @@ import json
 import os
 
 import core
-import inbox
+import held
 import work
 
 LINE_MAX = 80
@@ -90,7 +90,7 @@ def _agent(record, agents):
 
 def _state(name, agent, last, known=True):
     """(state, line) by the rules in the module text."""
-    asks = inbox.pending_asks(name) if known is False or agent is not None else []
+    asks = held.pending_asks(name) if known is False or agent is not None else []
     if not known:
         return ("waiting", _ask_line(asks[0])) if asks else ("unknown", u"")
     if agent is None:

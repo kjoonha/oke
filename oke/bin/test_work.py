@@ -8,7 +8,7 @@ from worktestutil import WorkBase, row
 
 class TestWork(WorkBase):
     def test_defaults_when_no_file(self):
-        self.assertEqual(work.load_work()["defaults"], {"level": 1, "handoff": False})
+        self.assertEqual(work.load_work()["defaults"], {"before": False, "after": False})
         self.assertEqual(work.load_work()["sessions"], {})
         self.assertIsNone(work.load_work()["orchestrator"])
 
@@ -18,31 +18,34 @@ class TestWork(WorkBase):
             data["sessions"][name] = work.new_record(data, request="r")
             work.save_work(data)
 
-    def test_level_default_and_override(self):
-        work.set_level(None, 2)
+    def test_switches_default_and_override(self):
+        work.set_switch(None, "before", True)
         self.add("a")
-        self.assertEqual(work.level_of(work.load_work(), "a"), 2)
-        work.set_level("a", 3)
         data = work.load_work()
-        self.assertEqual(work.level_of(data, "a"), 3)
-        self.assertEqual(data["defaults"]["level"], 2)
+        self.assertTrue(work.switch_of(data, "a", "before"))
+        self.assertFalse(work.switch_of(data, "a", "after"))
+        self.assertTrue(work.any_switch(data, "a"))
+        work.set_switch("a", "before", False)
+        work.set_switch("a", "after", True)
+        data = work.load_work()
+        self.assertFalse(work.switch_of(data, "a", "before"))
+        self.assertTrue(work.switch_of(data, "a", "after"))
+        self.assertEqual(data["defaults"], {"before": True, "after": False})
+        work.set_switch("a", "after", False)
+        self.assertFalse(work.any_switch(work.load_work(), "a"))
 
-    def test_level_rejects_out_of_range(self):
+    def test_switch_rejects_bad_values(self):
         self.add("a")
-        for bad in (0, 4, True):
-            with self.assertRaises(work.WorkError):
-                work.set_level("a", bad)
         with self.assertRaises(work.WorkError):
-            work.set_level("nobody", 2)
+            work.set_switch("a", "middle", True)
+        with self.assertRaises(work.WorkError):
+            work.set_switch("a", "before", "yes")
+        with self.assertRaises(work.WorkError):
+            work.set_switch("nobody", "before", True)
 
-    def test_handoff_default_and_override(self):
-        work.set_handoff(None, True)
-        self.add("a")
-        self.assertTrue(work.handoff_of(work.load_work(), "a"))
-        work.set_handoff("a", False)
-        data = work.load_work()
-        self.assertFalse(work.handoff_of(data, "a"))
-        self.assertTrue(data["defaults"]["handoff"])
+    def test_unknown_session_has_no_switch_on(self):
+        work.set_switch(None, "before", True)
+        self.assertFalse(work.any_switch(work.load_work(), "nobody"))
 
     def test_get_session_unknown(self):
         with self.assertRaisesRegex(work.WorkError, "unknown session: x"):
@@ -104,22 +107,24 @@ class TestCli(WorkBase):
             data["sessions"][name] = work.new_record(data, request="do it", **fields)
             work.save_work(data)
 
-    def test_level_and_handoff_commands(self):
+    def test_switch_command(self):
         self.add("a")
-        self.assertEqual(self.cli("level", "--default", "2"), 0, self.err)
-        self.assertEqual(self.cli("level", "a", "3"), 0, self.err)
-        self.assertEqual(self.cli("level", "a"), 0)
-        self.assertEqual(self.out.strip(), "3")
-        self.assertEqual(self.cli("level", "a", "4"), 1)
-        self.assertIn("level must be 1, 2 or 3", self.err)
-        self.assertEqual(self.cli("level", "nobody", "2"), 1)
+        self.assertEqual(self.cli("switch", "--default", "before", "on"), 0, self.err)
+        self.assertEqual(self.cli("switch", "a", "after", "on"), 0, self.err)
+        self.assertEqual(self.cli("switch", "a"), 0)
+        self.assertEqual(self.out.strip(), "before off, after on")
+        self.assertEqual(self.cli("switch", "--default"), 0)
+        self.assertEqual(self.out.strip(), "before on, after off")
+        self.assertEqual(self.cli("switch", "a", "after", "maybe"), 1)
+        self.assertIn("on or off", self.err)
+        self.assertEqual(self.cli("switch", "a", "middle", "on"), 1)
+        self.assertIn("before or after", self.err)
+        self.assertEqual(self.cli("switch", "nobody", "before", "on"), 1)
         self.assertIn("unknown session: nobody", self.err)
-        self.assertEqual(self.cli("handoff", "a", "on"), 0, self.err)
-        self.assertEqual(self.cli("handoff", "--default", "on"), 0, self.err)
-        self.assertEqual(self.cli("handoff", "a", "maybe"), 1)
+        self.assertEqual(self.cli("switch"), 1)
         data = work.load_work()
-        self.assertEqual(data["defaults"], {"level": 2, "handoff": True})
-        self.assertTrue(work.handoff_of(data, "a"))
+        self.assertEqual(data["defaults"], {"before": True, "after": False})
+        self.assertTrue(work.switch_of(data, "a", "after"))
 
     def test_sessions_json(self):
         self.add("a", session="s-a")
@@ -130,12 +135,12 @@ class TestCli(WorkBase):
         self.assertTrue(out["sessions"][0]["alive"])
         self.assertFalse(out["orchestrator"]["alive"])
         self.assertEqual(self.cli("sessions"), 0)
-        self.assertIn("a  level 1  handoff off  running  do it", self.out)
+        self.assertIn("a  before off  after off  running  do it", self.out)
 
     def test_oke_py_runs_cli(self):
         import oke
-        self.assertEqual(oke.main(["level", "--default", "3"]), 0)
-        self.assertEqual(work.load_work()["defaults"]["level"], 3)
+        self.assertEqual(oke.main(["switch", "--default", "after", "on"]), 0)
+        self.assertTrue(work.load_work()["defaults"]["after"])
 
 
 if __name__ == "__main__":

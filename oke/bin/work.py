@@ -1,4 +1,4 @@
-"""Work sessions: state, levels and identity.
+"""Work sessions: state, switches and identity.
 
 One work session is one plain Claude Code session in its own worktree. This module keeps
 `work.json` (the orchestrator, the defaults and the sessions) and tells who is who.
@@ -14,8 +14,8 @@ import runtime_bg
 import runtime_herdr
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-LEVELS = (1, 2, 3)
-RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "level", "handoff",
+SWITCHES = ("before", "after")  # the orchestrator acts before the handoff, and at and after it
+RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "before", "after",
                  "started")
 
 
@@ -40,7 +40,7 @@ def orchestrator_dir():
 
 
 def default_work():
-    return {"orchestrator": None, "defaults": {"level": 1, "handoff": False}, "sessions": {}}
+    return {"orchestrator": None, "defaults": {"before": False, "after": False}, "sessions": {}}
 
 
 def load_work():
@@ -50,7 +50,7 @@ def load_work():
         data.update(saved)
     defaults = default_work()["defaults"]
     if isinstance(data.get("defaults"), dict):
-        defaults.update(data["defaults"])
+        defaults.update((k, v) for k, v in data["defaults"].items() if k in SWITCHES and isinstance(v, bool))
     data["defaults"] = defaults
     if not isinstance(data.get("sessions"), dict):
         data["sessions"] = {}
@@ -70,54 +70,41 @@ def get_session(data, name):
 
 
 def new_record(data, **fields):
-    """A session record with every field, level and handoff from the defaults."""
+    """A session record with every field, the switches from the defaults."""
     record = dict((k, None) for k in RECORD_FIELDS)
-    record["level"] = data["defaults"]["level"]
-    record["handoff"] = data["defaults"]["handoff"]
+    for which in SWITCHES:
+        record[which] = data["defaults"][which]
     record.update(fields)
     return record
 
 
-def check_level(level):
-    if isinstance(level, bool) or level not in LEVELS:
-        raise WorkError("level must be 1, 2 or 3")
-    return level
-
-
-def set_level(name, level):
-    """Level of session `name`; `name=None` changes the default for new sessions."""
-    check_level(level)
-    with core.locked("work"):
-        data = load_work()
-        if name is None:
-            data["defaults"]["level"] = level
-        else:
-            get_session(data, name)["level"] = level
-        save_work(data)
-
-
-def set_handoff(name, on):
+def set_switch(name, which, on):
+    """Switch `which` (before or after the handoff) of session `name`; `name=None` changes the default of new
+    sessions."""
+    if which not in SWITCHES:
+        raise WorkError("a switch is before or after")
     if not isinstance(on, bool):
-        raise WorkError("handoff must be on or off")
+        raise WorkError("a switch is on or off")
     with core.locked("work"):
         data = load_work()
         if name is None:
-            data["defaults"]["handoff"] = on
+            data["defaults"][which] = on
         else:
-            get_session(data, name)["handoff"] = on
+            get_session(data, name)[which] = on
         save_work(data)
 
 
-def level_of(data, name):
+def switch_of(data, name, which):
     record = (data.get("sessions") or {}).get(name)
-    level = record.get("level") if isinstance(record, dict) else None
-    return level if level in LEVELS and not isinstance(level, bool) else data["defaults"]["level"]
+    on = record.get(which) if isinstance(record, dict) else None
+    return on if isinstance(on, bool) else data["defaults"][which]
 
 
-def handoff_of(data, name):
-    record = (data.get("sessions") or {}).get(name)
-    on = record.get("handoff") if isinstance(record, dict) else None
-    return on if isinstance(on, bool) else data["defaults"]["handoff"]
+def any_switch(data, name):
+    """Whether the orchestrator acts for session `name` at all: a known session with a switch on."""
+    if not isinstance((data.get("sessions") or {}).get(name), dict):
+        return False
+    return any(switch_of(data, name, which) for which in SWITCHES)
 
 
 def same_agent(record, agent):
@@ -187,7 +174,6 @@ def _now():
 
 def orchestrate(env=None):
     """Record the calling Claude Code session as the one orchestrator (replaces any earlier one)."""
-    import inbox
     env = os.environ if env is None else env
     sid = env.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
@@ -200,9 +186,9 @@ def orchestrate(env=None):
         data = load_work()
         data["orchestrator"] = {"session": sid, "pane": pane or None, "runtime": runtime, "at": _now()}
         save_work(data)
-        inbox.hand_over("orchestrator")  # the old orchestrator's watcher quits; this one's starts at its turn end
-    return {"orchestrator": data["orchestrator"], "sessions": [{"name": n, "level": level_of(data, n), "handoff": handoff_of(data, n)}
-                                                       for n in sorted(data["sessions"])]}
+    return {"orchestrator": data["orchestrator"],
+            "sessions": [dict([("name", n)] + [(w, switch_of(data, n, w)) for w in SWITCHES])
+                         for n in sorted(data["sessions"])]}
 
 
 def log_event(name, entry):
@@ -253,124 +239,38 @@ def _permission_answer(text):
 
 
 def closed_ask(name, ask):
-    return WorkError("ask %s of %s is no longer open (answered, passed to the user, or its wait ran out): nothing "
-                     "was sent. The question is with the user now; to tell the session something, answer without "
-                     "--ask" % (ask, name))
+    return WorkError("ask %s of %s is no longer held (answered, released, or the hook let it go): nothing was sent. "
+                     "Look again: oke look %s" % (ask, name, name))
 
 
-def pass_ask(name, ask, basis=""):
-    """Hand a held question to the person at once: the empty answer makes the hook let the popup or dialog show."""
-    import inbox
+def _open_ask(name, ask):
+    import held
     with core.locked("work"):
         get_session(load_work(), name)
-    if not ask or not any(a.get("id") == ask for a in inbox.pending_asks(name)) or not inbox.answer_ask(name, ask, {}):
+    found = next((a for a in held.pending_asks(name) if a.get("id") == ask), None) if ask else None
+    if found is None:
         raise closed_ask(name, ask)
-    log_event(name, {"at": _now(), "by": "orchestrator", "ask": ask, "pass": True, "text": "", "basis": basis,
-                     "guess": False})
+    return found
 
 
-def answer(name, text, ask=None, basis="", guess=False, as_json=False):
-    import inbox
-    with core.locked("work"):
-        get_session(load_work(), name)
-    if ask:
-        open_ask = next((a for a in inbox.pending_asks(name) if a.get("id") == ask), None)
-        if open_ask is None:
-            raise closed_ask(name, ask)
-        if open_ask.get("kind") == "permission":
-            payload = _permission_answer(text)
-        else:
-            payload = _question_answer(open_ask, text, as_json)
-        if not inbox.answer_ask(name, ask, payload):
-            raise closed_ask(name, ask)
+def answer(name, ask, text, as_json=False):
+    """Answer held ask `ask` of session `name`: a permission takes allow or deny[: message], a question its answer
+    (several questions: a JSON object of question: answer)."""
+    import held
+    found = _open_ask(name, ask)
+    if found.get("kind") == "permission":
+        payload = _permission_answer(text)
     else:
-        inbox.post(name, "answer", text, "orchestrator")
-    log_event(name, {"at": _now(), "by": "orchestrator", "ask": ask, "text": text, "basis": basis,
-                     "guess": bool(guess)})
+        payload = _question_answer(found, text, as_json)
+    if not held.answer_ask(name, ask, payload):
+        raise closed_ask(name, ask)
+    log_event(name, {"at": _now(), "ask": ask, "text": text, "release": False})
 
 
-SENDERS = ("user", "orchestrator")
-
-
-def default_sender(env=None):
-    """orchestrator when the registered orchestrator runs this, else user (the board passes --from user)."""
-    env = os.environ if env is None else env
-    kind, _ = caller({}, {"session_id": env.get("CLAUDE_CODE_SESSION_ID")})
-    return "orchestrator" if kind == "orchestrator" else "user"
-
-
-def type_into(record, text):
-    """Type the user's own words into the session's herdr pane and submit them, as the user would: Claude Code
-    shows text a hook delivers as an automated event, not as the user's input. True when typed. A background
-    session, one herdr does not list, a herdr error or text of several lines (Enter would cut it) give False."""
-    if record.get("runtime") != "herdr" or "\n" in text or "\r" in text:
-        return False
-    try:
-        agent = next((a for a in runtime_herdr.list_agents() if same_agent(record, a)), None)
-    except (runtime_herdr.HerdrError, ValueError, AttributeError, TypeError):
-        return False
-    if not agent or not agent.get("pane_id"):
-        return False
-    if agent.get("agent_status") == "blocked":
-        # Enter would answer the dialog on screen (it may pick "Yes"): the person answers it first
-        raise WorkError("%s is waiting at a dialog: answer it in its tab first, then send again"
-                        % record.get("agent", "the session"))
-    try:
-        runtime_herdr.herdr_text("pane", "send-text", agent["pane_id"], text)
-    except (runtime_herdr.HerdrError, ValueError, AttributeError, TypeError):
-        return False
-    try:  # the words are in its prompt box now: a note as well would bring them twice
-        time.sleep(runtime_herdr.TYPE_PAUSE)
-        runtime_herdr.herdr_text("pane", "send-keys", agent["pane_id"], "enter")
-    except (runtime_herdr.HerdrError, ValueError, AttributeError, TypeError):
-        pass
-    return True
-
-
-def send(name, text, sender="user", macro=False):
-    """The user's words are typed into a herdr session; everything else (and the user's words where nothing can be
-    typed) goes as a note. Returns True when typed."""
-    import inbox
-    if sender not in SENDERS:
-        raise WorkError("--from is user or orchestrator")
-    with core.locked("work"):
-        data = load_work()
-        record = dict(get_session(data, name))
-        if macro:
-            data["sessions"][name]["macro_at"] = _now()
-            data["sessions"][name].pop("macro_delivered_at", None)
-            data["sessions"][name].pop("warning", None)  # a new macro: the last one's warning is old news
-            save_work(data)
-    try:
-        typed = sender == "user" and type_into(record, text)
-    except WorkError:
-        if macro:  # refused: no macro is under way
-            with core.locked("work"):
-                data = load_work()
-                data["sessions"].get(name, {}).pop("macro_at", None)
-                save_work(data)
-        raise
-    if typed and macro:
-        with core.locked("work"):
-            data = load_work()
-            rec = data["sessions"].get(name)
-            if isinstance(rec, dict) and rec.get("macro_at"):
-                rec["macro_delivered_at"] = _now()
-                save_work(data)
-    if not typed:
-        inbox.post(name, "say", text, sender, macro=macro)
-    if macro:
-        log_event(name, {"at": _now(), "by": sender, "macro": True, "text": text, "typed": typed})
-    return typed
-
-
-def mark_macro_delivered(name, notes):
-    """A macro note reached the session: its next Stop is the end of the macro's turn."""
-    if not any(isinstance(n, dict) and n.get("macro") for n in notes):
-        return
-    with core.locked("work"):
-        data = load_work()
-        record = (data.get("sessions") or {}).get(name)
-        if isinstance(record, dict) and record.get("macro_at"):
-            record["macro_delivered_at"] = _now()
-            save_work(data)
+def release(name, ask):
+    """Let held ask `ask` go: the session's own popup or dialog shows to the person at once."""
+    import held
+    _open_ask(name, ask)
+    if not held.answer_ask(name, ask, {"release": True}):
+        raise closed_ask(name, ask)
+    log_event(name, {"at": _now(), "ask": ask, "text": "", "release": True})
