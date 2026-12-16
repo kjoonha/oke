@@ -120,9 +120,20 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
     # the look at the running sessions takes up to minutes: never under the work lock, which hooks wait on
     if taken(work.load_work(), name):
         raise work.WorkError(taken_msg)
+    token = str(uuid.uuid4())  # this start's mark on the record: save and roll_back touch only a record with it
     with core.locked("work"):
-        if name in work.load_work()["sessions"]:  # another start took it meanwhile
+        data = work.load_work()
+        if name in data["sessions"]:  # another start took it meanwhile
             raise work.WorkError(taken_msg)
+        # the name is reserved from here: a second `oke start` of it is refused
+        record = work.new_record(data, agent=name, request=request, path=path, start=token,
+                                 started=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        if level is not None:
+            record["level"] = level
+        if handoff is not None:
+            record["handoff"] = handoff
+        data["sessions"][name] = record
+        work.save_work(data)
     top = git_top(path)
     if worktree == "new" and not top:
         raise work.WorkError("%s is not in a git repository: use --worktree here" % path)
@@ -156,11 +167,14 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
                     rt.close(place)
                 except (HerdrError, OSError, ValueError):
                     pass
-            shutil.rmtree(work.session_dir(name), ignore_errors=True)
             with core.locked("work"):
                 data = work.load_work()
-                if data["sessions"].pop(name, None) is not None:
+                mine = (data["sessions"].get(name) or {}).get("start") == token
+                if mine:
+                    data["sessions"].pop(name)
                     work.save_work(data)
+            if mine:  # another start's record: its folder is its own
+                shutil.rmtree(work.session_dir(name), ignore_errors=True)
         except Exception:
             pass
 
@@ -208,21 +222,19 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         except (ValueError, HerdrError, TypeError, OSError):
             return False
 
-    def save(sid=None):
-        """The first save makes the record; a later one (the runtime's session id) updates it, keeping what changed
-        meanwhile (`oke level`, `oke handoff`, a warning)."""
+    def save(sid=None, final=False):
+        """Fill in this start's reserved record, keeping what changed meanwhile (`oke level`, `oke handoff`, a
+        warning). The final save drops the reservation's token."""
         with core.locked("work"):
             data = work.load_work()
             record = data["sessions"].get(name)
-            if not isinstance(record, dict):
-                record = work.new_record(data, started=time.strftime("%Y-%m-%dT%H:%M:%S"))
-                if level is not None:
-                    record["level"] = level
-                if handoff is not None:
-                    record["handoff"] = handoff
+            if not isinstance(record, dict) or record.get("start") != token:
+                raise work.WorkError("the record of %s is no longer this start's (another start or a clean took "
+                                     "the name)" % name)
             record.update(agent=name, request=request, path=path, repo=top, worktree=wt, runtime=rt.name,
                           session=sid or session, cwd=cwd)
-            data["sessions"][name] = record
+            if final:
+                record.pop("start")
             work.save_work(data)
             box["record"] = record
         return True
@@ -231,7 +243,7 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         got = rt.start(name, place, argv, prompt, trusted, save)
         got = got if isinstance(got, dict) else {}
         sid = runtime_herdr.session_of(got)
-        save(sid if isinstance(sid, str) and sid else None)
+        save(sid if isinstance(sid, str) and sid else None, final=True)
     except Exception as e:
         roll_back()
         if isinstance(e, work.WorkError):

@@ -627,6 +627,60 @@ class TestLockHold(LaunchBase):
         self.assertEqual(work.load_work()["sessions"]["a"]["session"], "s-other")
 
 
+class TestNameReservation(LaunchBase):
+    def test_a_second_start_of_the_name_is_refused_while_the_first_runs(self):
+        repo = self.git_repo("r")
+        good = self.rt.start
+        second = []
+
+        def first(name, place, argv, prompt, trusted, registered=lambda: None):
+            # before the runtime knows the name, another `oke start a` comes in
+            self.rt.start = good
+            try:
+                launch.start("a", "other", path=self.git_repo("r2"))
+            except work.WorkError as e:
+                second.append(str(e))
+            registered()
+            return {"pane_id": "p"}
+        self.rt.start = first
+        rec = launch.start("a", "mine", path=repo)
+        self.assertEqual(len(second), 1)
+        self.assertIn("taken", second[0])
+        saved = work.load_work()["sessions"]["a"]
+        self.assertEqual((saved["request"], rec["request"]), ("mine", "mine"))
+        self.assertNotIn("start", saved)  # the reservation's token goes once the start is done
+
+    def test_a_failed_start_leaves_a_record_it_does_not_own(self):
+        repo = self.git_repo("r")
+
+        def replaced(name, place, argv, prompt, trusted, registered=lambda: None):
+            with core.locked("work"):  # another start's record took the name (a clean, then a start, meanwhile)
+                data = work.load_work()
+                data["sessions"]["a"] = work.new_record(data, request="theirs", start="their-token")
+                work.save_work(data)
+            os.makedirs(work.session_dir("a"), exist_ok=True)
+            registered()
+            return {"pane_id": "p"}
+        self.rt.start = replaced
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "mine", path=repo)
+        self.assertEqual(work.load_work()["sessions"]["a"]["request"], "theirs")
+        self.assertTrue(os.path.isdir(work.session_dir("a")))
+
+    def test_the_name_is_reserved_before_the_worktree_is_made(self):
+        repo = self.git_repo("r")
+        seen = []
+        create = self.rt.worktree_create
+
+        def look(*a, **k):
+            seen.append(work.load_work()["sessions"].get("a"))
+            return create(*a, **k)
+        self.rt.worktree_create = look
+        launch.start("a", "r", path=repo)
+        self.assertIsInstance(seen[0], dict)
+        self.assertTrue(seen[0].get("start"))
+
+
 class TestHerdrPrompt(LaunchBase):
     def test_the_first_prompt_is_herdrs_text_argument_whatever_it_starts_with(self):
         # herdr takes the word after the agent as the text, dashes and all (checked with herdr 0.9.5: a text
