@@ -253,7 +253,9 @@ class TestStart(LaunchBase):
     def test_settings_env_has_oke_work(self):
         launch.start("a", u"한글 request", path=self.git_repo("r"))
         with open(os.path.join(work.session_dir("a"), "settings.json")) as f:
-            self.assertEqual(json.load(f), {"env": {"OKE_WORK": "a", "OKE_HOME": self.home}})
+            # every runtime's session takes the orchestrator's messages, whatever its permission mode (herdr too)
+            self.assertEqual(json.load(f), {"env": {"OKE_WORK": "a", "OKE_HOME": self.home},
+                                            "crossSessionInbound": "accept"})
         with open(os.path.join(work.session_dir("a"), "request.md"), "rb") as f:
             self.assertEqual(f.read().decode("utf-8"), u"한글 request")
 

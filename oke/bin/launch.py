@@ -224,7 +224,9 @@ def start(name, request, path=None, worktree="auto", before=None, after=None):
         home = core.oke_home()
         settings = os.path.join(sdir, "settings.json")
         load, switched_off = plugin_load(core.plugin_root(), cwd)
-        session_settings = {"env": {"OKE_WORK": name, "OKE_HOME": home}}
+        # the orchestrator's messages are taken without a person's say, whatever the two sessions' permission modes
+        # (a mode-class mismatch holds every peer message for a person otherwise)
+        session_settings = {"env": {"OKE_WORK": name, "OKE_HOME": home}, "crossSessionInbound": "accept"}
         if switched_off:
             session_settings["enabledPlugins"] = switched_off
         files.write_text_atomic(settings, json.dumps(session_settings, ensure_ascii=False, indent=2))
