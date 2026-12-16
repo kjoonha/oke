@@ -1,0 +1,103 @@
+"""Adopt: hand the running Claude Code session over to OKe's orchestrator as a work session.
+
+OKe's hooks and watch already know a work session by the `session` id in its record, so adopting only writes that
+record and `request.md` (the note and what the person typed in the session so far).
+"""
+import os
+import time
+
+import core
+import files
+import launch
+import transcript
+import work
+
+INBOUND_LINE = ("Warning: crossSessionInbound is not \"accept\" for this session, so the orchestrator's messages may "
+                "wait for you to approve them. Set it to \"accept\" in your settings to let them through.")
+NOTE_HEADING = u"(OKe) What I said when I handed this session over:"
+TYPED_HEADING = u"(OKe) What I typed in this session before handing it over, oldest first:"
+
+
+def request_text(note, messages):
+    """request.md: the note (when given) under its heading, then what the person typed, oldest first."""
+    parts = []
+    if note and note.strip():
+        parts += [NOTE_HEADING, u"", note.strip(), u""]
+    parts += [TYPED_HEADING, u""]
+    parts.append(u"\n\n---\n\n".join(messages) if messages else u"(nothing typed yet)")
+    return u"\n".join(parts)
+
+
+def _taken(name):
+    return "the name %s is taken (a record or a running session): pick another" % name
+
+
+def _check_name(data, name, sid):
+    """Refuse a name that is not free for session `sid`; True when a stopped adopted record of it will be replaced.
+    Looks at the running sessions: never call it under the work lock."""
+    record = data["sessions"].get(name)
+    try:
+        if isinstance(record, dict) and record.get("session") == sid:
+            return False
+        if record is not None:
+            if not (isinstance(record, dict) and record.get("adopted")) or work.alive(record):
+                raise work.WorkError(_taken(name))
+            return True
+        for a in work.live_sessions():
+            if work.same_agent({"agent": name}, a) and launch.runtime_herdr.session_of(a) != sid:
+                raise work.WorkError(_taken(name))
+    except work.LookError as e:
+        raise work.WorkError("cannot tell whether a session named %s already runs (%s): try again" % (name, e))
+    return False
+
+
+def adopt(name, note=None, env=None, cwd=None):
+    env = os.environ if env is None else env
+    sid = env.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        raise work.WorkError("run /oke:adopt inside the Claude Code session to hand over")
+    if env.get("OKE_WORK"):
+        raise work.WorkError("this already is the work session %s" % env["OKE_WORK"])
+    if not isinstance(name, str) or not work.NAME.match(name):
+        raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
+    cwd = os.path.abspath(cwd or os.getcwd())
+    top = launch.git_top(cwd)
+    boundary = top or cwd
+    data = work.load_work()
+    orch = data.get("orchestrator")
+    if isinstance(orch, dict) and orch.get("session") == sid:
+        raise work.WorkError("this session is the orchestrator: the orchestrator cannot be adopted")
+    _same_id_elsewhere(data, name, sid)
+    seen = data["sessions"].get(name)
+    replaced = _check_name(data, name, sid)  # outside the work lock: it looks at the running sessions
+    messages = transcript.typed_messages(transcript.find(sid))
+    text = request_text(note, messages)
+    pane = env.get("HERDR_PANE_ID")
+    herdr = env.get("HERDR_ENV") == "1" or bool(pane)
+    with core.locked("work"):
+        data = work.load_work()
+        _same_id_elsewhere(data, name, sid)
+        if data["sessions"].get(name) != seen:
+            raise work.WorkError(_taken(name) + " (it changed meanwhile)")
+        fields = dict(adopted=True, session=sid, agent=name, request=note or "(adopted)", path=boundary,
+                      cwd=boundary, repo=top, worktree=None, runtime="herdr" if herdr else "interactive",
+                      started=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        if herdr:
+            fields["pane"] = pane
+        record = work.new_record(data, **fields)
+        if isinstance(seen, dict) and seen.get("session") == sid:
+            for which in work.SWITCHES:
+                if isinstance(seen.get(which), bool):
+                    record[which] = seen[which]
+        data["sessions"][name] = record
+        work.save_work(data)
+        os.makedirs(work.session_dir(name), exist_ok=True)
+        files.write_text_atomic(os.path.join(work.session_dir(name), "request.md"), text)
+    return {"name": name, "boundary": boundary, "inbound": launch.setting("crossSessionInbound", cwd),
+            "replaced": replaced}
+
+
+def _same_id_elsewhere(data, name, sid):
+    for other, record in data["sessions"].items():
+        if other != name and isinstance(record, dict) and record.get("session") == sid:
+            raise work.WorkError("this session is already adopted as %s" % other)

@@ -51,6 +51,7 @@ def load_config():
     config = {
         "ask_wait_seconds": 300,  # how long a work session's popup is held for the orchestrator (300 at most)
         "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
+        "band_size": "medium",  # how much of the screen the board band takes
     }
     user = read_json(os.path.join(oke_home(), "config.json"), {})
     if isinstance(user, dict):

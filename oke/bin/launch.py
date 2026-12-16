@@ -20,9 +20,20 @@ SUPERPOWERS_URL = "https://github.com/obra/superpowers"
 MODES = ("auto", "new", "here")
 
 
-def _enabled_in(path):
-    got = core.user_json(path).get("enabledPlugins")
-    return got if isinstance(got, dict) else {}
+def settings_layers(cwd=None):
+    """Claude Code's settings files as dicts, in the order of precedence: managed settings, then (with `cwd`, the
+    folder a session starts in) its `.claude/settings.local.json` and `.claude/settings.json`, then the user's."""
+    layers = [core.user_json(core.managed_settings_path())]
+    if cwd:
+        layers += [core.user_json(os.path.join(cwd, ".claude", "settings.local.json")),
+                   core.user_json(os.path.join(cwd, ".claude", "settings.json"))]
+    layers.append(core.user_json(os.path.join(core.claude_config_dir(), "settings.json")))
+    return layers
+
+
+def setting(key, cwd=None):
+    """The effective value of settings key `key`: the first layer of settings_layers that has it, else None."""
+    return next((layer[key] for layer in settings_layers(cwd) if key in layer), None)
 
 
 def installed(name, cwd=None):
@@ -34,11 +45,8 @@ def installed(name, cwd=None):
     otherwise (a project or local install is enabled by its own settings file)."""
     base = core.claude_config_dir()
     plugins = core.user_json(os.path.join(base, "plugins", "installed_plugins.json")).get("plugins")
-    layers = [_enabled_in(core.managed_settings_path())]
-    if cwd:
-        layers += [_enabled_in(os.path.join(cwd, ".claude", "settings.local.json")),
-                   _enabled_in(os.path.join(cwd, ".claude", "settings.json"))]
-    layers.append(_enabled_in(os.path.join(base, "settings.json")))
+    layers = [layer.get("enabledPlugins") for layer in settings_layers(cwd)]
+    layers = [layer if isinstance(layer, dict) else {} for layer in layers]
     out = []
     for key, entries in sorted(plugins.items()) if isinstance(plugins, dict) else []:
         if key.split("@", 1)[0] != name:

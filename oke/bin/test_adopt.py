@@ -1,0 +1,199 @@
+import io
+import json
+import os
+import unittest
+
+import adopt
+import core
+import launch
+import work
+from worktestutil import WorkBase, row
+
+
+class AdoptTest(WorkBase):
+    def setUp(self):
+        super(AdoptTest, self).setUp()
+        self.conf = self.path("claude-config")
+        os.makedirs(self.conf)
+        os.environ["CLAUDE_CONFIG_DIR"] = self.conf
+        self.repo = self.git_repo("repo")
+        self.env = {"CLAUDE_CODE_SESSION_ID": "sid-a"}
+
+    def adopt(self, name="a", note=None, env=None, cwd=None):
+        return adopt.adopt(name, note, self.env if env is None else env, cwd or self.repo)
+
+    def record(self, name="a"):
+        return work.load_work()["sessions"][name]
+
+    def transcript(self, sid, entries):
+        folder = os.path.join(self.conf, "projects", "x")
+        os.makedirs(folder, exist_ok=True)
+        with io.open(os.path.join(folder, sid + ".jsonl"), "w", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e) + u"\n")
+
+    def human(self, text):
+        return {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}
+
+    def request_md(self, name="a"):
+        with io.open(os.path.join(work.session_dir(name), "request.md"), encoding="utf-8") as f:
+            return f.read()
+
+    def put(self, name, **fields):
+        data = work.load_work()
+        data["sessions"][name] = work.new_record(data, agent=name, **fields)
+        work.save_work(data)
+
+    def test_records_the_calling_session(self):
+        got = self.adopt("a", "merge it")
+        top = launch.git_top(self.repo)
+        self.assertEqual(got, {"name": "a", "boundary": top, "inbound": None, "replaced": False})
+        r = self.record()
+        self.assertTrue(r["adopted"])
+        self.assertEqual((r["session"], r["agent"], r["request"]), ("sid-a", "a", "merge it"))
+        self.assertEqual((r["path"], r["cwd"], r["repo"], r["worktree"]), (top, top, top, None))
+        self.assertEqual(r["runtime"], "interactive")
+        self.assertFalse(r.get("pane"))
+        self.assertTrue(r["started"])
+        self.assertEqual((r["before"], r["after"]), (False, False))
+        self.assertTrue(os.path.isfile(os.path.join(work.session_dir("a"), "request.md")))
+
+    def test_no_note_and_not_a_repo(self):
+        folder = self.path("plain")
+        os.makedirs(folder)
+        got = self.adopt("a", cwd=folder)
+        self.assertEqual(got["boundary"], os.path.abspath(folder))
+        r = self.record()
+        self.assertEqual((r["request"], r["repo"], r["path"]), ("(adopted)", None, os.path.abspath(folder)))
+
+    def test_herdr_pane(self):
+        got = self.adopt(env=dict(self.env, HERDR_ENV="1", HERDR_PANE_ID="p1"))
+        self.assertEqual((self.record()["runtime"], self.record()["pane"]), ("herdr", "p1"))
+        self.adopt("b", env={"CLAUDE_CODE_SESSION_ID": "sid-b", "HERDR_PANE_ID": "p2"})
+        self.assertEqual(self.record("b")["runtime"], "herdr")
+
+    def test_request_md_holds_note_then_typed(self):
+        self.transcript("sid-a", [self.human("m1"), self.human("m2")])
+        self.adopt("a", "merge it")
+        text = self.request_md()
+        self.assertEqual(text, adopt.request_text("merge it", ["m1", "m2"]))
+        self.assertTrue(text.startswith("(OKe) What I said when I handed this session over:\n\nmerge it"))
+        self.assertIn("(OKe) What I said when I handed this session over:", text)
+        self.assertIn("(OKe) What I typed in this session before handing it over, oldest first:", text)
+        self.assertIn("m1\n\n---\n\nm2", text)
+
+    def test_request_text_without_note(self):
+        text = adopt.request_text(None, ["x"])
+        self.assertTrue(text.startswith("(OKe) What I typed"))
+        self.assertNotIn("What I said", text)
+
+    def test_no_transcript(self):
+        self.adopt("a", "go")
+        self.assertTrue(self.request_md().endswith("(nothing typed yet)"))
+
+    def test_needs_a_session_id(self):
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt(env={})
+        self.assertEqual(str(c.exception), "run /oke:adopt inside the Claude Code session to hand over")
+
+    def test_refuses_a_work_session(self):
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt(env=dict(self.env, OKE_WORK="w1"))
+        self.assertIn("already is the work session w1", str(c.exception))
+
+    def test_refuses_the_orchestrator(self):
+        work.orchestrate({"CLAUDE_CODE_SESSION_ID": "sid-a"})
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt()
+        self.assertIn("orchestrator cannot be adopted", str(c.exception))
+
+    def test_bad_name(self):
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt("Bad Name")
+        self.assertIn("lower-case letters, digits and dashes", str(c.exception))
+
+    def test_already_adopted_under_another_name(self):
+        self.adopt("a")
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt("b")
+        self.assertEqual(str(c.exception), "this session is already adopted as a")
+
+    def test_again_under_the_same_name_keeps_switches(self):
+        self.adopt("a", "one")
+        work.set_switch("a", "before", True)
+        got = self.adopt("a", "two")
+        self.assertFalse(got["replaced"])
+        r = self.record()
+        self.assertEqual((r["request"], r["before"]), ("two", True))
+        self.assertIn("two", self.request_md())
+
+    def test_replaces_a_stopped_adopted_record(self):
+        self.put("a", adopted=True, session="sid-old", request="old")
+        got = self.adopt("a", "new")
+        self.assertTrue(got["replaced"])
+        r = self.record()
+        self.assertEqual((r["session"], r["request"], r["adopted"]), ("sid-a", "new", True))
+
+    def test_refuses_a_running_adopted_record(self):
+        self.put("a", adopted=True, session="sid-old", request="old")
+        self.fake_agents([row("a", "sid-old")])
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt("a")
+        self.assertIn("the name a is taken", str(c.exception))
+        self.assertEqual(self.record()["session"], "sid-old")
+
+    def test_refuses_a_started_record(self):
+        self.put("a", session="sid-old", request="old")
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt("a")
+        self.assertIn("the name a is taken", str(c.exception))
+        self.assertEqual(self.record()["session"], "sid-old")
+
+    def test_look_error_says_try_again(self):
+        self.put("a", adopted=True, session="sid-old")
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-claude-binary-x"])
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt("a")
+        self.assertIn("try again", str(c.exception))
+        self.assertEqual(self.record()["session"], "sid-old")
+
+    def test_refuses_a_live_session_of_that_name(self):
+        self.fake_agents([row("a", "sid-other")])
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt("a")
+        self.assertIn("the name a is taken", str(c.exception))
+        self.assertNotIn("a", work.load_work()["sessions"])
+
+    def test_own_live_row_is_not_a_clash(self):
+        self.fake_agents([row("a", "sid-a")])
+        self.adopt("a")
+        self.assertEqual(self.record()["session"], "sid-a")
+
+    def test_inbound(self):
+        self.assertIsNone(self.adopt("a")["inbound"])
+        core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "accept"})
+        self.assertEqual(self.adopt("a")["inbound"], "accept")
+        os.makedirs(os.path.join(self.repo, ".claude"))
+        core.write_json_atomic(os.path.join(self.repo, ".claude", "settings.local.json"),
+                               {"crossSessionInbound": "ask"})
+        self.assertEqual(self.adopt("a")["inbound"], "ask")
+
+    def test_cli_text_and_inbound_line(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-a"
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+        self.assertEqual(self.cli("adopt", "a", "--note", "x"), 0)
+        self.assertIn("adopted a (boundary: ", self.out)
+        self.assertIn(adopt.INBOUND_LINE, self.out)
+        core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "accept"})
+        self.assertEqual(self.cli("adopt", "a", "--json"), 0)
+        self.assertNotIn(adopt.INBOUND_LINE, self.out)
+        self.assertEqual(json.loads(self.out)["inbound"], "accept")
+
+    def test_load_config_band_size_default(self):
+        self.assertEqual(core.load_config()["band_size"], "medium")
+
+
+if __name__ == "__main__":
+    unittest.main()

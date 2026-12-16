@@ -92,7 +92,8 @@ def typed_messages(path):
                 e = _entry(line)
                 if not e or e.get("type") != "user" or e.get("isMeta"):
                     continue
-                if (e.get("origin") or {}).get("kind") != "human":
+                origin = e.get("origin")
+                if not isinstance(origin, dict) or origin.get("kind") != "human":
                     continue
                 t = u"\n\n".join(x for x in _texts(e) if x.strip())
                 if t:

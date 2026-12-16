@@ -143,6 +143,7 @@ class TypedMessagesTest(WorkBase):
              "message": {"role": "user", "content": "approved"}},
             human([{"type": "text", "text": "use bcrypt"}]),
             human("sub", isSidechain=True),
+            {"type": "user", "origin": "human", "message": {"role": "user", "content": "odd origin"}},
             {"type": "user", "origin": {"kind": "task-notification"},
              "message": {"role": "user", "content": "<task-notification>done</task-notification>"}},
         ]

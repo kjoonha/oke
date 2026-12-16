@@ -5,6 +5,7 @@ import json
 import os
 import sys
 
+import adopt
 import automate
 import board
 import core
@@ -43,6 +44,13 @@ def build_parser():
     st.add_argument("--before", choices=("on", "off"), help="the before-handoff switch (default: the default)")
     st.add_argument("--after", choices=("on", "off"), help="the after-handoff switch (default: the default)")
     st.set_defaults(func=cmd_start)
+    ad = sub.add_parser("adopt", help="hand this Claude Code session to the orchestrator as a work session")
+    ad.add_argument("name")
+    note = ad.add_mutually_exclusive_group()
+    note.add_argument("--note", metavar="TEXT")
+    note.add_argument("--note-file", metavar="FILE", help="a file with the note; - reads stdin")
+    ad.add_argument("--json", action="store_true")
+    ad.set_defaults(func=cmd_adopt)
     for word, text, func in (("attach", "show a work session", cmd_attach),
                              ("close", "close a work session's place", cmd_close)):
         p = sub.add_parser(word, help=text)
@@ -212,6 +220,27 @@ def cmd_start(args):
                           before=None if args.before is None else args.before == "on",
                           after=None if args.after is None else args.after == "on")
     say("started %s%s" % (args.name, " in %s" % record["cwd"] if record.get("cwd") else ""))
+    return 0
+
+
+def cmd_adopt(args):
+    note = args.note
+    if args.note_file:
+        try:
+            if args.note_file == "-":
+                note = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8-sig").read()
+            else:
+                with io.open(args.note_file, encoding="utf-8-sig") as f:
+                    note = f.read()
+        except (IOError, OSError, ValueError) as e:
+            return fail("cannot read %s: %s" % (args.note_file, e))
+    got = adopt.adopt(args.name, note)
+    if args.json:
+        say(json.dumps(got, ensure_ascii=False))
+        return 0
+    say("adopted %s (boundary: %s)" % (got["name"], got["boundary"]))
+    if got["inbound"] != "accept":
+        say(adopt.INBOUND_LINE)
     return 0
 
 
