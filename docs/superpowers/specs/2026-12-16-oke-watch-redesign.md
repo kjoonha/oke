@@ -28,9 +28,9 @@ Nothing carries words between the person and a session.
 3. **Nothing is pushed to the orchestrator.** Removed: the file inbox, the `asyncRewake` watchers (SessionStart,
    Stop, StopFailure), the Stop hook's notes, `oke hook wait-inbox` / `peek-inbox`.
 4. **The orchestrator watches.** `oke watch` is the plugin's monitor (`experimental.monitors`, `when:
-   on-skill-invoke:orchestrate`): Claude Code starts it as `/oke:orchestrate` runs and keeps it for the whole session,
+   on-skill-invoke:oke:orchestrate`, the qualified name; the bare one never fires): Claude Code starts it as `/oke:orchestrate` runs and keeps it for the whole session,
    with no Monitor-tool deadline (that tool's watches end after 30 minutes since 2.1.271). It waits until its
-   session is registered, stops when its session's process (CLAUDE_PID) is gone or `claude agents` no longer lists
+   session is registered, stops when its session's process (CLAUDE_PID) or its own parent is gone or `claude agents` no longer lists
    it, and keeps what it announced in `orchestrator/watch-seen.json`. `oke orchestrate` says whether it beats; if not,
    the skill starts it with the Monitor tool instead. It polls
    `claude agents --json` (status idle/busy/waiting, `waitingFor`) and OKe's held-question folder for the sessions

@@ -35,12 +35,20 @@ def seen_path():
     return os.path.join(work.orchestrator_dir(), "watch-seen.json")
 
 
-def owner_pid():
-    """The orchestrator's Claude Code process: CLAUDE_PID, which Claude Code gives a monitor, else the parent."""
+def owners():
+    """The processes the watch lives for: the orchestrator's Claude Code (CLAUDE_PID, which Claude Code gives a
+    monitor and a Bash command) and the watch's own parent. On Windows the Monitor tool's kill takes the shell and
+    may leave `oke.py watch` behind: the parent gone, it must stop, so a re-armed watch can take the lock."""
+    pids = [os.getppid()]
     try:
-        return int(os.environ.get("CLAUDE_PID") or 0) or os.getppid()
+        claude = int(os.environ.get("CLAUDE_PID") or 0)
     except ValueError:
-        return os.getppid()
+        claude = 0
+    return pids + ([claude] if claude > 0 else [])
+
+
+def owners_alive(pids):
+    return lambda: all(core.pid_alive(p) for p in pids)
 
 
 def watching(data=None):
@@ -189,13 +197,12 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     """The orchestrator's watch, for the whole of its Claude Code session (the plugin's monitor starts it as
     /oke:orchestrate runs). While `session` is the registered orchestrator it looks every `interval` seconds and
     prints each change, and a thread beats the heartbeat; before that, or once another session took over, it waits
-    and beats nothing. It stops when its session's process is gone (`owner_alive`), when `claude agents` no longer
+    and beats nothing. It stops when its session's process or its own parent is gone (`owner_alive`), when `claude agents` no longer
     lists the session, or at once when another watch holds its lock. An error in one look is one line, and
     the watch goes on. What it announced is kept (watch-seen.json), so a restart announces only what is new."""
     out = sys.stdout if out is None else out
     if owner_alive is None:
-        owner = owner_pid()
-        owner_alive = lambda: core.pid_alive(owner)
+        owner_alive = owners_alive(owners())
 
     def say(*lines):
         for line in lines:

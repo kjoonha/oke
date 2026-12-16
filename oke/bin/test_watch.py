@@ -139,6 +139,21 @@ class TestRun(WatchBase):
         self.assertEqual(lines[-1], "watch: the orchestrator's session ended: the watch stops")
         self.assertEqual(fresh[:2], [True, True])
 
+    def test_the_watch_lives_only_while_claude_and_its_own_parent_do(self):
+        # Windows: the Monitor tool kills the watch's shell and may leave `oke.py watch` behind
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        os.environ["CLAUDE_PID"] = str(os.getpid())
+        real = watch.os.getppid
+        self.addCleanup(setattr, watch.os, "getppid", real)
+        watch.os.getppid = lambda: os.getpid()
+        self.assertTrue(watch.owners_alive(watch.owners())())
+        watch.os.getppid = lambda: dead.pid
+        self.assertFalse(watch.owners_alive(watch.owners())())
+        os.environ["CLAUDE_PID"] = str(dead.pid)
+        watch.os.getppid = lambda: os.getpid()
+        self.assertFalse(watch.owners_alive(watch.owners())())
+
     def test_waits_until_its_session_is_the_orchestrator(self):
         # the plugin's monitor starts as /oke:orchestrate runs, before `oke orchestrate` registers the session
         self.session("a")
