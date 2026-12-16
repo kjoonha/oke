@@ -159,12 +159,30 @@ class TestRun(WatchBase):
         self.assertEqual(lines[0], "a: idle (turn ended)")
 
     def test_a_second_watch_for_the_same_session_stops_at_once(self):
+        # the first watch holds an OS lock for its whole life: another process holds it here
         self.session("a")
-        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        code = ("import os, sys, time; sys.path.insert(0, %r); os.environ['OKE_HOME'] = %r\n"
+                "import core; assert core.try_lock('watch-s-o'); print('held', flush=True); time.sleep(30)"
+                % (os.path.dirname(os.path.abspath(watch.__file__)), self.home))
+        other = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
         self.addCleanup(other.kill)
-        core.write_json_atomic(watch.heartbeat_path(), {"at": time.time(), "session": "s-o", "pid": other.pid})
+        self.assertEqual(other.stdout.readline().strip(), b"held")
         lines = self.run_watch(lambda n: n < 3)
         self.assertEqual(lines, ["watch: another watch already runs for this session"])
+        self.assertFalse(watch.watching())
+
+    def test_a_replaced_orchestrators_beat_never_counts_for_the_new_one(self):
+        self.session("a")
+        with core.locked("work"):
+            data = work.load_work()
+            data["orchestrator"] = {"session": "s-new"}
+            work.save_work(data)
+        stop = watch.start_beating("s-o", time.time, every=0.05)
+        try:
+            time.sleep(0.3)
+        finally:
+            stop()
+        self.assertFalse(os.path.exists(watch.heartbeat_path()))
 
     def test_stops_when_the_orchestrators_own_session_no_longer_runs(self):
         self.session("a")

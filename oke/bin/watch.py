@@ -35,14 +35,6 @@ def seen_path():
     return os.path.join(work.orchestrator_dir(), "watch-seen.json")
 
 
-def other_watch(session):
-    """Whether another live process beats for `session` now."""
-    hb = core.read_json(heartbeat_path(), {})
-    at, pid = (hb or {}).get("at"), (hb or {}).get("pid")
-    return (isinstance(hb, dict) and hb.get("session") == session and isinstance(at, (int, float))
-            and time.time() - at <= FRESH and isinstance(pid, int) and pid != os.getpid() and core.pid_alive(pid))
-
-
 def owner_pid():
     """The orchestrator's Claude Code process: CLAUDE_PID, which Claude Code gives a monitor, else the parent."""
     try:
@@ -166,8 +158,11 @@ def start_beating(session, progressed, every=BEAT):
         while not stop.is_set():
             if time.time() - progressed() <= PROGRESS:
                 try:
-                    beat(session)
-                except (OSError, ValueError):
+                    # only while still the orchestrator: a replaced one's beat would hold for the new one
+                    orch = work.load_work().get("orchestrator")
+                    if isinstance(orch, dict) and orch.get("session") == session:
+                        beat(session)
+                except (OSError, ValueError, work.WorkError):
                     pass  # the next beat tries again
             stop.wait(every)
     threading.Thread(target=loop, daemon=True).start()
@@ -195,7 +190,7 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     /oke:orchestrate runs). While `session` is the registered orchestrator it looks every `interval` seconds and
     prints each change, and a thread beats the heartbeat; before that, or once another session took over, it waits
     and beats nothing. It stops when its session's process is gone (`owner_alive`), when `claude agents` no longer
-    lists the session, or at once when another watch already beats for it. An error in one look is one line, and
+    lists the session, or at once when another watch holds its lock. An error in one look is one line, and
     the watch goes on. What it announced is kept (watch-seen.json), so a restart announces only what is new."""
     out = sys.stdout if out is None else out
     if owner_alive is None:
@@ -206,7 +201,8 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
         for line in lines:
             out.write(line + u"\n")
         out.flush()
-    if other_watch(session):
+    lock = "watch-" + session  # held for the watch's whole life: the OS frees it when the process dies
+    if not core.try_lock(lock):
         say(u"watch: another watch already runs for this session")
         return 0
     kept = core.read_json(seen_path(), {})
@@ -259,6 +255,7 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
         return 0
     finally:
         stop()
+        core.unlock(lock)
 
 
 def _question_lines(questions):
