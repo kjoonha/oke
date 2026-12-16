@@ -13,6 +13,7 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 1. Run `$OKE orchestrate`. This session is now the orchestrator (the OKe board mod names it `oke-orchestrator` once your turn ends: work sessions trust messages from that name).
 2. The plugin starts the watch (`oke watch`, "OKe work sessions") as this skill runs, for the whole session; its lines wake you. Popups are held for you only while it runs. If `orchestrate` printed `"watching": false`, start it yourself with the Monitor tool: command `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" watch`, description `OKe work sessions`, `timeout_ms` at its maximum, and start it again whenever it expires.
+3. `/clear` gives this session a new id, and the role ends with no word: after `/clear`, run `/oke:orchestrate` again.
 
 ## Starting work
 

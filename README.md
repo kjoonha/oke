@@ -117,7 +117,7 @@ The top line shows whether the orchestrator runs and watches, and the switches o
 
 ## The orchestrator
 
-`/oke:orchestrate` makes the current session the orchestrator. There is one at a time: typing it in another session moves the role there, and the old one gives up the name `oke-orchestrator`. It is your stand-in, not a supervisor.
+`/oke:orchestrate` makes the current session the orchestrator. There is one at a time: typing it in another session moves the role there, and the old one gives up the name `oke-orchestrator`. `/clear` in the orchestrator ends its role without a word (the session gets a new id): run `/oke:orchestrate` again after it. It is your stand-in, not a supervisor.
 
 Talk to it as you would to a person:
 

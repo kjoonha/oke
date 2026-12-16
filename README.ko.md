@@ -117,7 +117,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 ## orchestrator
 
-`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어가고, 앞 세션은 `oke-orchestrator`라는 이름을 내놓는다. 감독자가 아니라 내 대리인이다.
+`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어가고, 앞 세션은 `oke-orchestrator`라는 이름을 내놓는다. orchestrator에서 `/clear`를 하면 세션 id가 바뀌어 역할이 말없이 끝난다. `/clear` 뒤에는 `/oke:orchestrate`를 다시 친다. 감독자가 아니라 내 대리인이다.
 
 사람에게 말하듯 말한다.
 
