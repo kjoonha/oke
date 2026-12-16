@@ -134,7 +134,7 @@ def caller(env, hook_input):
     return None, None
 
 
-def _row_live(row):
+def row_live(row):
     """A background row is live by its state; an interactive row (state null) by its own status."""
     if row.get("kind") == "interactive":
         return bool(row.get("status"))
@@ -152,7 +152,7 @@ def live_sessions():
             raise LookError("cannot tell which sessions run: herdr agent list failed (%s)" % e)
     try:
         found.extend(runtime_bg.as_agent(row) for row in runtime_bg.BgRuntime().rows()
-                     if isinstance(row, dict) and _row_live(row))
+                     if isinstance(row, dict) and row_live(row))
     except (runtime_herdr.HerdrError, ValueError) as e:
         raise LookError("cannot tell which sessions run: claude agents failed (%s)" % e)
     return found

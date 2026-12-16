@@ -10,6 +10,7 @@ import board
 import core
 import hooks
 import launch
+import watch
 import work
 
 class Parser(argparse.ArgumentParser):
@@ -61,6 +62,11 @@ def build_parser():
     an.add_argument("--release", action="store_true", help="show the session's own popup or dialog to the person")
     an.add_argument("text", nargs="*")
     an.set_defaults(func=cmd_answer)
+    wa = sub.add_parser("watch", help="print one line per change of the watched sessions (run under Monitor)")
+    wa.set_defaults(func=cmd_watch)
+    lk = sub.add_parser("look", help="a work session's state, held popups and last message")
+    lk.add_argument("name")
+    lk.set_defaults(func=cmd_look)
     bd = sub.add_parser("board", help="one row per work session: its state, level and handoff")
     bd.add_argument("--json", action="store_true")
     bd.set_defaults(func=cmd_board)
@@ -93,6 +99,21 @@ def cmd_answer(args):
     if not text:
         return fail("answer needs the text after --")
     work.answer(args.name, args.ask, text, as_json=args.json)
+    return 0
+
+
+def cmd_watch(args):
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return fail("run oke watch inside the orchestrator's Claude Code session")
+    orch = work.load_work().get("orchestrator")
+    if not isinstance(orch, dict) or orch.get("session") != sid:
+        return fail("this session is not the orchestrator: run oke orchestrate first")
+    return watch.run(sid)
+
+
+def cmd_look(args):
+    say(watch.look(args.name))
     return 0
 
 
