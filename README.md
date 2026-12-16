@@ -33,7 +33,7 @@ A work session is a normal Claude Code session. You can open it and talk to it a
 
 You need:
 
-- Claude Code
+- Claude Code 2.1.348 or later. OKe relies on cross-session `SendMessage` with `notify_when_idle` (on Windows since 2.1.239), `claude agents --json --all` with `waitingFor` (2.1.169), PreToolUse hooks answering `AskUserQuestion` (2.1.85), mods with `$.ui.notify` (2.1.295), and a mod renaming its session, which was checked on 2.1.348.
 - Python 3.8 or later
 - git
 - the [superpowers](https://github.com/obra/superpowers) plugin. Work sessions follow its workflow, and `oke start` stops with a hint when it is missing:

@@ -33,7 +33,7 @@ OKe가 그 오가는 일을 대신한다.
 
 필요한 것:
 
-- Claude Code
+- Claude Code 2.1.348 이상. OKe가 기대는 기능: `notify_when_idle`을 쓰는 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), `$.ui.notify`를 쓰는 mod(2.1.295), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
 - Python 3.8 이상
 - git
 - [superpowers](https://github.com/obra/superpowers) 플러그인. 작업 세션이 이 흐름을 따른다. 없으면 `oke start`가 설치 안내와 함께 멈춘다.
