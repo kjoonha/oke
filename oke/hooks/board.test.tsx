@@ -140,6 +140,33 @@ test('a session turning waiting or stopped notifies once', async ($, on) => {
   expect(notes.filter(n => n.includes('beta')).length).toBe(0)
 })
 
+test('when OKe cannot tell what runs, the board says unknown and a waiting session does not notify again', async ($, on) => {
+  const runs: Run[] = []
+  const notes: string[] = []
+  on('ui.notify', (_: any, e: any) => {
+    notes.push(JSON.stringify(e))
+    return { value: { isSent: true as const, channel: 'terminal_bell' as const } }
+  })
+  boardNow = { header: { orchestrator: 'alive', defaults: { level: 1, handoff: false } }, rows: [row('alpha', 'working')] }
+  const clock = await opened($, on, runs)
+  boardNow = { ...boardNow, rows: [row('alpha', 'waiting', { line: 'Which?' })] }
+  await clock.advance(10_000)
+  expect(notes.length).toBe(1)
+  boardNow = { header: { orchestrator: 'unknown', defaults: { level: 1, handoff: false } },
+               rows: [row('alpha', 'unknown', { warning: 'uncommitted changes after the macro:\n M a' })] }
+  await clock.advance(10_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
+  expect(texts.some(t => /orchestrator \?/.test(t))).toBe(true)
+  expect(texts.some(t => /unknown/.test(t))).toBe(true)
+  expect(texts.some(t => /uncommitted changes/.test(t))).toBe(true)
+  await ui.unmount()
+  boardNow = { header: { orchestrator: 'alive', defaults: { level: 1, handoff: false } },
+               rows: [row('alpha', 'waiting', { line: 'Which?' })] }
+  await clock.advance(10_000)
+  expect(notes.length).toBe(1)  // still the same wait: an unknown look in between is no change
+})
+
 test('a new guess notifies once, with the answer', async ($, on) => {
   const runs: Run[] = []
   const notes: string[] = []

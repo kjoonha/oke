@@ -112,11 +112,13 @@ async function look($: any): Promise<void> {
     const now: Record<string, string> = {}
     const guessesNow: Record<string, number> = {}
     for (const row of b.rows as BoardRow[]) {
-      now[row.name] = row.state
       guessesNow[row.name] = row.guesses ?? 0
       const was = before[row.name]
+      // OKe could not tell what runs: no change, so the state before it still counts
+      const unknown = row.state === 'unknown'
+      if (!unknown || was !== undefined) now[row.name] = unknown ? was : row.state
       // the very first look only learns what is there; after it, a session new to the board counts as a change too
-      const changed = was !== undefined ? was !== row.state : !first
+      const changed = !unknown && (was !== undefined ? was !== row.state : !first)
       if (changed && NOTIFY_STATES.includes(row.state)) {
         await notify($, row.name, `${row.state}${row.line ? ` — ${row.line}` : ''}`)
       }
@@ -175,8 +177,9 @@ export const register: Register = on => {
     const d = header.defaults
     const top = (
       <Box flexDirection="row">
-        <Text color={header.orchestrator === 'alive' ? INK.green : INK.red}>
-          {header.orchestrator === 'alive' ? 'orchestrator' : 'no orchestrator'}
+        <Text color={header.orchestrator === 'alive' ? INK.green : header.orchestrator === 'unknown' ? INK.yellow : INK.red}>
+          {header.orchestrator === 'alive' ? 'orchestrator'
+            : header.orchestrator === 'unknown' ? 'orchestrator ? (cannot tell what runs)' : 'no orchestrator'}
         </Text>
         <Text color={INK.dim}>{'  new: '}</Text>
         <Button key="default-level" label={`L${d.level}`}

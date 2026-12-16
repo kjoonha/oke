@@ -146,6 +146,32 @@ class TestHeader(BoardBase):
         self.assertIn("Shall I?", self.out)
 
 
+
+class TestUnknown(BoardBase):
+    """`claude agents` or herdr failed: the board still shows levels, warnings, guesses and asks."""
+
+    def test_rows_and_header_say_unknown(self):
+        self.session(state="working", warning="uncommitted changes after the macro:\n M a")
+        self.session("beta", state="working", level=2)
+        inbox.open_ask("beta", "question", {"questions": [{"question": "Which?", "options": []}]})
+        with core.locked("work"):
+            data = work.load_work()
+            data["orchestrator"] = {"session": "s-o"}
+            work.save_work(data)
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+        b = board.board()
+        self.assertEqual(b["header"]["orchestrator"], "unknown")
+        rows = dict((r["name"], r) for r in b["rows"])
+        self.assertEqual(rows["alpha"]["state"], "unknown")
+        self.assertIn("uncommitted", rows["alpha"]["warning"])
+        self.assertEqual((rows["beta"]["state"], rows["beta"]["line"], rows["beta"]["level"]), ("waiting", "Which?", 2))
+        self.assertEqual(self.cli("board", "--json"), 0, self.err)
+        self.assertEqual(json.loads(self.out)["header"]["orchestrator"], "unknown")
+        self.assertEqual(self.cli("board"), 0, self.err)
+        self.assertIn("orchestrator: unknown", self.out)
+        self.assertIn("alpha  unknown", self.out)
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

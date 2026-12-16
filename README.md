@@ -121,7 +121,7 @@ When the orchestrator raises a popup question or a permission to you, it shows i
 
 `/oke:board` opens a pane with one row per work session:
 
-- its state: **working**, **waiting** (and what it asks, in one line), **done** (and the first line of its last message), or **stopped** (not running, or stopped on an error),
+- its state: **working**, **waiting** (and what it asks, in one line), **done** (and the first line of its last message), **stopped** (not running, or stopped on an error), or **unknown** (OKe could not list the running sessions this time),
 - how many answers were guesses, and the orchestrator's last answer,
 - **L1 / L2 / L3**: the level (click to move to the next one),
 - **handoff on / off**,

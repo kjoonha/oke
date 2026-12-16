@@ -2,7 +2,8 @@
 
 A row's state, first match wins: stopped (not alive, or idle after a turn that ended in an
 error), waiting (an open ask, at a dialog, or idle after a message whose last line asks
-something), done (idle), working.
+something), done (idle), working. When the live sessions cannot be listed (herdr or `claude
+agents` failed): waiting for an open ask, else unknown; the header's orchestrator is unknown.
 """
 import io
 import json
@@ -73,13 +74,26 @@ def _log(name):
     return count, last
 
 
+UNKNOWN = object()  # in place of the live agents: they could not be listed
+
+
+def _look():
+    try:
+        return work.live_sessions()
+    except work.LookError:
+        return UNKNOWN
+
+
 def _agent(record, agents):
     return next((a for a in agents if work.same_agent(record, a)), None)
 
 
-def _state(name, agent, last):
+def _state(name, agent, last, known=True):
     """(state, line) by the rules in the module text."""
     message = last.get("message") if isinstance(last.get("message"), str) else u""
+    if not known:
+        asks = inbox.pending_asks(name)
+        return ("waiting", _ask_line(asks[0])) if asks else ("unknown", u"")
     if agent is None:
         return "stopped", u""
     status = agent.get("agent_status")
@@ -101,7 +115,8 @@ def _state(name, agent, last):
 
 def _row(data, name, agents):
     record = work.get_session(data, name)
-    state, line = _state(name, _agent(record, agents), _last(name))
+    known = agents is not UNKNOWN
+    state, line = _state(name, _agent(record, agents) if known else None, _last(name), known)
     warning = record.get("warning")
     guesses, last_answer = _log(name)
     return {"name": name, "state": state, "line": line, "level": work.level_of(data, name),
@@ -111,23 +126,28 @@ def _row(data, name, agents):
 
 def rows(data=None, agents=None):
     data = work.load_work() if data is None else data
-    agents = work.live_sessions() if agents is None else agents
+    agents = _look() if agents is None else agents
     return [_row(data, name, agents) for name in sorted(data["sessions"])]
 
 
 def header(data=None, agents=None):
     data = work.load_work() if data is None else data
-    agents = work.live_sessions() if agents is None else agents
+    agents = _look() if agents is None else agents
     orch = data.get("orchestrator")
-    alive = isinstance(orch, dict) and _agent(orch, agents) is not None
-    return {"orchestrator": "alive" if alive else "none",
+    if not isinstance(orch, dict):
+        said = "none"
+    elif agents is UNKNOWN:
+        said = "unknown"
+    else:
+        said = "alive" if _agent(orch, agents) is not None else "none"
+    return {"orchestrator": said,
             "defaults": {"level": data["defaults"]["level"], "handoff": data["defaults"]["handoff"]}}
 
 
 def board():
     """The header and the rows from one look at the live sessions."""
     data = work.load_work()
-    agents = work.live_sessions()
+    agents = _look()
     return {"header": header(data, agents), "rows": rows(data, agents)}
 
 
