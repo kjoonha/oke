@@ -230,6 +230,10 @@ def _question_answer(ask, text, as_json):
         if bad:
             raise WorkError("not a question of this ask: %s; the questions are: %s" % (
                 ", ".join(repr(k) for k in bad), "; ".join(repr(t) for t in texts)))
+        missing = [t for t in texts if t not in obj]
+        if missing:
+            raise WorkError("--json answers every question of the ask; missing: %s" % (
+                "; ".join(repr(t) for t in missing)))
         return {"answers": dict((k, ", ".join(str(x) for x in v) if isinstance(v, list) else str(v))
                                 for k, v in obj.items())}
     if len(texts) != 1:

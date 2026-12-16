@@ -669,6 +669,14 @@ class TestCli(LaunchBase):
         self.assertEqual(self.cli("start", "a", "--request-file", p, "--path", self.path("x")), 0, self.err)
         self.assertEqual(work.load_work()["sessions"]["a"]["request"], u"한글")
 
+    def test_start_request_file_with_a_bom(self):
+        p = self.path("req.txt")
+        with open(p, "wb") as f:
+            f.write(u"\ufeff한글".encode("utf-8"))  # Notepad's UTF-8
+        os.makedirs(self.path("x"))
+        self.assertEqual(self.cli("start", "a", "--request-file", p, "--path", self.path("x")), 0, self.err)
+        self.assertEqual(work.load_work()["sessions"]["a"]["request"], u"한글")
+
     def test_start_error_exit(self):
         self.plugins({})
         self.assertEqual(self.cli("start", "a", "--request", "r"), 1)

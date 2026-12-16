@@ -395,6 +395,16 @@ class TestFixRound(HookBase):
         self.assertEqual(code, 2)
         self.assertIn("/commit", err.getvalue())
 
+    def test_json_rejects_a_partial_answer(self):
+        # the hooks reference maps "each question's text" to its answer; a partial map was never shown to work
+        self.session()
+        a = inbox.open_ask("alpha", "question", {"questions": QUESTIONS})
+        self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--json", "--basis", "b", "--",
+                                  json.dumps({u"어떤 색?": "Blue"}, ensure_ascii=False)), 1)
+        self.assertIn("Which toppings?", self.err)
+        self.assertIn("every question", self.err)
+        self.assertIsNone(inbox.wait_answer("alpha", a, 0))
+
     def test_json_rejects_unknown_questions(self):
         self.session()
         a = inbox.open_ask("alpha", "question", {"questions": QUESTIONS})

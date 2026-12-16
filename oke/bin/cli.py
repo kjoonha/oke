@@ -286,7 +286,7 @@ def cmd_start(args):
     request = args.request
     if args.request_file:
         try:
-            with io.open(args.request_file, encoding="utf-8") as f:
+            with io.open(args.request_file, encoding="utf-8-sig") as f:  # Notepad's UTF-8 starts with a BOM
                 request = f.read()
         except (IOError, OSError, ValueError) as e:
             return fail("cannot read %s: %s" % (args.request_file, e))
