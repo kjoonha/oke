@@ -137,4 +137,5 @@ It watches with `oke watch`, a plugin monitor that starts with `/oke:orchestrate
 - OKe keeps its state on your machine, in `~/.oke`: the session list, each request, the popups held for the orchestrator and its answers to them. OKe itself sends nothing anywhere.
 - OKe runs no server or daemon. It works through Claude Code's hooks, `claude agents` and the sessions' own transcripts.
 - The orchestrator and the work sessions write to `~/.oke` (held popups, answers, the watch's heartbeat). An orchestrator whose Bash runs sandboxed without write access there cannot hold or answer popups: let it write to `~/.oke`.
+- Work sessions accept messages from other local Claude Code sessions without asking: OKe sets `crossSessionInbound: accept` in its own per-session settings. Their first prompt trusts messages from the name `oke-orchestrator`, which any local session can take. A work session's own permission prompts still apply.
 - Each work session is a full Claude Code session, on your own account and billed as usual. More sessions cost more. The orchestrator is one more session.

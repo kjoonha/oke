@@ -97,6 +97,9 @@ work session ends a turn / waits on a dialog / a hook holds a popup
 
 ## Known limits
 
+- Work sessions accept messages from other local sessions without asking (OKe sets `crossSessionInbound: accept` in
+  its own per-session settings); the delegation line trusts the name `oke-orchestrator`, which any local session can
+  take; the work session's own permission prompts still apply.
 - The board looks for the orchestrator's last message over the last 8 MB of a transcript only; a session whose
   `~/.oke` was wiped keeps the name `oke-orchestrator` until it is renamed by hand.
 

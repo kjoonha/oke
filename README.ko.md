@@ -137,4 +137,5 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 - OKe는 상태를 내 컴퓨터의 `~/.oke`에 둔다. 세션 목록, 요청, orchestrator를 위해 붙잡은 팝업과 그 답. OKe 자체는 아무것도 밖으로 보내지 않는다.
 - OKe는 서버나 데몬을 돌리지 않는다. Claude Code의 hook, `claude agents`, 세션의 기록 파일로 일한다.
 - orchestrator와 작업 세션은 `~/.oke`에 쓴다(붙잡은 팝업, 답, watch의 heartbeat). Bash가 sandbox 안에서 돌아 그곳에 쓸 수 없는 orchestrator는 팝업을 붙잡거나 답할 수 없다. `~/.oke`에 쓸 수 있게 해 두자.
+- 작업 세션은 내 컴퓨터의 다른 Claude Code 세션이 보낸 메시지를 묻지 않고 받는다. OKe가 세션별 자기 설정에 `crossSessionInbound: accept`를 넣기 때문이다. 첫 프롬프트는 `oke-orchestrator`라는 이름의 메시지를 믿는데, 이 이름은 내 컴퓨터의 어느 세션이든 가질 수 있다. 작업 세션 자신의 권한 확인은 그대로다.
 - 작업 세션 하나하나가 온전한 Claude Code 세션이고, 내 계정으로 평소처럼 과금된다. 세션이 많을수록 비용이 든다. orchestrator도 세션 하나다.
