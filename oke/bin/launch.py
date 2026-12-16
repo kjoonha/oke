@@ -27,33 +27,35 @@ def _enabled_in(path):
 
 def installed(name, cwd=None):
     """Claude Code's record of the installed plugins called `name`: [(key, install folder, enabled)], one per
-    install, from installed_plugins.json. A user install is enabled unless the user's settings switch it off. A
-    project or local install counts only where its settings file says so: with `cwd`, the folder a session starts
-    in (`.claude/settings.json` for a project install, `.claude/settings.local.json` for a local one: a new worktree
-    has the first when it is committed, never the second); without it, by the user's settings as a user install."""
+    install, from installed_plugins.json. Whether a plugin is enabled follows Claude Code's precedence of
+    enabledPlugins: managed settings, then (with `cwd`, the folder a session starts in) its
+    `.claude/settings.local.json` (never in a new worktree), its `.claude/settings.json` (there when committed), then
+    the user's settings. A plugin no file names is enabled when its install is the user's or managed, and not
+    otherwise (a project or local install is enabled by its own settings file)."""
     base = core.claude_config_dir()
     plugins = core.user_json(os.path.join(base, "plugins", "installed_plugins.json")).get("plugins")
-    user = _enabled_in(os.path.join(base, "settings.json"))
+    layers = [_enabled_in(core.managed_settings_path())]
+    if cwd:
+        layers += [_enabled_in(os.path.join(cwd, ".claude", "settings.local.json")),
+                   _enabled_in(os.path.join(cwd, ".claude", "settings.json"))]
+    layers.append(_enabled_in(os.path.join(base, "settings.json")))
     out = []
     for key, entries in sorted(plugins.items()) if isinstance(plugins, dict) else []:
         if key.split("@", 1)[0] != name:
             continue
+        said = next((layer[key] for layer in layers if isinstance(layer.get(key), bool)), None)
         for e in entries if isinstance(entries, list) else []:
             if not isinstance(e, dict):
                 continue
             scope = e.get("scope") or "user"
-            if cwd is None or scope == "user":
-                on = user.get(key) is not False
-            else:
-                here = "settings.local.json" if scope == "local" else "settings.json"
-                on = _enabled_in(os.path.join(cwd, ".claude", here)).get(key) is True and user.get(key) is not False
-            out.append((key, e.get("installPath") if isinstance(e.get("installPath"), str) else None, on))
+            on = said if said is not None else (scope in ("user", "managed") or cwd is None)
+            out.append((key, e.get("installPath") if isinstance(e.get("installPath"), str) else None, on, scope))
     return out
 
 
 def superpowers_installed():
     """superpowers is installed and not switched off."""
-    return any(on for _, _, on in installed("superpowers"))
+    return any(on for _, _, on, _ in installed("superpowers"))
 
 
 def _same_folder(a, b):
@@ -64,12 +66,13 @@ def plugin_load(root, cwd):
     """(extra claude arguments, enabledPlugins for the session's settings) that load exactly one OKe, the one at
     `root` that starts the session, in a session starting in `cwd`. An installed copy enabled there loads itself.
     Any other copy (a checkout, or an install not enabled there) goes in with --plugin-dir, and every installed OKe
-    enabled there is switched off for that session: both loaded, every hook would run twice."""
+    enabled there is switched off for that session: both loaded, every hook would run twice. An enabled managed
+    install is what runs: no copy is added."""
     okes = installed(json.loads(core.read_text(os.path.join(root, ".claude-plugin", "plugin.json"), "{}") or "{}")
                      .get("name") or "oke", cwd)
-    if any(on and path and _same_folder(path, root) for _, path, on in okes):
-        return [], {}
-    return ["--plugin-dir", root], dict((key, False) for key, _, on in okes if on)
+    if any(on and (scope == "managed" or path and _same_folder(path, root)) for _, path, on, scope in okes):
+        return [], {}  # this copy loads itself; a managed one cannot be switched off for a session, and runs
+    return ["--plugin-dir", root], dict((key, False) for key, _, on, _ in okes if on)
 
 
 def choose_runtime():

@@ -88,7 +88,7 @@ class TestSuperpowers(LaunchBase):
         self.assertFalse(launch.superpowers_installed())
         with open(os.path.join(other, "plugins", "installed_plugins.json"), "w") as f:
             json.dump({"version": 2, "plugins": {"oke@m": [{"installPath": self.tmp}]}}, f)
-        self.assertEqual(launch.installed("oke"), [("oke@m", self.tmp, True)])
+        self.assertEqual(launch.installed("oke"), [("oke@m", self.tmp, True, "user")])
         import runtime_bg
         self.assertEqual(runtime_bg.claude_json_path(), os.path.join(other, ".claude.json"))
         self.assertEqual(core.child_env()["CLAUDE_CONFIG_DIR"], other)  # what OKe's sessions inherit
@@ -212,6 +212,36 @@ class TestStart(LaunchBase):
             {".claude/settings.json": {"enabledPlugins": {"oke@m": True}}})
         self.assertEqual(argv[argv.index("--plugin-dir") + 1], root)
         self.assertEqual(settings["enabledPlugins"], {"oke@m": False})
+
+    def test_project_settings_beat_the_users(self):
+        # Claude Code's precedence: managed, local, project, user
+        repo = self.git_repo("r")
+        root = self.path("user-copy")
+        with open(os.path.join(self.cfg, "settings.json"), "w") as f:
+            json.dump({"enabledPlugins": {"oke@m": False}}, f)
+        os.makedirs(os.path.join(repo, ".claude"), exist_ok=True)
+        with open(os.path.join(repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"enabledPlugins": {"oke@m": True}}, f)
+        self.git(repo, "add", "-f", ".claude/settings.json")
+        self.git(repo, "commit", "-qm", "s")
+        wt = self.path("wt")
+        self.git(repo, "worktree", "add", "-q", "-b", "x", wt)
+        self.plugins({"oke@m": [{"scope": "user", "installPath": root}]})
+        with open(os.path.join(self.cfg, "settings.json"), "w") as f:
+            json.dump({"enabledPlugins": {"oke@m": False}}, f)
+        self.assertEqual(launch.installed("oke", wt), [("oke@m", root, True, "user")])
+        self.assertEqual(launch.plugin_load(root, wt), ([], {}))
+
+    def test_a_managed_install_runs_and_no_copy_is_added(self):
+        # managed settings cannot be switched off for a session: a second copy would run every hook twice
+        managed = self.path("managed-settings.json")
+        with open(managed, "w") as f:
+            json.dump({"enabledPlugins": {"oke@corp": True}}, f)
+        orig = launch.core.managed_settings_path
+        launch.core.managed_settings_path = lambda: managed
+        self.addCleanup(setattr, launch.core, "managed_settings_path", orig)
+        self.plugins({"oke@corp": [{"scope": "managed", "installPath": self.path("corp-copy")}]})
+        self.assertEqual(launch.plugin_load(self.path("checkout"), self.path("anywhere")), ([], {}))
 
     def test_permission_mode_from_config(self):
         with open(os.path.join(self.home, "config.json"), "w") as f:

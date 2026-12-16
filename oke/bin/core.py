@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -258,6 +259,16 @@ def timed_out(p):
 def text_of(data):
     """A child's output as text, with Unix line ends."""
     return data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def managed_settings_path():
+    """Where an administrator's managed settings file is (Claude Code's own places)."""
+    if os.name == "nt":
+        return os.path.join(os.environ.get("ProgramFiles") or r"C:\Program Files", "ClaudeCode",
+                            "managed-settings.json")
+    if sys.platform == "darwin":
+        return "/Library/Application Support/ClaudeCode/managed-settings.json"
+    return "/etc/claude-code/managed-settings.json"
 
 
 def pid_alive(pid):
