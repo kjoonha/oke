@@ -121,7 +121,8 @@ async function look($: any): Promise<void> {
       const was = before[row.name]
       // OKe could not tell what runs: no change, so the state before it still counts
       const unknown = row.state === 'unknown'
-      if (!unknown || was !== undefined) now[row.name] = unknown ? was : row.state
+      const kept = unknown ? was : row.state
+      if (kept !== undefined) now[row.name] = kept
       // the very first look only learns what is there; after it, a session new to the board counts as a change too
       const changed = !unknown && (was !== undefined ? was !== row.state : !first)
       if (changed && NOTIFY_STATES.includes(row.state)) {
