@@ -121,14 +121,14 @@ orchestrator가 팝업 물음이나 권한 요청을 나에게 올리면, 그 �
 
 `/oke:board`를 치면 pane이 열린다. 작업 세션마다 한 줄이다.
 
-- 상태: **working**(일하는 중), **waiting**(기다림, 무엇을 묻는지 한 줄), **done**(끝남, 마지막 메시지 첫 줄), **stopped**(멈춤, 꺼졌거나 오류로 멈춤), **unknown**(이번에는 OKe가 실행 중인 세션 목록을 얻지 못함)
+- 상태: 런타임(herdr 또는 `claude agents`)이 알려 주는 그대로, 따로 판단하지 않는다: **working**(일하는 중), **blocked**(대화상자에서 멈춤), **idle**(쉼), **done**(끝남). **waiting**은 OKe가 orchestrator에게 물음이나 권한을 들고 있을 때뿐이다(무엇을 묻는지 한 줄). **stopped**(꺼짐), **unknown**(이번에는 OKe가 실행 중인 세션 목록을 얻지 못함). 쉬는 세션(idle, done)은 마지막 메시지의 마지막 줄을 그대로 보여 주고, 오류로 끝난 턴이면 그 오류를 보여 준다.
 - 추정으로 답한 수, orchestrator의 마지막 답
 - **L1 / L2 / L3**: 단계. 누르면 다음 단계로 간다.
 - **handoff on / off**: 인계 스위치
 - 매크로: **commit**("Commit this."), **merge**("Merge this."), **review**("Get a code review of this.")
 - **go**: 그 세션으로 간다(herdr 탭, 또는 `claude attach` 줄을 보여 줌).
 
-맨 위 줄은 orchestrator가 떠 있는지, 새 세션의 기본값이 무엇인지 보여 준다. 세션이 기다리기 시작하거나 멈추면 알림이 한 번 뜬다. 새 추정이 생겨도 한 번 뜬다.
+맨 위 줄은 orchestrator가 떠 있는지, 새 세션의 기본값이 무엇인지 보여 준다. 세션이 기다리기 시작하거나, 대화상자에서 멈추거나(blocked), 꺼지면 알림이 한 번 뜬다. 새 추정이 생겨도 한 번 뜬다.
 
 매크로는 내 말을 세션에 넣는 것이다. 일은 세션이 자기 맥락으로 한다. 그 뒤 OKe는 worktree에 커밋 안 된 변경이 남았는지 본다. 남았으면 worktree가 깨끗해질 때까지 그 줄에 경고를 띄운다.
 

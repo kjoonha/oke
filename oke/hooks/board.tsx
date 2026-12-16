@@ -1,6 +1,6 @@
 // OKe board mod: the /oke:board pane, one row per work session (`oke board --json`, every 10 s
 // while the pane is open, or always in the orchestrator's session). Each row has its level and
-// handoff switches, the macro buttons, go and the orchestrator's last answer. A session turning waiting or
+// handoff switches, the macro buttons, go and the orchestrator's last answer. A session turning waiting, blocked or
 // stopped, or a new guess the orchestrator made for it, raises one notification. All decisions live in
 // bin/board.py.
 import { atom, read, update } from 'claude-code'
@@ -10,7 +10,7 @@ import type { BoardHeader, BoardRow } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
-const NOTIFY_STATES = ['waiting', 'stopped']
+const NOTIFY_STATES = ['waiting', 'blocked', 'stopped']  // the person is needed, or it ended
 
 /** The macro buttons: their label and the words `oke send --macro --from user` puts in the session (typed into a
  * herdr session as the user's own input). */
@@ -25,7 +25,7 @@ export function nextLevel(level: number): number {
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', defaults: { level: 1, handoff: false } }, rows: [] }
 const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-2' })
-// each session's state at the last look, so a change into waiting or stopped notifies once
+// each session's state at the last look, so a change into waiting, blocked or stopped notifies once
 const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, string>, { shape: 'seen-1' })
 // each session's guess count at the last look, so a new guess notifies once
 const guessed = atom({ plugin: 'oke', key: 'guessed' } as const, {} as Record<string, number>, { shape: 'guessed-1' })
@@ -37,7 +37,8 @@ let python: string | null = null
 let sessionId: string | null = null
 
 const INK = { ink: '#15141b', white: '#f4f1ff', dim: '#8c88a3', accent: '#ff7edb', yellow: '#fede5d', red: '#fe4450', green: '#72f1b8' }
-const STATE_INK: Record<string, string> = { working: INK.green, waiting: INK.yellow, stopped: INK.red, done: INK.dim }
+const STATE_INK: Record<string, string> = { working: INK.green, waiting: INK.yellow, blocked: INK.yellow, stopped: INK.red,
+  idle: INK.dim, done: INK.dim }
 
 /** The Python that runs here, found once: python3, else python; null when neither does. */
 async function findPython($: any): Promise<string | null> {
@@ -91,7 +92,7 @@ async function notify($: any, name: string, text: string): Promise<void> {
   }
 }
 
-/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting or
+/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting, blocked or
  * stopped, or that has a new guess. */
 async function look($: any): Promise<void> {
   if (looking) return looking

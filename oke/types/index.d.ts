@@ -1,12 +1,12 @@
 /** One work session's row on the board (`oke board --json`, bin/board.py). */
 export type BoardRow = {
   name: string
-  /** stopped > waiting > done > working, the first that holds. Known gap: an AskUserQuestion popup at level 1
-   * (no ask is held) shows idle in herdr, so it is waiting only when the last message ends with a question mark.
-   * unknown: OKe could not list the running sessions (herdr or `claude agents` failed) and no ask is open. */
-  state: 'working' | 'waiting' | 'done' | 'stopped' | 'unknown'
-  /** waiting: the ask's first line, "waiting at a dialog", or (by a question mark) the last message's last non-empty
-   * line; done: the last message's first line; stopped by an error: its first line (80 characters at most). */
+  /** What the runtime reports, judged by nothing else: stopped (not running), waiting (an OKe ask is open), else
+   * herdr's agent_status or `claude agents`' status: working, blocked (at a dialog), idle, done. unknown: OKe could
+   * not list the running sessions (herdr or `claude agents` failed) and no ask is open. */
+  state: 'working' | 'waiting' | 'blocked' | 'idle' | 'done' | 'stopped' | 'unknown'
+  /** waiting: the ask's first line; idle or done: the last line of the session's last message as it is ("error: "
+   * and its first line after a turn that ended in an error); otherwise empty (80 characters at most). */
   line: string
   level: number
   handoff: boolean

@@ -1,9 +1,11 @@
 """The board: one row per work session, read from work.json, the asks, last.json and the log.
 
-A row's state, first match wins: stopped (not alive, or idle after a turn that ended in an
-error), waiting (an open ask, at a dialog, or idle after a message whose last line asks
-something), done (idle), working. When the live sessions cannot be listed (herdr or `claude
-agents` failed): waiting for an open ask, else unknown; the header's orchestrator is unknown.
+A row's state is what the runtime reports, judged by nothing else: stopped (not running), waiting (an OKe ask is
+open: a question or permission held for the orchestrator), else herdr's agent_status or `claude agents`' status as
+it is: working, blocked (at a dialog), idle, done. When the live sessions cannot be listed (herdr or `claude agents`
+failed): waiting for an open ask, else unknown; the header's orchestrator is unknown. The line is the ask's first
+line, or at rest (idle, done) the last line of the session's last message as it is ("error: ..." after a turn
+that ended in an error).
 """
 import io
 import json
@@ -14,8 +16,6 @@ import inbox
 import work
 
 LINE_MAX = 80
-QUESTION_MARKS = (u"?", u"？")
-DIALOG_LINE = u"waiting at a dialog"
 
 
 def _first_line(text):
@@ -90,27 +90,20 @@ def _agent(record, agents):
 
 def _state(name, agent, last, known=True):
     """(state, line) by the rules in the module text."""
-    message = last.get("message") if isinstance(last.get("message"), str) else u""
+    asks = inbox.pending_asks(name) if known is False or agent is not None else []
     if not known:
-        asks = inbox.pending_asks(name)
         return ("waiting", _ask_line(asks[0])) if asks else ("unknown", u"")
     if agent is None:
         return "stopped", u""
-    status = agent.get("agent_status")
-    idle = status in ("idle", "done")
-    if idle and last.get("kind") == "error":  # an error clears once the session runs again
-        return "stopped", _first_line(message)
-    asks = inbox.pending_asks(name)
     if asks:
         return "waiting", _ask_line(asks[0])
-    if status == "blocked":  # at a dialog no one answered for it (a permission at level 1, or the wait ran out)
-        return "waiting", DIALOG_LINE
-    if idle:
-        ask = _last_line(message)
-        if ask.endswith(QUESTION_MARKS):
-            return "waiting", ask[:LINE_MAX]
-        return "done", _first_line(message)
-    return "working", u""
+    status = agent.get("agent_status") or "unknown"
+    if status not in ("idle", "done"):
+        return status, u""  # working or blocked: the last message is an earlier turn's
+    message = last.get("message") if isinstance(last.get("message"), str) else u""
+    if last.get("kind") == "error":
+        return status, (u"error: " + _first_line(message))[:LINE_MAX]
+    return status, _last_line(message)[:LINE_MAX]
 
 
 def _row(data, name, agents):

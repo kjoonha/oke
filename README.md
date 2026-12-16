@@ -121,14 +121,14 @@ When the orchestrator raises a popup question or a permission to you, it shows i
 
 `/oke:board` opens a pane with one row per work session:
 
-- its state: **working**, **waiting** (and what it asks, in one line), **done** (and the first line of its last message), **stopped** (not running, or stopped on an error), or **unknown** (OKe could not list the running sessions this time),
+- its state, as the runtime (herdr or `claude agents`) reports it and judged by nothing else: **working**, **blocked** (at a dialog), **idle**, **done**; **waiting** only while OKe holds a question or permission for the orchestrator (with what it asks, in one line); **stopped** (not running); or **unknown** (OKe could not list the running sessions this time). At rest (idle, done) the row shows the last line of the session's last message as it is, or the error a turn ended with,
 - how many answers were guesses, and the orchestrator's last answer,
 - **L1 / L2 / L3**: the level (click to move to the next one),
 - **handoff on / off**,
 - macros: **commit** ("Commit this."), **merge** ("Merge this."), **review** ("Get a code review of this."),
 - **go**: open that session (its herdr tab, or the `claude attach` line).
 
-The top line shows whether an orchestrator is running, and the defaults for new sessions. A session that starts waiting or stops raises one notification, and so does each new guess.
+The top line shows whether an orchestrator is running, and the defaults for new sessions. A session that starts waiting, gets blocked at a dialog or stops raises one notification, and so does each new guess.
 
 A macro is your own words, sent into the session. The session does the work itself, with its own context. Afterwards OKe checks whether the worktree was left with uncommitted changes, and if so shows a warning on that row until the worktree is clean.
 

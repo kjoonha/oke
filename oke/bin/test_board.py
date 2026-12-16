@@ -44,51 +44,48 @@ class TestRows(BoardBase):
         self.assertEqual(self.one("beta")["state"], "waiting")
         self.assertIn("Bash", self.one("beta")["line"])
 
-    def test_state_waiting_on_question_mark(self):
+    def test_a_question_mark_is_no_state(self):
+        # the board shows what the runtime says; the last message's last line is text, not a judgment
         self.session(last=("turn-end", u"I wrote the design.\n\nShall I go on with the plan?\n\n"))
-        r = self.one()
-        self.assertEqual(r["state"], "waiting")
-        self.assertEqual(r["line"], "Shall I go on with the plan?")
+        self.assertEqual((self.one()["state"], self.one()["line"]), ("idle", "Shall I go on with the plan?"))
         self.session("beta", last=("turn-end", u"설계를 썼습니다.\n진행할까요？"))
-        self.assertEqual(self.one("beta")["state"], "waiting")
-        # a question mark while the session still works is not waiting
+        self.assertEqual(self.one("beta")["state"], "idle")
         self.session("gamma", state="working", last=("turn-end", "Done?"))
-        self.assertEqual(self.one("gamma")["state"], "working")
-
-    def test_state_done(self):
-        long = "x" * 100
-        self.session(last=("turn-end", long + "\nAll tests pass."), warning="uncommitted changes after the macro:\n M a")
-        r = self.one()
-        self.assertEqual(r["state"], "done")
-        self.assertEqual(r["line"], "x" * 80)
-        self.assertIn("uncommitted", r["warning"])
-        # idle with no last message at all is done too; working has no line
-        self.session("beta")
-        self.assertEqual(self.one("beta")["state"], "done")
-        self.session("gamma", state="working")
         self.assertEqual((self.one("gamma")["state"], self.one("gamma")["line"]), ("working", ""))
 
-    def test_state_stopped_on_error(self):
-        self.session(state="done", last=("error", "rate limited"))
-        self.assertEqual(self.one()["state"], "stopped")
-        # not alive at all: stopped, whatever else holds
-        self.session("beta", state=None, last=("turn-end", "Go on?"))
-        inbox.open_ask("beta", "question", {"questions": [{"question": "Which?"}]})
-        self.assertEqual(self.one("beta")["state"], "stopped")
+    def test_state_idle_shows_the_last_line(self):
+        long = "x" * 100
+        self.session(last=("turn-end", "Summary.\nAll tests pass."), warning="uncommitted changes after the macro:\n M a")
+        r = self.one()
+        self.assertEqual((r["state"], r["line"]), ("idle", "All tests pass."))
+        self.assertIn("uncommitted", r["warning"])
+        self.session("beta", last=("turn-end", long))
+        self.assertEqual(self.one("beta")["line"], "x" * 80)
+        self.session("gamma")  # no last message at all
+        self.assertEqual((self.one("gamma")["state"], self.one("gamma")["line"]), ("idle", ""))
 
-    def test_state_waiting_at_a_dialog(self):
+    def test_herdr_done_is_done(self):
+        self.session(state=None, agent="alpha", last=("turn-end", "Finished."))
+        self.herdr_agents([{"name": "alpha", "pane_id": "w1:p1", "agent_status": "done"}])
+        self.assertEqual((self.one()["state"], self.one()["line"]), ("done", "Finished."))
+
+    def test_not_running_is_stopped(self):
+        self.session(state=None, last=("turn-end", "Go on?"))
+        inbox.open_ask("alpha", "question", {"questions": [{"question": "Which?"}]})
+        self.assertEqual(self.one()["state"], "stopped")
+
+    def test_state_blocked_at_a_dialog(self):
         # a permission dialog the orchestrator did not answer: claude agents says blocked
         self.session(state="blocked", last=("turn-end", "Earlier report."))
-        r = self.one()
-        self.assertEqual((r["state"], r["line"]), ("waiting", "waiting at a dialog"))
+        self.assertEqual((self.one()["state"], self.one()["line"]), ("blocked", ""))
 
-    def test_error_clears_once_it_runs_again(self):
-        self.session(state="working", last=("error", "rate limited"))
-        self.assertEqual(self.one()["state"], "working")
-        self.session("beta", state="done", last=("error", "rate limited"))
-        self.assertEqual((self.one("beta")["state"], self.one("beta")["line"]), ("stopped", "rate limited"))
+    def test_an_error_turn_is_shown_not_judged(self):
+        self.session(state="done", last=("error", "rate limited"))
+        self.assertEqual((self.one()["state"], self.one()["line"]), ("idle", "error: rate limited"))
+        self.session("beta", state="working", last=("error", "rate limited"))
+        self.assertEqual(self.one("beta")["state"], "working")
         self.session("gamma", state="blocked", last=("error", "rate limited"))
-        self.assertEqual(self.one("gamma")["state"], "waiting")
+        self.assertEqual(self.one("gamma")["state"], "blocked")
 
     def test_guesses_counted(self):
         self.session()
@@ -138,11 +135,10 @@ class TestHeader(BoardBase):
         self.assertEqual(self.cli("board", "--json"), 0)
         got = json.loads(self.out)
         self.assertEqual(got["header"]["orchestrator"], "none")
-        self.assertEqual([(r["name"], r["state"]) for r in got["rows"]], [("alpha", "waiting")])
+        self.assertEqual([(r["name"], r["state"]) for r in got["rows"]], [("alpha", "idle")])
         self.assertEqual(self.cli("board"), 0)
         self.assertIn("orchestrator: none", self.out)
-        self.assertIn("alpha", self.out)
-        self.assertIn("waiting", self.out)
+        self.assertIn("alpha  idle", self.out)
         self.assertIn("Shall I?", self.out)
 
 

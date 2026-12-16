@@ -167,6 +167,29 @@ test('when OKe cannot tell what runs, the board says unknown and a waiting sessi
   expect(notes.length).toBe(1)  // still the same wait: an unknown look in between is no change
 })
 
+test('the board shows the state the runtime reports: an idle session ending with a question does not notify', async ($, on) => {
+  const runs: Run[] = []
+  const notes: string[] = []
+  on('ui.notify', (_: any, e: any) => {
+    notes.push(JSON.stringify(e))
+    return { value: { isSent: true as const, channel: 'terminal_bell' as const } }
+  })
+  boardNow = { header: { orchestrator: 'alive', defaults: { level: 1, handoff: false } }, rows: [row('alpha', 'working')] }
+  const clock = await opened($, on, runs)
+  boardNow = { ...boardNow, rows: [row('alpha', 'idle', { line: 'Shall I go on?' })] }
+  await clock.advance(10_000)
+  expect(notes.length).toBe(0)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
+  expect(texts.some(t => /idle/.test(t))).toBe(true)
+  expect(texts.some(t => /Shall I go on\?/.test(t))).toBe(true)
+  await ui.unmount()
+  boardNow = { ...boardNow, rows: [row('alpha', 'blocked')] }  // at a dialog: the person is needed
+  await clock.advance(10_000)
+  expect(notes.length).toBe(1)
+  expect(notes[0]).toContain('blocked')
+})
+
 test('a new guess notifies once, with the answer', async ($, on) => {
   const runs: Run[] = []
   const notes: string[] = []
