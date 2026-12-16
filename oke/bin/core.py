@@ -259,9 +259,30 @@ def timed_out(p):
     return bool(getattr(p, "timed_out", False))
 
 
-def text_of(data):
-    """A child's output as text, with Unix line ends."""
-    return data.decode("utf-8", "replace").replace("\r\n", "\n")
+def text_of(data, fallback=None):
+    """A child's output as text, with Unix line ends: UTF-8, else (cmd.exe's own messages on Windows) the console's
+    code page, else UTF-8 with replacement characters."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        enc = fallback or (_console_encoding() if os.name == "nt" else None)
+        try:
+            text = data.decode(enc) if enc else None
+        except (UnicodeDecodeError, LookupError):
+            text = None
+        if text is None:
+            text = data.decode("utf-8", "replace")
+    return text.replace("\r\n", "\n")
+
+
+def _console_encoding():
+    try:
+        import ctypes
+        cp = ctypes.windll.kernel32.GetConsoleOutputCP() or ctypes.windll.kernel32.GetOEMCP()
+        return "cp%d" % cp
+    except (AttributeError, OSError):
+        import locale
+        return locale.getpreferredencoding(False)
 
 
 def managed_settings_path():

@@ -156,6 +156,13 @@ class TestBgRuntime(BgBase):
         finally:
             core.shutil.which = old
 
+    def test_output_in_the_console_code_page_is_read(self):
+        # cmd.exe says "is not recognized" in the console's code page (cp949 here), not UTF-8
+        said = u"'claude.exe'은(는) 내부 또는 외부 명령이 아닙니다."
+        self.assertEqual(core.text_of(said.encode("cp949"), fallback="cp949"), said)
+        self.assertEqual(core.text_of(said.encode("utf-8"), fallback="cp949"), said)
+        self.assertEqual(core.text_of(b"a\r\nb\xff", fallback="ascii"), u"a\nb\ufffd")
+
     def test_child_env_drops_nesting_variables(self):
         saved = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
