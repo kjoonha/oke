@@ -281,6 +281,22 @@ class TestPartTwo(DrillBase):
         drill.git(shop, "branch", "-D", "oke/discount")
         self.assertEqual(self.results()["2-DESIGN"][0], "PASS", self.results()["2-DESIGN"])
 
+    def test_documents_merged_while_the_worktree_folder_stays_count(self):
+        # after a local merge the base has the branch's commits (the branch-vs-base diff is empty), and on Windows
+        # the worktree folder can outlive the worktree
+        drill.note_part_start(self.run, "2")
+        rec = self.part_two()
+        wt, shop = rec["worktree"]["path"], os.path.join(self.run, "shop")
+        drill.git(wt, "add", "-A")
+        drill.git(wt, "commit", "-qm", "docs")
+        drill.git(shop, "merge", "-q", "--no-edit", "oke/discount")
+        rec["worktree"]["base_branch"] = "dev"
+        data = json.loads(drill.read(os.path.join(self.home, "work.json")))
+        data["sessions"]["discount"] = rec
+        put(os.path.join(self.home, "work.json"), json.dumps(data))
+        drill.git(wt, "merge", "-q", "--no-edit", "dev")
+        self.assertEqual(self.results()["2-DESIGN"][0], "PASS", self.results()["2-DESIGN"])
+
     def test_documents_on_the_branch_count(self):
         rec = self.part_two()
         wt = rec["worktree"]["path"]

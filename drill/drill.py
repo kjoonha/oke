@@ -863,8 +863,8 @@ def popup_answers(s):
 
 def documents(s, repo, kind, since=None):
     """superpowers' `kind` documents the session wrote, not ones its base had already (an earlier part's, merged):
-    added in its worktree or on its branch since its base; with both gone (merged, then deleted), added to dev
-    since `since`, dev as its part began."""
+    added in its worktree or on its branch since its base, and added to dev since `since` (dev as its part
+    began)."""
     wt = ((s or {}).get("record") or {}).get("worktree") or {}
     path, branch, base = wt.get("path"), wt.get("branch"), wt.get("base_branch")
     prefix = "docs/superpowers/%s/" % kind
@@ -877,7 +877,7 @@ def documents(s, repo, kind, since=None):
     elif branch and base and git_maybe(repo, "rev-parse", "--verify", "-q", branch):
         found += (git_maybe(repo, "diff", "--name-only", "--diff-filter=A", "%s...%s" % (base, branch))
                   or "").splitlines()
-    elif since:
+    if since:  # merged locally: the branch-vs-base diff is empty then, while the folder may stay (Windows)
         found += (git_maybe(repo, "diff", "--name-only", "--diff-filter=A", since + "..dev") or "").splitlines()
     return sorted(set(os.path.basename(f.strip('"')) for f in found if f.strip('"').startswith(prefix)))
 
