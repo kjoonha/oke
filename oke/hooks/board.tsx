@@ -1,8 +1,8 @@
-// OKe board mod: the /oke:board pane, one row per work session (`oke board --json`, every 10 s
-// while the pane is open, or always in the orchestrator's session). Each row has its level and
-// handoff switches, the macro buttons, go and the orchestrator's last answer. A session turning waiting, blocked or
-// stopped, or a new guess the orchestrator made for it, raises one notification. All decisions live in
-// bin/board.py.
+// OKe board mod: the /oke:board pane, one row per work session (`oke board --json`, every 10 s while the pane is
+// open, or always in the orchestrator's session). Each row shows the state as the runtime reports it, the last
+// message, a held popup, the orchestrator's last message to it, its two switches and a go button. A session turning
+// waiting or stopped raises one notification. The mod also names the orchestrator's session `oke-orchestrator`
+// while work.json registers it, and gives the name up once another session took over. All decisions live in bin/.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -10,35 +10,29 @@ import type { BoardHeader, BoardRow } from '../types'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
-const NOTIFY_STATES = ['waiting', 'blocked', 'stopped']  // the person is needed, or it ended
-
-/** The macro buttons: their label and the words `oke send --macro --from user` puts in the session (typed into a
- * herdr session as the user's own input). */
-export const MACROS: [string, string][] = [
-  ['commit', 'Commit this.'], ['merge', 'Merge this.'], ['review', 'Get a code review of this.']]
-
-/** The level an L button moves a session to: 1, 2, 3, then 1 again. */
-export function nextLevel(level: number): number {
-  return level >= 3 ? 1 : level + 1
-}
+const NOTIFY_STATES = ['waiting', 'stopped']  // the person may be needed, or it ended
+/** The name work sessions know the orchestrator by (bin/launch.py ORCHESTRATOR_NAME). */
+export const ORCHESTRATOR_NAME = 'oke-orchestrator'
+/** The name a former orchestrator takes, giving `oke-orchestrator` up. */
+export const FORMER_NAME = 'former-oke-orchestrator'
 
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
-  header: { orchestrator: 'none', defaults: { level: 1, handoff: false } }, rows: [] }
-const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-2' })
-// each session's state at the last look, so a change into waiting, blocked or stopped notifies once
+  header: { orchestrator: 'none', watching: false, defaults: { before: false, after: false } }, rows: [] }
+const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-3' })
+// each session's state at the last look, so a change into waiting or stopped notifies once
 const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, string>, { shape: 'seen-1' })
-// each session's guess count at the last look, so a new guess notifies once
-const guessed = atom({ plugin: 'oke', key: 'guessed' } as const, {} as Record<string, number>, { shape: 'guessed-1' })
+// whether this session took the orchestrator's name
+const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
 
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
 let looked = false  // a look went through: a name new after it is a session that joined
 let python: string | null = null
 let sessionId: string | null = null
+let workJson: string | null = null  // where work.json is, as `oke where --json` says
 
 const INK = { ink: '#15141b', white: '#f4f1ff', dim: '#8c88a3', accent: '#ff7edb', yellow: '#fede5d', red: '#fe4450', green: '#72f1b8' }
-const STATE_INK: Record<string, string> = { working: INK.green, waiting: INK.yellow, blocked: INK.yellow, stopped: INK.red,
-  idle: INK.dim, done: INK.dim }
+const STATE_INK: Record<string, string> = { busy: INK.green, waiting: INK.yellow, stopped: INK.red, idle: INK.dim }
 
 /** The Python that runs here, found once: python3, else python; null when neither does. */
 async function findPython($: any): Promise<string | null> {
@@ -66,21 +60,39 @@ async function okeRun($: any, args: string[]): Promise<{ ok: boolean, stdout: st
   }
 }
 
-/** OKe's home: $OKE_HOME, else ~/.oke. */
-async function okeHome($: any): Promise<string> {
-  const home = (await $.env.get('OKE_HOME')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))}/.oke`
-  // a Git Bash style /c/x path as c:/x, as core.native_path reads it
-  return String(home).replace(/\\/g, '/').replace(/^\/([a-zA-Z])\//, '$1:/')
+function lastJson(text: string): any {
+  try {
+    return JSON.parse(text.trim().split('\n').pop() || 'null')
+  } catch {
+    return null
+  }
 }
 
-/** Whether this session is OKe's orchestrator (work.json names its session): it looks with the pane closed too. */
-async function isOrchestrator($: any): Promise<boolean> {
-  if (!sessionId) return false
+/** Whether this session is OKe's orchestrator (work.json names its session); null when OKe is not set up here. */
+async function isOrchestrator($: any): Promise<boolean | null> {
+  if (!sessionId) return null
+  if (!workJson) {
+    const r = await okeRun($, ['where', '--json'])
+    workJson = r.ok ? String(lastJson(r.stdout)?.work ?? '').replace(/\\/g, '/') || null : null
+    if (!workJson) return null
+  }
   try {
-    const data = JSON.parse(String(await $.fs.read(`${await okeHome($)}/work.json`.replace(/\\/g, '/'))))
+    const data = JSON.parse(String(await $.fs.read(workJson)))
     return data?.orchestrator?.session === sessionId
   } catch {
-    return false  // no OKe here, or no orchestrator
+    return false  // no work.json yet, or no orchestrator
+  }
+}
+
+/** Take the orchestrator's name while registered; give it up once another session is. */
+async function nameSession($: any, orchestrator: boolean): Promise<void> {
+  const has = await read($, named)
+  if (orchestrator === has) return
+  try {
+    await $.command.run({ command: 'rename', args: orchestrator ? ORCHESTRATOR_NAME : FORMER_NAME })
+    await update($, named, () => orchestrator)
+  } catch {
+    // the session is not idle yet, or ends: the next tick tries again
   }
 }
 
@@ -92,28 +104,20 @@ async function notify($: any, name: string, text: string): Promise<void> {
   }
 }
 
-/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting, blocked or
- * stopped, or that has a new guess. */
+/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting or
+ * stopped. */
 async function look($: any): Promise<void> {
   if (looking) return looking
   looking = (async () => {
     const r = await okeRun($, ['board', '--json'])
-    let b: any = null
-    try {
-      b = JSON.parse(r.stdout.trim().split('\n').pop() || 'null')
-    } catch {
-      // not JSON
-    }
+    const b = lastJson(r.stdout)
     if (!r.ok || !b || !Array.isArray(b.rows)) return
     await update($, work, () => b)
     const before = await read($, seen)
-    const guessesBefore = await read($, guessed)
     const first = !looked && Object.keys(before).length === 0
     looked = true
     const now: Record<string, string> = {}
-    const guessesNow: Record<string, number> = {}
     for (const row of b.rows as BoardRow[]) {
-      guessesNow[row.name] = row.guesses ?? 0
       const was = before[row.name]
       // OKe could not tell what runs: no change, so the state before it still counts
       const unknown = row.state === 'unknown'
@@ -121,16 +125,11 @@ async function look($: any): Promise<void> {
       // the very first look only learns what is there; after it, a session new to the board counts as a change too
       const changed = !unknown && (was !== undefined ? was !== row.state : !first)
       if (changed && NOTIFY_STATES.includes(row.state)) {
-        await notify($, row.name, `${row.state}${row.line ? ` — ${row.line}` : ''}`)
-      }
-      // a session the board already knew, or the very first look: only a later rise counts
-      const had = guessesBefore[row.name] ?? (first || was !== undefined ? guessesNow[row.name] : 0)
-      if (guessesNow[row.name] > had) {
-        await notify($, row.name, `the orchestrator guessed${row.last_answer ? ` — ${row.last_answer.replace(/^guess: /, '')}` : ''}`)
+        const what = row.waiting_for ? ` (${row.waiting_for})` : ''
+        await notify($, row.name, `${row.state}${what}${row.line ? ` — ${row.line}` : ''}`)
       }
     }
     await update($, seen, () => now)
-    await update($, guessed, () => guessesNow)
   })()
   try {
     await looking
@@ -147,13 +146,18 @@ async function act($: any, args: string[]): Promise<string> {
   return r.stdout.trim()
 }
 
+const onOff = (on: boolean) => (on ? 'on' : 'off')
+
 export const register: Register = on => {
-  // as a session starts: learn its id and look every 10 s (while the pane is open, or always in the orchestrator's session)
+  // as a session starts: learn its id; every 10 s keep the orchestrator's name right and look (while the pane is
+  // open, or always in the orchestrator's session)
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     sessionId = await $.session.id()
     $.clock.every(TICK_MS, async () => {
-      if (shown || await isOrchestrator($)) await look($)
+      const orchestrator = await isOrchestrator($)
+      if (orchestrator !== null) await nameSession($, orchestrator)
+      if (shown || orchestrator) await look($)
     })
     return r
   })
@@ -176,17 +180,18 @@ export const register: Register = on => {
     shown = true  // drawn, so open: also after a reload cleared the flag
     const { header, rows } = await read($, work)
     const d = header.defaults
+    const orch = header.orchestrator === 'alive'
+      ? (header.watching ? 'orchestrator watching' : 'orchestrator (not watching)')
+      : header.orchestrator === 'unknown' ? 'orchestrator ? (cannot tell what runs)' : 'no orchestrator'
     const top = (
       <Box flexDirection="row">
-        <Text color={header.orchestrator === 'alive' ? INK.green : header.orchestrator === 'unknown' ? INK.yellow : INK.red}>
-          {header.orchestrator === 'alive' ? 'orchestrator'
-            : header.orchestrator === 'unknown' ? 'orchestrator ? (cannot tell what runs)' : 'no orchestrator'}
-        </Text>
+        <Text color={header.orchestrator === 'alive' && header.watching ? INK.green
+          : header.orchestrator === 'none' ? INK.red : INK.yellow}>{orch}</Text>
         <Text color={INK.dim}>{'  new: '}</Text>
-        <Button key="default-level" label={`L${d.level}`}
-          onPress={() => void act($, ['level', '--default', String(nextLevel(d.level))])} />
-        <Button key="default-handoff" label={`handoff ${d.handoff ? 'on' : 'off'}`}
-          onPress={() => void act($, ['handoff', '--default', d.handoff ? 'off' : 'on'])} />
+        <Button key="default-before" label={`before ${onOff(d.before)}`}
+          onPress={() => void act($, ['switch', '--default', 'before', onOff(!d.before)])} />
+        <Button key="default-after" label={`after ${onOff(d.after)}`}
+          onPress={() => void act($, ['switch', '--default', 'after', onOff(!d.after)])} />
       </Box>
     )
     if (!rows.length) {
@@ -196,22 +201,21 @@ export const register: Register = on => {
       <Box key={`row-${row.name}`} flexDirection="column" marginTop={1}>
         <Box flexDirection="row">
           <Text color={INK.white} bold>{row.name}</Text>
-          <Text color={STATE_INK[row.state] ?? INK.dim}>{`  ${row.state}`}</Text>
-          {row.guesses ? <Text color={INK.accent}>{`  ${row.guesses} ${row.guesses === 1 ? 'guess' : 'guesses'}`}</Text> : ''}
+          <Text color={STATE_INK[row.state] ?? INK.dim}>
+            {`  ${row.state}${row.waiting_for ? ` (${row.waiting_for})` : ''}`}
+          </Text>
         </Box>
         {row.line ? <Text color={INK.dim} wrap="truncate-end">{row.line}</Text> : ''}
-        {row.warning ? <Text color={INK.yellow} wrap="truncate-end">{`! ${row.warning.split('\n')[0]}`}</Text> : ''}
-        {row.last_answer ? <Text color={INK.dim} wrap="truncate-end">{`answered: ${row.last_answer}`}</Text> : ''}
+        {row.held ? <Text color={INK.yellow} wrap="truncate-end">{`held: ${row.held}`}</Text> : ''}
+        {row.orchestrator_said
+          ? <Text color={INK.accent} wrap="truncate-end">{`orchestrator: ${row.orchestrator_said}`}</Text> : ''}
         <Box flexDirection="row">
-          <Button key={`level-${row.name}`} label={`L${row.level}`}
-            onPress={() => void act($, ['level', row.name, String(nextLevel(row.level))])} />
-          <Button key={`handoff-${row.name}`} label={`handoff ${row.handoff ? 'on' : 'off'}`}
-            onPress={() => void act($, ['handoff', row.name, row.handoff ? 'off' : 'on'])} />
-          {MACROS.map(([label, words]) => (
-            <Button key={`${label}-${row.name}`} label={label}
-              onPress={() => void act($, ['send', row.name, '--macro', '--from', 'user', '--', words])} />
-          ))}
-          <Button key={`go-${row.name}`} label="go" onPress={async () => {
+          <Button key={`before-${row.name}`} label={`before ${onOff(row.before)}`}
+            onPress={() => void act($, ['switch', row.name, 'before', onOff(!row.before)])} />
+          <Button key={`after-${row.name}`} label={`after ${onOff(row.after)}`}
+            onPress={() => void act($, ['switch', row.name, 'after', onOff(!row.after)])} />
+          <Button key={`go-${row.name}`} label="go to session" onPress={async () => {
+            // herdr focuses its tab; a background session answers how to attach to it
             const hint = await act($, ['attach', row.name])
             if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: 8000 })
           }} />
@@ -221,4 +225,3 @@ export const register: Register = on => {
     return <Box flexDirection="column" paddingX={1}>{top}{cards}</Box>
   })
 }
-

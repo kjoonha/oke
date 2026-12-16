@@ -132,7 +132,7 @@ class TestBgRuntime(BgBase):
 
     def test_attach_names_the_attach_command(self):
         self.fake({"agents --json": [OUT(json.dumps(ROWS))]})
-        self.assertEqual(self.rt.attach("docs"), "claude attach a2")
+        self.assertEqual(self.rt.attach("docs"), "claude attach docs")
 
     def test_an_npm_shim_starts_the_exe_it_names(self):
         bin_dir = os.path.join(self.tmp, "npm")

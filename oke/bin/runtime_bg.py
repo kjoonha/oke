@@ -167,8 +167,9 @@ class BgRuntime(object):
             raise
 
     def attach(self, name):
-        """A person attaches with `claude attach <id>`; a script cannot do it for them."""
-        return "claude attach %s" % self.agent(name)["pane_id"]
+        """A person attaches with `claude attach <name>`; a script cannot do it for them."""
+        self.agent(name)  # running, or agent_not_found
+        return "claude attach %s" % name
 
     def place_cwd(self, place):
         if os.path.isdir(place):

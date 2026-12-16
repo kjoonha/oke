@@ -1,21 +1,21 @@
-"""The board: one row per work session, read from work.json, the asks, last.json and the log.
+"""The board: one row per work session. Python 3.8 or later.
 
-A row's state is what the runtime reports, judged by nothing else: stopped (not running), waiting (an OKe ask is
-open: a question or permission held for the orchestrator), else herdr's agent_status or `claude agents`' status as
-it is: working, blocked (at a dialog), idle, done. When the live sessions cannot be listed (herdr or `claude agents`
-failed): waiting for an open ask, else unknown; the header's orchestrator is unknown. The line is the ask's first
-line, or at rest (idle, done) the last line of the session's last message as it is ("error: ..." after a turn
-that ended in an error).
+A row shows what is there, judged by nothing else: the state and what it waits for as `claude agents` reports it
+(busy, idle, waiting; stopped when the session does not run; unknown when the sessions cannot be listed), the
+session's last message as it is (from its transcript), a held popup, the two switches, the orchestrator's last
+message to it (a message it sent, or an answer to a held popup, whichever came last) and how to go to it.
 """
 import io
 import json
 import os
 
-import core
 import held
+import transcript
+import watch
 import work
 
 LINE_MAX = 80
+ORCHESTRATOR = "oke-orchestrator"
 
 
 def _first_line(text):
@@ -27,94 +27,74 @@ def _first_line(text):
 
 def _last_line(text):
     lines = [l.strip() for l in (text or u"").splitlines() if l.strip()]
-    return lines[-1] if lines else u""
+    return lines[-1][:LINE_MAX] if lines else u""
 
 
-def _last(name):
-    last = core.read_json(os.path.join(work.session_dir(name), "last.json"), {})
-    return last if isinstance(last, dict) else {}
-
-
-def _ask_line(ask):
+def _held_line(ask):
     payload = ask.get("payload") if isinstance(ask.get("payload"), dict) else {}
     if ask.get("kind") == "permission":
         return _first_line(u"%s wants permission" % (payload.get("tool_name") or "a tool"))
-    questions = payload.get("questions")
-    for q in questions if isinstance(questions, list) else []:
+    for q in payload.get("questions") if isinstance(payload.get("questions"), list) else []:
         if isinstance(q, dict) and q.get("question"):
             return _first_line(q["question"])
     return u"a question"
 
 
-def _answer_line(entry):
-    if entry.get("pass"):
-        return u"passed a question to you"
-    text = entry.get("text") if isinstance(entry.get("text"), str) else u""
-    return (u"guess: " if entry.get("guess") is True else u"") + (_first_line(text) or u"(empty)")
-
-
-def _log(name):
-    """(how many answers were guesses, the orchestrator's last answer in one line or None) from log.jsonl."""
-    count, last = 0, None
+def _last_answer(name):
+    """(time, one line) of the orchestrator's last answer to a held popup, or (None, None)."""
+    last = (None, None)
     try:
         with io.open(os.path.join(work.session_dir(name), "log.jsonl"), encoding="utf-8") as f:
             for line in f:
                 try:
-                    entry = json.loads(line)
+                    e = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(entry, dict):
-                    continue
-                if entry.get("guess") is True:
-                    count += 1
-                if entry.get("by") == "orchestrator" and not entry.get("macro"):
-                    last = _answer_line(entry)[:LINE_MAX]
+                if isinstance(e, dict) and isinstance(e.get("at"), (int, float)):
+                    said = (u"released a held popup to you" if e.get("release")
+                            else u"answered a held popup: %s" % _first_line(e.get("text")))
+                    last = (e["at"], said[:LINE_MAX])
     except (IOError, OSError):
         pass
-    return count, last
+    return last
 
 
-UNKNOWN = object()  # in place of the live agents: they could not be listed
+def _orchestrator_said(name, path):
+    sent, sent_at = transcript.last_from(path, ORCHESTRATOR)
+    answered_at, answered = _last_answer(name)
+    if answered is not None and (sent is None or (sent_at or 0) <= answered_at):
+        return answered
+    return _first_line(sent) if sent is not None else None
+
+
+UNKNOWN = object()  # in place of the rows: the sessions could not be listed
 
 
 def _look():
     try:
-        return work.live_sessions()
+        return watch.agent_rows()
     except work.LookError:
         return UNKNOWN
 
 
-def _agent(record, agents):
-    return next((a for a in agents if work.same_agent(record, a)), None)
-
-
-def _state(name, agent, last, known=True):
-    """(state, line) by the rules in the module text."""
-    asks = held.pending_asks(name) if known is False or agent is not None else []
-    if not known:
-        return ("waiting", _ask_line(asks[0])) if asks else ("unknown", u"")
-    if agent is None:
-        return "stopped", u""
-    if asks:
-        return "waiting", _ask_line(asks[0])
-    status = agent.get("agent_status") or "unknown"
-    if status not in ("idle", "done"):
-        return status, u""  # working or blocked: the last message is an earlier turn's
-    message = last.get("message") if isinstance(last.get("message"), str) else u""
-    if last.get("kind") == "error":
-        return status, (u"error: " + _first_line(message))[:LINE_MAX]
-    return status, _last_line(message)[:LINE_MAX]
-
-
-def _row(data, name, agents):
+def _row(data, name, rows):
     record = work.get_session(data, name)
-    known = agents is not UNKNOWN
-    state, line = _state(name, _agent(record, agents) if known else None, _last(name), known)
-    warning = record.get("warning")
-    guesses, last_answer = _log(name)
-    return {"name": name, "state": state, "line": line, "level": work.level_of(data, name),
-            "handoff": work.handoff_of(data, name), "warning": warning if isinstance(warning, str) else None,
-            "runtime": record.get("runtime"), "guesses": guesses, "last_answer": last_answer}
+    agent = watch.row_of(record, rows) if rows is not UNKNOWN else None
+    state = watch.status_of(agent) if rows is not UNKNOWN else None
+    if rows is UNKNOWN:
+        status, waiting = "unknown", None
+    elif state is None:
+        status, waiting = "stopped", None
+    else:
+        status, waiting = state
+    sid = agent.get("sessionId") if state is not None else None
+    path = transcript.find(sid or record.get("session"))
+    message = transcript.last_message(path)
+    asks = held.pending_asks(name)
+    return {"name": name, "state": status, "waiting_for": waiting, "message": message,
+            "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
+            "before": work.switch_of(data, name, "before"), "after": work.switch_of(data, name, "after"),
+            "orchestrator_said": _orchestrator_said(name, path), "runtime": record.get("runtime")}
 
 
 def rows(data=None, agents=None):
@@ -132,32 +112,35 @@ def header(data=None, agents=None):
     elif agents is UNKNOWN:
         said = "unknown"
     else:
-        said = "alive" if _agent(orch, agents) is not None else "none"
-    return {"orchestrator": said,
-            "defaults": {"level": data["defaults"]["level"], "handoff": data["defaults"]["handoff"]}}
+        said = "alive" if watch.status_of(watch.row_of(orch, agents)) is not None else "none"
+    return {"orchestrator": said, "watching": watch.watching(data), "defaults": dict(data["defaults"])}
 
 
 def board():
-    """The header and the rows from one look at the live sessions."""
+    """The header and the rows from one look at the sessions."""
     data = work.load_work()
     agents = _look()
     return {"header": header(data, agents), "rows": rows(data, agents)}
 
 
+def _on_off(on):
+    return "on" if on else "off"
+
+
 def text(b):
     h = b["header"]
-    out = [u"orchestrator: %s   defaults: level %d, handoff %s" % (
-        h["orchestrator"], h["defaults"]["level"], "on" if h["defaults"]["handoff"] else "off")]
+    out = [u"orchestrator: %s (%s)   new sessions: before %s, after %s" % (
+        h["orchestrator"], "watching" if h["watching"] else "not watching",
+        _on_off(h["defaults"]["before"]), _on_off(h["defaults"]["after"]))]
     if not b["rows"]:
         out.append(u"no work sessions")
     for r in b["rows"]:
+        state = r["state"] + (u" (%s)" % r["waiting_for"] if r["waiting_for"] else u"")
         extra = u""
-        if r["guesses"]:
-            extra += u"  [%d guess%s]" % (r["guesses"], "" if r["guesses"] == 1 else "es")
-        if r["warning"]:
-            extra += u"  [warning: %s]" % _first_line(r["warning"])
-        if r.get("last_answer"):
-            extra += u"  [answered: %s]" % r["last_answer"]
-        out.append(u"%s  %s  L%d  handoff %s  %s%s" % (r["name"], r["state"], r["level"],
-                                                     "on" if r["handoff"] else "off", r["line"], extra))
+        if r["held"]:
+            extra += u"  [held: %s]" % r["held"]
+        if r["orchestrator_said"]:
+            extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
+        out.append(u"%s  %s  before %s  after %s  %s%s" % (r["name"], state, _on_off(r["before"]),
+                                                          _on_off(r["after"]), r["line"], extra))
     return u"\n".join(out)

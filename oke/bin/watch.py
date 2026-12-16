@@ -55,7 +55,8 @@ def agent_rows():
 
 def row_of(record, rows):
     """The row of the session of `record` (by its name or its session id), a running one first; None when none."""
-    mine = [r for r in rows if (record.get("agent") or record.get("name")) == r.get("name")
+    name = record.get("agent") or record.get("name")
+    mine = [r for r in rows if (name and r.get("name") == name)
             or (record.get("session") and r.get("sessionId") == record.get("session"))]
     running = [r for r in mine if work.row_live(r)]
     return (running or mine or [None])[0]

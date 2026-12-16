@@ -1,155 +1,140 @@
 import io
 import json
 import os
+import time
+import unittest
 
 import board
 import core
-import inbox
+import held
+import watch
 import work
+from test_transcript import assistant, peer, text
 from worktestutil import WorkBase, row
 
 
+def live(name, sid, status, waiting=None):
+    r = row(name, sid, state=None, kind="interactive", status=status)
+    if waiting:
+        r["waitingFor"] = waiting
+    return r
+
+
 class BoardBase(WorkBase):
-    def session(self, name="alpha", state="done", last=None, **fields):
-        """A work session; `state` is its live row's (None: not alive); `last` = (kind, message)."""
+    def setUp(self):
+        super(BoardBase, self).setUp()
+        self.conf = self.path("claude-config")
+        os.environ["CLAUDE_CONFIG_DIR"] = self.conf
+        self.agents = []
+
+    def session(self, name="alpha", status="idle", waiting=None, entries=None, **fields):
+        """A work session; `status` is its live row's (None: not running); `entries` its transcript."""
         with core.locked("work"):
             data = work.load_work()
-            data["sessions"][name] = work.new_record(data, session="s-" + name, runtime="bg", **fields)
+            fields.setdefault("runtime", "bg")
+            data["sessions"][name] = work.new_record(data, agent=name, session="s-" + name, **fields)
             work.save_work(data)
-        self.agents = getattr(self, "agents", [])
-        if state is not None:
-            self.agents.append(row(name, "s-" + name, state=state))
+        if status is not None:
+            self.agents.append(live(name, "s-" + name, status, waiting))
         self.fake_agents(self.agents)
-        if last is not None:
-            core.write_json_atomic(os.path.join(work.session_dir(name), "last.json"),
-                                   {"at": 1, "kind": last[0], "message": last[1]})
+        if entries is not None:
+            folder = os.path.join(self.conf, "projects", "C--w")
+            os.makedirs(folder, exist_ok=True)
+            with io.open(os.path.join(folder, "s-%s.jsonl" % name), "w", encoding="utf-8") as f:
+                for e in entries:
+                    f.write(json.dumps(e, ensure_ascii=False) + u"\n")
 
     def one(self, name="alpha"):
         return next(r for r in board.rows() if r["name"] == name)
 
 
 class TestRows(BoardBase):
-    def test_state_waiting_on_open_ask(self):
-        self.session(state="working", level=2, handoff=True)
-        inbox.open_ask("alpha", "question", {"questions": [{"question": u"어떤 색?\nmore", "options": []}]})
+    def test_the_state_as_claude_agents_reports_it(self):
+        self.session("a", "busy")
+        self.session("b", "idle")
+        self.session("c", "waiting", "permission prompt")
+        self.session("d", None)
+        got = dict((r["name"], (r["state"], r["waiting_for"])) for r in board.rows())
+        self.assertEqual(got, {"a": ("busy", None), "b": ("idle", None), "c": ("waiting", "permission prompt"),
+                               "d": ("stopped", None)})
+
+    def test_the_last_message_as_it_is(self):
+        self.session(entries=[assistant("m1", text(u"I wrote the design.\n\nDo you approve this design?"))])
         r = self.one()
-        self.assertEqual(r["state"], "waiting")
-        self.assertEqual(r["line"], u"어떤 색?")
-        self.assertEqual((r["level"], r["handoff"], r["runtime"]), (2, True, "bg"))
-        self.assertEqual(sorted(r), sorted(["name", "state", "line", "level", "handoff", "warning", "runtime",
-                                            "guesses", "last_answer"]))
-        # a permission ask waits too
-        self.session("beta", state="working")
-        inbox.open_ask("beta", "permission", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertEqual(self.one("beta")["state"], "waiting")
-        self.assertIn("Bash", self.one("beta")["line"])
+        self.assertEqual(r["message"], u"I wrote the design.\n\nDo you approve this design?")
+        self.assertEqual(r["line"], u"Do you approve this design?")
+        self.assertEqual(r["state"], "idle")  # a question mark is no state of its own
 
-    def test_a_question_mark_is_no_state(self):
-        # the board shows what the runtime says; the last message's last line is text, not a judgment
-        self.session(last=("turn-end", u"I wrote the design.\n\nShall I go on with the plan?\n\n"))
-        self.assertEqual((self.one()["state"], self.one()["line"]), ("idle", "Shall I go on with the plan?"))
-        self.session("beta", last=("turn-end", u"설계를 썼습니다.\n진행할까요？"))
-        self.assertEqual(self.one("beta")["state"], "idle")
-        self.session("gamma", state="working", last=("turn-end", "Done?"))
-        self.assertEqual((self.one("gamma")["state"], self.one("gamma")["line"]), ("working", ""))
+    def test_the_switches(self):
+        work.set_switch(None, "after", True)
+        self.session("a", before=True)
+        self.session("b", runtime="herdr")
+        a, b = board.rows()
+        self.assertEqual((a["before"], a["after"], a["runtime"]), (True, True, "bg"))
+        self.assertEqual((b["before"], b["after"], b["runtime"]), (False, True, "herdr"))
 
-    def test_state_idle_shows_the_last_line(self):
-        long = "x" * 100
-        self.session(last=("turn-end", "Summary.\nAll tests pass."), warning="uncommitted changes after the macro:\n M a")
-        r = self.one()
-        self.assertEqual((r["state"], r["line"]), ("idle", "All tests pass."))
-        self.assertIn("uncommitted", r["warning"])
-        self.session("beta", last=("turn-end", long))
-        self.assertEqual(self.one("beta")["line"], "x" * 80)
-        self.session("gamma")  # no last message at all
-        self.assertEqual((self.one("gamma")["state"], self.one("gamma")["line"]), ("idle", ""))
+    def test_a_held_popup(self):
+        self.session(status="busy")
+        held.open_ask("alpha", "question", {"questions": [{"question": "Which color?"}]})
+        self.assertEqual(self.one()["held"], "Which color?")
+        self.session("beta", status="waiting", waiting="permission prompt")
+        held.open_ask("beta", "permission", {"tool_name": "Bash", "tool_input": {"command": "x"}})
+        self.assertEqual(self.one("beta")["held"], "Bash wants permission")
+        self.session("gamma")
+        self.assertIsNone(self.one("gamma")["held"])
 
-    def test_herdr_done_is_done(self):
-        self.session(state=None, agent="alpha", last=("turn-end", "Finished."))
-        self.herdr_agents([{"name": "alpha", "pane_id": "w1:p1", "agent_status": "done"}])
-        self.assertEqual((self.one()["state"], self.one()["line"]), ("done", "Finished."))
-
-    def test_not_running_is_stopped(self):
-        self.session(state=None, last=("turn-end", "Go on?"))
-        inbox.open_ask("alpha", "question", {"questions": [{"question": "Which?"}]})
-        self.assertEqual(self.one()["state"], "stopped")
-
-    def test_state_blocked_at_a_dialog(self):
-        # a permission dialog the orchestrator did not answer: claude agents says blocked
-        self.session(state="blocked", last=("turn-end", "Earlier report."))
-        self.assertEqual((self.one()["state"], self.one()["line"]), ("blocked", ""))
-
-    def test_an_error_turn_is_shown_not_judged(self):
-        self.session(state="done", last=("error", "rate limited"))
-        self.assertEqual((self.one()["state"], self.one()["line"]), ("idle", "error: rate limited"))
-        self.session("beta", state="working", last=("error", "rate limited"))
-        self.assertEqual(self.one("beta")["state"], "working")
-        self.session("gamma", state="blocked", last=("error", "rate limited"))
-        self.assertEqual(self.one("gamma")["state"], "blocked")
-
-    def test_guesses_counted(self):
-        self.session()
-        work.log_event("alpha", {"by": "orchestrator", "text": "a", "guess": True})
-        work.log_event("alpha", {"by": "orchestrator", "text": "b", "guess": False})
-        work.log_event("alpha", {"by": "user", "macro": True, "text": "Commit this."})
-        work.log_event("alpha", {"by": "orchestrator", "text": "c", "guess": True})
-        with io.open(os.path.join(work.session_dir("alpha"), "log.jsonl"), "a", encoding="utf-8") as f:
-            f.write(u"not json\n")
-        self.assertEqual(self.one()["guesses"], 2)
+    def test_the_orchestrators_last_message_by_message_or_answer(self):
+        self.session(entries=[peer("oke-orchestrator", u"Approved.\nGo on.", "2026-12-16T02:00:00.000Z"),
+                              peer("someone", "hi", "2026-12-16T03:00:00.000Z")])
+        self.assertEqual(self.one()["orchestrator_said"], u"Approved.")
+        ask = held.open_ask("alpha", "permission", {})
+        work.answer("alpha", ask, "allow")  # now: later than the message
+        self.assertEqual(self.one()["orchestrator_said"], u"answered a held popup: allow")
+        ask = held.open_ask("alpha", "permission", {})
+        work.release("alpha", ask)
+        self.assertEqual(self.one()["orchestrator_said"], u"released a held popup to you")
         self.session("beta")
-        self.assertEqual(self.one("beta")["guesses"], 0)
-
-    def test_last_answer(self):
-        self.session()
-        self.assertIsNone(self.one()["last_answer"])
-        work.log_event("alpha", {"by": "orchestrator", "text": u"Blue\nmore", "guess": False})
-        self.assertEqual(self.one()["last_answer"], "Blue")
-        work.log_event("alpha", {"by": "orchestrator", "text": "x" * 200, "guess": True})
-        work.log_event("alpha", {"by": "user", "macro": True, "text": "Commit this."})
-        last = self.one()["last_answer"]
-        self.assertTrue(last.startswith("guess: x"))
-        self.assertEqual(len(last), board.LINE_MAX)
-        work.log_event("alpha", {"by": "orchestrator", "ask": "a1", "pass": True, "text": "", "guess": False})
-        self.assertEqual(self.one()["last_answer"], "passed a question to you")
-        self.assertIn("answered: passed a question to you", board.text(board.board()))
+        self.assertIsNone(self.one("beta")["orchestrator_said"])
 
 
 class TestHeader(BoardBase):
-    def test_header_without_orchestrator(self):
+    def test_header(self):
         self.session()
-        h = board.header()
-        self.assertEqual(h, {"orchestrator": "none", "defaults": {"level": 1, "handoff": False}})
-        # registered but not alive is none too
+        self.assertEqual(board.header(), {"orchestrator": "none", "watching": False,
+                                          "defaults": {"before": False, "after": False}})
         with core.locked("work"):
             data = work.load_work()
             data["orchestrator"] = {"session": "s-o"}
-            data["defaults"] = {"level": 3, "handoff": True}
             work.save_work(data)
-        self.assertEqual(board.header()["orchestrator"], "none")
-        self.agents.append(row("orch", "s-o"))
+        work.set_switch(None, "before", True)
+        self.agents.append(live("whatever-name", "s-o", "busy"))
         self.fake_agents(self.agents)
-        self.assertEqual(board.header(), {"orchestrator": "alive", "defaults": {"level": 3, "handoff": True}})
+        watch.beat("s-o")
+        self.assertEqual(board.header(), {"orchestrator": "alive", "watching": True,
+                                          "defaults": {"before": True, "after": False}})
 
     def test_board_cli(self):
-        self.session(last=("turn-end", "Shall I?"), level=2)
+        self.session(entries=[assistant("m", text("Shall I?"))], before=True)
         self.assertEqual(self.cli("board", "--json"), 0)
         got = json.loads(self.out)
         self.assertEqual(got["header"]["orchestrator"], "none")
         self.assertEqual([(r["name"], r["state"]) for r in got["rows"]], [("alpha", "idle")])
         self.assertEqual(self.cli("board"), 0)
-        self.assertIn("orchestrator: none", self.out)
-        self.assertIn("alpha  idle", self.out)
-        self.assertIn("Shall I?", self.out)
+        self.assertIn("orchestrator: none (not watching)   new sessions: before off, after off", self.out)
+        self.assertIn("alpha  idle  before on  after off  Shall I?", self.out)
 
+
+class TestWhere(BoardBase):
+    def test_where_names_work_json(self):
+        self.assertEqual(self.cli("where", "--json"), 0)
+        got = json.loads(self.out)
+        self.assertEqual(os.path.normcase(got["work"]), os.path.normcase(os.path.join(self.home, "work.json")))
+        self.assertEqual(os.path.normcase(got["home"]), os.path.normcase(self.home))
 
 
 class TestUnknown(BoardBase):
-    """`claude agents` or herdr failed: the board still shows levels, warnings, guesses and asks."""
-
     def test_rows_and_header_say_unknown(self):
-        self.session(state="working", warning="uncommitted changes after the macro:\n M a")
-        self.session("beta", state="working", level=2)
-        inbox.open_ask("beta", "question", {"questions": [{"question": "Which?", "options": []}]})
+        self.session(entries=[assistant("m", text("Done."))])
         with core.locked("work"):
             data = work.load_work()
             data["orchestrator"] = {"session": "s-o"}
@@ -157,17 +142,9 @@ class TestUnknown(BoardBase):
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
         b = board.board()
         self.assertEqual(b["header"]["orchestrator"], "unknown")
-        rows = dict((r["name"], r) for r in b["rows"])
-        self.assertEqual(rows["alpha"]["state"], "unknown")
-        self.assertIn("uncommitted", rows["alpha"]["warning"])
-        self.assertEqual((rows["beta"]["state"], rows["beta"]["line"], rows["beta"]["level"]), ("waiting", "Which?", 2))
-        self.assertEqual(self.cli("board", "--json"), 0, self.err)
-        self.assertEqual(json.loads(self.out)["header"]["orchestrator"], "unknown")
-        self.assertEqual(self.cli("board"), 0, self.err)
-        self.assertIn("orchestrator: unknown", self.out)
-        self.assertIn("alpha  unknown", self.out)
+        r = b["rows"][0]
+        self.assertEqual((r["state"], r["message"]), ("unknown", "Done."))
 
 
 if __name__ == "__main__":
-    import unittest
     unittest.main()

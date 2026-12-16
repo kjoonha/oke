@@ -1,27 +1,31 @@
 /** One work session's row on the board (`oke board --json`, bin/board.py). */
 export type BoardRow = {
   name: string
-  /** What the runtime reports, judged by nothing else: stopped (not running), waiting (an OKe ask is open), else
-   * herdr's agent_status or `claude agents`' status: working, blocked (at a dialog), idle, done. unknown: OKe could
-   * not list the running sessions (herdr or `claude agents` failed) and no ask is open. */
-  state: 'working' | 'waiting' | 'blocked' | 'idle' | 'done' | 'stopped' | 'unknown'
-  /** waiting: the ask's first line; idle or done: the last line of the session's last message as it is ("error: "
-   * and its first line after a turn that ended in an error); otherwise empty (80 characters at most). */
+  /** As `claude agents` reports it: busy, idle, waiting; stopped when the session does not run; unknown when OKe
+   * could not list the sessions. */
+  state: 'busy' | 'idle' | 'waiting' | 'stopped' | 'unknown'
+  /** What a waiting session waits for, as `claude agents` says it ("permission prompt", "input needed"...). */
+  waiting_for: string | null
+  /** The session's last message as it is (its transcript). */
+  message: string
+  /** The last non-empty line of `message` (80 characters at most). */
   line: string
-  level: number
-  handoff: boolean
-  /** Set by the check after a macro: the worktree holds uncommitted changes. */
-  warning: string | null
+  /** The first held popup in one line: its question, or "<tool> wants permission"; null when none is held. */
+  held: string | null
+  before: boolean
+  after: boolean
+  /** The orchestrator's last message to the session in one line: a message it sent, or its answer to a held
+   * popup, whichever came last; null before its first. */
+  orchestrator_said: string | null
   runtime: string | null
-  /** How many of the orchestrator's answers were guesses. */
-  guesses: number
-  /** The orchestrator's last answer for the session in one line ("guess: " first for a guess; "passed a question to
-   * you" for a hand-back), 80 characters at most; null before its first. */
-  last_answer: string | null
 }
 
-/** The board's top line: whether an orchestrator runs, and the defaults of new sessions. */
-export type BoardHeader = { orchestrator: 'alive' | 'none' | 'unknown'; defaults: { level: number; handoff: boolean } }
+/** The board's top line: whether an orchestrator runs and watches, and the switches of new sessions. */
+export type BoardHeader = {
+  orchestrator: 'alive' | 'none' | 'unknown'
+  watching: boolean
+  defaults: { before: boolean; after: boolean }
+}
 
 declare module 'claude-code' {
   interface PluginState {
@@ -30,8 +34,8 @@ declare module 'claude-code' {
       work: Shaped<{ header: BoardHeader, rows: BoardRow[] }>
       /** The board mod's state per work session at its last look, so a change notifies once. */
       seen: Shaped<Record<string, string>>
-      /** Each work session's guess count at the board mod's last look, so a new guess notifies once. */
-      guessed: Shaped<Record<string, number>>
+      /** Whether this session took the name oke-orchestrator. */
+      named: Shaped<boolean>
     }
   }
 }

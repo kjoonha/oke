@@ -62,6 +62,9 @@ def build_parser():
     lk = sub.add_parser("look", help="a work session's state, held popups and last message")
     lk.add_argument("name")
     lk.set_defaults(func=cmd_look)
+    wh = sub.add_parser("where", help="where OKe keeps its files")
+    wh.add_argument("--json", action="store_true")
+    wh.set_defaults(func=cmd_where)
     bd = sub.add_parser("board", help="one row per work session: its state, level and handoff")
     bd.add_argument("--json", action="store_true")
     bd.set_defaults(func=cmd_board)
@@ -109,6 +112,12 @@ def cmd_watch(args):
 
 def cmd_look(args):
     say(watch.look(args.name))
+    return 0
+
+
+def cmd_where(args):
+    paths = {"home": core.oke_home(), "work": work.work_path()}
+    say(json.dumps(paths) if args.json else "\n".join("%s: %s" % kv for kv in sorted(paths.items())))
     return 0
 
 
