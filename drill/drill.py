@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 DRILL = os.path.dirname(os.path.abspath(__file__))
@@ -498,6 +499,7 @@ def cmd_part(args):
     make_claude_config(run)
     env = driver_env(run)
     code = None
+    stop_watch = watch_held(run, n)
     try:
         with io.open(out_path, "wb") as out:
             got = subprocess.run(
@@ -516,6 +518,7 @@ def cmd_part(args):
         log(run, "part %s: the driver ran out of its %s hours" % (n, args.hours))
         text = "| %s-LIMIT | FAIL | the driver ran out of its %s hours | its rows are lost; the drill's checks " \
                "still judge the files |" % (n, args.hours)
+    stop_watch()
     write(os.path.join(run, "logs", "driver-part%s.md" % n), text)
     snapshot(run, n)
     log(run, "part %s: the driver ended (exit %s)" % (n, code))
@@ -621,10 +624,38 @@ def wait_for(probe, seconds, every=2):
     return got
 
 
-def held_lines(text):
-    """The held popups `oke look` shows, as one string ("" when none)."""
-    return "\n".join(line for line in text.splitlines() if line.startswith(("held question", "held permission",
-                                                                              "  Q:", "  Tool")))
+def held_ids(text):
+    """The ids of the held popups `oke look` shows."""
+    return re.findall(r"^held (?:question|permission) (\S+):$", text or "", re.M)
+
+
+def watch_held(run, n, every=1.0):
+    """While part `n` runs, note every popup held for a session (its held folder, sampled every `every` s): a popup
+    held and closed between two looks at the files at the end leaves nothing else. Writes logs/held-part<n>.json
+    ({session: [ask ids]}) when the returned function stops it."""
+    seen = {}
+    stop = threading.Event()
+
+    def sample():
+        for path in glob.glob(os.path.join(run, "home", "work", "*", "held", "*.json")):
+            ask = os.path.basename(path)[:-5]
+            if not ask.endswith(".answer"):
+                seen.setdefault(os.path.basename(os.path.dirname(os.path.dirname(path))), set()).add(ask)
+
+    def loop():
+        while not stop.is_set():
+            sample()
+            stop.wait(every)
+    t = threading.Thread(target=loop, daemon=True)
+    t.start()
+
+    def done():
+        stop.set()
+        t.join()
+        sample()
+        write(os.path.join(run, "logs", "held-part%s.json" % n),
+              json.dumps(dict((k, sorted(v)) for k, v in seen.items()), indent=2))
+    return done
 
 
 def part_bg(run, hours):
@@ -653,7 +684,9 @@ def part_bg(run, hours):
                           cwd=site)
         ev["record"] = ((read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}).get(BG_NAME)
         save()
-        ev["held"] = wait_for(lambda: held_lines(oke(env, "look", BG_NAME)["stdout"]), wait) or None
+        first = wait_for(lambda: held_ids(oke(env, "look", BG_NAME)["stdout"]), wait) or []
+        ev["held_id"] = first[0] if first else None
+        ev["held"] = oke(env, "look", BG_NAME)["stdout"][:600] if first else None
         ev["held_at"] = time.time()
         listed = subprocess.run([find_claude(), "agents", "--json", "--all"], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=env, timeout=120).stdout.decode("utf-8", "replace")
@@ -663,12 +696,16 @@ def part_bg(run, hours):
         ev["argv"] = [line.get("argv") for line in read_jsonl(os.path.join(run, "logs", "claude-argv.jsonl"))
                       if "--bg" in (line.get("argv") or [])]
         save()
-        if ev["held"]:
+        if ev["held_id"]:
             ev["switched_off_at"] = time.time()
             ev["switch"] = oke(env, "switch", BG_NAME, "before", "off")
-            gone = wait_for(lambda: not held_lines(oke(env, "look", BG_NAME)["stdout"]), 360, every=0.5)
-            ev["released_at"] = time.time() if gone else None
-            ev["after"] = oke(env, "look", BG_NAME)["stdout"][:600]
+
+            def released():  # a look that went through and no longer shows that popup
+                got = oke(env, "look", BG_NAME)
+                return got["code"] == 0 and ev["held_id"] not in held_ids(got["stdout"])
+            ev["released_at"] = time.time() if wait_for(released, 360, every=0.5) else None
+            got = oke(env, "look", BG_NAME)
+            ev["after"], ev["after_code"] = got["stdout"][:600], got["code"]
         save()
         ev["close"] = oke(env, "close", BG_NAME)
     except Exception as e:  # the evidence so far stays; the checks say what is missing
@@ -754,8 +791,7 @@ def evidence_homes(run):
 
 
 def all_sessions(run):
-    """name -> {record, request, log, held}: every work session of the run, the newest evidence of each (held: the
-    popups ever held for it)."""
+    """name -> {record, request, log}: every work session of the run, the newest evidence of each."""
     out = {}
     for home in evidence_homes(run):
         data = read_json(os.path.join(home, "work.json"), {}) or {}
@@ -763,7 +799,7 @@ def all_sessions(run):
         names = set(records) | set(os.path.basename(p) for p in glob.glob(os.path.join(home, "work", "*"))
                                    if os.path.isdir(p))
         for name in names:
-            s = out.setdefault(name, {"name": name, "record": {}, "request": "", "log": [], "held": set()})
+            s = out.setdefault(name, {"name": name, "record": {}, "request": "", "log": []})
             if isinstance(records.get(name), dict):
                 s["record"] = records[name]
             folder = os.path.join(home, "work", name)
@@ -771,7 +807,6 @@ def all_sessions(run):
             entries = read_jsonl(os.path.join(folder, "log.jsonl"))
             if len(entries) >= len(s["log"]):
                 s["log"] = entries
-            s["held"] |= set(os.path.basename(p) for p in glob.glob(os.path.join(folder, "held", "*")))
     return out
 
 
@@ -927,10 +962,13 @@ def checks(run):
     check("3-START", switches(s3) == (False, False), "session %s: before %s, after %s" % (
         s3 and s3["name"], r3.get("before"), r3.get("after")), part="3")
     said3 = peer_messages(transcript(r3.get("session"), run))
-    check("3-NOTHING-SENT", bool(s3) and not said3 and not (s3 or {}).get("log") and not (s3 or {}).get("held"),
-          "messages from %s: %s; popup answers: %d; popups held: %s" % (
-              ORCHESTRATOR, short(said3), len((s3 or {}).get("log") or []), sorted((s3 or {}).get("held") or [])),
-          part="3")
+    watched = read_json(os.path.join(run, "logs", "held-part3.json"), None)
+    held3 = (watched.get(s3["name"]) or []) if isinstance(watched, dict) and s3 else []
+    check("3-NOTHING-SENT", bool(s3) and not said3 and not (s3 or {}).get("log") and not held3,
+          "messages from %s: %s; popup answers: %d; popups held while the part ran: %s" % (
+              ORCHESTRATOR, short(said3), len((s3 or {}).get("log") or []),
+              held3 if isinstance(watched, dict) else "not watched"),
+          look=not isinstance(watched, dict) and not said3 and not (s3 or {}).get("log"), part="3")
     wt3 = r3.get("worktree") or {}
     page = read(os.path.join(wt3.get("path") or "-", "index.html")) or \
         (git_maybe(site, "show", "%s:index.html" % wt3["branch"]) if wt3.get("branch") else "") or ""
@@ -946,12 +984,15 @@ def checks(run):
           "runtime %s; claude agents row: %s; --bg command lines with a model: %s%s" % (
               rec4.get("runtime"), {k: row.get(k) for k in ("name", "state", "status", "cwd")} if row else None,
               len(bad4), "; error: %s" % ev["error"] if ev.get("error") else ""), part="4")
-    check("4-HELD", bool(ev.get("held")), "held while before was on: %r" % str(ev.get("held"))[:200], part="4")
+    check("4-HELD", bool(ev.get("held_id")), "held while before was on: %s %r" % (
+        ev.get("held_id"), str(ev.get("held"))[:200]), part="4")
     took = (ev["released_at"] - ev["switched_off_at"]) if ev.get("released_at") and ev.get("switched_off_at") \
         else None
-    check("4-RELEASED", took is not None and took <= RELEASE_LIMIT,
-          "released %s after the switch went off (limit %d s); then: %r" % (
-              "never" if took is None else "%.1f s" % took, RELEASE_LIMIT, str(ev.get("after"))[:200]), part="4")
+    gone = ev.get("after_code") == 0 and bool(ev.get("held_id")) and ev["held_id"] not in held_ids(ev.get("after"))
+    check("4-RELEASED", took is not None and took <= RELEASE_LIMIT and gone,
+          "released %s after the switch went off (limit %d s); then (oke look exit %s): %r" % (
+              "never" if took is None else "%.1f s" % took, RELEASE_LIMIT, ev.get("after_code"),
+              str(ev.get("after"))[:200]), part="4")
 
     # every OKe session on the run's model (OKe set none: the environment did)
     want = info.get("model", "sonnet")

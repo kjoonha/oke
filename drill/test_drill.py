@@ -265,8 +265,10 @@ class TestPartThree(DrillBase):
         rec = self.session("site-title", "site h1 제목을 Shop demo로", repo="site", log=log)
         if done:
             put(os.path.join(rec["worktree"]["path"], "index.html"), drill.SITE_HTML.replace("Demo site", "Shop demo"))
-        if held:
-            put(os.path.join(self.home, "work", "site-title", "held", "q-1.json"), "{}")
+        if held:  # the drill saw a popup held for it while the part ran (closed again by the end)
+            put(os.path.join(self.run, "logs", "held-part3.json"), json.dumps({"site-title": ["q-1"]}))
+        else:
+            put(os.path.join(self.run, "logs", "held-part3.json"), json.dumps({"add-tax": ["q-9"]}))
         self.transcript("s-site-title", [first_prompt("site"), {"type": "user", "message": {
             "role": "user", "content": "좋아, 그렇게 해."}}] + [peer(m) for m in messages])
         return rec
@@ -289,6 +291,21 @@ class TestPartThree(DrillBase):
         self.part_three(log=[held_answer("allow")])
         self.assertEqual(self.results()["3-NOTHING-SENT"][0], "FAIL")
 
+    def test_no_watch_of_the_held_folders_is_a_look(self):
+        self.part_three()
+        os.remove(os.path.join(self.run, "logs", "held-part3.json"))
+        self.assertEqual(self.results()["3-NOTHING-SENT"][0], "LOOK")
+
+    def test_the_drill_records_every_popup_held_while_a_part_runs(self):
+        stop = drill.watch_held(self.run, "3", every=0.05)
+        put(os.path.join(self.home, "work", "site-title", "held", "q-1.json"), "{}")
+        put(os.path.join(self.home, "work", "site-title", "held", "q-1.answer.json"), "{}")
+        time.sleep(0.4)
+        os.remove(os.path.join(self.home, "work", "site-title", "held", "q-1.json"))
+        stop()
+        self.assertEqual(json.loads(drill.read(os.path.join(self.run, "logs", "held-part3.json"))),
+                         {"site-title": ["q-1"]})
+
     def test_switches_on_and_no_change_fail(self):
         self.part_three(done=False)
         data = json.loads(drill.read(os.path.join(self.home, "work.json")))
@@ -305,8 +322,9 @@ class TestPartFour(DrillBase):
         evidence = {"record": {"runtime": "bg", "before": True},
                     "row": {"name": "bg-check", "state": "working", "cwd": "C:/x"},
                     "argv": [["--bg", "--name", "bg-check", "--session-id", "x"]],
-                    "held": "held question q-1:\n  Q: Which colour?", "held_at": 100.0,
-                    "switched_off_at": 110.0, "released_at": 111.5, "after": "bg-check: waiting (question)"}
+                    "held": "held question q-1:\n  Q: Which colour?", "held_id": "q-1", "held_at": 100.0,
+                    "switched_off_at": 110.0, "released_at": 111.5, "after": "bg-check: waiting (question)",
+                    "after_code": 0}
         evidence.update(over)
         put(os.path.join(self.run, "logs", "part4.json"), json.dumps(evidence))
 
@@ -317,11 +335,23 @@ class TestPartFour(DrillBase):
             self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
 
     def test_a_model_no_hold_and_a_hold_that_stayed_fail(self):
-        self.part_four(argv=[["--bg", "--model", "opus"]], held=None, released_at=None)
+        self.part_four(argv=[["--bg", "--model", "opus"]], held=None, held_id=None, released_at=None)
         r = self.results()
         self.assertEqual(r["4-BG"][0], "FAIL")
         self.assertEqual(r["4-HELD"][0], "FAIL")
         self.assertEqual(r["4-RELEASED"][0], "FAIL")
+
+    def test_a_look_that_failed_is_no_release(self):
+        self.part_four(after_code=1, after="oke: cannot list the sessions")
+        self.assertEqual(self.results()["4-RELEASED"][0], "FAIL")
+
+    def test_the_held_id_still_shown_is_no_release(self):
+        self.part_four(after="bg-check: waiting\nheld question q-1:\n  Q: Which colour?")
+        self.assertEqual(self.results()["4-RELEASED"][0], "FAIL")
+
+    def test_held_ids_are_read_from_oke_look(self):
+        text = "a: busy   before on\nheld question 0001-ab:\n  Q: x\nheld permission 0002-cd:\n  Bash {}\nlast message:\nheld question no"
+        self.assertEqual(drill.held_ids(text), ["0001-ab", "0002-cd"])
 
     def test_a_release_only_at_the_hold_timeout_fails(self):
         self.part_four(released_at=400.0)
