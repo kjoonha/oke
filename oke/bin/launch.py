@@ -205,16 +205,19 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
             return False
 
     def save(sid=None):
+        """The first save makes the record; a later one (the runtime's session id) updates it, keeping what changed
+        meanwhile (`oke level`, `oke handoff`, a warning)."""
         with core.locked("work"):
             data = work.load_work()
-            record = work.new_record(
-                data, agent=name, request=request, path=path, repo=top, worktree=wt,
-                runtime=rt.name, session=sid or session, cwd=cwd,
-                started=time.strftime("%Y-%m-%dT%H:%M:%S"))
-            if level is not None:
-                record["level"] = level
-            if handoff is not None:
-                record["handoff"] = handoff
+            record = data["sessions"].get(name)
+            if not isinstance(record, dict):
+                record = work.new_record(data, started=time.strftime("%Y-%m-%dT%H:%M:%S"))
+                if level is not None:
+                    record["level"] = level
+                if handoff is not None:
+                    record["handoff"] = handoff
+            record.update(agent=name, request=request, path=path, repo=top, worktree=wt, runtime=rt.name,
+                          session=sid or session, cwd=cwd)
             data["sessions"][name] = record
             work.save_work(data)
             box["record"] = record

@@ -345,6 +345,24 @@ class TestStart(LaunchBase):
             env = json.load(f)["env"]
         self.assertEqual((env["OKE_WORK"], env["OKE_HOME"]), ("a", self.home))
 
+    def test_a_change_made_while_it_starts_stays(self):
+        # the record is saved once the runtime knows the name; `oke level` / `oke handoff` may run before start ends
+        def slow(name, place, argv, prompt, trusted, registered=lambda: None):
+            registered()
+            work.set_level("a", 3)
+            work.set_handoff("a", True)
+            with core.locked("work"):
+                data = work.load_work()
+                data["sessions"]["a"]["warning"] = "w"
+                work.save_work(data)
+            return {"pane_id": "p", "agent_session": {"value": "real-sid"}}
+        self.rt.start = slow
+        rec = launch.start("a", "r", path=self.git_repo("r"), level=2)
+        saved = work.load_work()["sessions"]["a"]
+        self.assertEqual((saved["level"], saved["handoff"], saved["warning"]), (3, True, "w"))
+        self.assertEqual(saved["session"], "real-sid")
+        self.assertEqual((rec["level"], rec["session"]), (3, "real-sid"))
+
     def test_level_and_handoff(self):
         work.set_level(None, 2)
         rec = launch.start("a", "r", path=self.git_repo("r"), handoff=True)
