@@ -126,6 +126,7 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
     wt = None
     cwd = path
     place = None
+    had = {}  # what was there before this start: its branch, a checkout of it
 
     def roll_back():
         """Undo what this start made, so the same name can be tried again."""
@@ -138,11 +139,14 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
                         rt.close_spare(wt["spare"], top)
                 except (HerdrError, OSError, ValueError):
                     pass
-                try:
-                    runtime_herdr.git_worktree_remove(wt["path"], top)
-                except (HerdrError, OSError):
-                    pass
-                runtime_herdr.git("-C", top, "branch", "-D", wt["branch"])
+                if not had["checkout"]:  # a checkout this start reused is the user's: it stays
+                    try:
+                        runtime_herdr.git_worktree_remove(wt["path"], top)
+                    except (HerdrError, OSError):
+                        pass
+                # only a branch this start made, and never one still checked out somewhere
+                if not had["branch"] and not any(on == wt["branch"] for _, on in runtime_herdr.worktree_list(top)):
+                    runtime_herdr.git("-C", top, "branch", "-D", wt["branch"])
             elif place and hasattr(rt, "close"):
                 try:
                     rt.close(place)
@@ -159,8 +163,12 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
     try:
         if worktree == "new" or (worktree == "auto" and top):
             base = current_branch(top)
-            made = rt.worktree_create(top, "oke/" + name, name, start=base)
-            wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": "oke/" + name,
+            branch = "oke/" + name
+            had["branch"] = runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet",
+                                              "refs/heads/" + branch)[0] == 0
+            had["checkout"] = runtime_herdr.checkout_of(top, branch) is not None
+            made = rt.worktree_create(top, branch, name, start=base)
+            wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
                   "base_branch": base, "spare": made.get("spare")}
             cwd = made["path"]
         sdir = work.session_dir(name)

@@ -251,6 +251,44 @@ class TestStart(LaunchBase):
         launch.start("a", "r", path=repo)
         self.assertIn("a", work.load_work()["sessions"])
 
+    def test_failed_start_keeps_a_branch_it_did_not_make(self):
+        repo = self.git_repo("r")
+        self.git(repo, "branch", "oke/a")
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "later")  # oke/a stays behind: unmerged-looking work
+
+        def boom(*a, **k):
+            raise OSError("no herdr")
+        self.rt.start = boom
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertEqual(launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet",
+                                                  "refs/heads/oke/a")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(repo, ".claude", "worktrees", "oke-a")))
+
+    def test_failed_start_keeps_a_checkout_it_reused(self):
+        repo = self.git_repo("r")
+        mine = self.path("mine")
+        self.git(repo, "worktree", "add", "-q", "-b", "oke/a", mine)
+        with open(os.path.join(mine, "wip.txt"), "w") as f:
+            f.write("x")
+        self.git(mine, "add", "wip.txt")
+        self.git(mine, "commit", "-q", "-m", "wip")
+
+        def reuse(repo_, branch, label, start=None):
+            path = launch.runtime_herdr.checkout_of(repo_, branch)  # as HerdrRuntime does
+            return {"id": "wt-" + label, "path": path, "place": "pane-wt"}
+        self.rt.worktree_create = reuse
+
+        def boom(*a, **k):
+            raise OSError("no herdr")
+        self.rt.start = boom
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertTrue(os.path.isfile(os.path.join(mine, "wip.txt")))
+        self.assertEqual(launch.runtime_herdr.checkout_of(repo, "oke/a"), os.path.normpath(mine))
+        self.assertEqual(launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet",
+                                                  "refs/heads/oke/a")[0], 0)
+
     def test_failed_prepare_rolls_back(self):
         repo = self.git_repo("r")
         real = launch.files.write_text_atomic
