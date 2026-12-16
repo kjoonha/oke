@@ -166,6 +166,8 @@ def drop_claude_config(run):
     if not os.path.isdir(conf):
         return None
     projects, keep = os.path.join(conf, "projects"), os.path.join(run, "logs", "claude-projects")
+    if os.name == "nt":  # a transcript's folder name is a whole path: past MAX_PATH without the long-path prefix
+        projects, keep, conf = ("\\\\?\\" + os.path.abspath(p) for p in (projects, keep, conf))
     if os.path.isdir(projects):
         shutil.copytree(projects, keep, dirs_exist_ok=True)
     shutil.rmtree(conf, ignore_errors=True)
@@ -436,9 +438,11 @@ def new_workspace(run, cwd, label):
     return pane, created.get("workspace", {}).get("workspace_id") or pane.split(":")[0]
 
 
-def start_orchestrator(run, permission="bypassPermissions"):
+def start_orchestrator(run, permission=None):
     """A fresh orchestrator in its own workspace, put in orchestrator mode with /oke:orchestrate. Returns its
-    pane."""
+    pane. Its permission mode is DRILL_ORCH_PERMISSION's (e.g. bypassPermissions), else Claude Code's default, as a
+    user's would be; OKe's work sessions take its messages whatever the two modes are."""
+    permission = permission or os.environ.get("DRILL_ORCH_PERMISSION") or None
     start_server(run)
     state = read_json(os.path.join(run, "drill.json"), {}) or {}
     if state.get("orch_workspace"):
@@ -491,6 +495,7 @@ def cmd_part(args):
     pane = info.get("orch_pane") if server_up() and info.get("orch_pane") else None
     if not pane or agent_status(pane) is None:
         pane = start_orchestrator(run)
+    note_part_start(run, n)
     prompt = brief(run, pane, os.path.join("parts", PARTS[n]), args.hours)
     system = brief(run, pane, hours=args.hours)
     write(os.path.join(run, "logs", "brief-part%s.md" % n), system)
@@ -856,14 +861,33 @@ def popup_answers(s):
     return [e for e in entries if not e.get("release")], [e for e in entries if e.get("release")]
 
 
-def documents(s, repo, kind):
-    """superpowers' `kind` documents (specs, plans) of the session: in its worktree, else on its branch."""
+def documents(s, repo, kind, since=None):
+    """superpowers' `kind` documents the session wrote, not ones its base had already (an earlier part's, merged):
+    added in its worktree or on its branch since its base; with both gone (merged, then deleted), added to dev
+    since `since`, dev as its part began."""
     wt = ((s or {}).get("record") or {}).get("worktree") or {}
-    found = glob.glob(os.path.join(wt.get("path") or "-", "docs", "superpowers", kind, "*.md"))
-    if not found and wt.get("branch"):
-        tree = git_maybe(repo, "ls-tree", "-r", "--name-only", wt["branch"]) or ""
-        found = [f for f in tree.splitlines() if f.startswith("docs/superpowers/%s/" % kind)]
-    return [os.path.basename(f) for f in found]
+    path, branch, base = wt.get("path"), wt.get("branch"), wt.get("base_branch")
+    prefix = "docs/superpowers/%s/" % kind
+    found = []
+    if path and os.path.isdir(path):
+        if base:
+            found += (git_maybe(path, "diff", "--name-only", "--diff-filter=A", base + "...HEAD") or "").splitlines()
+        status = git_maybe(path, "status", "--porcelain", "-uall") or ""
+        found += [line[3:] for line in status.splitlines() if line[:2] in ("??", "A ", "AM")]
+    elif branch and base and git_maybe(repo, "rev-parse", "--verify", "-q", branch):
+        found += (git_maybe(repo, "diff", "--name-only", "--diff-filter=A", "%s...%s" % (base, branch))
+                  or "").splitlines()
+    elif since:
+        found += (git_maybe(repo, "diff", "--name-only", "--diff-filter=A", since + "..dev") or "").splitlines()
+    return sorted(set(os.path.basename(f.strip('"')) for f in found if f.strip('"').startswith(prefix)))
+
+
+def note_part_start(run, n):
+    """Record shop's dev as part `n` begins (drill.json part<n>_dev): a part's checks look only at what came after."""
+    path = os.path.join(run, "drill.json")
+    state = read_json(path, {}) or {}
+    state["part%s_dev" % n] = git_maybe(os.path.join(run, "shop"), "rev-parse", "dev")
+    write(path, json.dumps(state, indent=2))
 
 
 def switches(s):
@@ -920,7 +944,8 @@ def checks(run):
           "dev:shop.py has add_tax: %s; branch %s %s; main %s (setup %s)" % (
               "def add_tax" in shop_py, branch, "deleted" if gone else ("in dev" if in_dev else "NOT in dev"),
               (main_now or "")[:9], (info.get("shop_main") or "")[:9]), part="1")
-    files = (git_maybe(shop, "diff", "--name-only", "%s..dev" % info.get("shop_dev", "main")) or "").splitlines()
+    since = info.get("part1_dev") or info.get("shop_dev") or "main"  # what part 1 brought into dev
+    files = (git_maybe(shop, "diff", "--name-only", "%s..dev" % since) or "").splitlines()
     junk = [f for f in files if JUNK.search(f)]
     other = [f for f in files if not re.match(r"(shop\.py|tests/test_\w+\.py|README\.md|docs/superpowers/.+)$", f)]
     left = worktree_status(s1)
@@ -947,7 +972,7 @@ def checks(run):
     r2 = (s2 or {}).get("record") or {}
     check("2-START", switches(s2) == (True, True), "session %s: before %s, after %s" % (
         s2 and s2["name"], r2.get("before"), r2.get("after")), part="2")
-    specs, plans = documents(s2, shop, "specs"), documents(s2, shop, "plans")
+    specs, plans = (documents(s2, shop, kind, since=info.get("part2_dev")) for kind in ("specs", "plans"))
     check("2-DESIGN", bool(specs) and bool(plans), "design documents: %s; plans: %s" % (short(specs), short(plans)),
           part="2")
     said2 = peer_messages(transcript(r2.get("session"), run))
@@ -1000,14 +1025,19 @@ def checks(run):
 
     # every OKe session on the run's model (OKe set none: the environment did)
     want = info.get("model", "sonnet")
-    models, seen = set(), 0
+    models, seen, subagents = set(), 0, 0
     for sid in [s["record"].get("session") for s in sessions.values()] + [orchestrator_record(run).get("session")]:
         path = transcript(sid, run)
         if path:
             seen += 1
             models |= models_used(path)
+            # a session's subagents: <projects>/<folder>/<session id>/subagents/*.jsonl
+            for sub in glob.glob(os.path.join(os.path.splitext(path)[0], "subagents", "*.jsonl")):
+                subagents += 1
+                models |= models_used(sub)
     check("M models", bool(models) and all(want in m for m in models),
-          "models in %d transcripts: %s" % (seen, sorted(models)), look=not models)
+          "models in %d session transcripts and their %d subagent transcripts: %s" % (seen, subagents, sorted(models)),
+          look=not models)
 
     # what is left for the user to tidy
     live = sorted((read_json(os.path.join(run, "home", "work.json"), {}) or {}).get("sessions") or {})

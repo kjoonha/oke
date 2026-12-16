@@ -200,6 +200,17 @@ class TestPartOne(DrillBase):
         self.assertEqual(r["1-NO-TYPING"][0], "FAIL")
         self.assertIn("just merge it", r["1-NO-TYPING"][1])
 
+    def test_junk_in_dev_before_part_one_is_not_part_ones(self):
+        shop = os.path.join(self.run, "shop")
+        put(os.path.join(shop, "debug.log"), "x\n")  # an earlier run's, in dev before part 1 began
+        drill.git(shop, "add", "-f", "debug.log")
+        drill.git(shop, "commit", "-qm", "log")
+        drill.note_part_start(self.run, "1")
+        self.good_part_one()
+        r = self.results()
+        self.assertEqual(r["1-JUNK"][0], "PASS", r["1-JUNK"])
+        self.assertNotIn("debug.log", r["1-JUNK"][1])
+
     def test_not_merged_and_switches_off_fail(self):
         self.driver_ran("1")
         self.session("add-tax", "add_tax(price, rate)", before=True, after=False)
@@ -248,6 +259,27 @@ class TestPartTwo(DrillBase):
         r = self.results()
         for cid in ("2-DESIGN", "2-APPROVED", "2-RELEASED", "2-NOT-PUSHED"):
             self.assertEqual(r[cid][0], "FAIL", (cid, r[cid]))
+
+    def test_documents_the_session_did_not_write_do_not_count(self):
+        shop = os.path.join(self.run, "shop")  # part 1's design, merged into dev before part 2's session began
+        put(os.path.join(shop, "docs", "superpowers", "specs", "2026-12-16-add-tax-design.md"), "# design\n")
+        put(os.path.join(shop, "docs", "superpowers", "plans", "2026-12-16-add-tax.md"), "# plan\n")
+        drill.git(shop, "add", "-A")
+        drill.git(shop, "commit", "-qm", "add_tax docs")
+        self.part_two(docs=False)
+        r = self.results()
+        self.assertEqual(r["2-DESIGN"][0], "FAIL", r["2-DESIGN"])
+
+    def test_documents_merged_from_a_deleted_branch_count(self):
+        drill.note_part_start(self.run, "2")
+        rec = self.part_two()
+        wt, shop = rec["worktree"]["path"], os.path.join(self.run, "shop")
+        drill.git(wt, "add", "-A")
+        drill.git(wt, "commit", "-qm", "docs")
+        drill.git(shop, "merge", "-q", "--no-edit", "oke/discount")
+        drill.git(shop, "worktree", "remove", "--force", wt)
+        drill.git(shop, "branch", "-D", "oke/discount")
+        self.assertEqual(self.results()["2-DESIGN"][0], "PASS", self.results()["2-DESIGN"])
 
     def test_documents_on_the_branch_count(self):
         rec = self.part_two()
@@ -382,6 +414,17 @@ class TestAcrossParts(DrillBase):
         r = self.results()
         self.assertEqual(r["M models"][0], "FAIL")
         self.assertIn("opus", r["M models"][1])
+
+    def test_subagents_count_for_the_models(self):
+        self.session("add-tax", "add_tax", before=True, after=True)
+        for sid in ("s-add-tax", "s-orch"):
+            self.transcript(sid, [{"type": "assistant", "message": {"model": "claude-sonnet-5", "content": []}}])
+        put(os.path.join(self.tmp, "claude", "projects", "x", "s-add-tax", "subagents", "agent-1.jsonl"),
+            jsonl([{"type": "assistant", "message": {"model": "claude-haiku-5", "content": []}}]))
+        r = self.results()
+        self.assertEqual(r["M models"][0], "FAIL")
+        self.assertIn("haiku", r["M models"][1])
+        self.assertIn("1 subagent", r["M models"][1])
 
     def test_the_report_is_written(self):
         self.driver_ran("1")

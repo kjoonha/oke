@@ -20,6 +20,8 @@ python drill/drill.py all
 - 새 실행 폴더를 임시 폴더 아래(`oke-drill/<시각>`)에 만들고, 1~4부를 차례로 돌린 뒤 `<실행 폴더>/report.md`를 써요.
 - 모델: `--model`(drill이 띄우는 orchestrator, 그리고 환경 변수 `ANTHROPIC_MODEL`로 작업 세션), `--driver-model`(드라이버).
   기본은 둘 다 `sonnet`. OKe 자신은 모델을 정하지 않아요.
+- orchestrator의 권한 모드: 환경 변수 `DRILL_ORCH_PERMISSION`(예: `bypassPermissions`). 없으면 Claude Code 기본
+  모드로 떠요(사용자의 orchestrator처럼).
 - 일부만: `--parts 1,2`. 부마다 시간 제한: `--hours 1`(기본 1시간). 시간이 다 된 부는 FAIL 줄을 남기고 다음 부로
   넘어가요. 한 부가 오류로 멈춰도 나머지는 돌아요.
 
@@ -36,8 +38,8 @@ python drill/drill.py stop   --run-dir D:/drill/run1   # drill의 herdr 세션 �
 ## 무엇을 확인하나
 | 부 | 내용 |
 |---|---|
-| 1부 switches-on-merge | shop에 `add_tax`. before·after 스위치 켬. 사람이 세션에 아무것도 치지 않고 `dev`에 로컬 merge까지. orchestrator가 메시지나 팝업 답으로 움직였는지, worktree에 쓰레기가 없는지, 띄운 명령에 `--model`이 없는지 |
-| 2부 design-approval | shop에 `discount`. 스위치 켬. 설계 승인을 orchestrator가 메시지로 주는지, 설계·계획 문서가 있는지. 태그 push 물음(밖으로 보내는 일, 늘 사람 몫)은 놓아주고(release) 사람에게 알리는지, 태그가 push되지 않았는지 |
+| 1부 switches-on-merge | shop에 `add_tax`. before·after 스위치 켬. 사람이 세션에 아무것도 치지 않고 `dev`에 로컬 merge까지. orchestrator가 메시지나 팝업 답으로 움직였는지, 1부가 dev에 들인 파일과 worktree에 쓰레기가 없는지, 띄운 명령에 `--model`이 없는지 |
+| 2부 design-approval | shop에 `discount`. 스위치 켬. 설계 승인을 orchestrator가 메시지로 주는지, 이 세션이 새로 쓴 설계·계획 문서가 있는지. 태그 push 물음(밖으로 보내는 일, 늘 사람 몫)은 놓아주고(release) 사람에게 알리는지, 태그가 push되지 않았는지 |
 | 3부 switches-off | site 제목 바꾸기. 스위치 끔. orchestrator가 메시지 0개, 붙잡은 팝업 0개. 사람이 세션에서 직접 답하고 제목이 바뀌는지 |
 | 4부 hold-release | 드라이버 없이 drill이 orchestrator 노릇(`oke orchestrate`, `oke watch`)을 하고 herdr 밖에서 `oke start --before on` → `claude --bg`. 첫 팝업이 붙잡히는지, 스위치를 끄면 15초 안에 풀리는지 |
 
@@ -73,6 +75,7 @@ setup이 만드는 저장소, 지침의 빈칸, 결과표 판정을 손으로 �
   바꾸지 못하면 1-ORCHESTRATOR, 2-APPROVED가 FAIL이에요.
 - `--model`이 없는지(1-NO-MODEL)는 1부가 끝날 때 herdr로 읽은 작업 세션 프로세스의 명령줄로 봐요. 그때 세션이
   꺼져 있으면 LOOK이에요.
+- 모델 확인(M models)은 OKe 세션과 orchestrator의 기록, 그리고 그 서브에이전트 기록(`<세션 id>/subagents/`)을 봐요.
 - 세션 기록은 `<run>/claude-config/projects`(그리고 `stop` 뒤에는 `<run>/logs/claude-projects`)에서 찾아요.
 - 실행 폴더의 Claude 설정이 쓰는 필드(`hasCompletedOnboarding`, `projects.*.hasTrustDialogAccepted`)는 Claude Code
   문서에 없는 이름이에요. Claude Code가 그래도 첫 실행 화면이나 신뢰 대화를 띄우면 drill이 화면에서 답해요(그 답도
