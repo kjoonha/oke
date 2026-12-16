@@ -298,6 +298,26 @@ class TestStop(HookBase):
         self.assertTrue(os.path.exists(os.path.join(repo, u"새.txt")))
 
 
+class TestMacroCheckTimeout(HookBase):
+    def test_the_git_status_has_a_time_limit(self):
+        repo = self.git_repo("repo")
+        self.session(level=1, worktree={"path": repo}, cwd=repo)
+        seen = []
+        real = core.git
+
+        def git(*args, **kw):
+            seen.append(kw.get("timeout"))
+            return core.TIMED_OUT, "", "git status did not answer in 1 s: OKe stopped it"
+        core.git = git
+        try:
+            self.assertIsNone(hooks.post_macro_check("alpha"))
+        finally:
+            core.git = real
+        self.assertEqual(seen, [hooks.MACRO_CHECK_TIMEOUT])
+        self.assertLess(hooks.MACRO_CHECK_TIMEOUT, 120)
+        self.assertIsNone(work.get_session(work.load_work(), "alpha").get("warning"))
+
+
 class TestWaitInbox(HookBase):
     def test_wait_inbox_ignores_plain_sessions(self):
         self.session()

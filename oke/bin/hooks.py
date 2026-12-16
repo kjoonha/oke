@@ -9,7 +9,6 @@ import json
 import os
 import posixpath
 import re
-import subprocess
 import sys
 import time
 
@@ -19,6 +18,7 @@ import work
 
 ASK_WAIT_MAX = inbox.ASK_WAIT_MAX  # hooks.json kills a hook at 360 s; never wait so long that close_ask is skipped
 FIELD_MAX = 1500  # characters of one tool_input field a permission note shows; the ask file has the rest
+MACRO_CHECK_TIMEOUT = 60  # seconds the Stop hook gives `git status` after a macro (a hung git must not hold it)
 EVENTS = ("pre-tool-use", "permission-request", "stop", "stop-failure", "wait-inbox")
 PATH_KEYS = {"Edit": ("file_path",), "MultiEdit": ("file_path",), "Write": ("file_path",),
              "NotebookEdit": ("notebook_path",), "Read": ("file_path", "path"),
@@ -251,11 +251,13 @@ def post_macro_check(name, flag=True):
     if not root or not os.path.isdir(root):
         return None
     try:
-        out = subprocess.run(["git", "-c", "core.quotepath=false", "-C", root, "status", "--porcelain", "-uall"],
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+        code, out, _ = core.git("-c", "core.quotepath=false", "-C", root, "status", "--porcelain", "-uall",
+                                timeout=MACRO_CHECK_TIMEOUT)
+    except OSError:
         return None
-    status = out.decode("utf-8", "replace").strip()
+    if code != 0:
+        return None
+    status = out.strip()
     if not status or not flag:
         if not status:
             with core.locked("work"):

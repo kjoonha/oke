@@ -594,6 +594,39 @@ class TestAttachClose(LaunchBase):
         self.assertIn("a", work.load_work()["sessions"])
 
 
+class TestLockHold(LaunchBase):
+    def test_the_slow_look_runs_outside_the_work_lock(self):
+        held = []
+        real = work.live_sessions
+
+        def look():
+            free = core.try_lock("work")
+            if free:
+                core.unlock("work")
+            held.append(not free)
+            return real()
+        work.live_sessions = look
+        self.addCleanup(setattr, work, "live_sessions", real)
+        launch.start("a", "r", path=self.git_repo("r"))
+        self.assertEqual(held, [False])
+
+    def test_a_name_taken_during_the_look_is_refused(self):
+        real = work.live_sessions
+
+        def look():  # another start writes the record while this one looks
+            with core.locked("work"):
+                data = work.load_work()
+                data["sessions"]["a"] = work.new_record(data, session="s-other")
+                work.save_work(data)
+            return real()
+        work.live_sessions = look
+        self.addCleanup(setattr, work, "live_sessions", real)
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "r", path=self.git_repo("r"))
+        self.assertIn("taken", str(cm.exception))
+        self.assertEqual(work.load_work()["sessions"]["a"]["session"], "s-other")
+
+
 class TestHerdrPrompt(LaunchBase):
     def test_the_first_prompt_is_herdrs_text_argument_whatever_it_starts_with(self):
         # herdr takes the word after the agent as the text, dashes and all (checked with herdr 0.9.5: a text

@@ -116,9 +116,13 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
     path = os.path.abspath(path or os.getcwd())
     if not os.path.isdir(path):
         raise work.WorkError("no such folder: %s" % path)
+    taken_msg = "the name %s is taken (a record or a running session): pick another" % name
+    # the look at the running sessions takes up to minutes: never under the work lock, which hooks wait on
+    if taken(work.load_work(), name):
+        raise work.WorkError(taken_msg)
     with core.locked("work"):
-        if taken(work.load_work(), name):
-            raise work.WorkError("the name %s is taken (a record or a running session): pick another" % name)
+        if name in work.load_work()["sessions"]:  # another start took it meanwhile
+            raise work.WorkError(taken_msg)
     top = git_top(path)
     if worktree == "new" and not top:
         raise work.WorkError("%s is not in a git repository: use --worktree here" % path)
