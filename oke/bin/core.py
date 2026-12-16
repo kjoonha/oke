@@ -48,8 +48,7 @@ def oke_home():
 def load_config():
     """OKe's defaults with ~/.oke/config.json laid over them."""
     config = {
-        "ask_wait_seconds": 300,  # a work session's question hook waits this long for the orchestrator's answer
-        "inbox_wait_seconds": 86400,  # how long a session's inbox watcher waits for a note
+        "ask_wait_seconds": 300,  # how long a work session's popup is held for the orchestrator (300 at most)
         "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
     }
     user = read_json(os.path.join(oke_home(), "config.json"), {})

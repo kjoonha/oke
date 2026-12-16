@@ -1,4 +1,4 @@
-"""Test base for OKe's modules (work, inbox, launch, hooks, board, runtime_bg): a temp OKE_HOME, a fake
+"""Test base for OKe's modules (work, held, watch, launch, hooks, board, runtime_bg): a temp OKE_HOME, a fake
 claude and a fake herdr."""
 import contextlib
 import io

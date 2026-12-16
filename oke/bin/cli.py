@@ -65,7 +65,7 @@ def build_parser():
     wh = sub.add_parser("where", help="where OKe keeps its files")
     wh.add_argument("--json", action="store_true")
     wh.set_defaults(func=cmd_where)
-    bd = sub.add_parser("board", help="one row per work session: its state, level and handoff")
+    bd = sub.add_parser("board", help="one row per work session: its state, last message and switches")
     bd.add_argument("--json", action="store_true")
     bd.set_defaults(func=cmd_board)
     automate.add_parser(sub, automate.cmd)

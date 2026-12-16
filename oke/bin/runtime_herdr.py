@@ -108,16 +108,6 @@ def list_agents():
     return herdr("agent", "list").get("agents", [])
 
 
-TYPE_PAUSE = 0.5  # seconds between the typed text and its Enter (the drill's proven sequence)
-
-
-def type_line(pane, text):
-    """Type one line into `pane` and press Enter, as the person at the keyboard would. A busy claude queues it."""
-    herdr_text("pane", "send-text", pane, text)
-    time.sleep(TYPE_PAUSE)
-    herdr_text("pane", "send-keys", pane, "enter")
-
-
 class DialogError(Exception):
     """The new agent stopped at a dialog OKe may not answer. The message is the screen."""
 
