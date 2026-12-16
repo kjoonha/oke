@@ -265,16 +265,6 @@ def type_line(pane, text):
     herdr("pane", "send-keys", pane, "enter")
 
 
-def wait_for(pane, test, seconds, what, run):
-    end = time.time() + seconds
-    while time.time() < end:
-        s = screen(pane)
-        if test(s):
-            return s
-        time.sleep(2)
-    raise RuntimeError("timed out waiting for %s in %s" % (what, pane))
-
-
 def wait_idle(pane, seconds):
     end = time.time() + seconds
     while time.time() < end:
