@@ -1,6 +1,8 @@
 import io
 import json
 import os
+import sys
+import subprocess
 import time
 import unittest
 
@@ -105,25 +107,93 @@ class TestPoll(WatchBase):
 
 
 class TestRun(WatchBase):
-    def test_beats_and_stops_when_replaced(self):
-        self.session("a")
-        self.fake_agents([live("a", "s-a", "idle")])
+    def run_watch(self, on_loop, session="s-o"):
+        """watch.run until its owner (the orchestrator's Claude process) is gone; `on_loop(n)` runs at each pause."""
         out = io.StringIO()
         loops = []
+        owner = [True]
 
         def sleep(_):
             loops.append(1)
-            self.assertTrue(watch.watching())
-            if len(loops) == 2:
+            if on_loop(len(loops)) is False:
+                owner[0] = False
+        self.assertEqual(watch.run(session, out=out, sleep=sleep, owner_alive=lambda: owner[0]), 0)
+        return out.getvalue().splitlines()
+
+    def test_beats_and_waits_when_replaced_and_stops_with_its_session(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])
+        fresh = []
+
+        def step(n):
+            fresh.append(watch.watching())
+            if n == 2:
                 with core.locked("work"):
                     data = work.load_work()
                     data["orchestrator"] = {"session": "s-new"}
                     work.save_work(data)
-        self.assertEqual(watch.run("s-o", out=out, sleep=sleep), 0)
-        lines = out.getvalue().splitlines()
+            return n < 4
+        lines = self.run_watch(step)
         self.assertEqual(lines[0], "a: idle (turn ended)")
-        self.assertIn("no longer the orchestrator", lines[-1])
-        self.assertFalse(watch.watching())
+        self.assertIn("no longer the orchestrator: the watch waits", lines[1])
+        self.assertEqual(lines[-1], "watch: the orchestrator's session ended: the watch stops")
+        self.assertEqual(fresh[:2], [True, True])
+
+    def test_waits_until_its_session_is_the_orchestrator(self):
+        # the plugin's monitor starts as /oke:orchestrate runs, before `oke orchestrate` registers the session
+        self.session("a")
+        with core.locked("work"):
+            data = work.load_work()
+            data["orchestrator"] = None
+            work.save_work(data)
+        self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])
+
+        def step(n):
+            if n == 2:
+                with core.locked("work"):
+                    data = work.load_work()
+                    data["orchestrator"] = {"session": "s-o"}
+                    work.save_work(data)
+            return n < 4
+        lines = self.run_watch(step)
+        self.assertEqual(lines[0], "a: idle (turn ended)")
+
+    def test_a_second_watch_for_the_same_session_stops_at_once(self):
+        self.session("a")
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(other.kill)
+        core.write_json_atomic(watch.heartbeat_path(), {"at": time.time(), "session": "s-o", "pid": other.pid})
+        lines = self.run_watch(lambda n: n < 3)
+        self.assertEqual(lines, ["watch: another watch already runs for this session"])
+
+    def test_stops_when_the_orchestrators_own_session_no_longer_runs(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])
+
+        def step(n):
+            if n == 2:
+                self.fake_agents([live("a", "s-a", "idle")])
+            return n < 10
+        lines = self.run_watch(step)
+        self.assertEqual(lines[-1], "watch: the orchestrator's session no longer runs: the watch stops")
+        self.assertLess(len(lines), 4)
+
+    def test_a_restarted_watch_does_not_announce_again(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])
+        self.assertEqual(self.run_watch(lambda n: n < 2)[0], "a: idle (turn ended)")
+        lines = self.run_watch(lambda n: n < 2)
+        self.assertNotIn("a: idle (turn ended)", lines)
+
+    def test_orchestrate_says_whether_the_watch_runs(self):
+        self.session("a")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-o"
+        watch.ORCHESTRATE_WAIT = 0.2
+        self.assertEqual(self.cli("orchestrate"), 0, self.err)
+        self.assertFalse(json.loads(self.out)["watching"])
+        watch.beat("s-o")
+        self.assertEqual(self.cli("orchestrate"), 0, self.err)
+        self.assertTrue(json.loads(self.out)["watching"])
 
     def test_an_error_in_one_loop_is_one_line_and_the_watch_goes_on(self):
         self.session("a")
@@ -132,7 +202,7 @@ class TestRun(WatchBase):
         loops = []
         real = watch.poll
 
-        def broken(seen, data=None):
+        def broken(seen, data=None, rows=None, error=None):
             raise core.LockError("work is locked")
         watch.poll = broken
         self.addCleanup(setattr, watch, "poll", real)
@@ -141,12 +211,8 @@ class TestRun(WatchBase):
             loops.append(1)
             if len(loops) == 3:
                 watch.poll = real
-            if len(loops) == 4:
-                with core.locked("work"):
-                    data = work.load_work()
-                    data["orchestrator"] = {"session": "s-new"}
-                    work.save_work(data)
-        self.assertEqual(watch.run("s-o", out=out, sleep=sleep), 0)
+        alive = lambda: len(loops) < 4
+        self.assertEqual(watch.run("s-o", out=out, sleep=sleep, owner_alive=alive), 0)
         lines = out.getvalue().splitlines()
         self.assertEqual(lines[0], "watch: work is locked (the watch goes on)")
         self.assertEqual(lines[1], "a: idle (turn ended)")
@@ -173,13 +239,10 @@ class TestRun(WatchBase):
         finally:
             stop()
 
-    def test_the_cli_needs_the_orchestrator(self):
+    def test_the_cli_needs_a_claude_session(self):
         self.session("a")
         self.assertEqual(self.cli("watch"), 1)
         self.assertIn("inside", self.err)
-        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-other"
-        self.assertEqual(self.cli("watch"), 1)
-        self.assertIn("oke orchestrate", self.err)
 
     def test_heartbeat_freshness(self):
         self.session("a")

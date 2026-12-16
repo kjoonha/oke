@@ -78,7 +78,10 @@ def rest(args):
 
 
 def cmd_orchestrate(args):
-    say(json.dumps(work.orchestrate(), ensure_ascii=False, indent=2))
+    got = work.orchestrate()
+    # the plugin's monitor starts `oke watch` as /oke:orchestrate runs: say whether it beats for this session
+    got["watching"] = watch.wait_watching(got["orchestrator"]["session"])
+    say(json.dumps(got, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -102,9 +105,6 @@ def cmd_watch(args):
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
         return fail("run oke watch inside the orchestrator's Claude Code session")
-    orch = work.load_work().get("orchestrator")
-    if not isinstance(orch, dict) or orch.get("session") != sid:
-        return fail("this session is not the orchestrator: run oke orchestrate first")
     return watch.run(sid)
 
 

@@ -32,6 +32,9 @@ class WorkBase(unittest.TestCase):
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
         self._env = dict(os.environ)
+        import watch
+        self.addCleanup(setattr, watch, "ORCHESTRATE_WAIT", watch.ORCHESTRATE_WAIT)
+        watch.ORCHESTRATE_WAIT = 0  # no test waits for a watch that never comes
         for k in CLEARED:
             os.environ.pop(k, None)
         os.environ["OKE_HOME"] = self.home

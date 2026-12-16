@@ -126,7 +126,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 - "다들 뭐 하고 있어?"
 - "docs 세션 스위치 켜 줘."
 
-Claude Code의 Monitor 도구로 `oke watch`를 돌려 지켜본다. 지켜보는 세션이 턴을 끝내거나, 대화상자에서 기다리거나, 팝업이 붙잡히거나, 끝나면 한 줄이 와서 orchestrator를 깨운다. orchestrator는 그 세션을 읽고(`oke look <이름>`) 답하거나 내게 넘긴다.
+`/oke:orchestrate`와 함께 시작해 세션 내내 도는 plugin monitor `oke watch`로 지켜본다. 지켜보는 세션이 턴을 끝내거나, 대화상자에서 기다리거나, 팝업이 붙잡히거나, 끝나면 한 줄이 와서 orchestrator를 깨운다. orchestrator는 그 세션을 읽고(`oke look <이름>`) 답하거나 내게 넘긴다.
 
 ## 예약 실행
 
@@ -136,4 +136,5 @@ Claude Code의 Monitor 도구로 `oke watch`를 돌려 지켜본다. 지켜보�
 
 - OKe는 상태를 내 컴퓨터의 `~/.oke`에 둔다. 세션 목록, 요청, orchestrator를 위해 붙잡은 팝업과 그 답. OKe 자체는 아무것도 밖으로 보내지 않는다.
 - OKe는 서버나 데몬을 돌리지 않는다. Claude Code의 hook, `claude agents`, 세션의 기록 파일로 일한다.
+- orchestrator와 작업 세션은 `~/.oke`에 쓴다(붙잡은 팝업, 답, watch의 heartbeat). Bash가 sandbox 안에서 돌아 그곳에 쓸 수 없는 orchestrator는 팝업을 붙잡거나 답할 수 없다. `~/.oke`에 쓸 수 있게 해 두자.
 - 작업 세션 하나하나가 온전한 Claude Code 세션이고, 내 계정으로 평소처럼 과금된다. 세션이 많을수록 비용이 든다. orchestrator도 세션 하나다.

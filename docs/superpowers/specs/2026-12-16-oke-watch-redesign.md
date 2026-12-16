@@ -27,7 +27,12 @@ Nothing carries words between the person and a session.
    user" parts of the skill, `--size` and any size wording in the first prompt.
 3. **Nothing is pushed to the orchestrator.** Removed: the file inbox, the `asyncRewake` watchers (SessionStart,
    Stop, StopFailure), the Stop hook's notes, `oke hook wait-inbox` / `peek-inbox`.
-4. **The orchestrator watches.** `/oke:orchestrate` starts `oke watch` under the Monitor tool. It polls
+4. **The orchestrator watches.** `oke watch` is the plugin's monitor (`experimental.monitors`, `when:
+   on-skill-invoke:orchestrate`): Claude Code starts it as `/oke:orchestrate` runs and keeps it for the whole session,
+   with no Monitor-tool deadline (that tool's watches end after 30 minutes since 2.1.271). It waits until its
+   session is registered, stops when its session's process (CLAUDE_PID) is gone or `claude agents` no longer lists
+   it, and keeps what it announced in `orchestrator/watch-seen.json`. `oke orchestrate` says whether it beats; if not,
+   the skill starts it with the Monitor tool instead. It polls
    `claude agents --json` (status idle/busy/waiting, `waitingFor`) and OKe's held-question folder for the sessions
    whose switch is on, and prints one line per change (a session ended a turn, waits on a dialog, has a held
    question, exited). Each line wakes the orchestrator. `oke watch` also refreshes a heartbeat file while it runs.
@@ -46,7 +51,10 @@ Nothing carries words between the person and a session.
    belongs to a phase whose switch is on is the orchestrator's judgment, like the always-human list, and a popup of
    a phase whose switch is off is released to the person. While holding the hook keeps checking: both switches
    off, heartbeat gone stale, the hook's own process gone (Esc), or 300 s passed → release. The hook only records
-   the question (and its process id) in the held folder; it sends nothing anywhere.
+   the question (and its process id) in the held folder; it sends nothing anywhere. (Checked on Windows with one
+   real session, Claude Code 2.1.348: Esc during a held AskUserQuestion killed the hook's whole chain at once,
+   python, `sh bin/oke` and both Git Bash shells, while Claude Code went on; the ask file stayed behind. An ask whose
+   hook or parent is gone is therefore closed.)
 7. **Delegation line.** The first prompt says, before the user's request, that the user has delegated this work to
    the session named `oke-orchestrator`, whose messages speak for the user for this work, and that the user's own
    words come first. It is in every work session whatever the switches say; with a switch off the orchestrator
@@ -86,6 +94,11 @@ work session ends a turn / waits on a dialog / a hook holds a popup
     always-human:   --release, and one line to the user
   → session continues (it treats oke-orchestrator's message as the user's delegate)
 ```
+
+## Known limits
+
+- The board looks for the orchestrator's last message over the last 8 MB of a transcript only; a session whose
+  `~/.oke` was wiped keeps the name `oke-orchestrator` until it is renamed by hand.
 
 ## Tests
 

@@ -3,5 +3,15 @@
   "version": "1.0.0",
   "description": "Run several Claude Code sessions the way you would by hand: OKe starts each job in its own session and worktree, and an orchestrator session watches the ones you switch on and answers them as you would.",
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "experimental": {
+    "monitors": [
+      {
+        "name": "watch",
+        "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/oke\" watch",
+        "description": "OKe work sessions",
+        "when": "on-skill-invoke:orchestrate"
+      }
+    ]
+  }
 }

@@ -27,8 +27,28 @@ def heartbeat_path():
 
 
 def beat(session):
-    """The watch of orchestrator session `session` runs now."""
-    core.write_json_atomic(heartbeat_path(), {"at": time.time(), "session": session})
+    """The watch of orchestrator session `session` runs now (in this process)."""
+    core.write_json_atomic(heartbeat_path(), {"at": time.time(), "session": session, "pid": os.getpid()})
+
+
+def seen_path():
+    return os.path.join(work.orchestrator_dir(), "watch-seen.json")
+
+
+def other_watch(session):
+    """Whether another live process beats for `session` now."""
+    hb = core.read_json(heartbeat_path(), {})
+    at, pid = (hb or {}).get("at"), (hb or {}).get("pid")
+    return (isinstance(hb, dict) and hb.get("session") == session and isinstance(at, (int, float))
+            and time.time() - at <= FRESH and isinstance(pid, int) and pid != os.getpid() and core.pid_alive(pid))
+
+
+def owner_pid():
+    """The orchestrator's Claude Code process: CLAUDE_PID, which Claude Code gives a monitor, else the parent."""
+    try:
+        return int(os.environ.get("CLAUDE_PID") or 0) or os.getppid()
+    except ValueError:
+        return os.getppid()
 
 
 def watching(data=None):
@@ -83,19 +103,21 @@ def state_line(state):
     return u"%s (%s)" % (status, waiting) if waiting else status
 
 
-def poll(seen, data=None, rows=None):
+def poll(seen, data=None, rows=None, error=None):
     """One look at the sessions with a switch on: a line for each change since `seen` (updated). A change is a
     session that ended a turn (idle), waits (on a dialog), has a new held popup, or exited; a busy session is
     news only with a held popup."""
     data = work.load_work() if data is None else data
     lines = []
-    if rows is None:
+    if rows is None and error is None:
         try:
             rows = agent_rows()
         except work.LookError as e:
-            if not seen.get(_ERROR):
-                lines.append(u"watch: %s" % e)
-            seen[_ERROR] = True
+            error = e
+    if rows is None:
+        if not seen.get(_ERROR):
+            lines.append(u"watch: %s" % error)
+        seen[_ERROR] = True
     if rows is not None:
         seen.pop(_ERROR, None)
     watched = [n for n in sorted(data["sessions"]) if work.any_switch(data, n)]
@@ -105,7 +127,7 @@ def poll(seen, data=None, rows=None):
     for name in watched:
         if rows is None:  # what runs is unknown: the held popups are still news
             asks = held.pending_asks(name)
-            key = ("unknown", tuple(a.get("id") for a in asks))
+            key = ["unknown", [a.get("id") for a in asks]]
             if asks and seen.get(name) != key:
                 lines.append(u"%s: unknown" % name + u"".join(u", held %s %s" % (a.get("kind"), a.get("id"))
                                                                  for a in asks))
@@ -120,7 +142,7 @@ def poll(seen, data=None, rows=None):
                 seen[name] = "exited"
             continue
         asks = held.pending_asks(name)
-        key = (state, tuple(a.get("id") for a in asks))
+        key = [list(state), [a.get("id") for a in asks]]  # lists: `seen` is kept as JSON
         if seen.get(name) == key:
             continue
         seen[name] = key
@@ -152,34 +174,89 @@ def start_beating(session, progressed, every=BEAT):
     return stop.set
 
 
-def run(session, out=None, sleep=time.sleep, interval=INTERVAL):
-    """Look every `interval` seconds and print each change, while a thread beats the heartbeat, until another
-    session is the orchestrator. An error in one look is one line, and the watch goes on."""
+ORCHESTRATE_WAIT = 15.0  # seconds `oke orchestrate` waits for the plugin's watch to beat
+GONE_LOOKS = 2  # looks in a row without the orchestrator's own row before the watch stops
+
+
+def wait_watching(session, seconds=None):
+    """Whether a watch beats for orchestrator `session`, waiting up to ORCHESTRATE_WAIT seconds for one."""
+    end = time.time() + (ORCHESTRATE_WAIT if seconds is None else seconds)
+    while True:
+        hb = core.read_json(heartbeat_path(), {})
+        if watching() and isinstance(hb, dict) and hb.get("session") == session:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.25)
+
+
+def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None):
+    """The orchestrator's watch, for the whole of its Claude Code session (the plugin's monitor starts it as
+    /oke:orchestrate runs). While `session` is the registered orchestrator it looks every `interval` seconds and
+    prints each change, and a thread beats the heartbeat; before that, or once another session took over, it waits
+    and beats nothing. It stops when its session's process is gone (`owner_alive`), when `claude agents` no longer
+    lists the session, or at once when another watch already beats for it. An error in one look is one line, and
+    the watch goes on. What it announced is kept (watch-seen.json), so a restart announces only what is new."""
     out = sys.stdout if out is None else out
-    seen = {}
-    progress = [time.time()]
+    if owner_alive is None:
+        owner = owner_pid()
+        owner_alive = lambda: core.pid_alive(owner)
+
+    def say(*lines):
+        for line in lines:
+            out.write(line + u"\n")
+        out.flush()
+    if other_watch(session):
+        say(u"watch: another watch already runs for this session")
+        return 0
+    kept = core.read_json(seen_path(), {})
+    seen = kept.get("seen") if isinstance(kept, dict) and kept.get("session") == session \
+        and isinstance(kept.get("seen"), dict) else {}
+    progress = [0.0]  # when the loop last came round as the orchestrator: the thread beats only after it
     said = [None]
-    beat(session)
+    active = [None]  # None: not yet the orchestrator; True: it is; False: it was, and was replaced
+    own_live, gone = [False], [0]
     stop = start_beating(session, lambda: progress[0])
     try:
-        while True:
-            progress[0] = time.time()
+        while owner_alive():
             try:
                 data = work.load_work()
                 orch = data.get("orchestrator")
-                if not isinstance(orch, dict) or orch.get("session") != session:
-                    out.write(u"watch: this session is no longer the orchestrator: the watch stops\n")
-                    out.flush()
-                    return 0
-                lines = poll(seen, data)
-                said[0] = None
+                mine = isinstance(orch, dict) and orch.get("session") == session
+                if not mine:
+                    if active[0]:
+                        say(u"watch: this session is no longer the orchestrator: the watch waits")
+                        active[0] = False
+                    progress[0] = 0.0
+                else:
+                    if active[0] is None or not active[0]:
+                        beat(session)
+                    active[0] = True
+                    progress[0] = time.time()
+                    try:
+                        rows, error = agent_rows(), None
+                    except work.LookError as e:
+                        rows, error = None, e
+                    if rows is not None:
+                        live = status_of(row_of({"session": session}, rows)) is not None
+                        own_live[0] = own_live[0] or live
+                        gone[0] = 0 if live or not own_live[0] else gone[0] + 1
+                        if gone[0] >= GONE_LOOKS:
+                            say(u"watch: the orchestrator's session no longer runs: the watch stops")
+                            return 0
+                    before = json.dumps(seen, sort_keys=True)
+                    lines = poll(seen, data, rows, error)
+                    if json.dumps(seen, sort_keys=True) != before:
+                        core.write_json_atomic(seen_path(), {"session": session, "seen": seen})
+                    said[0] = None
+                    say(*lines)
             except (core.LockError, OSError, ValueError) as e:
-                lines = [] if said[0] == str(e) else [u"watch: %s (the watch goes on)" % e]
+                if said[0] != str(e):
+                    say(u"watch: %s (the watch goes on)" % e)
                 said[0] = str(e)
-            for line in lines:
-                out.write(line + u"\n")
-            out.flush()
             sleep(interval)
+        say(u"watch: the orchestrator's session ended: the watch stops")
+        return 0
     finally:
         stop()
 
