@@ -15,6 +15,11 @@ import core
 import runtime_bg
 
 
+def read(path):
+    with io.open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -125,10 +130,10 @@ class TestCrontab(Base):
         self.assertIn("automate run", line)
         folder = os.path.join(self.home, "automations", "nightly")
         self.assertIn(os.path.join(folder, "scheduler.log"), line)
-        info = json.load(io.open(os.path.join(folder, "automation.json"), encoding="utf-8"))
+        info = json.loads(read(os.path.join(folder, "automation.json")))
         self.assertEqual(info["cwd"], self.work)
         self.assertEqual(info["claude"], [sys.executable])  # absolute: cron's PATH is short
-        self.assertEqual(io.open(os.path.join(folder, "prompt.md"), encoding="utf-8").read(),
+        self.assertEqual(read(os.path.join(folder, "prompt.md")),
                          "Run the tests and fix what broke.\n")
 
     def test_add_again_replaces_the_line(self):
@@ -198,12 +203,12 @@ class TestCrontab(Base):
     def test_a_failed_re_add_keeps_the_old_automation(self):
         self.add()
         folder = os.path.join(self.home, "automations", "nightly")
-        before = io.open(os.path.join(folder, "automation.json"), encoding="utf-8").read()
+        before = read(os.path.join(folder, "automation.json"))
         self.answers[("crontab", "-")] = (1, "", "bad minute")
         self.assertEqual(self.cli("add", "nightly", "--schedule", "cron 99 * * * *", "--cwd", self.work,
                                   "--prompt", "Something else", "--permission-mode", "bypassPermissions"), 1)
-        self.assertEqual(io.open(os.path.join(folder, "automation.json"), encoding="utf-8").read(), before)
-        self.assertIn("Run the tests", io.open(os.path.join(folder, "prompt.md"), encoding="utf-8").read())
+        self.assertEqual(read(os.path.join(folder, "automation.json")), before)
+        self.assertIn("Run the tests", read(os.path.join(folder, "prompt.md")))
 
     def test_a_failed_first_add_leaves_nothing(self):
         self.answers[("crontab", "-")] = (1, "", "no cron here")

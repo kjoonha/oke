@@ -3,7 +3,6 @@ warning, `~` paths, watchers whose owner is gone, notes put back, the orchestrat
 import io
 import json
 import os
-import sys
 import time
 
 import core
