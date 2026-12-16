@@ -956,8 +956,12 @@ def checks(run):
     path = transcript(r1.get("session"), run)
     said = peer_messages(path)
     answered, _ = popup_answers(s1)
-    check("1-ORCHESTRATOR", bool(said or answered), "messages from %s: %d %s; popups it answered: %s" % (
-        ORCHESTRATOR, len(said), short(said, 3), short(e.get("text") for e in answered)), part="1")
+    watched1 = read_json(os.path.join(run, "logs", "held-part1.json"), None)
+    held1 = (watched1.get(s1["name"]) or []) if isinstance(watched1, dict) and s1 else []
+    # with no popup held for it, nothing may have asked the orchestrator anything: a person looks
+    check("1-ORCHESTRATOR", bool(said or answered), "messages from %s: %d %s; popups it answered: %s; held: %s" % (
+        ORCHESTRATOR, len(said), short(said, 3), short(e.get("text") for e in answered), short(held1)),
+        look=not (said or answered or held1), part="1")
     typed = typed_prompts(path) if path else None
     check("1-NO-TYPING", typed == [], "typed prompts in the session's transcript: %s" % (
         "no transcript" if typed is None else short(typed)), look=typed is None, part="1")
@@ -1025,19 +1029,21 @@ def checks(run):
 
     # every OKe session on the run's model (OKe set none: the environment did)
     want = info.get("model", "sonnet")
-    models, seen, subagents = set(), 0, 0
+    models, subs, seen, subagents = set(), set(), 0, 0
     for sid in [s["record"].get("session") for s in sessions.values()] + [orchestrator_record(run).get("session")]:
         path = transcript(sid, run)
         if path:
             seen += 1
             models |= models_used(path)
-            # a session's subagents: <projects>/<folder>/<session id>/subagents/*.jsonl
+            # a session's subagents: <projects>/<folder>/<session id>/subagents/*.jsonl. superpowers starts some on
+            # a model of its own choosing: off the run's model is a LOOK, not a FAIL
             for sub in glob.glob(os.path.join(os.path.splitext(path)[0], "subagents", "*.jsonl")):
                 subagents += 1
-                models |= models_used(sub)
-    check("M models", bool(models) and all(want in m for m in models),
-          "models in %d session transcripts and their %d subagent transcripts: %s" % (seen, subagents, sorted(models)),
-          look=not models)
+                subs |= models_used(sub)
+    main_ok = bool(models) and all(want in m for m in models)
+    check("M models", main_ok, "models in %d session transcripts: %s; in their %d subagent transcripts: %s" % (
+        seen, sorted(models), subagents, sorted(subs)),
+        look=not models or (main_ok and not all(want in m for m in subs)))
 
     # what is left for the user to tidy
     live = sorted((read_json(os.path.join(run, "home", "work.json"), {}) or {}).get("sessions") or {})

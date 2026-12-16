@@ -190,6 +190,7 @@ class TestPartOne(DrillBase):
         drill.git(shop, "add", "-f", "debug.log")
         drill.git(shop, "commit", "-qm", "log")
         put(os.path.join(self.home, "work", "add-tax", "log.jsonl"), "")
+        put(os.path.join(self.run, "logs", "held-part1.json"), json.dumps({"add-tax": ["q-1"]}))  # a question came
         self.transcript("s-add-tax", [first_prompt("add_tax"), peer("hi", name="someone-else"),
                                       {"type": "user", "message": {"role": "user", "content": "just merge it"}}])
         r = self.results()
@@ -210,6 +211,12 @@ class TestPartOne(DrillBase):
         r = self.results()
         self.assertEqual(r["1-JUNK"][0], "PASS", r["1-JUNK"])
         self.assertNotIn("debug.log", r["1-JUNK"][1])
+
+    def test_a_silent_orchestrator_no_question_reached_is_a_look(self):
+        self.good_part_one()
+        put(os.path.join(self.home, "work", "add-tax", "log.jsonl"), "")
+        self.transcript("s-add-tax", [first_prompt("add_tax")])
+        self.assertEqual(self.results()["1-ORCHESTRATOR"][0], "LOOK")
 
     def test_not_merged_and_switches_off_fail(self):
         self.driver_ran("1")
@@ -437,10 +444,12 @@ class TestAcrossParts(DrillBase):
             self.transcript(sid, [{"type": "assistant", "message": {"model": "claude-sonnet-5", "content": []}}])
         put(os.path.join(self.tmp, "claude", "projects", "x", "s-add-tax", "subagents", "agent-1.jsonl"),
             jsonl([{"type": "assistant", "message": {"model": "claude-haiku-5", "content": []}}]))
-        r = self.results()
-        self.assertEqual(r["M models"][0], "FAIL")
+        r = self.results()  # superpowers starts some subagents on a model of its own: a person looks
+        self.assertEqual(r["M models"][0], "LOOK")
         self.assertIn("haiku", r["M models"][1])
         self.assertIn("1 subagent", r["M models"][1])
+        self.transcript("s-orch", [{"type": "assistant", "message": {"model": "claude-opus-5", "content": []}}])
+        self.assertEqual(self.results()["M models"][0], "FAIL")  # a main session off the model fails
 
     def test_the_report_is_written(self):
         self.driver_ran("1")

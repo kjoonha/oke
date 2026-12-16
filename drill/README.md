@@ -75,7 +75,9 @@ setup이 만드는 저장소, 지침의 빈칸, 결과표 판정을 손으로 �
   바꾸지 못하면 1-ORCHESTRATOR, 2-APPROVED가 FAIL이에요.
 - `--model`이 없는지(1-NO-MODEL)는 1부가 끝날 때 herdr로 읽은 작업 세션 프로세스의 명령줄로 봐요. 그때 세션이
   꺼져 있으면 LOOK이에요.
-- 모델 확인(M models)은 OKe 세션과 orchestrator의 기록, 그리고 그 서브에이전트 기록(`<세션 id>/subagents/`)을 봐요.
+- 모델 확인(M models)은 OKe 세션과 orchestrator의 기록으로 판정해요. 서브에이전트 기록(`<세션 id>/subagents/`)은
+  superpowers가 모델을 따로 정해 띄우기도 해서, 다른 모델이면 FAIL이 아니라 LOOK이에요.
+- 1부에서 작업 세션의 팝업이 하나도 붙잡히지 않았는데 orchestrator가 말도 답도 안 했으면 1-ORCHESTRATOR는 LOOK이에요.
 - 세션 기록은 `<run>/claude-config/projects`(그리고 `stop` 뒤에는 `<run>/logs/claude-projects`)에서 찾아요.
 - 실행 폴더의 Claude 설정이 쓰는 필드(`hasCompletedOnboarding`, `projects.*.hasTrustDialogAccepted`)는 Claude Code
   문서에 없는 이름이에요. Claude Code가 그래도 첫 실행 화면이나 신뢰 대화를 띄우면 drill이 화면에서 답해요(그 답도
