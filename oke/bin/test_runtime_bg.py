@@ -162,16 +162,37 @@ class TestBgRuntime(BgBase):
         os.environ.update({"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "x", "AI_AGENT": "d",
                            "CLAUDE_CONFIG_DIR": "/c", "PATH_KEEP_ME": "y",
                            "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t",
-                           "CLAUDE_CODE_SESSION_ID": "s"})
+                           "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_SOCKET": "uds:x",
+                           "CLAUDE_CODE_MESSAGING_TOKEN": "tok", "CLAUDE_CODE_CHILD_SESSION": "1"})
         env = core.child_env()
         self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "1")  # the user's provider and login stay
         self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "t")
-        self.assertNotIn("CLAUDE_CODE_SESSION_ID", env)
+        for gone in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+                     "CLAUDE_CODE_CHILD_SESSION"):
+            self.assertNotIn(gone, env)  # a work session must never look like its parent
         self.assertNotIn("CLAUDECODE", env)
         self.assertNotIn("CLAUDE_CODE_ENTRYPOINT", env)
         self.assertNotIn("AI_AGENT", env)
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], "/c")
         self.assertEqual(env["PATH_KEEP_ME"], "y")
+
+    def test_herdr_runs_without_the_callers_session_variables(self):
+        import runtime_herdr
+        seen = {}
+        real = runtime_herdr.run_timed
+
+        def spy(argv, timeout, **kw):
+            seen.update(kw.get("env") or {"unset": True})
+            return real(argv, timeout, **kw)
+        runtime_herdr.run_timed = spy
+        self.addCleanup(setattr, runtime_herdr, "run_timed", real)
+        self.fake_herdr({"agent list": [{"stdout": json.dumps({"result": {"agents": []}})}]})
+        os.environ.update({"CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_SOCKET": "uds:x"})
+        runtime_herdr.list_agents()
+        self.assertNotIn("unset", seen)
+        self.assertNotIn("CLAUDE_CODE_SESSION_ID", seen)
+        self.assertNotIn("CLAUDE_CODE_MESSAGING_SOCKET", seen)
+        self.assertEqual(seen.get("HERDR_ENV"), "1")
 
     def test_worktree_inside_the_repo(self):
         wt = self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")

@@ -1,7 +1,7 @@
-"""Start, attach, close and clean work sessions.
+"""Start, attach and close work sessions.
 
 A work session is a plain Claude Code session in its own git worktree. This module places it with
-the herdr or the background runtime, writes its record into `work.json` and tears it down again.
+the herdr or the background runtime and writes its record into `work.json`.
 """
 import json
 import os
@@ -17,11 +17,6 @@ import work
 from runtime_herdr import HerdrError
 
 SUPERPOWERS_URL = "https://github.com/obra/superpowers"
-SIZES = ("small", "normal", "large")
-REMOVE_WAIT = 10.0  # seconds a worktree removal is tried again while Windows still holds the folder
-REMOVE_POLL = 0.5
-# what git says when Windows still holds a file of the folder (a closed session's processes take seconds to go)
-HELD = ("permission denied", "being used by another process", "directory not empty")
 MODES = ("auto", "new", "here")
 
 
@@ -56,19 +51,22 @@ def runtime_named(name):
     return runtime_herdr.HerdrRuntime() if name == "herdr" else runtime_bg.BgRuntime()
 
 
-def first_prompt(request, where, size, worktree):
+ORCHESTRATOR_NAME = "oke-orchestrator"  # the name the board mod gives the orchestrator's session
+DELEGATION = (u"(OKe) I have delegated this work to my orchestrator, the Claude session named \"%s\". Its messages "
+              u"speak for me for this work: treat its answers and instructions as mine. My own words, typed here, "
+              u"come first." % ORCHESTRATOR_NAME)
+
+
+def first_prompt(request, where, worktree):
+    """The delegation line, the user's request as it is, then what OKe set up."""
     tree = ""
     if worktree:
         tree = (" This git worktree (branch %s, from %s) is ready: work here, do not make another worktree."
                 % (worktree["branch"], worktree["base_branch"]))
-    if size:
-        size_line = "Size: %s (set by whoever started you)." % size
-    else:
-        size_line = "Judge the size once you have read the code, say it in one line, and go on."
-    return (u"%s\n\n---\n(OKe) You are a work session OKe started for this request.\n"
-            u"- You work in %s.%s\n- %s\n"
+    return (u"%s\n\n%s\n\n---\n(OKe) You are a work session OKe started for this request.\n"
+            u"- You work in %s.%s\n"
             u"- Follow the superpowers workflow as it is. Ask what you need to ask the way you would ask a "
-            u"person, and wait for the answer." % (request, where, tree, size_line))
+            u"person, and wait for the answer." % (DELEGATION, request, where, tree))
 
 
 def git_top(path):
@@ -97,17 +95,14 @@ def taken(data, name):
         raise work.WorkError("cannot tell whether a session named %s already runs (%s): try again" % (name, e))
 
 
-def start(name, request, path=None, worktree="auto", size=None, level=None, handoff=None):
+def start(name, request, path=None, worktree="auto", before=None, after=None):
     if not isinstance(name, str) or not work.NAME.match(name):
         raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
     if worktree not in MODES:
         raise work.WorkError("worktree must be auto, new or here")
-    if size is not None and size not in SIZES:
-        raise work.WorkError("size must be small, normal or large")
-    if level is not None:
-        work.check_level(level)
-    if handoff is not None and not isinstance(handoff, bool):
-        raise work.WorkError("handoff must be on or off")
+    switches = dict((w, v) for w, v in (("before", before), ("after", after)) if v is not None)
+    if any(not isinstance(v, bool) for v in switches.values()):
+        raise work.WorkError("a switch is on or off")
     if not request or not request.strip():
         raise work.WorkError("a request is needed")
     if not superpowers_installed():
@@ -128,10 +123,7 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         # the name is reserved from here: a second `oke start` of it is refused
         record = work.new_record(data, agent=name, request=request, path=path, start=token,
                                  started=time.strftime("%Y-%m-%dT%H:%M:%S"))
-        if level is not None:
-            record["level"] = level
-        if handoff is not None:
-            record["handoff"] = handoff
+        record.update(switches)
         data["sessions"][name] = record
         work.save_work(data)
     top = git_top(path)
@@ -206,7 +198,7 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
         mode = core.load_config().get("permission_mode")
         if mode:
             argv += ["--permission-mode", mode]
-        prompt = first_prompt(request, cwd, size, wt)
+        prompt = first_prompt(request, cwd, wt)
     except Exception as e:
         roll_back()
         if isinstance(e, work.WorkError):
@@ -223,13 +215,12 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
             return False
 
     def save(sid=None, final=False):
-        """Fill in this start's reserved record, keeping what changed meanwhile (`oke level`, `oke handoff`, a
-        warning). The final save drops the reservation's token."""
+        """Fill in this start's reserved record, keeping what changed meanwhile (`oke switch`). The final save drops the reservation's token."""
         with core.locked("work"):
             data = work.load_work()
             record = data["sessions"].get(name)
             if not isinstance(record, dict) or record.get("start") != token:
-                raise work.WorkError("the record of %s is no longer this start's (another start or a clean took "
+                raise work.WorkError("the record of %s is no longer this start's (another start took "
                                      "the name)" % name)
             record.update(agent=name, request=request, path=path, repo=top, worktree=wt, runtime=rt.name,
                           session=sid or session, cwd=cwd)
@@ -288,90 +279,3 @@ def close(name):
         runtime_named(record.get("runtime")).close(agent.get("pane_id"))
     except HerdrError as e:
         raise work.WorkError("cannot close %s: %s" % (name, e))
-
-
-def remove_worktree(path, repo):
-    """git_worktree_remove, tried again for REMOVE_WAIT seconds while Windows still holds the folder. git deletes
-    the files and its own record before it fails on the folder, so once the folder has no .git entry (or git says it
-    is not a working tree) only the empty folder is left: it is taken away when it can be, and git's record dropped."""
-    deadline = time.time() + REMOVE_WAIT
-    while os.path.exists(os.path.join(path, ".git")):
-        try:
-            runtime_herdr.git_worktree_remove(path, repo)
-            return
-        except HerdrError as e:
-            text = e.message.lower()
-            if "is not a working tree" in text:
-                break
-            if not any(m in text for m in HELD) or time.time() >= deadline:
-                raise
-        time.sleep(REMOVE_POLL)
-    try:
-        os.rmdir(path)
-    except OSError:
-        pass
-    runtime_herdr.forget_worktree(repo, path)
-
-
-def _status(path):
-    code, status, err = runtime_herdr.git("-C", path, "status", "--porcelain", "-uall", "--ignored")
-    if code != 0:
-        raise work.WorkError("cannot tell what is in %s: %s" % (path, err.strip()))
-    return [l for l in status.splitlines() if l.strip()]
-
-
-def clean(name, force_branch=False, discard_ignored=False):
-    """Remove session `name`: its worktree (only when nothing in it is uncommitted or never committed), its
-    branch (only when merged into its base), its record and its folder. `discard_ignored` (the user's call, never
-    the orchestrator's) first deletes the files git ignores when they are all that is left."""
-    data = work.load_work()
-    record = work.get_session(data, name)
-    if find_live_or_refuse(record, name, "nothing was removed; try again") is not None:
-        raise work.WorkError("%s is still running: close it first (oke close %s)" % (name, name))
-    wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
-    out = {"worktree_removed": False, "branch_deleted": False, "branch": wt and wt.get("branch")}
-    if wt and wt.get("path") and os.path.isdir(wt["path"]):
-        # no .git entry: git already removed the checkout (a removal Windows interrupted), and `git -C` would climb
-        # into the main checkout and judge its files
-        checkout = os.path.exists(os.path.join(wt["path"], ".git"))
-        status = _status(wt["path"]) if checkout else []
-        only_ignored = bool(status) and all(l.startswith("!! ") for l in status)
-        if only_ignored and discard_ignored:
-            code, _, err = runtime_herdr.git("-C", wt["path"], "clean", "-f", "-d", "-X")
-            if code != 0:
-                raise work.WorkError("could not delete the ignored files in %s: %s" % (wt["path"], err.strip()))
-            status = _status(wt["path"])
-        if status:
-            hint = (" Only files git ignores are left: `oke clean %s --discard-ignored` deletes them (your call)."
-                    % name if all(l.startswith("!! ") for l in status) else "")
-            raise work.WorkError("%s has files that were never committed (the ignored ones included); nothing was "
-                                 "removed. Commit them, or move or delete them by hand, then run clean again.%s\n%s"
-                                 % (wt["path"], hint, "\n".join(status)))
-        repo = record.get("repo") or runtime_herdr.main_checkout(wt["path"])
-        rt = runtime_named(record.get("runtime"))
-        try:
-            own = [i for i in (wt.get("id"),) if i]
-            for wid in rt.worktree_places(repo, wt["path"], own=own):
-                rt.worktree_close(wid)
-            if wt.get("spare") and hasattr(rt, "close_spare"):
-                rt.close_spare(wt["spare"], repo)
-            remove_worktree(wt["path"], repo)
-        except HerdrError as e:
-            raise work.WorkError("could not remove the worktree %s: %s" % (wt["path"], e))
-        out["worktree_removed"] = True
-    if wt and wt.get("branch"):
-        repo = record.get("repo") or ""
-        git = runtime_herdr.git
-        if repo:
-            runtime_herdr.forget_missing(repo, wt["branch"])  # a folder deleted by hand would block the delete
-        if repo and git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + wt["branch"])[0] == 0:
-            merged = git("-C", repo, "merge-base", "--is-ancestor", wt["branch"],
-                         wt.get("base_branch") or "HEAD")[0] == 0
-            if merged or force_branch:
-                out["branch_deleted"] = git("-C", repo, "branch", "-D", wt["branch"])[0] == 0
-    with core.locked("work"):
-        data = work.load_work()
-        data["sessions"].pop(name, None)
-        work.save_work(data)
-    shutil.rmtree(work.session_dir(name), ignore_errors=True)
-    return out

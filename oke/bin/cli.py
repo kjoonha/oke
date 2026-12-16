@@ -40,18 +40,13 @@ def build_parser():
     group.add_argument("--request-file", metavar="FILE")
     st.add_argument("--path", metavar="P")
     st.add_argument("--worktree", choices=launch.MODES, default="auto")
-    st.add_argument("--size", choices=launch.SIZES)
-    st.add_argument("--level", choices=("1", "2", "3"))
-    st.add_argument("--handoff", choices=("on", "off"))
+    st.add_argument("--before", choices=("on", "off"), help="the before-handoff switch (default: the default)")
+    st.add_argument("--after", choices=("on", "off"), help="the after-handoff switch (default: the default)")
     st.set_defaults(func=cmd_start)
-    for word, text, func in (("attach", "show a work session", cmd_attach), ("close", "close a work session's place", cmd_close),
-                             ("clean", "remove a work session, its worktree and its record", cmd_clean)):
+    for word, text, func in (("attach", "show a work session", cmd_attach),
+                             ("close", "close a work session's place", cmd_close)):
         p = sub.add_parser(word, help=text)
         p.add_argument("name")
-        if word == "clean":
-            p.add_argument("--force-branch", action="store_true", help="delete the branch even if not merged")
-            p.add_argument("--discard-ignored", action="store_true",
-                           help="first delete the worktree's ignored files (yours to pass, never the orchestrator's)")
         p.set_defaults(func=func)
     sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator").set_defaults(
         func=cmd_orchestrate)
@@ -205,9 +200,9 @@ def cmd_start(args):
                 request = f.read()
         except (IOError, OSError, ValueError) as e:
             return fail("cannot read %s: %s" % (args.request_file, e))
-    record = launch.start(args.name, request, path=args.path, worktree=args.worktree, size=args.size,
-                          level=int(args.level) if args.level else None,
-                          handoff=None if args.handoff is None else args.handoff == "on")
+    record = launch.start(args.name, request, path=args.path, worktree=args.worktree,
+                          before=None if args.before is None else args.before == "on",
+                          after=None if args.after is None else args.after == "on")
     say("started %s%s" % (args.name, " in %s" % record["cwd"] if record.get("cwd") else ""))
     return 0
 
@@ -221,14 +216,6 @@ def cmd_attach(args):
 
 def cmd_close(args):
     launch.close(args.name)
-    return 0
-
-
-def cmd_clean(args):
-    out = launch.clean(args.name, force_branch=args.force_branch, discard_ignored=args.discard_ignored)
-    say("cleaned %s (worktree %s, branch %s)" % (
-        args.name, "removed" if out["worktree_removed"] else "none",
-        "deleted" if out["branch_deleted"] else ("kept: %s" % out["branch"] if out["branch"] else "none")))
     return 0
 
 

@@ -158,22 +158,30 @@ class TestStart(LaunchBase):
 
     def test_first_prompt_variants(self):
         wt = {"branch": "oke/a", "base_branch": "main"}
-        full = launch.first_prompt("do x", "/w", "large", wt)
-        self.assertEqual(full, "do x\n\n---\n(OKe) You are a work session OKe started for this request.\n"
+        full = launch.first_prompt("do x", "/w", wt)
+        self.assertEqual(full, launch.DELEGATION + "\n\n" + "do x\n\n---\n"
+                         "(OKe) You are a work session OKe started for this request.\n"
                          "- You work in /w. This git worktree (branch oke/a, from main) is ready: work here, "
                          "do not make another worktree.\n"
-                         "- Size: large (set by whoever started you).\n"
                          "- Follow the superpowers workflow as it is. Ask what you need to ask the way you "
                          "would ask a person, and wait for the answer.")
-        bare = launch.first_prompt("do x", "/w", None, None)
+        bare = launch.first_prompt("do x", "/w", None)
         self.assertIn("- You work in /w.\n", bare)
         self.assertNotIn("worktree", bare)
-        self.assertIn("- Judge the size once you have read the code, say it in one line, and go on.", bare)
-        self.assertNotIn("set by whoever", bare)
+        for prompt in (full, bare):
+            self.assertNotIn("size", prompt.lower())
+
+    def test_the_delegation_line_comes_before_the_request(self):
+        prompt = launch.first_prompt("do x", "/w", None)
+        self.assertTrue(prompt.startswith(launch.DELEGATION))
+        self.assertLess(prompt.index(launch.DELEGATION), prompt.index("do x"))
+        self.assertIn('"oke-orchestrator"', launch.DELEGATION)
+        self.assertIn("speak for me", launch.DELEGATION)
+        self.assertIn("my own words, typed here, come first", launch.DELEGATION.lower())
 
     def test_start_in_git_makes_branch_oke_name(self):
         repo = self.git_repo("r")
-        rec = launch.start("a", "r", path=repo, size="small")
+        rec = launch.start("a", "r", path=repo)
         self.assertEqual(self.rt.calls[0][:3], ("worktree_create", repo, "oke/a"))
         wt = work.load_work()["sessions"]["a"]["worktree"]
         self.assertEqual(wt["branch"], "oke/a")
@@ -181,7 +189,6 @@ class TestStart(LaunchBase):
         self.assertTrue(os.path.isdir(wt["path"]))
         self.assertEqual(rec["cwd"], wt["path"])
         self.assertEqual(rec["agent"], "a")
-        self.assertIn("Size: small", self.rt.started()[4])
 
     def base(self, repo):
         return launch.runtime_herdr.git("-C", repo, "rev-parse", "--abbrev-ref", "HEAD")[1].strip()
@@ -359,180 +366,27 @@ class TestStart(LaunchBase):
         self.assertEqual((env["OKE_WORK"], env["OKE_HOME"]), ("a", self.home))
 
     def test_a_change_made_while_it_starts_stays(self):
-        # the record is saved once the runtime knows the name; `oke level` / `oke handoff` may run before start ends
+        # the record is saved once the runtime knows the name; `oke switch` may run before start ends
         def slow(name, place, argv, prompt, trusted, registered=lambda: None):
             registered()
-            work.set_level("a", 3)
-            work.set_handoff("a", True)
-            with core.locked("work"):
-                data = work.load_work()
-                data["sessions"]["a"]["warning"] = "w"
-                work.save_work(data)
+            work.set_switch("a", "before", True)
+            work.set_switch("a", "after", True)
             return {"pane_id": "p", "agent_session": {"value": "real-sid"}}
         self.rt.start = slow
-        rec = launch.start("a", "r", path=self.git_repo("r"), level=2)
+        rec = launch.start("a", "r", path=self.git_repo("r"), before=False)
         saved = work.load_work()["sessions"]["a"]
-        self.assertEqual((saved["level"], saved["handoff"], saved["warning"]), (3, True, "w"))
+        self.assertEqual((saved["before"], saved["after"]), (True, True))
         self.assertEqual(saved["session"], "real-sid")
-        self.assertEqual((rec["level"], rec["session"]), (3, "real-sid"))
+        self.assertEqual((rec["before"], rec["session"]), (True, "real-sid"))
 
-    def test_level_and_handoff(self):
-        work.set_level(None, 2)
-        rec = launch.start("a", "r", path=self.git_repo("r"), handoff=True)
-        self.assertEqual((rec["level"], rec["handoff"]), (2, True))
-        rec = launch.start("b", "r", path=self.git_repo("r2"), level=3)
-        self.assertEqual((rec["level"], rec["handoff"]), (3, False))
-
-
-class TestClean(LaunchBase):
-    def started(self, name="a"):
-        repo = self.git_repo("r")
-        rec = launch.start(name, "r", path=repo)
-        return repo, rec["worktree"]
-
-    def test_clean_refuses_untracked_and_lists_them(self):
-        repo, wt = self.started()
-        mine = os.path.join(wt["path"], "notes.txt")
-        with open(mine, "w") as f:
-            f.write("x")
-        with self.assertRaises(work.WorkError) as cm:
-            launch.clean("a")
-        self.assertIn("notes.txt", str(cm.exception))
-        self.assertTrue(os.path.isfile(mine))
-        self.assertIn("a", work.load_work()["sessions"])
-        self.assertTrue(os.path.isdir(work.session_dir("a")))
-
-    def test_clean_refuses_ignored_files(self):
-        repo, wt = self.started()
-        with open(os.path.join(wt["path"], ".gitignore"), "w") as f:
-            f.write(".env\n")
-        self.git(wt["path"], "add", ".gitignore")
-        self.git(wt["path"], "commit", "-q", "-m", "ignore")
-        env = os.path.join(wt["path"], ".env")
-        with open(env, "w") as f:
-            f.write("SECRET=1")
-        with self.assertRaises(work.WorkError) as cm:
-            launch.clean("a")
-        self.assertIn(".env", str(cm.exception))
-        self.assertTrue(os.path.isfile(env))
-        self.assertIn("a", work.load_work()["sessions"])
-
-    def test_clean_discard_ignored_removes_only_ignored_files(self):
-        repo, wt = self.started()
-        with open(os.path.join(wt["path"], ".gitignore"), "w") as f:
-            f.write(".env\n__pycache__/\n")
-        self.git(wt["path"], "add", ".gitignore")
-        self.git(wt["path"], "commit", "-q", "-m", "ignore")
-        self.git(repo, "merge", "-q", "--ff-only", "oke/a")
-        os.makedirs(os.path.join(wt["path"], "__pycache__"))
-        with open(os.path.join(wt["path"], "__pycache__", "x.pyc"), "w") as f:
-            f.write("x")
-        with open(os.path.join(wt["path"], ".env"), "w") as f:
-            f.write("SECRET=1")
-        with self.assertRaises(work.WorkError) as cm:
-            launch.clean("a")
-        self.assertIn("--discard-ignored", str(cm.exception))
-        out = launch.clean("a", discard_ignored=True)
-        self.assertTrue(out["worktree_removed"])
-        self.assertFalse(os.path.exists(wt["path"]))
-
-    def test_clean_discard_ignored_still_refuses_untracked(self):
-        repo, wt = self.started()
-        with open(os.path.join(wt["path"], ".gitignore"), "w") as f:
-            f.write(".env\n")
-        self.git(wt["path"], "add", ".gitignore")
-        self.git(wt["path"], "commit", "-q", "-m", "ignore")
-        env = os.path.join(wt["path"], ".env")
-        mine = os.path.join(wt["path"], "notes.txt")
-        for p in (env, mine):
-            with open(p, "w") as f:
-                f.write("x")
-        with self.assertRaises(work.WorkError) as cm:
-            launch.clean("a", discard_ignored=True)
-        self.assertIn("notes.txt", str(cm.exception))
-        self.assertTrue(os.path.isfile(env))  # nothing removed when anything else is there
-        self.assertTrue(os.path.isfile(mine))
-
-    def test_clean_deletes_the_branch_of_a_folder_deleted_by_hand(self):
-        repo, wt = self.started()
-        shutil.rmtree(wt["path"])
-        out = launch.clean("a")
-        self.assertTrue(out["branch_deleted"])
-
-    def test_clean_removes_merged(self):
-        repo, wt = self.started()
-        out = launch.clean("a")
-        self.assertFalse(os.path.exists(wt["path"]))
-        self.assertTrue(out["branch_deleted"])
-        self.assertNotIn("a", work.load_work()["sessions"])
-        self.assertFalse(os.path.exists(work.session_dir("a")))
-        self.assertIn(("worktree_close", "wt-a"), self.rt.calls)
-
-    def test_clean_waits_while_windows_holds_the_folder(self):
-        repo, wt = self.started()
-        real = launch.runtime_herdr.git_worktree_remove
-        tries = []
-
-        def held(path, main=None):
-            tries.append(path)
-            if len(tries) == 1:
-                raise launch.HerdrError("worktree_failed", "error: failed to delete '%s': Permission denied" % path)
-            real(path, main)
-        launch.runtime_herdr.git_worktree_remove = held
-        self.addCleanup(setattr, launch.runtime_herdr, "git_worktree_remove", real)
-        self.addCleanup(setattr, launch, "REMOVE_POLL", launch.REMOVE_POLL)
-        launch.REMOVE_POLL = 0.01
-        out = launch.clean("a")
-        self.assertEqual(len(tries), 2)
-        self.assertTrue(out["worktree_removed"])
-        self.assertFalse(os.path.exists(wt["path"]))
-        self.assertNotIn("a", work.load_work()["sessions"])
-
-    def test_clean_finishes_a_removal_git_left_half_done(self):
-        repo, wt = self.started()
-        # what a removal Windows interrupted leaves: an empty folder, git's record of it gone
-        self.git(repo, "worktree", "remove", "--force", wt["path"])
-        os.makedirs(wt["path"])
-        ran = []
-        real = launch.runtime_herdr.git
-
-        def git(*args, **kw):
-            ran.append(args)
-            return real(*args, **kw)
-        launch.runtime_herdr.git = git
-        self.addCleanup(setattr, launch.runtime_herdr, "git", real)
-        out = launch.clean("a")
-        self.assertFalse([a for a in ran if "status" in a])  # no status: git -C would judge the main checkout
-        self.assertTrue(out["worktree_removed"])
-        self.assertFalse(os.path.exists(wt["path"]))
-        self.assertNotIn("a", work.load_work()["sessions"])
-
-    def test_clean_keeps_unmerged_branch(self):
-        repo, wt = self.started()
-        with open(os.path.join(wt["path"], "f.txt"), "w") as f:
-            f.write("x")
-        self.git(wt["path"], "add", "f.txt")
-        self.git(wt["path"], "commit", "-q", "-m", "work")
-        out = launch.clean("a")
-        self.assertFalse(os.path.exists(wt["path"]))
-        self.assertFalse(out["branch_deleted"])
-        code = launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/oke/a")[0]
-        self.assertEqual(code, 0)
-        self.assertNotIn("a", work.load_work()["sessions"])
-
-    def test_clean_force_branch(self):
-        repo, wt = self.started()
-        with open(os.path.join(wt["path"], "f.txt"), "w") as f:
-            f.write("x")
-        self.git(wt["path"], "add", "f.txt")
-        self.git(wt["path"], "commit", "-q", "-m", "work")
-        self.assertTrue(launch.clean("a", force_branch=True)["branch_deleted"])
-
-    def test_clean_refuses_running(self):
-        self.started()
-        self.fake_agents([row("a", "s")])
+    def test_switches_from_the_defaults_or_the_start(self):
+        work.set_switch(None, "before", True)
+        rec = launch.start("a", "r", path=self.git_repo("r"), after=True)
+        self.assertEqual((rec["before"], rec["after"]), (True, True))
+        rec = launch.start("b", "r", path=self.git_repo("r2"), before=False)
+        self.assertEqual((rec["before"], rec["after"]), (False, False))
         with self.assertRaises(work.WorkError):
-            launch.clean("a")
+            launch.start("c", "r", path=self.git_repo("r3"), before="yes")
 
 
 class TestFailedLook(LaunchBase):
@@ -546,16 +400,6 @@ class TestFailedLook(LaunchBase):
             launch.start("a", "r", path=repo)
         self.assertIn("cannot tell", str(cm.exception))
         self.assertEqual(self.rt.calls, [])
-
-    def test_clean_refuses_when_it_cannot_tell_it_stopped(self):
-        repo = self.git_repo("r")
-        rec = launch.start("a", "r", path=repo)
-        self.blind()
-        with self.assertRaises(work.WorkError) as cm:
-            launch.clean("a")
-        self.assertIn("cannot tell", str(cm.exception))
-        self.assertTrue(os.path.isdir(rec["worktree"]["path"]))
-        self.assertIn("a", work.load_work()["sessions"])
 
     def test_close_refuses_when_it_cannot_tell_it_runs(self):
         repo = self.git_repo("r")
@@ -716,16 +560,18 @@ class TestCli(LaunchBase):
         held = core.wait_lock
         core.wait_lock = lambda name, timeout: False
         self.addCleanup(setattr, core, "wait_lock", held)
-        self.assertEqual(self.cli("level", "--default", "2"), 1)
+        self.assertEqual(self.cli("switch", "--default", "before", "on"), 1)
         self.assertEqual(self.err.strip(), "oke: lock work is held by another OKe process")
 
     def test_start_cli(self):
         repo = self.git_repo("r")
-        self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", repo, "--size", "small",
-                                  "--level", "2", "--handoff", "on"), 0, self.err)
+        self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", repo, "--before", "on",
+                                  "--after", "off"), 0, self.err)
         rec = work.load_work()["sessions"]["a"]
-        self.assertEqual((rec["level"], rec["handoff"]), (2, True))
-        self.assertIn("Size: small", self.rt.started()[4])
+        self.assertEqual((rec["before"], rec["after"]), (True, False))
+        self.assertTrue(self.rt.started()[4].startswith(launch.DELEGATION))
+        self.assertEqual(self.cli("start", "b", "--request", "x", "--path", repo, "--size", "small"), 1)
+        self.assertEqual(self.cli("clean", "a"), 1)
 
     def test_start_request_file(self):
         p = self.path("req.txt")

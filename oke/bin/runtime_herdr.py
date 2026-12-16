@@ -11,7 +11,7 @@ import os
 import subprocess
 import time
 
-from core import git, run_timed, text_of, timed_out
+from core import child_env, git, run_timed, text_of, timed_out
 
 
 class HerdrError(Exception):
@@ -35,8 +35,9 @@ def run_herdr(args):
     """Return (exit code, stdout, stderr). Raises HerdrError when herdr cannot run
     or hangs: a hung herdr must not freeze a wait or hold a lock forever."""
     try:
+        # without the caller's session variables: a herdr that starts its server here passes them to the panes
         p = run_timed(herdr_argv() + list(args), HERDR_TIMEOUT, stdin=subprocess.DEVNULL,
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env())
     except (OSError, ValueError) as e:
         raise HerdrError("herdr_unavailable", str(e))
     if timed_out(p):
