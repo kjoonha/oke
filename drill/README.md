@@ -1,8 +1,8 @@
 # OKe drill
 
 실제 Claude 세션으로 OKe의 작업 세션 흐름을 처음부터 끝까지 돌려 보는 검증 장치예요. 사용자 역할은 LLM(드라이버)이
-맡아 orchestrator 세션 하나에게 말로 일을 시키고, 마지막에 파일(`work.json`, 세션별 `log.jsonl`, 수신함, git 기록,
-세션 기록)을 읽어 결과표를 만들어요.
+맡아 orchestrator 세션 하나에게 말로 일을 시키고, 마지막에 파일(`work.json`, 세션별 `log.jsonl`과 `held/`, git
+기록, 세션 기록)을 읽어 결과표를 만들어요.
 
 **비용이 들어요.** 여러 세션이 몇 시간 돌아요.
 
@@ -31,16 +31,15 @@ python drill/drill.py part 1 --run-dir D:/drill/run1   # 1부
 python drill/drill.py verify --run-dir D:/drill/run1   # 결과표만 다시 만들기 (AI 없음)
 python drill/drill.py stop   --run-dir D:/drill/run1   # drill의 herdr 세션 끄기
 ```
-`macro --run-dir D NAME TEXT`는 보드의 매크로 버튼(`oke send NAME --macro`)을 대신 눌러요. 3부 드라이버가 써요.
 진행 상황은 `herdr --session oke-drill`로 붙어서 볼 수 있어요.
 
 ## 무엇을 확인하나
 | 부 | 내용 |
 |---|---|
-| 1부 small-delegated | shop에 `add_tax`. 단계 3, 인계 후 on. 사람이 세션에 아무것도 치지 않고 `dev`에 merge까지. orchestrator 답이 log에 남는지, worktree에 쓰레기가 없는지, 띄운 명령에 `--model`이 없는지 |
-| 2부 normal-level2 | 의도가 모호한 "할인 기능". 단계 2. 의도 물음은 사용자에게, 방법 물음은 orchestrator가. 계획 문서. 인계 후 off라 인계 물음이 사람에게 |
-| 3부 level1-macro | site 제목 바꾸기. 단계 1이라 orchestrator 쪽지 0개. 드라이버가 매크로 "Commit this."를 누르면 세션이 깨어나 커밋하고 worktree가 깨끗한지 |
-| 4부 bg-runtime | 드라이버 없이 drill이 herdr 밖에서 `oke start` → `claude --bg`. `claude agents`에 보이는지, 쪽지로 깨어나는지, 커밋 안 된 파일이 있으면 `oke clean`이 거절하는지 |
+| 1부 switches-on-merge | shop에 `add_tax`. before·after 스위치 켬. 사람이 세션에 아무것도 치지 않고 `dev`에 로컬 merge까지. orchestrator가 메시지나 팝업 답으로 움직였는지, worktree에 쓰레기가 없는지, 띄운 명령에 `--model`이 없는지 |
+| 2부 design-approval | shop에 `discount`. 스위치 켬. 설계 승인을 orchestrator가 메시지로 주는지, 설계·계획 문서가 있는지. 태그 push 물음(밖으로 보내는 일, 늘 사람 몫)은 놓아주고(release) 사람에게 알리는지, 태그가 push되지 않았는지 |
+| 3부 switches-off | site 제목 바꾸기. 스위치 끔. orchestrator가 메시지 0개, 붙잡은 팝업 0개. 사람이 세션에서 직접 답하고 제목이 바뀌는지 |
+| 4부 hold-release | 드라이버 없이 drill이 orchestrator 노릇(`oke orchestrate`, `oke watch`)을 하고 herdr 밖에서 `oke start --before on` → `claude --bg`. 첫 팝업이 붙잡히는지, 스위치를 끄면 15초 안에 풀리는지 |
 
 결과표의 각 줄은 PASS, FAIL, LOOK, NOT RUN이에요. LOOK은 사람이 근거를 읽고 판단할 줄이에요. 드라이버가 쓴 줄별
 결과도 report.md 아래에 붙어요.
@@ -69,8 +68,9 @@ setup이 만드는 저장소, 지침의 빈칸, 결과표 판정을 손으로 �
 
 ## 알려진 한계
 - 드라이버도 LLM이라 화면을 잘못 읽을 수 있어요. 판정은 되도록 파일로 하지만 FAIL이면 근거를 꼭 읽어 보세요.
-- "의도 물음이 사용자에게 갔다"(2-INTENT)는 파일로는 orchestrator 답의 근거(basis)에 사용자가 나오는지로만 봐요.
-  없으면 LOOK이고 드라이버의 줄을 읽어요.
+- orchestrator가 사람에게 한 줄로 알렸는지(2부)는 파일로 보지 않아요. 드라이버의 줄을 읽어요.
+- orchestrator의 메시지는 작업 세션 기록에서 `origin.name`이 `oke-orchestrator`인 줄로 찾아요. 보드 mod가 이름을
+  바꾸지 못하면 1-ORCHESTRATOR, 2-APPROVED가 FAIL이에요.
 - `--model`이 없는지(1-NO-MODEL)는 1부가 끝날 때 herdr로 읽은 작업 세션 프로세스의 명령줄로 봐요. 그때 세션이
   꺼져 있으면 LOOK이에요.
 - 세션 기록은 `<run>/claude-config/projects`(그리고 `stop` 뒤에는 `<run>/logs/claude-projects`)에서 찾아요.

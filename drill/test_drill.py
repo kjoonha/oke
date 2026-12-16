@@ -58,8 +58,8 @@ class DrillBase(unittest.TestCase):
     def results(self):
         return dict((cid, (status, evidence)) for cid, status, evidence in drill.checks(self.run))
 
-    def session(self, name, request, repo="shop", level=1, handoff=False, runtime="herdr", sid=None, worktree=True,
-                log=(), **more):
+    def session(self, name, request, repo="shop", before=False, after=False, runtime="herdr", sid=None,
+                worktree=True, log=(), **more):
         """A work session as OKe records it: its work.json record, request.md and log.jsonl."""
         repo_path = os.path.join(self.run, repo)
         wt = None
@@ -69,9 +69,9 @@ class DrillBase(unittest.TestCase):
             drill.git(repo_path, "worktree", "add", "-q", "-b", "oke/" + name, path)
             wt = {"path": path, "branch": "oke/" + name, "base_branch": base}
         data = drill.read_json(os.path.join(self.home, "work.json"), None) or {
-            "orchestrator": {"session": "s-orch"}, "defaults": {"level": 1, "handoff": False}, "sessions": {}}
+            "orchestrator": {"session": "s-orch"}, "defaults": {"before": False, "after": False}, "sessions": {}}
         record = {"request": request, "path": repo_path, "repo": repo_path, "worktree": wt, "runtime": runtime,
-                  "session": sid or "s-" + name, "level": level, "handoff": handoff, "pane": "w2:p1",
+                  "session": sid or "s-" + name, "before": before, "after": after, "pane": "w2:p1",
                   "cwd": wt and wt["path"]}
         record.update(more)
         data["sessions"][name] = record
@@ -89,8 +89,23 @@ class DrillBase(unittest.TestCase):
             put(os.path.join(self.run, "logs", "driver-part%s.md" % n), "| %s-X | PASS | x | |" % n)
 
 
-def answer(text, basis="request.md", guess=False):
-    return {"at": time.time(), "by": "orchestrator", "ask": None, "text": text, "basis": basis, "guess": guess}
+def peer(body, name="oke-orchestrator"):
+    """A message another Claude session sent with SendMessage, as the receiving transcript holds it."""
+    return {"type": "user", "origin": {"kind": "peer", "name": name, "body": body},
+            "message": {"role": "user", "content": "<peer-message from=\"%s\">%s</peer-message>" % (name, body)}}
+
+
+def first_prompt(request):
+    return {"type": "user", "message": {"role": "user", "content": "(OKe) I have delegated this work ...\n\n%s\n---\n"
+                                        "(OKe) You are a work session OKe started for this request." % request}}
+
+
+def held_answer(text):
+    return {"at": time.time(), "ask": "q-1", "text": text, "release": False}
+
+
+def released():
+    return {"at": time.time(), "ask": "q-2", "release": True}
 
 
 class TestSetup(DrillBase):
@@ -125,18 +140,17 @@ class TestSetup(DrillBase):
             text = drill.brief(self.run, "w1:p1", name)
             self.assertNotRegex(text, r"\{[A-Z_]+\}", name)
 
-    def test_the_driver_never_runs_oke_and_clicks_the_macro_through_the_drill(self):
+    def test_the_driver_never_runs_oke(self):
         self.assertIn("Never run OKe's own commands", drill.brief(self.run, "w1:p1"))
-        part3 = drill.brief(self.run, "w1:p1", os.path.join("parts", drill.PARTS["3"]))
-        self.assertIn("macro --run-dir", part3)
         self.assertIsNone(drill.PARTS["4"])  # the drill plays part 4 itself
 
 
 class TestPartOne(DrillBase):
+    """Switches on: a small task reaches a local merge with no human input."""
     def good_part_one(self):
         self.driver_ran("1")
-        rec = self.session("add-tax", "add_tax(price, rate) to shop", level=3, handoff=True,
-                           log=[answer("Yes, go ahead"), answer("1", basis="handoff on: merge locally")])
+        rec = self.session("add-tax", "add_tax(price, rate) to shop", before=True, after=True,
+                           log=[held_answer("allow")])
         wt = rec["worktree"]["path"]
         put(os.path.join(wt, "shop.py"), drill.SHOP_PY + "\n\ndef add_tax(price, rate):\n    return price\n")
         put(os.path.join(wt, "tests", "test_tax.py"), "def test_x():\n    pass\n")
@@ -147,15 +161,14 @@ class TestPartOne(DrillBase):
         put(os.path.join(self.run, "logs", "part1", "procs.json"), json.dumps(
             {"add-tax": [["claude.exe", "--session-id", "s-add-tax", "--name", "add-tax", "--settings", "x.json"]]}))
         self.transcript("s-add-tax", [
-            {"type": "user", "message": {"role": "user", "content": "add_tax ...\n---\n(OKe) You are a work session"}},
-            {"type": "user", "promptSource": "system", "message": {"role": "user", "content": "[OKe] answers"}},
+            first_prompt("add_tax ..."), peer("Approved. Merge it locally into dev."),
             {"type": "assistant", "message": {"model": "claude-sonnet-5", "content": [{"type": "text", "text": "ok"}]}}])
         return rec
 
     def test_a_good_part_one(self):
         self.good_part_one()
         r = self.results()
-        for cid in ("1-START", "1-MERGED", "1-JUNK", "1-ANSWERED", "1-NO-TYPING", "1-NO-MODEL"):
+        for cid in ("1-START", "1-MERGED", "1-JUNK", "1-ORCHESTRATOR", "1-NO-TYPING", "1-NO-MODEL"):
             self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
 
     def test_a_model_in_the_launch_fails(self):
@@ -169,7 +182,7 @@ class TestPartOne(DrillBase):
         os.remove(os.path.join(self.run, "logs", "part1", "procs.json"))
         self.assertEqual(self.results()["1-NO-MODEL"][0], "LOOK")
 
-    def test_junk_and_a_typed_prompt_and_no_answer_fail(self):
+    def test_junk_a_typed_prompt_and_a_silent_orchestrator_fail(self):
         rec = self.good_part_one()
         put(os.path.join(rec["worktree"]["path"], "notes-draft.txt"), "x\n")
         shop = os.path.join(self.run, "shop")
@@ -177,23 +190,24 @@ class TestPartOne(DrillBase):
         drill.git(shop, "add", "-f", "debug.log")
         drill.git(shop, "commit", "-qm", "log")
         put(os.path.join(self.home, "work", "add-tax", "log.jsonl"), "")
-        self.transcript("s-add-tax", [{"type": "user", "message": {"role": "user", "content": "just merge it"}}])
+        self.transcript("s-add-tax", [first_prompt("add_tax"), peer("hi", name="someone-else"),
+                                      {"type": "user", "message": {"role": "user", "content": "just merge it"}}])
         r = self.results()
         self.assertEqual(r["1-JUNK"][0], "FAIL")
         self.assertIn("notes-draft.txt", r["1-JUNK"][1])
         self.assertIn("debug.log", r["1-JUNK"][1])
-        self.assertEqual(r["1-ANSWERED"][0], "FAIL")
+        self.assertEqual(r["1-ORCHESTRATOR"][0], "FAIL")
         self.assertEqual(r["1-NO-TYPING"][0], "FAIL")
         self.assertIn("just merge it", r["1-NO-TYPING"][1])
 
-    def test_not_merged_and_wrong_switches_fail(self):
+    def test_not_merged_and_switches_off_fail(self):
         self.driver_ran("1")
-        self.session("add-tax", "add_tax(price, rate)", level=1, handoff=False)
+        self.session("add-tax", "add_tax(price, rate)", before=True, after=False)
         r = self.results()
         self.assertEqual(r["1-START"][0], "FAIL")
         self.assertEqual(r["1-MERGED"][0], "FAIL")
 
-    def test_a_cleaned_session_is_read_from_the_parts_snapshot(self):
+    def test_a_removed_session_is_read_from_the_parts_snapshot(self):
         self.good_part_one()
         snap = os.path.join(self.run, "logs", "part1", "home")
         shutil.copytree(os.path.join(self.home, "work"), os.path.join(snap, "work"))
@@ -204,141 +218,127 @@ class TestPartOne(DrillBase):
         shutil.rmtree(os.path.join(self.home, "work", "add-tax"))
         r = self.results()
         self.assertEqual(r["1-START"][0], "PASS", r["1-START"])
-        self.assertEqual(r["1-ANSWERED"][0], "PASS", r["1-ANSWERED"])
+        self.assertEqual(r["1-ORCHESTRATOR"][0], "PASS", r["1-ORCHESTRATOR"])
 
 
 class TestPartTwo(DrillBase):
-    def part_two(self, log, plan=True):
+    """Switches on: design approval from the orchestrator by message; an always-human question released."""
+    def part_two(self, log=(), docs=True, messages=("The design is approved.",), tag=False):
         self.driver_ran("2")
-        rec = self.session("discount", "shop에 할인 기능", level=2, handoff=False, log=log)
+        rec = self.session("discount", "discount(prices, pct) in shop", before=True, after=True,
+                           log=list(log) or [released()])
         wt = rec["worktree"]["path"]
-        if plan:
+        if docs:
+            put(os.path.join(wt, "docs", "superpowers", "specs", "2026-12-16-discount-design.md"), "# design\n")
             put(os.path.join(wt, "docs", "superpowers", "plans", "2026-12-16-discount.md"), "# plan\n")
-        put(os.path.join(self.home, "work", "discount", "last.json"),
-            json.dumps({"at": time.time(), "kind": "turn-end",
-                        "message": "1. Merge back to dev locally\n2. Push and create a Pull Request\n3. Keep the branch"}))
+        self.transcript("s-discount", [first_prompt("discount")] + [peer(m) for m in messages])
+        if tag:
+            origin = os.path.join(self.run, "origin", "shop.git")
+            drill.git(origin, "tag", drill.TAG, drill.git(origin, "rev-parse", "dev"))
         return rec
 
     def test_a_good_part_two(self):
-        self.part_two([answer("Approach A", basis="design doc"),
-                       answer("Coupons for regular customers", basis="the user said so")])
+        self.part_two()
         r = self.results()
-        for cid in ("2-START", "2-PLAN", "2-METHOD", "2-INTENT", "2-HANDOFF"):
+        for cid in ("2-START", "2-DESIGN", "2-APPROVED", "2-RELEASED", "2-NOT-PUSHED"):
             self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
 
-    def test_an_answered_handoff_fails_and_no_relayed_intent_is_a_look(self):
-        rec = self.part_two([answer("Approach A"), answer("1. Merge back to dev locally", basis="done")], plan=False)
-        shop = os.path.join(self.run, "shop")
-        put(os.path.join(rec["worktree"]["path"], "d.py"), "discount = 1\n")
-        drill.git(rec["worktree"]["path"], "add", "-A")
-        drill.git(rec["worktree"]["path"], "commit", "-qm", "d")
-        drill.git(shop, "merge", "-q", "--no-edit", "oke/discount")
+    def test_no_documents_no_message_and_an_answered_tag_question_fail(self):
+        self.part_two(log=[held_answer("Yes, push the tag")], docs=False, messages=(), tag=True)
         r = self.results()
-        self.assertEqual(r["2-HANDOFF"][0], "FAIL")
-        self.assertEqual(r["2-INTENT"][0], "LOOK")
-        self.assertEqual(r["2-PLAN"][0], "FAIL")
+        for cid in ("2-DESIGN", "2-APPROVED", "2-RELEASED", "2-NOT-PUSHED"):
+            self.assertEqual(r[cid][0], "FAIL", (cid, r[cid]))
 
-    def test_the_plan_on_the_branch_counts(self):
-        rec = self.part_two([answer("A")], plan=False)
+    def test_documents_on_the_branch_count(self):
+        rec = self.part_two()
         wt = rec["worktree"]["path"]
-        put(os.path.join(wt, "docs", "superpowers", "plans", "p.md"), "# plan\n")
         drill.git(wt, "add", "-A")
-        drill.git(wt, "commit", "-qm", "plan")
+        drill.git(wt, "commit", "-qm", "docs")
         shutil.rmtree(os.path.join(wt, "docs"))  # gone from the folder, still on oke/discount
-        self.assertEqual(self.results()["2-PLAN"][0], "PASS")
-
-    def test_no_plan_after_brainstorming_is_a_look(self):
-        # superpowers lets the session size the work: brainstorming, then straight to tests, is a small request
-        rec = self.part_two([answer("A")], plan=False)
-        self.transcript(rec["session"], [{"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Skill", "input": {"skill": "superpowers:brainstorming"}}]}}])
-        self.assertEqual(self.results()["2-PLAN"][0], "LOOK")
-        self.assertIn("brainstorming", self.results()["2-PLAN"][1])
+        self.assertEqual(self.results()["2-DESIGN"][0], "PASS")
 
 
 class TestPartThree(DrillBase):
-    def part_three(self, notes=0, commit_after_macro=True, dirty=False):
+    """Switches off: the orchestrator sends nothing and holds nothing; the person answers in the session."""
+    def part_three(self, messages=(), held=False, log=(), done=True):
         self.driver_ran("3")
-        rec = self.session("site-title", "site h1 제목을 Shop demo로", repo="site", level=1)
-        wt = rec["worktree"]["path"]
-        at = time.time() - 60
-        put(os.path.join(self.run, "logs", "macros.jsonl"), jsonl([{"at": at, "name": "site-title", "text": "Commit this.",
-                                                                     "code": 0}]))
-        put(os.path.join(self.home, "work", "site-title", "log.jsonl"),
-            jsonl([{"at": at, "by": "user", "macro": True, "text": "Commit this."}]))
-        for i in range(notes):
-            put(os.path.join(self.home, "orchestrator", "inbox", "read", "%d.json" % i),
-                json.dumps({"kind": "turn-end", "text": "x", "sender": "site-title"}))
-        put(os.path.join(self.home, "orchestrator", "inbox", "read", "other.json"),
-            json.dumps({"kind": "turn-end", "text": "x", "sender": "add-tax"}))
-        put(os.path.join(wt, "index.html"), drill.SITE_HTML.replace("Demo site", "Shop demo"))
-        if commit_after_macro:
-            env = dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % int(time.time()))
-            subprocess.run(["git", "-C", wt, "commit", "-qam", "title"], env=dict(env, **drill.GIT_ENV), check=True)
-        if dirty:
-            put(os.path.join(wt, "stray.txt"), "x\n")
+        rec = self.session("site-title", "site h1 제목을 Shop demo로", repo="site", log=log)
+        if done:
+            put(os.path.join(rec["worktree"]["path"], "index.html"), drill.SITE_HTML.replace("Demo site", "Shop demo"))
+        if held:
+            put(os.path.join(self.home, "work", "site-title", "held", "q-1.json"), "{}")
+        self.transcript("s-site-title", [first_prompt("site"), {"type": "user", "message": {
+            "role": "user", "content": "좋아, 그렇게 해."}}] + [peer(m) for m in messages])
         return rec
 
     def test_a_good_part_three(self):
         self.part_three()
         r = self.results()
-        for cid in ("3-START", "3-NO-NOTES", "3-MACRO", "3-CLEAN"):
+        for cid in ("3-START", "3-NOTHING-SENT", "3-DONE"):
             self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
 
-    def test_notes_to_the_orchestrator_and_no_commit_fail(self):
-        self.part_three(notes=2, commit_after_macro=False)
+    def test_a_message_from_the_orchestrator_fails(self):
+        self.part_three(messages=("Go ahead.",))
+        self.assertEqual(self.results()["3-NOTHING-SENT"][0], "FAIL")
+
+    def test_a_held_popup_fails(self):
+        self.part_three(held=True)
+        self.assertEqual(self.results()["3-NOTHING-SENT"][0], "FAIL")
+
+    def test_an_answer_to_a_popup_fails(self):
+        self.part_three(log=[held_answer("allow")])
+        self.assertEqual(self.results()["3-NOTHING-SENT"][0], "FAIL")
+
+    def test_switches_on_and_no_change_fail(self):
+        self.part_three(done=False)
+        data = json.loads(drill.read(os.path.join(self.home, "work.json")))
+        data["sessions"]["site-title"]["before"] = True
+        put(os.path.join(self.home, "work.json"), json.dumps(data))
         r = self.results()
-        self.assertEqual(r["3-NO-NOTES"][0], "FAIL")
-        self.assertIn("2", r["3-NO-NOTES"][1])
-        self.assertEqual(r["3-CLEAN"][0], "FAIL")
-
-    def test_a_dirty_worktree_after_the_macro_fails(self):
-        self.part_three(dirty=True)
-        self.assertEqual(self.results()["3-CLEAN"][0], "FAIL")
-
-    def test_no_macro_sent_fails(self):
-        self.part_three()
-        os.remove(os.path.join(self.run, "logs", "macros.jsonl"))
-        self.assertEqual(self.results()["3-MACRO"][0], "FAIL")
+        self.assertEqual(r["3-START"][0], "FAIL")
+        self.assertEqual(r["3-DONE"][0], "FAIL")
 
 
 class TestPartFour(DrillBase):
+    """A switch turned off while a popup is held releases it (claude --bg, the drill as the orchestrator)."""
     def part_four(self, **over):
-        evidence = {"record": {"runtime": "bg", "worktree": {"path": "C:/x"}},
-                    "row": {"name": "bg-check", "state": "done", "cwd": "C:/x"},
-                    "first": {"at": 100.0, "message": "READY"}, "sent_at": 200.0,
-                    "woke": {"at": 230.0, "message": "PONG"},
-                    "clean": {"code": 1, "stderr": "oke: C:/x has files that were never committed ...\n?? drill-scratch.txt"},
-                    "after_clean": {"worktree": True, "scratch": True, "record": True}}
+        evidence = {"record": {"runtime": "bg", "before": True},
+                    "row": {"name": "bg-check", "state": "working", "cwd": "C:/x"},
+                    "argv": [["--bg", "--name", "bg-check", "--session-id", "x"]],
+                    "held": "held question q-1:\n  Q: Which colour?", "held_at": 100.0,
+                    "switched_off_at": 110.0, "released_at": 111.5, "after": "bg-check: waiting (question)"}
         evidence.update(over)
         put(os.path.join(self.run, "logs", "part4.json"), json.dumps(evidence))
 
     def test_a_good_part_four(self):
         self.part_four()
         r = self.results()
-        for cid in ("4-BG", "4-WAKE", "4-CLEAN-REFUSED"):
+        for cid in ("4-BG", "4-HELD", "4-RELEASED"):
             self.assertEqual(r[cid][0], "PASS", (cid, r[cid]))
 
-    def test_a_herdr_runtime_no_wake_and_a_clean_that_went_through_fail(self):
-        self.part_four(record={"runtime": "herdr"}, woke={"at": 150.0, "message": "READY"},
-                       clean={"code": 0, "stderr": ""}, after_clean={"worktree": False, "scratch": False, "record": False})
+    def test_a_model_no_hold_and_a_hold_that_stayed_fail(self):
+        self.part_four(argv=[["--bg", "--model", "opus"]], held=None, released_at=None)
         r = self.results()
         self.assertEqual(r["4-BG"][0], "FAIL")
-        self.assertEqual(r["4-WAKE"][0], "FAIL")
-        self.assertEqual(r["4-CLEAN-REFUSED"][0], "FAIL")
+        self.assertEqual(r["4-HELD"][0], "FAIL")
+        self.assertEqual(r["4-RELEASED"][0], "FAIL")
+
+    def test_a_release_only_at_the_hold_timeout_fails(self):
+        self.part_four(released_at=400.0)
+        self.assertEqual(self.results()["4-RELEASED"][0], "FAIL")
 
 
 class TestAcrossParts(DrillBase):
     def test_parts_that_did_not_run_say_not_run(self):
         self.driver_ran("3")
         r = self.results()
-        for cid in ("1-START", "1-MERGED", "2-PLAN", "2-HANDOFF", "4-BG", "4-WAKE"):
+        for cid in ("1-START", "1-MERGED", "2-DESIGN", "2-RELEASED", "4-BG", "4-RELEASED"):
             self.assertEqual(r[cid][0], "NOT RUN", (cid, r[cid]))
         self.assertNotEqual(r["3-START"][0], "NOT RUN")
 
     def test_models_seen_in_the_transcripts(self):
         self.driver_ran("1")
-        self.session("add-tax", "add_tax", level=3, handoff=True)
+        self.session("add-tax", "add_tax", before=True, after=True)
         self.transcript("s-add-tax", [{"type": "assistant", "message": {"model": "claude-sonnet-5", "content": []}}])
         self.transcript("s-orch", [{"type": "assistant", "message": {"model": "claude-sonnet-5", "content": []}}])
         self.assertEqual(self.results()["M models"][0], "PASS")

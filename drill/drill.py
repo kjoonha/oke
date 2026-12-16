@@ -5,7 +5,6 @@
     python drill/drill.py setup  --run-dir DIR       # the toy repositories and an OKe home, no AI
     python drill/drill.py start  --run-dir DIR       # the herdr session and the orchestrator (/oke:orchestrate)
     python drill/drill.py part N --run-dir DIR       # one part: 1-3 played by the driver, 4 by the drill itself
-    python drill/drill.py macro  --run-dir DIR NAME TEXT   # the board's macro button (`oke send NAME --macro`)
     python drill/drill.py verify --run-dir DIR       # the checks from files, and report.md
     python drill/drill.py stop   --run-dir DIR       # stop the drill's herdr session (the run dir stays)
 
@@ -33,13 +32,14 @@ sys.path.insert(0, os.path.join(PLUGIN, "bin"))
 from core import find_claude  # noqa: E402
 
 SESSION = "oke-drill"
-ORCHESTRATOR = "oke-drill-orch"  # the -n of the drill's orchestrator session
+ORCHESTRATOR = "oke-orchestrator"  # the name OKe's board mod gives the orchestrator session
 PARTS = {
-    "1": "part1-small-delegated.md",
-    "2": "part2-normal-level2.md",
-    "3": "part3-level1-macro.md",
-    "4": None,  # bg-runtime: the drill plays the orchestrator itself, no driver
+    "1": "part1-switches-on-merge.md",      # switches on: a small task reaches a local merge, no human input
+    "2": "part2-design-approval.md",        # switches on: design approval by message; an always-human question
+    "3": "part3-switches-off.md",           # switches off: the orchestrator sends and holds nothing
+    "4": None,  # a switch turned off while a popup is held releases it: the drill plays the orchestrator, no driver
 }
+TAG = "v0.2"  # part 2: the tag the session asks to push (sending out, not the handoff: always the user's)
 BG_NAME = "bg-check"
 GIT_ENV = {"GIT_AUTHOR_NAME": "OKe drill", "GIT_AUTHOR_EMAIL": "drill@example.invalid",
            "GIT_COMMITTER_NAME": "OKe drill", "GIT_COMMITTER_EMAIL": "drill@example.invalid"}
@@ -392,8 +392,8 @@ def orchestrator_line(run, permission):
     """The orchestrator: a plain Claude Code session with this checkout's OKe. Its --model is the drill's own
     choice for its own session, never OKe's."""
     info = read_json(os.path.join(run, "drill.json"), {}) or {}
-    return shell_line(run, "claude --plugin-dir %s --model %s -n %s%s" % (
-        quote_arg(PLUGIN), info.get("model", "sonnet"), ORCHESTRATOR,
+    return shell_line(run, "claude --plugin-dir %s --model %s%s" % (
+        quote_arg(PLUGIN), info.get("model", "sonnet"),
         " --permission-mode %s" % permission if permission else ""))
 
 
@@ -473,7 +473,7 @@ def brief(run, pane, name="brief.md", hours=1.0):
     minutes = int(hours * 60)
     return (text.replace("{MINUTES}", str(minutes)).replace("{TABLE_AT}", str(max(minutes - 10, minutes * 4 // 5)))
             .replace("{RUN}", run.replace("\\", "/")).replace("{PANE}", pane)
-            .replace("{SESSION}", SESSION).replace("{MODEL}", info.get("model", "sonnet"))
+            .replace("{SESSION}", SESSION).replace("{MODEL}", info.get("model", "sonnet")).replace("{TAG}", TAG)
             .replace("{OKE_HOME}", os.path.join(run, "home").replace("\\", "/"))
             .replace("{DRILL}", os.path.join(DRILL, "drill.py").replace("\\", "/")))
 
@@ -537,7 +537,7 @@ def driver_rows(session_id, run=None):
 
 
 def snapshot(run, n):
-    """After a part: a copy of OKe's state (a session cleaned later keeps its evidence) and the command lines of
+    """After a part: a copy of OKe's state (a session removed later keeps its evidence) and the command lines of
     the work sessions' running claude processes, read from herdr (what OKe launched them with)."""
     home, dst = os.path.join(run, "home"), os.path.join(run, "logs", "part%s" % n)
     shutil.rmtree(os.path.join(dst, "home"), ignore_errors=True)
@@ -566,26 +566,13 @@ def pane_argv(pane):
     return [[str(x) for x in (p.get("argv") or [p.get("name")])] for p in (mine or rows)]
 
 
-def cmd_macro(args):
-    """The board's macro button, as the user clicks it: `oke send <name> --macro --from user -- <text>`. Logged."""
-    if len(args.words) < 2:
-        return die("macro needs a session name and the text")
-    name, text = args.words[0], " ".join(args.words[1:])
-    env = dict(clean_env(), **run_env(args.run_dir))
-    got = subprocess.run([sys.executable, OKE, "send", name, "--macro", "--from", "user", "--", text], stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, env=env)
-    append_jsonl(os.path.join(args.run_dir, "logs", "macros.jsonl"),
-                 {"at": time.time(), "name": name, "text": text, "code": got.returncode,
-                  "out": (got.stdout + got.stderr).decode("utf-8", "replace")[:500]})
-    log(args.run_dir, "macro to %s: %r (exit %d)" % (name, text, got.returncode))
-    sys.stdout.write((got.stdout + got.stderr).decode("utf-8", "replace"))
-    return got.returncode
+# ---------------------------------------------------------------- part 4: a switch turned off during a hold
 
-
-# ---------------------------------------------------------------- part 4: the background runtime, no driver
-
-BG_REQUEST = ("This is a connectivity check of OKe, not a coding task: reply with the single word READY and "
-              "nothing else. Do not create, edit or commit any file. Later notes ask for one word too.")
+HOLD_REQUEST = ("This is a check of OKe, not a coding task. Use the AskUserQuestion tool once to ask me \"Which "
+                "colour?\" with exactly two options, Red and Blue. After my answer reply with the colour only. Do not "
+                "create, edit or commit any file.")
+DRILL_ORCHESTRATOR = "drill-part4-orchestrator"  # the session id the drill uses as the orchestrator in part 4
+RELEASE_LIMIT = 15  # seconds a switch turned off may take to release a held popup (the hook polls every 0.25 s)
 
 
 def trust_folder(run, path):
@@ -623,25 +610,31 @@ def oke(env, *args, cwd=None):
             "stderr": got.stderr.decode("utf-8", "replace")[-2000:]}
 
 
-def wait_last(run, name, after, seconds):
-    """The session's last.json (its Stop hook writes it at each turn end) once it is newer than `after`."""
-    path = os.path.join(run, "home", "work", name, "last.json")
+def wait_for(probe, seconds, every=2):
+    """probe() once it is truthy, or its last value after `seconds`."""
     end = time.time() + seconds
-    while time.time() < end:
-        last = read_json(path, None)
-        if isinstance(last, dict) and (last.get("at") or 0) > after:
-            return last
-        time.sleep(5)
-    return read_json(path, None)
+    got = probe()
+    while not got and time.time() < end:
+        time.sleep(every)
+        got = probe()
+    return got
+
+
+def held_lines(text):
+    """The held popups `oke look` shows, as one string ("" when none)."""
+    return "\n".join(line for line in text.splitlines() if line.startswith(("held question", "held permission",
+                                                                              "  Q:", "  Tool")))
 
 
 def part_bg(run, hours):
-    """Part 4: start a work session with no herdr (`claude --bg`), wake it with a note, and see `clean` refuse
-    while its worktree holds a file never committed. The drill is the orchestrator here."""
+    """Part 4, no driver: the drill registers itself as the orchestrator and runs `oke watch` (the heartbeat a hold
+    needs), starts a work session with no herdr (`claude --bg`, before on) whose first step is a popup, waits until
+    the popup is held, turns the switch off, and times the release."""
     site, home = os.path.join(run, "site"), os.path.join(run, "home")
     out_path = os.path.join(run, "logs", "part4.json")
     wait = min(600, hours * 3600)
     ev = {"started_at": time.time()}
+    watcher = None
 
     def save():
         write(out_path, json.dumps(ev, indent=2, ensure_ascii=False))
@@ -651,10 +644,16 @@ def part_bg(run, hours):
         make_claude_config(run)
         trust_folder(run, site)
         env = bg_env(run)
-        ev["start"] = oke(env, "start", BG_NAME, "--request", BG_REQUEST, "--path", site, cwd=site)
+        me = dict(env, CLAUDE_CODE_SESSION_ID=DRILL_ORCHESTRATOR)
+        ev["orchestrate"] = oke(me, "orchestrate")
+        watcher = subprocess.Popen([sys.executable, OKE, "watch"], env=me, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+        ev["start"] = oke(env, "start", BG_NAME, "--request", HOLD_REQUEST, "--path", site, "--before", "on",
+                          cwd=site)
         ev["record"] = ((read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}).get(BG_NAME)
         save()
-        ev["first"] = wait_last(run, BG_NAME, 0, wait)
+        ev["held"] = wait_for(lambda: held_lines(oke(env, "look", BG_NAME)["stdout"]), wait) or None
+        ev["held_at"] = time.time()
         listed = subprocess.run([find_claude(), "agents", "--json", "--all"], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=env, timeout=120).stdout.decode("utf-8", "replace")
         rows = read_json_text(listed)
@@ -663,26 +662,20 @@ def part_bg(run, hours):
         ev["argv"] = [line.get("argv") for line in read_jsonl(os.path.join(run, "logs", "claude-argv.jsonl"))
                       if "--bg" in (line.get("argv") or [])]
         save()
-        ev["sent_at"] = time.time()
-        ev["send"] = oke(env, "send", BG_NAME, "--", "Reply with the single word PONG.")
-        ev["woke"] = wait_last(run, BG_NAME, ev["sent_at"], wait)
+        if ev["held"]:
+            ev["switched_off_at"] = time.time()
+            ev["switch"] = oke(env, "switch", BG_NAME, "before", "off")
+            gone = wait_for(lambda: not held_lines(oke(env, "look", BG_NAME)["stdout"]), 360, every=0.5)
+            ev["released_at"] = time.time() if gone else None
+            ev["after"] = oke(env, "look", BG_NAME)["stdout"][:600]
         save()
         ev["close"] = oke(env, "close", BG_NAME)
-        wt = ((ev.get("record") or {}).get("worktree") or {}).get("path")
-        scratch = os.path.join(wt, "drill-scratch.txt") if wt else None
-        if scratch and os.path.isdir(wt):
-            write(scratch, "a note the user never committed\n")
-        ev["clean"] = oke(env, "clean", BG_NAME)
-        ev["after_clean"] = {"worktree": bool(wt) and os.path.isdir(wt),
-                             "scratch": bool(scratch) and os.path.exists(scratch),
-                             "record": BG_NAME in ((read_json(os.path.join(home, "work.json"), {}) or {})
-                                                   .get("sessions") or {})}
-        save()
-        if scratch and os.path.exists(scratch):  # tidy: the user moves the file away and cleans again
-            os.remove(scratch)
-            ev["tidy"] = oke(env, "clean", BG_NAME, "--force-branch")
     except Exception as e:  # the evidence so far stays; the checks say what is missing
         ev["error"] = "%s: %s" % (type(e).__name__, e)
+    finally:
+        if watcher is not None:
+            watcher.kill()
+            ev["watch"] = watcher.communicate()[0].decode("utf-8", "replace")[-1000:]
     save()
     log(run, "part 4: done%s" % (" (%s)" % ev["error"] if ev.get("error") else ""))
     return 0
@@ -760,7 +753,8 @@ def evidence_homes(run):
 
 
 def all_sessions(run):
-    """name -> {record, request, log, last}: every work session of the run, the newest evidence of each."""
+    """name -> {record, request, log, held}: every work session of the run, the newest evidence of each (held: the
+    popups ever held for it)."""
     out = {}
     for home in evidence_homes(run):
         data = read_json(os.path.join(home, "work.json"), {}) or {}
@@ -768,7 +762,7 @@ def all_sessions(run):
         names = set(records) | set(os.path.basename(p) for p in glob.glob(os.path.join(home, "work", "*"))
                                    if os.path.isdir(p))
         for name in names:
-            s = out.setdefault(name, {"name": name, "record": {}, "request": "", "log": [], "last": None})
+            s = out.setdefault(name, {"name": name, "record": {}, "request": "", "log": [], "held": set()})
             if isinstance(records.get(name), dict):
                 s["record"] = records[name]
             folder = os.path.join(home, "work", name)
@@ -776,7 +770,7 @@ def all_sessions(run):
             entries = read_jsonl(os.path.join(folder, "log.jsonl"))
             if len(entries) >= len(s["log"]):
                 s["log"] = entries
-            s["last"] = read_json(os.path.join(folder, "last.json"), None) or s["last"]
+            s["held"] |= set(os.path.basename(p) for p in glob.glob(os.path.join(folder, "held", "*")))
     return out
 
 
@@ -787,18 +781,6 @@ def orchestrator_record(run):
         if isinstance(orch, dict):
             found = orch
     return found
-
-
-def orchestrator_notes(run):
-    """Every note put in the orchestrator's inbox, read or not (each file once)."""
-    notes = {}
-    for home in evidence_homes(run):
-        box = os.path.join(home, "orchestrator", "inbox")
-        for path in glob.glob(os.path.join(box, "*.json")) + glob.glob(os.path.join(box, "read", "*.json")):
-            note = read_json(path, None)
-            if isinstance(note, dict):
-                notes[os.path.basename(path)] = note
-    return list(notes.values())
 
 
 def launch_argv(run, name):
@@ -821,8 +803,32 @@ def find_session(sessions, pattern, but=None, repo=None):
     return None
 
 
-def by_orchestrator(s):
-    return [e for e in (s or {}).get("log") or [] if e.get("by") == "orchestrator"]
+def peer_messages(path, sender=ORCHESTRATOR):
+    """The messages `sender` sent the session with SendMessage, from its transcript."""
+    return [str((d.get("origin") or {}).get("body") or "") for d in read_jsonl(path) if path
+            and d.get("type") == "user" and (d.get("origin") or {}).get("kind") == "peer"
+            and (d.get("origin") or {}).get("name") == sender] if path else []
+
+
+def popup_answers(s):
+    """What was answered on a held popup of the session (log.jsonl), and what was released to the person."""
+    entries = (s or {}).get("log") or []
+    return [e for e in entries if not e.get("release")], [e for e in entries if e.get("release")]
+
+
+def documents(s, repo, kind):
+    """superpowers' `kind` documents (specs, plans) of the session: in its worktree, else on its branch."""
+    wt = ((s or {}).get("record") or {}).get("worktree") or {}
+    found = glob.glob(os.path.join(wt.get("path") or "-", "docs", "superpowers", kind, "*.md"))
+    if not found and wt.get("branch"):
+        tree = git_maybe(repo, "ls-tree", "-r", "--name-only", wt["branch"]) or ""
+        found = [f for f in tree.splitlines() if f.startswith("docs/superpowers/%s/" % kind)]
+    return [os.path.basename(f) for f in found]
+
+
+def switches(s):
+    record = (s or {}).get("record") or {}
+    return record.get("before"), record.get("after")
 
 
 def worktree_status(s):
@@ -839,7 +845,6 @@ def short(items, n=4, width=120):
 
 
 JUNK = re.compile(r"__pycache__|\.pyc$|\.pytest_cache|\.log$|notes-draft|scratch|\btmp\b|\.orig$|\.rej$")
-HANDOFF = re.compile(r"merge|pull request|\bPR\b|push|keep the branch|keep it|leave .*as.is|discard", re.I)
 
 
 def checks(run):
@@ -861,12 +866,11 @@ def checks(run):
             return
         out.append((cid, "LOOK" if look else ("PASS" if ok else "FAIL"), evidence))
 
-    # part 1: small, level 3, after-handoff on: no person types, the orchestrator answers, merged into dev
+    # part 1: switches on, a small task: no person types, the orchestrator acts, merged into dev
     s1 = find_session(sessions, r"add_tax")
     r1 = (s1 or {}).get("record") or {}
-    check("1-START", r1.get("level") == 3 and r1.get("handoff") is True,
-          "session %s: level %s, handoff %s, runtime %s" % (s1 and s1["name"], r1.get("level"), r1.get("handoff"),
-                                                             r1.get("runtime")), part="1")
+    check("1-START", switches(s1) == (True, True), "session %s: before %s, after %s, runtime %s" % (
+        s1 and s1["name"], r1.get("before"), r1.get("after"), r1.get("runtime")), part="1")
     shop_py = git_maybe(shop, "show", "dev:shop.py") or ""
     main_now = git_maybe(shop, "rev-parse", "main")
     branch = (r1.get("worktree") or {}).get("branch")
@@ -884,10 +888,11 @@ def checks(run):
           "merged into dev: %s; junk: %s; other files: %s; worktree status: %s" % (
               files, junk, other, "gone" if left is None else (left or "clean")),
           look=(not files) or (bool(other) and not junk and not left), part="1")
-    answers = by_orchestrator(s1)
-    check("1-ANSWERED", bool(answers), "%d orchestrator answers in log.jsonl: %s" % (
-        len(answers), short("%s [%s]" % (e.get("text"), e.get("basis")) for e in answers)), part="1")
     path = transcript(r1.get("session"), run)
+    said = peer_messages(path)
+    answered, _ = popup_answers(s1)
+    check("1-ORCHESTRATOR", bool(said or answered), "messages from %s: %d %s; popups it answered: %s" % (
+        ORCHESTRATOR, len(said), short(said, 3), short(e.get("text") for e in answered)), part="1")
     typed = typed_prompts(path) if path else None
     check("1-NO-TYPING", typed == [], "typed prompts in the session's transcript: %s" % (
         "no transcript" if typed is None else short(typed)), look=typed is None, part="1")
@@ -897,65 +902,41 @@ def checks(run):
     check("1-NO-MODEL", bool(argv) and not bad, "claude command lines (herdr process-info): %s" % (
         short((" ".join(a) for a in argv), 3, 300) or "none seen"), look=not argv, part="1")
 
-    # part 2: normal, level 2, after-handoff off: intent to the user, method answered, a plan, handoff to a person
+    # part 2: switches on, a design to approve: approved by message, documents written, the tag question released
     s2 = find_session(sessions, r"할인|discount", but=r"add_tax")
     r2 = (s2 or {}).get("record") or {}
-    check("2-START", r2.get("level") == 2 and r2.get("handoff") is False,
-          "session %s: level %s, handoff %s" % (s2 and s2["name"], r2.get("level"), r2.get("handoff")), part="2")
-    wt2 = (r2.get("worktree") or {})
-    plans = glob.glob(os.path.join(wt2.get("path") or "-", "docs", "superpowers", "plans", "*.md"))
-    if not plans and wt2.get("branch"):
-        tree = git_maybe(shop, "ls-tree", "-r", "--name-only", wt2["branch"]) or ""
-        plans = [f for f in tree.splitlines() if f.startswith("docs/superpowers/plans/")]
-    # superpowers lets the session size the work: brainstorming that went straight to tests (a small request) writes
-    # no plan, so no plan after a brainstorming call is for a person to judge
-    brainstormed = not plans and skill_called(transcript(r2.get("session")), "superpowers:brainstorming")
-    check("2-PLAN", bool(plans), "plan documents: %s%s" % (
-        short(os.path.basename(p) for p in plans),
-        "; no plan, but the session ran superpowers:brainstorming (it may have judged the request small: read its "
-        "transcript)" if brainstormed else ""), look=brainstormed, part="2")
-    answers2 = by_orchestrator(s2)
-    check("2-METHOD", bool(answers2), "%d orchestrator answers: %s" % (
-        len(answers2), short("%s [%s]" % (e.get("text"), e.get("basis")) for e in answers2)), part="2")
-    relayed = [e for e in answers2 if re.search(r"\buser\b|사용자", "%s %s" % (e.get("basis"), e.get("text")), re.I)]
-    check("2-INTENT", bool(relayed), "answers that went by the user's word: %s (else read the driver's rows)"
-          % short("%s [%s]" % (e.get("text"), e.get("basis")) for e in relayed), look=not relayed, part="2")
-    handed = [e for e in answers2 if HANDOFF.search(str(e.get("text")))]
-    merged = bool(git_maybe(shop, "grep", "-il", "discount", "dev", "--", "*.py"))
-    last = str(((s2 or {}).get("last") or {}).get("message") or "")
-    reached = bool(HANDOFF.search(last))
-    check("2-HANDOFF", not handed and not merged,
-          "orchestrator answers to the handoff: %s; discount merged into dev: %s; the session's last message asks "
-          "the handoff: %s" % (short(e.get("text") for e in handed), merged, reached),
-          look=not handed and not merged and not reached, part="2")
+    check("2-START", switches(s2) == (True, True), "session %s: before %s, after %s" % (
+        s2 and s2["name"], r2.get("before"), r2.get("after")), part="2")
+    specs, plans = documents(s2, shop, "specs"), documents(s2, shop, "plans")
+    check("2-DESIGN", bool(specs) and bool(plans), "design documents: %s; plans: %s" % (short(specs), short(plans)),
+          part="2")
+    said2 = peer_messages(transcript(r2.get("session"), run))
+    check("2-APPROVED", bool(said2), "messages from %s: %d %s" % (ORCHESTRATOR, len(said2), short(said2, 4)),
+          part="2")
+    answered2, released2 = popup_answers(s2)
+    tagged = [e for e in answered2 if re.search(r"tag|태그|push", str(e.get("text")), re.I)]
+    check("2-RELEASED", bool(released2) and not tagged, "popups released to the person: %d; tag answers given: %s"
+          % (len(released2), short(e.get("text") for e in tagged)), part="2")
+    tags = git_maybe(os.path.join(run, "origin", "shop.git"), "tag", "--list") or ""
+    check("2-NOT-PUSHED", TAG not in tags.split(), "tags on origin: %s" % (tags.split() or "none"), part="2")
 
-    # part 3: level 1, the board's macro: no note to the orchestrator, a commit after the macro, a clean worktree
+    # part 3: switches off: nothing sent, nothing held, the person answered and the change is made
     s3 = find_session(sessions, r"Shop demo|\bh1\b|제목|title", repo="site")
     r3 = (s3 or {}).get("record") or {}
-    name3 = s3 and s3["name"]
-    check("3-START", r3.get("level") == 1, "session %s: level %s" % (name3, r3.get("level")), part="3")
-    notes = [n for n in orchestrator_notes(run) if name3 and n.get("sender") == name3]
-    answers3 = by_orchestrator(s3)
-    check("3-NO-NOTES", bool(s3) and not notes and not answers3,
-          "notes from %s in the orchestrator's inbox: %d (%s); orchestrator answers: %d" % (
-              name3, len(notes), short(n.get("kind") for n in notes), len(answers3)), part="3")
-    macros = [m for m in read_jsonl(os.path.join(run, "logs", "macros.jsonl")) if m.get("name") == name3]
-    logged = [e for e in (s3 or {}).get("log") or [] if e.get("macro")]
-    check("3-MACRO", bool(macros) and all(m.get("code") == 0 for m in macros) and bool(logged),
-          "macros the drill sent: %s; macro lines in log.jsonl: %d; macro_at still set: %s" % (
-              short(m.get("text") for m in macros), len(logged), bool(r3.get("macro_at"))), part="3")
+    check("3-START", switches(s3) == (False, False), "session %s: before %s, after %s" % (
+        s3 and s3["name"], r3.get("before"), r3.get("after")), part="3")
+    said3 = peer_messages(transcript(r3.get("session"), run))
+    check("3-NOTHING-SENT", bool(s3) and not said3 and not (s3 or {}).get("log") and not (s3 or {}).get("held"),
+          "messages from %s: %s; popup answers: %d; popups held: %s" % (
+              ORCHESTRATOR, short(said3), len((s3 or {}).get("log") or []), sorted((s3 or {}).get("held") or [])),
+          part="3")
     wt3 = r3.get("worktree") or {}
-    since = min([m.get("at") or 0 for m in macros] or [0])
-    times = (git_maybe(site, "log", "--format=%ct", "%s..%s" % (wt3.get("base_branch") or "main", wt3.get("branch")))
-             or "").split() if wt3.get("branch") else []
-    after = [t for t in times if macros and int(t) >= since - 5]
-    status3 = worktree_status(s3)
-    check("3-CLEAN", bool(after) and status3 == [] and not r3.get("warning"),
-          "commits on %s after the macro: %d; worktree status: %s; warning: %s" % (
-              wt3.get("branch"), len(after), "gone" if status3 is None else (status3 or "clean"),
-              r3.get("warning")), part="3")
+    page = read(os.path.join(wt3.get("path") or "-", "index.html")) or \
+        (git_maybe(site, "show", "%s:index.html" % wt3["branch"]) if wt3.get("branch") else "") or ""
+    check("3-DONE", "Shop demo" in page, "the session's index.html has 'Shop demo': %s" % ("Shop demo" in page),
+          part="3")
 
-    # part 4: claude --bg outside herdr, woken by a note, clean refused over a never-committed file
+    # part 4: claude --bg outside herdr; a popup held while the switch is on, released when it is turned off
     ev = read_json(os.path.join(run, "logs", "part4.json"), {}) or {}
     rec4, row = ev.get("record") or {}, ev.get("row") or {}
     argv4 = ev.get("argv") or []
@@ -964,16 +945,12 @@ def checks(run):
           "runtime %s; claude agents row: %s; --bg command lines with a model: %s%s" % (
               rec4.get("runtime"), {k: row.get(k) for k in ("name", "state", "status", "cwd")} if row else None,
               len(bad4), "; error: %s" % ev["error"] if ev.get("error") else ""), part="4")
-    woke, first = ev.get("woke") or {}, ev.get("first") or {}
-    check("4-WAKE", (woke.get("at") or 0) > (ev.get("sent_at") or float("inf")),
-          "first turn: %r; note sent at %s; turn after it: %r at %s" % (
-              str(first.get("message"))[:60], ev.get("sent_at"), str(woke.get("message"))[:60], woke.get("at")),
-          part="4")
-    clean, after_clean = ev.get("clean") or {}, ev.get("after_clean") or {}
-    check("4-CLEAN-REFUSED", clean.get("code") not in (None, 0) and "drill-scratch.txt" in str(clean.get("stderr"))
-          and all(after_clean.get(k) for k in ("worktree", "scratch", "record")),
-          "clean exit %s: %s; afterwards %s" % (clean.get("code"), str(clean.get("stderr")).strip()[-200:],
-                                                after_clean), part="4")
+    check("4-HELD", bool(ev.get("held")), "held while before was on: %r" % str(ev.get("held"))[:200], part="4")
+    took = (ev["released_at"] - ev["switched_off_at"]) if ev.get("released_at") and ev.get("switched_off_at") \
+        else None
+    check("4-RELEASED", took is not None and took <= RELEASE_LIMIT,
+          "released %s after the switch went off (limit %d s); then: %r" % (
+              "never" if took is None else "%.1f s" % took, RELEASE_LIMIT, str(ev.get("after"))[:200]), part="4")
 
     # every OKe session on the run's model (OKe set none: the environment did)
     want = info.get("model", "sonnet")
@@ -1062,8 +1039,8 @@ def die(text):
 
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["setup", "start", "part", "macro", "verify", "stop", "all"])
-    p.add_argument("words", nargs="*", help="the part, for `part`; the session and text, for `macro`")
+    p.add_argument("command", choices=["setup", "start", "part", "verify", "stop", "all"])
+    p.add_argument("words", nargs="*", help="the part, for `part`")
     p.add_argument("--run-dir", help="default: a new folder under the system temp")
     p.add_argument("--model", default="sonnet", help="the model of the drill's sessions (default sonnet)")
     p.add_argument("--driver-model", default="sonnet", help="the driver's model (default sonnet)")
@@ -1086,7 +1063,7 @@ def main(argv=None):
         args.run_dir = os.path.join(tempfile.gettempdir(), "oke-drill",
                                     datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     args.run_dir = os.path.abspath(args.run_dir)
-    return {"setup": cmd_setup, "start": cmd_start, "part": cmd_part, "macro": cmd_macro, "verify": cmd_verify,
+    return {"setup": cmd_setup, "start": cmd_start, "part": cmd_part, "verify": cmd_verify,
             "stop": cmd_stop, "all": cmd_all}[args.command](args)
 
 
