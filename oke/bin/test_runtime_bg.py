@@ -163,12 +163,15 @@ class TestBgRuntime(BgBase):
                            "CLAUDE_CONFIG_DIR": "/c", "PATH_KEEP_ME": "y",
                            "CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_OAUTH_TOKEN": "t",
                            "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_SOCKET": "uds:x",
-                           "CLAUDE_CODE_MESSAGING_TOKEN": "tok", "CLAUDE_CODE_CHILD_SESSION": "1"})
+                           "CLAUDE_CODE_MESSAGING_TOKEN": "tok", "CLAUDE_CODE_CHILD_SESSION": "1",
+                           "CLAUDE_PID": "1", "CLAUDE_PROJECT_DIR": "/p", "CLAUDE_PLUGIN_ROOT": "/r",
+                           "CLAUDE_PLUGIN_DATA": "/d", "CLAUDE_ENV_FILE": "/e"})
         env = core.child_env()
         self.assertEqual(env["CLAUDE_CODE_USE_BEDROCK"], "1")  # the user's provider and login stay
         self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "t")
         for gone in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
-                     "CLAUDE_CODE_CHILD_SESSION"):
+                     "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT",
+                     "CLAUDE_PLUGIN_DATA", "CLAUDE_ENV_FILE"):
             self.assertNotIn(gone, env)  # a work session must never look like its parent
         self.assertNotIn("CLAUDECODE", env)
         self.assertNotIn("CLAUDE_CODE_ENTRYPOINT", env)

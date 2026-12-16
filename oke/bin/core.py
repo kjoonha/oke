@@ -211,8 +211,11 @@ def child_env():
     keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GIT_BASH_PATH",
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS")
     keep_prefix = ("CLAUDE_CODE_USE_", "CLAUDE_CODE_SKIP_", "CLAUDE_CODE_DISABLE_")
+    # what Claude Code gives the processes it starts (a hook, a monitor) about itself and its plugin
+    drop = ("CLAUDE_PID", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_ENV_FILE")
     return dict((k, v) for k, v in os.environ.items()
-                if k in keep or k.startswith(keep_prefix) or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT")))
+                if k not in drop and (k in keep or k.startswith(keep_prefix)
+                                      or not k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "AI_AGENT"))))
 
 
 def run_timed(argv, timeout=GIT_TIMEOUT, input=None, **kw):
