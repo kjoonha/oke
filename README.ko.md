@@ -107,7 +107,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 `/oke:board`를 치면 작업 세션마다 한 줄씩 보이는 창이 열린다.
 
 - 상태. `claude agents`가 말하는 그대로다. **busy**, **idle**, **waiting**(무엇을 기다리는지, 예: "permission prompt"), **stopped**(돌지 않음), **unknown**(이번에는 세션 목록을 못 읽음)
-- 세션의 마지막 메시지의 마지막 줄, 그대로
+- 세션의 마지막 메시지, 그대로(**fold**를 누르면 마지막 줄만)
 - orchestrator를 위해 붙잡아 둔 팝업이 있으면 그것
 - orchestrator가 그 세션에 마지막으로 한 말
 - **before on / off**, **after on / off**

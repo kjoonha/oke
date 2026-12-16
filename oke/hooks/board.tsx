@@ -1,8 +1,9 @@
 // OKe board mod: the /oke:board pane, one row per work session (`oke board --json`, every 10 s while the pane is
 // open, or always in the orchestrator's session). Each row shows the state as the runtime reports it, the last
-// message, a held popup, the orchestrator's last message to it, its two switches and a go button. A session turning
-// waiting or stopped raises one notification. The mod also names the orchestrator's session `oke-orchestrator`
-// while work.json registers it, and gives the name up once another session took over. All decisions live in bin/.
+// message as it is (it folds to its last line), a held popup, the orchestrator's last message to it, its two
+// switches and a go button. A session turning waiting or stopped raises one notification. The mod also gives the
+// orchestrator's session the name the CLI says (`oke where --json`) while work.json registers it, and gives the
+// name up once another session took over. All decisions live in bin/.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
@@ -11,10 +12,6 @@ import type { BoardHeader, BoardRow } from '../types'
 const PANE = 'oke-board'
 const TICK_MS = 10_000
 const NOTIFY_STATES = ['waiting', 'stopped']  // the person may be needed, or it ended
-/** The name work sessions know the orchestrator by (bin/launch.py ORCHESTRATOR_NAME). */
-export const ORCHESTRATOR_NAME = 'oke-orchestrator'
-/** The name a former orchestrator takes, giving `oke-orchestrator` up. */
-export const FORMER_NAME = 'former-oke-orchestrator'
 
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', watching: false, defaults: { before: false, after: false } }, rows: [] }
@@ -23,13 +20,18 @@ const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work
 const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, string>, { shape: 'seen-1' })
 // whether this session took the orchestrator's name
 const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
+// the rows whose message shows only its last line
+const folded = atom({ plugin: 'oke', key: 'folded' } as const, {} as Record<string, boolean>, { shape: 'folded-1' })
 
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
 let looked = false  // a look went through: a name new after it is a session that joined
 let python: string | null = null
 let sessionId: string | null = null
-let workJson: string | null = null  // where work.json is, as `oke where --json` says
+// what `oke where --json` says, asked once: where work.json is, the name work sessions know the orchestrator by,
+// and the one a former orchestrator takes
+let where: { work: string, orchestrator_name: string, former_name: string } | null = null
+let issued: string | null = null  // the last rename asked for: it lands once the session is idle
 
 const INK = { ink: '#15141b', white: '#f4f1ff', dim: '#8c88a3', accent: '#ff7edb', yellow: '#fede5d', red: '#fe4450', green: '#72f1b8' }
 const STATE_INK: Record<string, string> = { busy: INK.green, waiting: INK.yellow, stopped: INK.red, idle: INK.dim }
@@ -68,31 +70,39 @@ function lastJson(text: string): any {
   }
 }
 
-/** Whether this session is OKe's orchestrator (work.json names its session); null when OKe is not set up here. */
+/** Whether this session is OKe's orchestrator (work.json names its session); null when that cannot be told now
+ * (OKe not set up here, or work.json missing, being written or unreadable): no change. */
 async function isOrchestrator($: any): Promise<boolean | null> {
   if (!sessionId) return null
-  if (!workJson) {
+  if (!where) {
     const r = await okeRun($, ['where', '--json'])
-    workJson = r.ok ? String(lastJson(r.stdout)?.work ?? '').replace(/\\/g, '/') || null : null
-    if (!workJson) return null
+    const w = r.ok ? lastJson(r.stdout) : null
+    if (!w?.work || !w?.orchestrator_name || !w?.former_name) return null
+    where = { work: String(w.work).replace(/\\/g, '/'), orchestrator_name: w.orchestrator_name,
+              former_name: w.former_name }
   }
   try {
-    const data = JSON.parse(String(await $.fs.read(workJson)))
+    const data = JSON.parse(String(await $.fs.read(where.work)))
     return data?.orchestrator?.session === sessionId
   } catch {
-    return false  // no work.json yet, or no orchestrator
+    return null
   }
 }
 
-/** Take the orchestrator's name while registered; give it up once another session is. */
+/** Take the orchestrator's name while registered; give it up once another session is. A rename lands once the
+ * session is idle: one asked for and not landed yet is not asked again. */
 async function nameSession($: any, orchestrator: boolean): Promise<void> {
-  const has = await read($, named)
-  if (orchestrator === has) return
+  if (!where || orchestrator === await read($, named)) return
+  const want = orchestrator ? where.orchestrator_name : where.former_name
+  if (issued === want) return
+  issued = want
   try {
-    await $.command.run({ command: 'rename', args: orchestrator ? ORCHESTRATOR_NAME : FORMER_NAME })
+    await $.command.run({ command: 'rename', args: want })
     await update($, named, () => orchestrator)
   } catch {
-    // the session is not idle yet, or ends: the next tick tries again
+    // the session ends, or refused: the next tick asks again
+  } finally {
+    if (issued === want) issued = null
   }
 }
 
@@ -157,8 +167,8 @@ export const register: Register = on => {
     sessionId = await $.session.id()
     $.clock.every(TICK_MS, async () => {
       const orchestrator = await isOrchestrator($)
-      if (orchestrator !== null) await nameSession($, orchestrator)
-      if (shown || orchestrator) await look($)
+      if (orchestrator !== null) void nameSession($, orchestrator)  // never wait here: the looks go on meanwhile
+      if (shown || orchestrator || (orchestrator === null && await read($, named))) await look($)
     })
     return r
   })
@@ -180,6 +190,7 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e) as any
     shown = true  // drawn, so open: also after a reload cleared the flag
     const { header, rows } = await read($, work)
+    const fold = await read($, folded)
     const d = header.defaults
     const orch = header.orchestrator === 'alive'
       ? (header.watching ? 'orchestrator watching' : 'orchestrator (not watching)')
@@ -206,7 +217,15 @@ export const register: Register = on => {
             {`  ${row.state}${row.waiting_for ? ` (${row.waiting_for})` : ''}`}
           </Text>
         </Box>
-        {row.line ? <Text color={INK.dim} wrap="truncate-end">{row.line}</Text> : ''}
+        {row.message ? (
+          <Box flexDirection="row">
+            <Box flexGrow={1}>
+              <Text color={INK.dim} wrap="wrap">{fold[row.name] ? row.line : row.message}</Text>
+            </Box>
+            <Button key={`fold-${row.name}`} label={fold[row.name] ? 'unfold' : 'fold'}
+              onPress={() => void update($, folded, f => ({ ...f, [row.name]: !f[row.name] }))} />
+          </Box>
+        ) : ''}
         {row.held ? <Text color={INK.yellow} wrap="truncate-end">{`held: ${row.held}`}</Text> : ''}
         {row.orchestrator_said
           ? <Text color={INK.accent} wrap="truncate-end">{`orchestrator: ${row.orchestrator_said}`}</Text> : ''}

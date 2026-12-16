@@ -30,9 +30,10 @@ OKE = os.path.join(PLUGIN, "bin", "oke.py")
 sys.path.insert(0, os.path.join(PLUGIN, "bin"))
 # an npm install on Windows is only claude.cmd, which a bare "claude" never starts: OKe's own finder
 from core import find_claude  # noqa: E402
+from work import ORCHESTRATOR_NAME  # noqa: E402
 
 SESSION = "oke-drill"
-ORCHESTRATOR = "oke-orchestrator"  # the name OKe's board mod gives the orchestrator session
+ORCHESTRATOR = ORCHESTRATOR_NAME  # the name OKe's board mod gives the orchestrator session
 PARTS = {
     "1": "part1-switches-on-merge.md",      # switches on: a small task reaches a local merge, no human input
     "2": "part2-design-approval.md",        # switches on: design approval by message; an always-human question

@@ -25,24 +25,53 @@ def find(session_id):
     return max(found, key=os.path.getmtime) if found else None
 
 
-def entries(path):
-    """The transcript's entries (dicts), a line that is no JSON skipped; [] when it cannot be read."""
+BLOCK = 1 << 16  # bytes read at a time, from the end
+PEER_SCAN_MAX = 8 << 20  # bytes a search for a peer's message reads back at most: older than that is stale news
+
+
+def backwards(path, limit=None):
+    """The transcript's entries (dicts), last first, read from the end of the file in blocks; a line that is no JSON
+    and a subagent's (sidechain) entry are skipped. Nothing when it cannot be read. `limit`: stop after reading
+    about that many bytes."""
     if not path:
-        return []
+        return
     try:
-        with io.open(path, encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+        f = io.open(path, "rb")
     except (IOError, OSError):
-        return []
-    out = []
-    for line in lines:
+        return
+    with f:
         try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(e, dict) and not e.get("isSidechain"):
-            out.append(e)
-    return out
+            pos = f.seek(0, os.SEEK_END)
+        except (IOError, OSError):
+            return
+        rest = b""
+        done = 0
+        while pos > 0 and (limit is None or done < limit):
+            size = min(BLOCK, pos)
+            pos -= size
+            f.seek(pos)
+            chunk = f.read(size)
+            done += len(chunk)
+            lines = (chunk + rest).split(b"\n")
+            rest = lines.pop(0)  # maybe the end of a line that started before this block
+            for line in reversed(lines):
+                e = _entry(line)
+                if e is not None:
+                    yield e
+        if pos == 0:
+            e = _entry(rest)
+            if e is not None:
+                yield e
+
+
+def _entry(line):
+    if not line.strip():
+        return None
+    try:
+        e = json.loads(line.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    return e if isinstance(e, dict) and not e.get("isSidechain") else None
 
 
 def _texts(entry):
@@ -53,35 +82,52 @@ def _texts(entry):
             and isinstance(b.get("text"), str)]
 
 
+def read(path, sender=None):
+    """One pass from the end of the transcript: {"message": the text of the session's last assistant message that
+    has any, its text blocks joined as written; "said", "said_at": the last message `sender` sent this session and
+    its time (seconds), or None}."""
+    out = {"message": u"", "said": None, "said_at": None}
+    mid, parts, message_done = None, [], False
+    for e in backwards(path, PEER_SCAN_MAX if sender else None):
+        if not message_done and e.get("type") == "assistant":
+            this = (e.get("message") or {}).get("id")
+            if mid is None and _texts(e):
+                mid, parts = this, list(reversed(_texts(e)))
+                if mid is None:
+                    message_done = True
+            elif mid is not None:
+                if this == mid:
+                    parts.extend(reversed(_texts(e)))
+                else:
+                    message_done = True
+        origin = e.get("origin")
+        if sender and out["said"] is None and isinstance(origin, dict) and origin.get("kind") == "peer" \
+                and origin.get("name") == sender:
+            body = origin.get("body")
+            out["said"], out["said_at"] = (body if isinstance(body, str) else u""), _seconds(e.get("timestamp"))
+        if message_done and (not sender or out["said"] is not None):
+            break
+    out["message"] = u"\n\n".join(reversed(parts))
+    return out
+
+
 def last_message(path):
     """The text of the session's last assistant message that has any, its text blocks joined, as written."""
-    found = entries(path)
-    for i in range(len(found) - 1, -1, -1):
-        e = found[i]
-        if e.get("type") != "assistant" or not _texts(e):
-            continue
-        mid = (e.get("message") or {}).get("id")
-        parts = []
-        for other in found:
-            if other.get("type") == "assistant" and mid is not None and (other.get("message") or {}).get("id") == mid:
-                parts.extend(_texts(other))
-        return u"\n\n".join(parts or _texts(e))
-    return u""
+    return read(path)["message"]
 
 
 def _seconds(stamp):
-    """An ISO time of the transcript (2026-12-16T02:05:00.000Z) in seconds since the epoch, or None."""
+    """An ISO time of the transcript (2026-12-16T02:05:00.250Z) in seconds since the epoch, its fraction kept, or
+    None."""
     try:
-        return float(calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S")))
+        whole = float(calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S")))
     except (TypeError, ValueError):
         return None
+    m = re.match(r"\.(\d+)", stamp[19:])
+    return whole + (float("0." + m.group(1)) if m else 0.0)
 
 
 def last_from(path, sender):
     """(text, time in seconds) of the last message session `sender` sent this session, or (None, None)."""
-    for e in reversed(entries(path)):
-        origin = e.get("origin")
-        if isinstance(origin, dict) and origin.get("kind") == "peer" and origin.get("name") == sender:
-            body = origin.get("body")
-            return (body if isinstance(body, str) else u""), _seconds(e.get("timestamp"))
-    return None, None
+    got = read(path, sender)
+    return got["said"], got["said_at"]

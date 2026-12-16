@@ -107,7 +107,7 @@ How it works: a session with a switch on holds its popup or permission dialog fo
 `/oke:board` opens a pane with one row per work session:
 
 - its state as `claude agents` reports it: **busy**, **idle**, **waiting** (with what for, such as "permission prompt"), **stopped** (not running), or **unknown** (OKe could not list the sessions this time),
-- the last line of the session's last message, as it is,
+- the session's last message, as it is (**fold** shows only its last line),
 - a popup held for the orchestrator, if any,
 - the orchestrator's last message to the session,
 - **before on / off** and **after on / off**,

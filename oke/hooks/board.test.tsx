@@ -1,5 +1,4 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { FORMER_NAME, ORCHESTRATOR_NAME } from './board'
 
 type Run = { argv: readonly string[] }
 
@@ -11,6 +10,9 @@ const head = (more: Record<string, any> = {}) =>
 
 let boardNow: any = { header: head(), rows: [] }
 let workJson: string | null = null  // what fs.read finds at work.json
+// the names `oke where --json` gives: the mod keeps no copy of its own
+const NAMES = { orchestrator_name: 'orch-from-cli', former_name: 'former-from-cli' }
+let renameHangs = false  // a rename waits for the session to go idle: here it never does
 
 /** `oke board --json` answers `boardNow`, `oke where --json` the work.json path; every other oke.py call `{}`. */
 function engine(on: any, runs: Run[], renames: string[] = []) {
@@ -18,13 +20,13 @@ function engine(on: any, runs: Run[], renames: string[] = []) {
     runs.push({ argv: e.argv })
     const args = e.argv.slice(2)
     const out = args[0] === 'board' ? boardNow : args[0] === 'attach' ? 'claude attach beta'
-      : args[0] === 'where' ? { home: 'C:\\oke', work: 'C:\\oke\\work.json' } : {}
+      : args[0] === 'where' ? { home: 'C:\\oke', work: 'C:\\oke\\work.json', ...NAMES } : {}
     return { value: { exitCode: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' } }
   })
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('command.run', (_: any, e: any) => {
     if (e.command === 'rename') renames.push(e.args)
-    return { text: '' }
+    return renameHangs ? new Promise(() => {}) : { text: '' }
   })
   on('session.id', () => ({ value: 'sid-1' }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
@@ -59,12 +61,13 @@ function notes(on: any): string[] {
   return got
 }
 
-test('the board draws one row per session: state as reported, last line, held, orchestrator, switches, go', async ($, on) => {
+test('the board draws one row per session: state as reported, last message, held, orchestrator, switches, go', async ($, on) => {
   const runs: Run[] = []
   boardNow = { header: head({ orchestrator: 'none', watching: false, defaults: { before: true, after: false } }), rows: [
     row('alpha', 'waiting', { waiting_for: 'permission prompt', held: 'Bash wants permission', before: true,
                               orchestrator_said: 'Approved.' }),
-    row('beta', 'idle', { line: 'Do you approve this design?', after: true }),
+    row('beta', 'idle', { message: 'Design written.\n\nDo you approve this design?', line: 'Do you approve this design?',
+                          after: true }),
   ] }
   await opened($, on, runs)
   expect(okeArgs(runs)).toContain('board --json')
@@ -77,7 +80,7 @@ test('the board draws one row per session: state as reported, last line, held, o
     expect(has(/held: Bash wants permission/)).toBe(true)
     expect(has(/orchestrator: Approved\./)).toBe(true)
     expect(has(/idle/)).toBe(true)
-    expect(has(/Do you approve this design\?/)).toBe(true)
+    expect(has(/Design written\.\n\nDo you approve this design\?/)).toBe(true)  // the whole message, as it is
     expect((await ui.find({ key: 'before-alpha' }))?.text).toMatch(/before on/)
     expect((await ui.find({ key: 'after-alpha' }))?.text).toMatch(/after off/)
     expect((await ui.find({ key: 'after-beta' }))?.text).toMatch(/after on/)
@@ -194,12 +197,64 @@ test('the orchestrator looks with the board closed, takes the name and gives it 
   try {
     await clock.advance(20_000)
     expect(looks()).toBe(2)
-    expect(renames).toEqual([ORCHESTRATOR_NAME])  // once, not at every look
+    expect(renames).toEqual(['orch-from-cli'])  // once, not at every look
     workJson = JSON.stringify({ orchestrator: { session: 'sid-2' } })
     await clock.advance(20_000)
     expect(looks()).toBe(2)
-    expect(renames).toEqual([ORCHESTRATOR_NAME, FORMER_NAME])
+    expect(renames).toEqual(['orch-from-cli', 'former-from-cli'])
   } finally {
     workJson = null
+  }
+})
+
+test('a long message folds to its last line and unfolds again', async ($, on) => {
+  const runs: Run[] = []
+  const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1} ${'x'.repeat(100)}`).join('\n')
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { message: long, line: 'line 30' })] }
+  await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const texts = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
+  expect((await texts()).some(t => t.includes('line 1 x') && t.includes('line 30 x'))).toBe(true)
+  await ui.press({ key: 'fold-alpha' })
+  expect((await texts()).some(t => t.includes('line 1 x'))).toBe(false)
+  expect((await texts()).some(t => t.includes('line 30'))).toBe(true)
+  await ui.press({ key: 'fold-alpha' })
+  expect((await texts()).some(t => t.includes('line 1 x'))).toBe(true)
+  await ui.unmount()
+})
+
+test('work.json that cannot be read is no change: the name stays', async ($, on) => {
+  const runs: Run[] = []
+  const renames: string[] = []
+  const clock = mock.clock(on)
+  engine(on, runs, renames)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  workJson = JSON.stringify({ orchestrator: { session: 'sid-1' } })
+  try {
+    await clock.advance(10_000)
+    expect(renames).toEqual(['orch-from-cli'])
+    workJson = '{"orchestrator": {"sess'  // caught mid-write
+    await clock.advance(30_000)
+    expect(renames).toEqual(['orch-from-cli'])
+  } finally {
+    workJson = null
+  }
+})
+
+test('a rename waiting for the session to go idle is not issued again', async ($, on) => {
+  const runs: Run[] = []
+  const renames: string[] = []
+  const clock = mock.clock(on)
+  engine(on, runs, renames)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  workJson = JSON.stringify({ orchestrator: { session: 'sid-1' } })
+  renameHangs = true
+  try {
+    await clock.advance(60_000)
+    expect(renames).toEqual(['orch-from-cli'])
+    expect(runs.filter(r => r.argv[2] === 'board').length).toBeGreaterThan(3)  // the looks go on meanwhile
+  } finally {
+    workJson = null
+    renameHangs = false
   }
 })

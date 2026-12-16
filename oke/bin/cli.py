@@ -114,7 +114,8 @@ def cmd_look(args):
 
 
 def cmd_where(args):
-    paths = {"home": core.oke_home(), "work": work.work_path()}
+    paths = {"home": core.oke_home(), "work": work.work_path(), "orchestrator_name": work.ORCHESTRATOR_NAME,
+             "former_name": work.FORMER_NAME}
     say(json.dumps(paths) if args.json else "\n".join("%s: %s" % kv for kv in sorted(paths.items())))
     return 0
 

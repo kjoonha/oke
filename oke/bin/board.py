@@ -15,7 +15,6 @@ import watch
 import work
 
 LINE_MAX = 80
-ORCHESTRATOR = "oke-orchestrator"
 
 
 def _first_line(text):
@@ -59,8 +58,8 @@ def _last_answer(name):
     return last
 
 
-def _orchestrator_said(name, path):
-    sent, sent_at = transcript.last_from(path, ORCHESTRATOR)
+def _orchestrator_said(name, sent, sent_at):
+    """The later, by full time, of the orchestrator's last message to the session and its last popup answer."""
     answered_at, answered = _last_answer(name)
     if answered is not None and (sent is None or (sent_at or 0) <= answered_at):
         return answered
@@ -88,13 +87,13 @@ def _row(data, name, rows):
     else:
         status, waiting = state
     sid = agent.get("sessionId") if state is not None else None
-    path = transcript.find(sid or record.get("session"))
-    message = transcript.last_message(path)
+    got = transcript.read(transcript.find(sid or record.get("session")), work.ORCHESTRATOR_NAME)
+    message = got["message"]
     asks = held.pending_asks(name)
     return {"name": name, "state": status, "waiting_for": waiting, "message": message,
             "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
             "before": work.switch_of(data, name, "before"), "after": work.switch_of(data, name, "after"),
-            "orchestrator_said": _orchestrator_said(name, path), "runtime": record.get("runtime")}
+            "orchestrator_said": _orchestrator_said(name, got["said"], got["said_at"]), "runtime": record.get("runtime")}
 
 
 def rows(data=None, agents=None):
@@ -141,6 +140,7 @@ def text(b):
             extra += u"  [held: %s]" % r["held"]
         if r["orchestrator_said"]:
             extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
-        out.append(u"%s  %s  before %s  after %s  %s%s" % (r["name"], state, _on_off(r["before"]),
-                                                          _on_off(r["after"]), r["line"], extra))
+        out.append(u"%s  %s  before %s  after %s%s" % (r["name"], state, _on_off(r["before"]), _on_off(r["after"]),
+                                                      extra))
+        out.extend(u"    " + line for line in r["message"].splitlines())  # the last message as it is
     return u"\n".join(out)

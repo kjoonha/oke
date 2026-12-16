@@ -80,6 +80,49 @@ class TestTranscript(WorkBase):
         self.assertEqual(transcript.last_from(path, "nobody"), (None, None))
         self.assertEqual(transcript.last_from(None, "oke-orchestrator"), (None, None))
 
+    def test_times_keep_their_fraction(self):
+        path = self.write("s-1", [peer("oke-orchestrator", "a", "2026-12-16T02:05:00.250Z")])
+        self.assertAlmostEqual(transcript.last_from(path, "oke-orchestrator")[1] % 1, 0.25, places=3)
+
+    def test_a_long_transcript_is_read_from_its_end(self):
+        early = [assistant("m%d" % i, text("x" * 2000)) for i in range(2000)]  # some 4 MB
+        path = self.write("s-1", early + [peer("oke-orchestrator", "go"), assistant("last", text("the end"))])
+        size = os.path.getsize(path)
+        read = [0]
+        real = io.open
+
+        class Counting(object):
+            def __init__(self, f):
+                self.f = f
+
+            def read(self, n=-1):
+                data = self.f.read(n)
+                read[0] += len(data)
+                return data
+
+            def __getattr__(self, k):
+                return getattr(self.f, k)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.f.close()
+        transcript.io.open = lambda *a, **k: Counting(real(*a, **k))
+        self.addCleanup(setattr, transcript.io, "open", real)
+        got = transcript.read(path, "oke-orchestrator")
+        self.assertEqual((got["message"], got["said"]), ("the end", "go"))
+        self.assertLess(read[0], size // 10)
+
+    def test_one_read_gives_the_message_and_what_a_peer_said(self):
+        path = self.write("s-1", [peer("oke-orchestrator", "Approved.", "2026-12-16T02:01:00.000Z"),
+                                  assistant("m1", text("part one")), assistant("m1", text("part two"))])
+        got = transcript.read(path, "oke-orchestrator")
+        self.assertEqual(got["message"], "part one\n\npart two")
+        self.assertEqual(got["said"], "Approved.")
+        self.assertIsNotNone(got["said_at"])
+        self.assertEqual(transcript.read(None, "x"), {"message": u"", "said": None, "said_at": None})
+
 
 if __name__ == "__main__":
     unittest.main()

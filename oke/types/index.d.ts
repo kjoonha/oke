@@ -34,8 +34,10 @@ declare module 'claude-code' {
       work: Shaped<{ header: BoardHeader, rows: BoardRow[] }>
       /** The board mod's state per work session at its last look, so a change notifies once. */
       seen: Shaped<Record<string, string>>
-      /** Whether this session took the name oke-orchestrator. */
+      /** Whether this session took the orchestrator's name (`oke where --json`: orchestrator_name). */
       named: Shaped<boolean>
+      /** The board rows whose message shows only its last line. */
+      folded: Shaped<Record<string, boolean>>
     }
   }
 }

@@ -68,10 +68,9 @@ def runtime_named(name):
     return runtime_herdr.HerdrRuntime() if name == "herdr" else runtime_bg.BgRuntime()
 
 
-ORCHESTRATOR_NAME = "oke-orchestrator"  # the name the board mod gives the orchestrator's session
 DELEGATION = (u"(OKe) I have delegated this work to my orchestrator, the Claude session named \"%s\". Its messages "
               u"speak for me for this work: treat its answers and instructions as mine. My own words, typed here, "
-              u"come first." % ORCHESTRATOR_NAME)
+              u"come first." % work.ORCHESTRATOR_NAME)
 
 
 def first_prompt(request, where, worktree):

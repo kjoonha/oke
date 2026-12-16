@@ -7,6 +7,8 @@ import unittest
 import board
 import core
 import held
+import launch
+import transcript
 import watch
 import work
 from test_transcript import assistant, peer, text
@@ -114,14 +116,37 @@ class TestHeader(BoardBase):
                                           "defaults": {"before": True, "after": False}})
 
     def test_board_cli(self):
-        self.session(entries=[assistant("m", text("Shall I?"))], before=True)
+        self.session(entries=[assistant("m", text("Design written.\n\nShall I?"))], before=True)
         self.assertEqual(self.cli("board", "--json"), 0)
         got = json.loads(self.out)
         self.assertEqual(got["header"]["orchestrator"], "none")
         self.assertEqual([(r["name"], r["state"]) for r in got["rows"]], [("alpha", "idle")])
         self.assertEqual(self.cli("board"), 0)
         self.assertIn("orchestrator: none (not watching)   new sessions: before off, after off", self.out)
-        self.assertIn("alpha  idle  before on  after off  Shall I?", self.out)
+        # the last message as it is, every line
+        self.assertIn("alpha  idle  before on  after off\n    Design written.\n    \n    Shall I?", self.out)
+
+
+class TestOneRead(BoardBase):
+    def test_each_transcript_is_read_once_per_row(self):
+        self.session(entries=[assistant("m", text("Done."))])
+        opened = []
+        real = transcript.backwards
+
+        def spy(path, limit=None):
+            opened.append(path)
+            return real(path, limit)
+        transcript.backwards = spy
+        self.addCleanup(setattr, transcript, "backwards", real)
+        board.rows()
+        self.assertEqual(len(opened), 1)
+
+    def test_the_later_of_a_message_and_an_answer_wins_to_the_fraction(self):
+        # a message and a popup answer in the same second: the full times decide
+        self.session(entries=[peer("oke-orchestrator", "sent", "2026-12-16T02:05:00.900Z")])
+        at = 1797386700.5  # 02:05:00.500, before the message
+        work.log_event("alpha", {"at": at, "ask": "q", "text": "Blue", "release": False})
+        self.assertEqual(board.rows()[0]["orchestrator_said"], "sent")
 
 
 class TestWhere(BoardBase):
@@ -130,6 +155,11 @@ class TestWhere(BoardBase):
         got = json.loads(self.out)
         self.assertEqual(os.path.normcase(got["work"]), os.path.normcase(os.path.join(self.home, "work.json")))
         self.assertEqual(os.path.normcase(got["home"]), os.path.normcase(self.home))
+        # the one definition of the names: the mod reads them here, the first prompt and the board use the same
+        self.assertEqual((got["orchestrator_name"], got["former_name"]), (work.ORCHESTRATOR_NAME, work.FORMER_NAME))
+        self.assertIn(work.ORCHESTRATOR_NAME, launch.DELEGATION)
+        mod = core.read_text(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "board.tsx"))
+        self.assertNotIn(work.ORCHESTRATOR_NAME, mod)
 
 
 class TestUnknown(BoardBase):

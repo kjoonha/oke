@@ -14,7 +14,9 @@ import runtime_bg
 import runtime_herdr
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-SWITCHES = ("before", "after")  # the orchestrator acts before the handoff, and at and after it
+SWITCHES = ("before", "after")
+ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
+FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up  # the orchestrator acts before the handoff, and at and after it
 RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "before", "after",
                  "started")
 
