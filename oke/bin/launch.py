@@ -20,25 +20,42 @@ SUPERPOWERS_URL = "https://github.com/obra/superpowers"
 MODES = ("auto", "new", "here")
 
 
-def superpowers_installed():
-    """superpowers is installed when installed_plugins.json has a `superpowers@...` key that settings.json
-    does not switch off."""
+def installed(name):
+    """Claude Code's record of the installed plugins called `name`: [(key, install folders, enabled)], from
+    installed_plugins.json and the user's enabledPlugins (enabled unless switched off there)."""
     base = core.claude_config_dir()
-    installed = core.user_json(os.path.join(base, "plugins", "installed_plugins.json"))
-    plugins = installed.get("plugins")
-    if not isinstance(plugins, dict):
-        return False
+    plugins = core.user_json(os.path.join(base, "plugins", "installed_plugins.json")).get("plugins")
     enabled = core.user_json(os.path.join(base, "settings.json")).get("enabledPlugins")
-    if not isinstance(enabled, dict):
-        enabled = {}
-    return any(k.startswith("superpowers@") and enabled.get(k) is not False for k in plugins)
+    enabled = enabled if isinstance(enabled, dict) else {}
+    out = []
+    for key, entries in sorted(plugins.items()) if isinstance(plugins, dict) else []:
+        if key.split("@", 1)[0] != name:
+            continue
+        paths = [e.get("installPath") for e in entries if isinstance(e, dict) and isinstance(e.get("installPath"), str)] \
+            if isinstance(entries, list) else []
+        out.append((key, paths, enabled.get(key) is not False))
+    return out
 
 
-def installed_copy(root):
-    """Whether `root` is a plugin Claude Code installed (under <claude config dir>/plugins/)."""
-    plugins = os.path.normcase(os.path.realpath(os.path.join(core.claude_config_dir(), "plugins")))
-    here = os.path.normcase(os.path.realpath(root))
-    return here.startswith(plugins + os.sep)
+def superpowers_installed():
+    """superpowers is installed and not switched off."""
+    return any(on for _, _, on in installed("superpowers"))
+
+
+def _same_folder(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def plugin_load(root):
+    """(extra claude arguments, enabledPlugins for the session's settings) that load exactly one OKe, the one at
+    `root` that starts the session. The installed copy, enabled, loads itself in every session. Any other copy (a
+    checkout) goes in with --plugin-dir, and every enabled installed OKe is switched off for that session: both
+    loaded, every hook would run twice."""
+    okes = installed(json.loads(core.read_text(os.path.join(root, ".claude-plugin", "plugin.json"), "{}") or "{}")
+                     .get("name") or "oke")
+    if any(on and any(_same_folder(p, root) for p in paths) for _, paths, on in okes):
+        return [], {}
+    return ["--plugin-dir", root], dict((key, False) for key, _, on in okes if on)
 
 
 def choose_runtime():
@@ -135,9 +152,13 @@ def start(name, request, path=None, worktree="auto", before=None, after=None):
     place = None
     had = {}  # what was there before this start: its branch, a checkout of it
 
+    started = [False]
+
     def roll_back():
         """Undo what this start made, so the same name can be tried again."""
         try:
+            if started[0]:
+                stop_and_wait(rt, name)  # a process left in the worktree would keep Windows from removing it
             if wt:
                 try:
                     for wid in rt.worktree_places(top, wt["path"], own=[i for i in (wt.get("id"),) if i]):
@@ -186,15 +207,14 @@ def start(name, request, path=None, worktree="auto", before=None, after=None):
         place = wt["place"] if wt and wt["place"] else rt.place_for_session(place_info)
         home = core.oke_home()
         settings = os.path.join(sdir, "settings.json")
-        files.write_text_atomic(settings, json.dumps({"env": {"OKE_WORK": name, "OKE_HOME": home}},
-                                                     ensure_ascii=False, indent=2))
+        load, switched_off = plugin_load(core.plugin_root())
+        session_settings = {"env": {"OKE_WORK": name, "OKE_HOME": home}}
+        if switched_off:
+            session_settings["enabledPlugins"] = switched_off
+        files.write_text_atomic(settings, json.dumps(session_settings, ensure_ascii=False, indent=2))
         files.write_text_atomic(os.path.join(sdir, "request.md"), request)
         session = str(uuid.uuid4())
-        argv = ["--session-id", session, "--name", name, "--settings", settings]
-        if not installed_copy(core.plugin_root()):
-            # a checkout or --plugin-dir copy: the session loads this OKe, the one that started it. An installed copy
-            # (under <claude config>/plugins/) loads itself in every session; passing it again would load it twice.
-            argv += ["--plugin-dir", core.plugin_root()]
+        argv = ["--session-id", session, "--name", name, "--settings", settings] + load
         mode = core.load_config().get("permission_mode")
         if mode:
             argv += ["--permission-mode", mode]
@@ -231,6 +251,7 @@ def start(name, request, path=None, worktree="auto", before=None, after=None):
         return True
 
     try:
+        started[0] = True
         got = rt.start(name, place, argv, prompt, trusted, save)
         got = got if isinstance(got, dict) else {}
         sid = runtime_herdr.session_of(got)
@@ -241,6 +262,24 @@ def start(name, request, path=None, worktree="auto", before=None, after=None):
             raise
         raise work.WorkError("%s did not start: %s" % (name, e))
     return box["record"]
+
+
+STOP_WAIT = 60.0  # seconds a stopped session gets to end before its worktree is removed anyway
+STOP_POLL = 0.5
+
+
+def stop_and_wait(rt, name):
+    """Stop the session called `name`, if it runs, and wait until it no longer does (STOP_WAIT at most)."""
+    deadline = time.time() + STOP_WAIT
+    try:
+        agent = find_live({"agent": name})
+        if agent is not None:
+            rt.close(agent.get("pane_id"))
+        while agent is not None and time.time() < deadline:
+            time.sleep(STOP_POLL)
+            agent = find_live({"agent": name})
+    except (HerdrError, OSError, ValueError, work.WorkError):
+        pass
 
 
 def find_live(record):

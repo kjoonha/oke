@@ -51,8 +51,10 @@ class Base(unittest.TestCase):
         setattr(obj, name, value)
         self.addCleanup(setattr, obj, name, old)
 
-    def fake_cmd(self, argv, stdin=None):
+    def fake_cmd(self, argv, stdin=None, env=None):
         self.cmds.append(argv)
+        if argv[:2] == ["crontab", "-l"]:
+            assert env and env.get("LC_ALL") == "C", "crontab -l is read in the C locale"
         for prefix, answer in self.answers.items():
             if tuple(argv[:len(prefix)]) == prefix:
                 return answer
@@ -355,6 +357,18 @@ class TestRun(Base):
 
     def test_a_missing_folder_is_a_failure_line(self):
         self.assertIn(" failed: ", automate.run(os.path.join(self.tmp, "gone")))
+
+
+class TestNames(unittest.TestCase):
+    def test_each_name_is_made_and_read_in_one_place(self):
+        import automate
+        self.assertEqual(automate.name_of_task(automate.task_name("nightly")), "nightly")
+        self.assertIsNone(automate.name_of_task("\\Other\\nightly"))
+        self.assertEqual(automate.marked("0 9 * * * run x %snightly" % automate.MARK), "nightly")
+        self.assertIsNone(automate.marked("# 0 9 * * * run x %snightly" % automate.MARK))
+        session = automate.run_session("nightly")
+        self.assertTrue(automate.is_run_of(session, "nightly"))
+        self.assertFalse(automate.is_run_of(automate.run_session("nightly-x"), "nightly"))
 
 
 if __name__ == "__main__":

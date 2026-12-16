@@ -73,10 +73,8 @@ def build_parser():
 
 
 def rest(args):
-    words = list(args.text)
-    if words and words[0] == "--":
-        words = words[1:]
-    return u" ".join(words)
+    """The text after `--` (main took it from argv), as one string."""
+    return u" ".join(args.text)
 
 
 def cmd_orchestrate(args):

@@ -86,9 +86,9 @@ class TestSuperpowers(LaunchBase):
         os.makedirs(os.path.join(other, "plugins"))
         os.environ["CLAUDE_CONFIG_DIR"] = other
         self.assertFalse(launch.superpowers_installed())
-        self.assertTrue(launch.installed_copy(os.path.join(other, "plugins", "cache", "oke", "oke", "1.0.0")))
-        self.assertFalse(launch.installed_copy(os.path.join(self.cfg, "plugins", "cache", "oke", "oke", "1.0.0")))
-        self.assertFalse(launch.installed_copy(os.path.join(os.path.expanduser("~"), ".claude", "plugins", "x")))
+        with open(os.path.join(other, "plugins", "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": {"oke@m": [{"installPath": self.tmp}]}}, f)
+        self.assertEqual(launch.installed("oke"), [("oke@m", [self.tmp], True)])
         import runtime_bg
         self.assertEqual(runtime_bg.claude_json_path(), os.path.join(other, ".claude.json"))
         self.assertEqual(core.child_env()["CLAUDE_CONFIG_DIR"], other)  # what OKe's sessions inherit
@@ -131,16 +131,39 @@ class TestStart(LaunchBase):
         self.assertEqual(root, os.path.dirname(os.path.dirname(os.path.abspath(launch.__file__))))
         self.assertTrue(os.path.isfile(os.path.join(root, ".claude-plugin", "plugin.json")))
 
-    def test_start_argv_skips_plugin_dir_for_an_installed_copy(self):
-        # an installed oke loads itself in every session: --plugin-dir would load it twice
-        installed = os.path.join(self.cfg, "plugins", "cache", "oke", "oke", "1.0.0")
+    def started_with(self, root, plugins, enabled=None):
+        self.plugins(dict({"superpowers@claude-plugins-official": [{}]}, **plugins), enabled)
         orig = launch.core.plugin_root
-        launch.core.plugin_root = lambda: installed
+        launch.core.plugin_root = lambda: root
         try:
             launch.start("a", "r", path=self.git_repo("r"))
         finally:
             launch.core.plugin_root = orig
-        self.assertNotIn("--plugin-dir", self.rt.started()[3])
+        argv = self.rt.started()[3]
+        with open(argv[argv.index("--settings") + 1]) as f:
+            return argv, json.load(f)
+
+    def test_an_installed_enabled_copy_loads_itself(self):
+        # by Claude Code's record of installed plugins, not by the path: --plugin-dir would load it twice
+        root = self.path("anywhere")
+        argv, settings = self.started_with(root, {"oke@m": [{"installPath": root}]})
+        self.assertNotIn("--plugin-dir", argv)
+        self.assertNotIn("enabledPlugins", settings)
+
+    def test_a_checkout_beside_an_enabled_installed_copy_switches_that_off(self):
+        # both would load in the session and every hook would run twice
+        root = self.path("checkout")
+        argv, settings = self.started_with(root, {"oke@m": [{"installPath": self.path("cache-copy")}],
+                                                  "oke@other": [{"installPath": self.path("c2")}]},
+                                           {"oke@other": False})
+        self.assertEqual(argv[argv.index("--plugin-dir") + 1], root)
+        self.assertEqual(settings["enabledPlugins"], {"oke@m": False})
+
+    def test_a_disabled_installed_copy_is_loaded_from_its_folder(self):
+        root = self.path("cache-copy")
+        argv, settings = self.started_with(root, {"oke@m": [{"installPath": root}]}, {"oke@m": False})
+        self.assertEqual(argv[argv.index("--plugin-dir") + 1], root)
+        self.assertNotIn("enabledPlugins", settings)
 
     def test_permission_mode_from_config(self):
         with open(os.path.join(self.home, "config.json"), "w") as f:
@@ -270,6 +293,31 @@ class TestStart(LaunchBase):
         self.rt.start = good
         launch.start("a", "r", path=repo)
         self.assertIn("a", work.load_work()["sessions"])
+
+    def test_a_failed_start_stops_its_session_and_waits_for_it_before_removing_the_worktree(self):
+        # Windows keeps a folder while a process runs in it: stop the session, wait until it is gone, remove once
+        repo = self.git_repo("r")
+        seen = []
+
+        def close(place):
+            seen.append(("close", place, os.path.isdir(os.path.join(repo, ".claude", "worktrees", "oke-a"))))
+            self.fake_agents([])  # the session ends
+        self.rt.close = close
+
+        def boom(*a, **k):
+            a[-1]()
+            self.fake_agents([row("a", "s-x", state="working", id="id-a")])  # it started, then failed
+            raise OSError("not ready")
+        self.rt.start = boom
+        removes = []
+        real = launch.runtime_herdr.git_worktree_remove
+        launch.runtime_herdr.git_worktree_remove = lambda *x: (removes.append(x), real(*x))
+        self.addCleanup(setattr, launch.runtime_herdr, "git_worktree_remove", real)
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertEqual(seen, [("close", "id-a", True)])  # stopped while its worktree was still there
+        self.assertEqual(len(removes), 1)
+        self.assertFalse(os.path.exists(os.path.join(repo, ".claude", "worktrees", "oke-a")))
 
     def test_failed_start_keeps_a_branch_it_did_not_make(self):
         repo = self.git_repo("r")

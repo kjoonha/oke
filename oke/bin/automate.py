@@ -20,7 +20,7 @@ import sys
 import time
 
 import runtime_bg
-from core import claude_argv, find_claude, native_path, oke_home, run_timed, timed_out
+from core import c_locale, claude_argv, find_claude, native_path, oke_home, run_timed, timed_out
 from files import write_private
 from runtime_herdr import HerdrError
 
@@ -128,11 +128,11 @@ def schtasks_args(s):
 
 # ---------------------------------------------------------------- scheduler
 
-def run_cmd(argv, stdin=None):
+def run_cmd(argv, stdin=None, env=None):
     """(exit code, stdout, stderr) of one scheduler command; replaced in tests."""
     try:
         p = run_timed(argv, SCHEDULER_TIMEOUT, input=(stdin or "").encode("utf-8"),
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     except OSError as e:
         raise AutomateError("%s: %s" % (argv[0], e))
     if timed_out(p):
@@ -143,7 +143,7 @@ def run_cmd(argv, stdin=None):
 
 
 def crontab_lines():
-    code, out, err = run_cmd(["crontab", "-l"])
+    code, out, err = run_cmd(["crontab", "-l"], env=c_locale())  # "no crontab for <user>" is read below
     if code != 0:
         if "no crontab" in (err + out).lower():
             return []
@@ -158,10 +158,17 @@ def write_crontab(lines):
         raise AutomateError("crontab -: %s" % (err.strip() or "exit %d" % code))
 
 
-def is_mine(line, name):
-    """A live crontab line of automation `name` (a line commented out is not)."""
+def marked(line):
+    """The automation a live crontab line runs (its MARK suffix), or None (a line commented out has none)."""
     line = line.strip()
-    return not line.startswith("#") and line.endswith(MARK + name)
+    if line.startswith("#") or MARK not in line:
+        return None
+    return line.rsplit(MARK, 1)[1]
+
+
+def is_mine(line, name):
+    """A live crontab line of automation `name`."""
+    return marked(line) == name
 
 
 def oke_script():
@@ -176,8 +183,17 @@ def cron_line(s, folder):
     return "%s %s %s%s" % (cron_fields(s), command, MARK, os.path.basename(folder))
 
 
+TASK_PREFIX = "\\%s\\" % TASK_FOLDER
+
+
 def task_name(name):
-    return "\\%s\\%s" % (TASK_FOLDER, name)
+    """The Task Scheduler name of automation `name`."""
+    return TASK_PREFIX + name
+
+
+def name_of_task(task):
+    """The automation a Task Scheduler name stands for, or None for a task not in OKe's folder."""
+    return task[len(TASK_PREFIX):] if task.startswith(TASK_PREFIX) else None
 
 
 def run_script(folder):
@@ -243,15 +259,9 @@ def registered_names():
             code, out, err = run_cmd(["schtasks", "/Query", "/FO", "CSV", "/NH"])
             if code != 0:
                 return None
-            prefix = "\\%s\\" % TASK_FOLDER
-            names = set()
-            for line in out.splitlines():
-                first = line.split(",")[0].strip('"')
-                if first.startswith(prefix):
-                    names.add(first[len(prefix):])
-            return names
-        return set(l.strip().rsplit(MARK, 1)[1] for l in crontab_lines()
-                   if MARK in l and not l.strip().startswith("#"))
+            names = set(name_of_task(line.split(",")[0].strip('"')) for line in out.splitlines())
+            return names - {None}
+        return set(marked(l) for l in crontab_lines()) - {None}
     except AutomateError:
         return None
 
@@ -358,11 +368,20 @@ def remove(home, name):
     return {"name": name, "removed": True, "scheduler_entry_removed": was}
 
 
+def run_session(name, when=None):
+    """The session name of a run of automation `name`: auto-<name>-<MMDD-HHMMSS>."""
+    return "auto-%s-%s" % (name, time.strftime("%m%d-%H%M%S", when or time.localtime()))
+
+
+def is_run_of(session, name):
+    """Whether `session` is a run_session of `name` (not of auto-<name>-x)."""
+    return re.match(r"^auto-%s-\d{4}-\d{6}$" % re.escape(name), session) is not None
+
+
 def busy_runs(name):
     """Sessions of an earlier run that still work or wait at a dialog."""
     rows = runtime_bg.BgRuntime().rows()
-    mine = re.compile(r"^auto-%s-\d{4}-\d{6}$" % re.escape(name))  # not auto-<name>-x-...
-    return [r.get("name") for r in rows if mine.match(str(r.get("name") or ""))
+    return [r.get("name") for r in rows if is_run_of(str(r.get("name") or ""), name)
             and runtime_bg.status_of(r) in ("working", "blocked")]
 
 
@@ -389,7 +408,7 @@ def run_status(folder):
         if busy:
             line = "%s skipped: %s is still running (claude attach %s)" % (stamp, busy[0], busy[0])
         else:
-            session = "auto-%s-%s" % (name, time.strftime("%m%d-%H%M%S"))
+            session = run_session(name)
             args = ["--bg", "--name", session]
             if info.get("permission_mode"):
                 args += ["--permission-mode", info["permission_mode"]]

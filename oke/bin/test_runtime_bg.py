@@ -194,6 +194,20 @@ class TestBgRuntime(BgBase):
         self.assertNotIn("CLAUDE_CODE_MESSAGING_SOCKET", seen)
         self.assertEqual(seen.get("HERDR_ENV"), "1")
 
+    def test_git_runs_in_the_c_locale(self):
+        seen = {}
+        real = core.run_timed
+
+        def spy(argv, timeout, **kw):
+            seen.update(kw.get("env") or {})
+            return real(argv, timeout, **kw)
+        core.run_timed = spy
+        self.addCleanup(setattr, core, "run_timed", real)
+        os.environ["LANG"] = "ko_KR.UTF-8"
+        core.git("--version")
+        self.assertEqual((seen.get("LC_ALL"), seen.get("LANGUAGE")), ("C", "C"))
+        self.assertIn("PATH", seen)
+
     def test_worktree_inside_the_repo(self):
         wt = self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")
         self.assertEqual(wt["path"], os.path.join(self.repo, ".claude", "worktrees", "oke-fix-a"))

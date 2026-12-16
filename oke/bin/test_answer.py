@@ -76,6 +76,12 @@ class TestAnswer(HookBase):
         self.assertEqual(self.cli("answer", "alpha", "--ask", r, "--", "maybe"), 1)
         self.assertIn("allow or deny", self.err)
 
+    def test_only_the_first_dashes_end_the_options(self):
+        self.session()
+        a = held.open_ask("alpha", "question", {"questions": QUESTIONS[:1]})
+        self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--", "--", "keep", "--json"), 0, self.err)
+        self.assertEqual(held.read_answer("alpha", a), {"answers": {u"어떤 색?": "-- keep --json"}})
+
     def test_release(self):
         self.session()
         a = held.open_ask("alpha", "permission", {})

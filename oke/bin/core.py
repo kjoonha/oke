@@ -261,10 +261,19 @@ def text_of(data):
     return data.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
+def c_locale(env=None):
+    """`env` (else this process's) with the C locale for messages: what OKe reads of a command's output must not
+    depend on the user's language."""
+    out = dict(os.environ if env is None else env)
+    out.update(LC_ALL="C", LANGUAGE="C")
+    return out
+
+
 def git(*args, **kw):
     """(exit code, stdout, stderr) of `git <args>`, stopped after GIT_TIMEOUT: a git that hangs (a
     credential prompt, a lock) must not freeze OKe. One that was stopped says so in its stderr."""
     timeout = kw.pop("timeout", GIT_TIMEOUT)
+    kw["env"] = c_locale(kw.get("env"))
     p = run_timed(["git"] + list(args), timeout, stdin=subprocess.DEVNULL,
                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
     err = text_of(p.stderr)
