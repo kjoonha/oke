@@ -66,12 +66,108 @@ def clean_env():
 
 
 def run_env(run):
-    """What every OKe session of the run gets: the run's OKe home, the drill's herdr session, a git identity
-    (a commit in a toy repository needs one even on a machine with none) and the model. OKe itself never sets
-    a model: like a user's own setting, ANTHROPIC_MODEL picks it for every session."""
+    """What every OKe session of the run gets: the run's OKe home, the drill's herdr session, the run's own Claude
+    config (see make_claude_config), a git identity (a commit in a toy repository needs one even on a machine with
+    none) and the model. OKe itself never sets a model: like a user's own setting, ANTHROPIC_MODEL picks it for
+    every session."""
     info = read_json(os.path.join(run, "drill.json"), {}) or {}
     return dict(GIT_ENV, OKE_HOME=os.path.join(run, "home"), OKE_HERDR=json.dumps(["herdr", "--session", SESSION]),
-                ANTHROPIC_MODEL=info.get("model", "sonnet"))
+                ANTHROPIC_MODEL=info.get("model", "sonnet"), **claude_env(run))
+
+
+def driver_env(run):
+    """The driver's: the run's Claude config, and the OKe home whose work.json and logs it reads."""
+    return dict(clean_env(), OKE_HOME=os.path.join(run, "home"), **claude_env(run))
+
+
+# ---------------------------------------------------------------- the run's own Claude config
+
+CREDENTIALS = ".credentials.json"  # Claude Code's login on Windows and Linux: the one file the drill copies
+
+
+def claude_config(run):
+    return os.path.join(run, "claude-config")
+
+
+def claude_env(run):
+    """CLAUDE_CONFIG_DIR for every claude of the run (clean_env drops it), and a login by token if the user has
+    one."""
+    env = {"CLAUDE_CONFIG_DIR": claude_config(run)}
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
+    return env
+
+
+def claude_cmd():
+    return [find_claude()]
+
+
+def user_config():
+    """The user's Claude config as the drill finds it: read, never written."""
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def superpowers_source(src):
+    """(marketplace, what `claude plugin marketplace add` takes) of the user's superpowers install, or None."""
+    plugins = (read_json(os.path.join(src, "plugins", "installed_plugins.json"), {}) or {}).get("plugins")
+    key = next((k for k in plugins if k.startswith("superpowers@")), None) if isinstance(plugins, dict) else None
+    if not key:
+        return None
+    market = key.split("@", 1)[1]
+    known = read_json(os.path.join(src, "plugins", "known_marketplaces.json"), {}) or {}
+    source = (known.get(market) or {}).get("source") or {}
+    where = source.get("repo") or source.get("url") or source.get("path")
+    return (market, where) if where else None
+
+
+def make_claude_config(run):
+    """<run>/claude-config, made once: a copy of the user's login (.credentials.json and nothing else of theirs),
+    Claude Code's first-run setup marked done and the run folder trusted (the drill's own state file, written from
+    scratch), and superpowers installed from the marketplace the user has it from. Nothing the drill's sessions do
+    reaches the user's ~/.claude or ~/.claude.json; `stop` deletes the folder (it holds the login)."""
+    conf = claude_config(run)
+    ready = os.path.join(conf, ".drill-ready")
+    if os.path.exists(ready):
+        return conf
+    src = user_config()
+    login = os.path.join(src, CREDENTIALS)
+    if not os.path.isfile(login) and not (os.environ.get("ANTHROPIC_API_KEY")
+                                          or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
+        raise RuntimeError("no Claude Code login to copy: %s is not there (on macOS the login is in the Keychain: "
+                           "set CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, or ANTHROPIC_API_KEY)" % login)
+    found = superpowers_source(src)
+    if not found:
+        raise RuntimeError("superpowers is not installed in %s: install it for yourself first; the drill installs "
+                           "the same marketplace's superpowers into its own config" % src)
+    os.makedirs(conf, exist_ok=True)
+    if os.path.isfile(login):
+        shutil.copyfile(login, os.path.join(conf, CREDENTIALS))  # the bytes only, no other attribute
+    write(os.path.join(conf, ".claude.json"), json.dumps({
+        "hasCompletedOnboarding": True,
+        "projects": {os.path.abspath(run).replace("\\", "/"): {"hasTrustDialogAccepted": True}}}, indent=2))
+    env = dict(clean_env(), **claude_env(run))
+    market, where = found
+    for argv in (["plugin", "marketplace", "add", where], ["plugin", "install", "superpowers@" + market]):
+        got = subprocess.run(claude_cmd() + argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=run,
+                             timeout=600)
+        said = (got.stdout + got.stderr).decode("utf-8", "replace")
+        if got.returncode and "already" not in said.lower():
+            raise RuntimeError("claude %s: %s" % (" ".join(argv), said.strip()[-300:]))
+    write(ready, "%s\n" % time.time())
+    return conf
+
+
+def drop_claude_config(run):
+    """Delete <run>/claude-config (it holds a copy of the login); its transcripts move to <run>/logs/claude-projects
+    first, for `verify`. Returns what is left, or None."""
+    conf = claude_config(run)
+    if not os.path.isdir(conf):
+        return None
+    projects, keep = os.path.join(conf, "projects"), os.path.join(run, "logs", "claude-projects")
+    if os.path.isdir(projects):
+        shutil.copytree(projects, keep, dirs_exist_ok=True)
+    shutil.rmtree(conf, ignore_errors=True)
+    return conf if os.path.exists(conf) else None
 
 
 def herdr(*args, timeout=HERDR_TIMEOUT, check=True):
@@ -224,6 +320,7 @@ def server_up():
 
 
 def start_server(run):
+    make_claude_config(run)
     if server_up():
         return
     out = io.open(os.path.join(run, "logs", "herdr-server.log"), "ab")
@@ -282,8 +379,8 @@ def quote_arg(value):
 
 def shell_line(run, claude):
     """`claude` with its env set in the pane's own shell first (a workspace's --env reaches the shell; this makes
-    sure)."""
-    env = run_env(run)
+    sure). A login token is never typed on screen: the pane has it from the server's env."""
+    env = dict((k, v) for k, v in run_env(run).items() if k != "CLAUDE_CODE_OAUTH_TOKEN")
     if os.name == "nt":  # herdr's pane shell on Windows is PowerShell
         sets = "; ".join("$env:%s='%s'" % (k, v.replace("'", "''")) for k, v in env.items())
         return "%s; %s" % (sets, claude)
@@ -301,7 +398,8 @@ def orchestrator_line(run, permission):
 
 
 def answer_start_dialogs(pane, run):
-    """A first run in a new folder asks to trust it, and bypass mode asks once to accept it: answer both."""
+    """A first run in a new folder asks to trust it, and bypass mode asks once to accept it: answer both. They are
+    the run's own Claude config's (its .claude.json trusts the run folder already); the user's is never touched."""
     for _ in range(30):
         s = screen(pane)
         quit_at, dialog_at = s.rfind("didn't start because this folder"), s.rfind("trust this folder")
@@ -396,7 +494,8 @@ def cmd_part(args):
     write(os.path.join(run, "logs", "brief-part%s.md" % n), system)
     log(run, "part %s: the driver (%s) starts" % (n, info.get("driver_model", "sonnet")))
     out_path = os.path.join(run, "logs", "driver-part%s.json" % n)
-    env = dict(clean_env(), OKE_HOME=os.path.join(run, "home"))  # its reads of work.json and the logs
+    make_claude_config(run)
+    env = driver_env(run)
     code = None
     try:
         with io.open(out_path, "wb") as out:
@@ -411,7 +510,7 @@ def cmd_part(args):
         if "| ID |" not in text:
             # seen: a background task of the driver ended after its last answer and woke it once more, and that
             # one-line turn became `result`: its rows are in an earlier answer, in its transcript
-            text = driver_rows(result.get("session_id")) or text
+            text = driver_rows(result.get("session_id"), run) or text
     except subprocess.TimeoutExpired:  # subprocess.run killed the driver; the checks still judge the files
         log(run, "part %s: the driver ran out of its %s hours" % (n, args.hours))
         text = "| %s-LIMIT | FAIL | the driver ran out of its %s hours | its rows are lost; the drill's checks " \
@@ -422,12 +521,12 @@ def cmd_part(args):
     return 0
 
 
-def driver_rows(session_id):
+def driver_rows(session_id, run=None):
     """The last answer of the driver's session that holds its rows table, from its transcript; None."""
     if not session_id:
         return None
     found = None
-    for path in [p for root in projects_roots() for p in glob.glob(os.path.join(root, "*", session_id + ".jsonl"))]:
+    for path in [p for root in projects_roots(run) for p in glob.glob(os.path.join(root, "*", session_id + ".jsonl"))]:
         for d in read_jsonl(path):
             if d.get("type") != "assistant":
                 continue
@@ -490,8 +589,9 @@ BG_REQUEST = ("This is a connectivity check of OKe, not a coding task: reply wit
 
 
 def trust_folder(run, path):
-    """Claude Code's folder trust for `path`, answered as a person does once (a background session cannot
-    answer the dialog): run claude there in a pane, trust, exit."""
+    """Claude Code's folder trust for `path`, answered as a person does once (a background session cannot answer
+    the dialog): run claude there in a pane, trust, exit. The run's own config trusts the run folder already, so
+    this is only a fallback should Claude Code ask anyway; either way the answer lands in the run's config."""
     start_server(run)
     pane, workspace = new_workspace(run, path, "drill-trust")
     time.sleep(2)
@@ -502,57 +602,6 @@ def trust_folder(run, path):
         time.sleep(5)
     finally:
         herdr("workspace", "close", workspace, check=False)
-
-
-def claude_json_path():
-    """Claude Code's own state file as the drill's sessions see it: their env has no CLAUDE_CONFIG_DIR."""
-    return os.path.join(os.path.expanduser("~"), ".claude.json")
-
-
-def run_project_keys(run):
-    """The `projects` keys of ~/.claude.json at or under the run dir (Claude Code writes C:/... or C:\\...)."""
-    data = read_json(claude_json_path(), {}) or {}
-    projects = data.get("projects") if isinstance(data.get("projects"), dict) else {}
-    want = os.path.normcase(os.path.abspath(run)).replace("\\", "/").rstrip("/")
-    out = []
-    for key in projects:
-        here = os.path.normcase(os.path.abspath(key)).replace("\\", "/").rstrip("/")
-        if here == want or here.startswith(want + "/"):
-            out.append(key)
-    return out
-
-
-def note_trust(run):
-    """Before part 4 trusts a folder: which entries of the run were in ~/.claude.json already."""
-    path = os.path.join(run, "logs", "trust.json")
-    if not os.path.exists(path):  # a second part 4 keeps the first, truer, look
-        write(path, json.dumps({"file": claude_json_path(), "before": run_project_keys(run)}, indent=2))
-
-
-def untrust(run):
-    """Remove from ~/.claude.json exactly the run's entries the drill added (none that were there before), each
-    other key as it was; written atomically. Returns the keys removed."""
-    note = read_json(os.path.join(run, "logs", "trust.json"), None)
-    if not isinstance(note, dict):
-        return []
-    path = note.get("file") or claude_json_path()
-    added = [k for k in run_project_keys(run) if k not in (note.get("before") or [])]
-    if not added:
-        return []
-    # Claude Code writes this file all the time: read it again right before the write, to keep the window tiny
-    data = read_json(path, None)
-    if not isinstance(data, dict) or not isinstance(data.get("projects"), dict):
-        return []
-    added = [k for k in added if k in data["projects"]]
-    for key in added:
-        del data["projects"][key]
-    text = json.dumps(data, indent=2, ensure_ascii=False)
-    tmp = "%s.drill-%d.tmp" % (path, os.getpid())
-    with io.open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.replace(tmp, path)
-    append_jsonl(os.path.join(run, "logs", "trust-removed.jsonl"), {"at": time.time(), "removed": added})
-    return added
 
 
 def bg_env(run):
@@ -599,7 +648,7 @@ def part_bg(run, hours):
 
     log(run, "part 4: trusting %s, then oke start %s outside herdr" % (site, BG_NAME))
     try:
-        note_trust(run)
+        make_claude_config(run)
         trust_folder(run, site)
         env = bg_env(run)
         ev["start"] = oke(env, "start", BG_NAME, "--request", BG_REQUEST, "--path", site, cwd=site)
@@ -634,10 +683,6 @@ def part_bg(run, hours):
             ev["tidy"] = oke(env, "clean", BG_NAME, "--force-branch")
     except Exception as e:  # the evidence so far stays; the checks say what is missing
         ev["error"] = "%s: %s" % (type(e).__name__, e)
-    try:
-        ev["untrusted"] = untrust(run)  # ~/.claude.json as the drill found it
-    except (OSError, ValueError) as e:
-        ev["untrust_error"] = str(e)
     save()
     log(run, "part 4: done%s" % (" (%s)" % ev["error"] if ev.get("error") else ""))
     return 0
@@ -645,19 +690,20 @@ def part_bg(run, hours):
 
 # ---------------------------------------------------------------- verify: checks from files, no AI
 
-def projects_roots():
-    """Where Claude Code keeps transcripts: CLAUDE_CONFIG_DIR's projects (when set), then ~/.claude's."""
-    roots = [os.path.join(os.path.expanduser("~"), ".claude", "projects")]
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        roots.insert(0, os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects"))
+def projects_roots(run=None):
+    """Where the transcripts are: the run's own Claude config, what `stop` kept of it, then (a run from before the
+    drill had its own config) the drill's CLAUDE_CONFIG_DIR or ~/.claude."""
+    roots = [os.path.join(user_config(), "projects")]
+    if run:
+        roots[:0] = [os.path.join(claude_config(run), "projects"), os.path.join(run, "logs", "claude-projects")]
     return roots
 
 
-def transcript(sid):
+def transcript(sid, run=None):
     """The transcript of session `sid`, or None."""
     if not sid:
         return None
-    for root in projects_roots():
+    for root in projects_roots(run):
         found = glob.glob(os.path.join(root, "*", sid + ".jsonl"))
         if found:
             return found[0]
@@ -841,7 +887,7 @@ def checks(run):
     answers = by_orchestrator(s1)
     check("1-ANSWERED", bool(answers), "%d orchestrator answers in log.jsonl: %s" % (
         len(answers), short("%s [%s]" % (e.get("text"), e.get("basis")) for e in answers)), part="1")
-    path = transcript(r1.get("session"))
+    path = transcript(r1.get("session"), run)
     typed = typed_prompts(path) if path else None
     check("1-NO-TYPING", typed == [], "typed prompts in the session's transcript: %s" % (
         "no transcript" if typed is None else short(typed)), look=typed is None, part="1")
@@ -933,7 +979,7 @@ def checks(run):
     want = info.get("model", "sonnet")
     models, seen = set(), 0
     for sid in [s["record"].get("session") for s in sessions.values()] + [orchestrator_record(run).get("session")]:
-        path = transcript(sid)
+        path = transcript(sid, run)
         if path:
             seen += 1
             models |= models_used(path)
@@ -982,13 +1028,12 @@ def drop_session():
 
 def cmd_stop(args):
     drop_session()
-    try:
-        removed = untrust(args.run_dir)  # again: a Claude Code session may have written its copy back
-    except (OSError, ValueError) as e:
-        removed = "failed: %s" % e
-    if removed:
-        log(args.run_dir, "removed the drill's trust entries from ~/.claude.json: %s" % removed)
     log(args.run_dir, "stopped and deleted the %s herdr session" % SESSION)
+    left = drop_claude_config(args.run_dir)  # once no session of the run uses it
+    if left:
+        log(args.run_dir, "could not delete all of %s (it holds a copy of the login): delete it yourself" % left)
+    elif os.path.isdir(os.path.join(args.run_dir, "logs", "claude-projects")):
+        log(args.run_dir, "deleted the run's Claude config; its transcripts are in logs/claude-projects")
     return 0
 
 

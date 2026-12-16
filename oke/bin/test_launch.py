@@ -80,6 +80,19 @@ class TestSuperpowers(LaunchBase):
         os.remove(os.path.join(self.cfg, "plugins", "installed_plugins.json"))
         self.assertFalse(launch.superpowers_installed())
 
+    def test_a_config_dir_of_its_own_is_the_only_one_read(self):
+        # a run with CLAUDE_CONFIG_DIR (the drill's) sees its own plugins, never ~/.claude's
+        other = os.path.join(self.tmp, "other-cfg")
+        os.makedirs(os.path.join(other, "plugins"))
+        os.environ["CLAUDE_CONFIG_DIR"] = other
+        self.assertFalse(launch.superpowers_installed())
+        self.assertTrue(launch.installed_copy(os.path.join(other, "plugins", "cache", "oke", "oke", "1.0.0")))
+        self.assertFalse(launch.installed_copy(os.path.join(self.cfg, "plugins", "cache", "oke", "oke", "1.0.0")))
+        self.assertFalse(launch.installed_copy(os.path.join(os.path.expanduser("~"), ".claude", "plugins", "x")))
+        import runtime_bg
+        self.assertEqual(runtime_bg.claude_json_path(), os.path.join(other, ".claude.json"))
+        self.assertEqual(core.child_env()["CLAUDE_CONFIG_DIR"], other)  # what OKe's sessions inherit
+
     def test_start_refuses_without_superpowers(self):
         self.plugins({})
         with self.assertRaises(work.WorkError) as cm:

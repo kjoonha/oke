@@ -38,12 +38,15 @@ class DrillBase(unittest.TestCase):
         self.home = os.path.join(self.run, "home")
         self.server_up = drill.server_up
         drill.server_up = lambda: False  # a test never reaches herdr
+        self.make_config = drill.make_claude_config
+        drill.make_claude_config = lambda run: drill.claude_config(run)  # nor a real `claude plugin install`
         self.old_conf = os.environ.get("CLAUDE_CONFIG_DIR")
         os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "claude")  # transcripts of the test only
         self.assertEqual(drill.cmd_setup(Args(self.run)), 0)
 
     def tearDown(self):
         drill.server_up = self.server_up
+        drill.make_claude_config = self.make_config
         if self.old_conf is None:
             os.environ.pop("CLAUDE_CONFIG_DIR", None)
         else:
@@ -352,77 +355,114 @@ class TestAcrossParts(DrillBase):
         self.assertIn("## The driver's rows, part 1", report)
 
 
-class TestTrustEntry(DrillBase):
-    """Part 4 trusts <run>/site in ~/.claude.json; the drill removes exactly what it added."""
+FAKE_CLAUDE = """import json, os, sys
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "calls.jsonl"), "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "conf": os.environ.get("CLAUDE_CONFIG_DIR")}) + "\\n")
+"""
+
+
+class TestClaudeConfig(DrillBase):
+    """Every claude of the run uses <run>/claude-config: a copy of the login only, superpowers installed there."""
 
     def setUp(self):
         DrillBase.setUp(self)
-        self.claude_json = os.path.join(self.tmp, "claude.json")
-        self.old_path = drill.claude_json_path
-        drill.claude_json_path = lambda: self.claude_json
+        self.src = os.environ["CLAUDE_CONFIG_DIR"]  # the user's config, as the drill finds it
+        put(os.path.join(self.src, ".credentials.json"), '{"secret": 1}')
+        put(os.path.join(self.src, "settings.json"), '{"theme": "light"}')
+        put(os.path.join(self.src, "history.jsonl"), "{}\n")
+        put(os.path.join(self.src, "plugins", "installed_plugins.json"), json.dumps(
+            {"plugins": {"superpowers@claude-plugins-official": [{"scope": "user"}]}}))
+        put(os.path.join(self.src, "plugins", "known_marketplaces.json"), json.dumps(
+            {"claude-plugins-official": {"source": {"source": "github", "repo": "anthropics/claude-plugins-official"}}}))
+        self.fake = os.path.join(self.tmp, "fake", "claude.py")
+        put(self.fake, FAKE_CLAUDE)
+        old = drill.claude_cmd
+        drill.claude_cmd = lambda: [sys.executable, self.fake]
+        self.addCleanup(setattr, drill, "claude_cmd", old)
+        self.conf = drill.claude_config(self.run)
+        drill.make_claude_config = self.make_config  # the real one here, with a fake claude
 
-    def tearDown(self):
-        drill.claude_json_path = self.old_path
-        DrillBase.tearDown(self)
+    def calls(self):
+        return [json.loads(line) for line in (drill.read(os.path.join(self.tmp, "fake", "calls.jsonl")) or "").splitlines()]
 
-    def state(self, projects):
-        put(self.claude_json, json.dumps({"numStartups": 7, "projects": projects, "zzz": [1, 2]}, indent=2))
+    def snapshot(self, root):
+        out = {}
+        for d, _, files in os.walk(root):
+            for f in files:
+                path = os.path.join(d, f)
+                with open(path, "rb") as fh:
+                    out[path] = (fh.read(), os.stat(path).st_mtime)
+        return out
 
-    def test_only_the_added_entry_goes(self):
-        site = os.path.join(self.run, "site").replace("\\", "/")
-        self.state({"C:/elsewhere": {"hasTrustDialogAccepted": True}})
-        drill.note_trust(self.run)
-        self.state({"C:/elsewhere": {"hasTrustDialogAccepted": True}, site: {"hasTrustDialogAccepted": True},
-                    site + "/.claude/worktrees/oke-bg-check": {"x": 1}})
-        self.assertEqual(sorted(drill.untrust(self.run)), sorted([site, site + "/.claude/worktrees/oke-bg-check"]))
-        after = json.loads(drill.read(self.claude_json))
-        self.assertEqual(after, {"numStartups": 7, "projects": {"C:/elsewhere": {"hasTrustDialogAccepted": True}},
-                                 "zzz": [1, 2]})
-        self.assertEqual(list(after), ["numStartups", "projects", "zzz"])  # key order kept
-        self.assertEqual(drill.untrust(self.run), [])  # a second call (stop) changes nothing
+    def test_the_config_holds_the_login_and_nothing_else_of_the_users(self):
+        before = self.snapshot(self.src)
+        self.assertEqual(drill.make_claude_config(self.run), self.conf)
+        self.assertEqual(drill.read(os.path.join(self.conf, ".credentials.json")), '{"secret": 1}')
+        for other in ("settings.json", "history.jsonl", os.path.join("plugins", "installed_plugins.json")):
+            self.assertFalse(os.path.exists(os.path.join(self.conf, other)), other)
+        state = json.loads(drill.read(os.path.join(self.conf, ".claude.json")))
+        self.assertTrue(state["hasCompletedOnboarding"])
+        self.assertEqual(state["projects"], {self.run.replace("\\", "/"): {"hasTrustDialogAccepted": True}})
+        # superpowers from the marketplace the user has it from, installed into the drill's config
+        self.assertEqual([c["argv"] for c in self.calls()], [
+            ["plugin", "marketplace", "add", "anthropics/claude-plugins-official"],
+            ["plugin", "install", "superpowers@claude-plugins-official"]])
+        self.assertEqual(set(c["conf"] for c in self.calls()), {self.conf})
+        self.assertEqual(self.snapshot(self.src), before)  # the user's config is read, never written
+        drill.make_claude_config(self.run)  # a second part: nothing again
+        self.assertEqual(len(self.calls()), 2)
 
-    def test_a_write_while_it_looks_is_kept(self):
-        # Claude Code writes ~/.claude.json all the time: the drill reads it again right before it writes
-        site = os.path.join(self.run, "site").replace("\\", "/")
-        self.state({})
-        drill.note_trust(self.run)
-        self.state({site: {"hasTrustDialogAccepted": True}})
-        old = drill.run_project_keys
+    def test_no_login_to_copy_refuses(self):
+        os.remove(os.path.join(self.src, ".credentials.json"))
+        for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+            old = os.environ.pop(name, None)
+            if old is not None:
+                self.addCleanup(os.environ.__setitem__, name, old)
+        with self.assertRaises(RuntimeError) as c:
+            drill.make_claude_config(self.run)
+        self.assertIn(".credentials.json", str(c.exception))
+        self.assertEqual(self.calls(), [])
 
-        def keys_then_a_write(run):
-            got = old(run)
-            data = json.loads(drill.read(self.claude_json))
-            data["numStartups"] = 8
-            put(self.claude_json, json.dumps(data))
-            return got
-        drill.run_project_keys = keys_then_a_write
-        try:
-            self.assertEqual(drill.untrust(self.run), [site])
-        finally:
-            drill.run_project_keys = old
-        after = json.loads(drill.read(self.claude_json))
-        self.assertEqual((after["numStartups"], after["projects"]), (8, {}))
+    def test_no_superpowers_refuses(self):
+        put(os.path.join(self.src, "plugins", "installed_plugins.json"), json.dumps({"plugins": {}}))
+        with self.assertRaises(RuntimeError) as c:
+            drill.make_claude_config(self.run)
+        self.assertIn("superpowers", str(c.exception))
 
-    def test_an_entry_that_was_there_before_stays(self):
-        site = os.path.join(self.run, "site")
-        self.state({site: {"hasTrustDialogAccepted": True}})
-        drill.note_trust(self.run)
-        before = drill.read(self.claude_json)
-        self.assertEqual(drill.untrust(self.run), [])
-        self.assertEqual(drill.read(self.claude_json), before)  # not even rewritten
+    def test_every_claude_gets_the_runs_config(self):
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "tok"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_OAUTH_TOKEN", None)
+        for env in (dict(drill.clean_env(), **drill.run_env(self.run)), drill.driver_env(self.run)):
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], self.conf)
+            self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "tok")  # a login by token goes through too
+        self.assertEqual(drill.driver_env(self.run)["OKE_HOME"], self.home)
 
-    def test_stop_removes_it_too(self):
-        site = os.path.join(self.run, "site").replace("\\", "/")
-        self.state({})
-        drill.note_trust(self.run)
-        self.state({site: {"hasTrustDialogAccepted": True}})
+    def test_transcripts_are_read_from_the_runs_config(self):
+        put(os.path.join(self.conf, "projects", "C--run", "s-1.jsonl"), "{}\n")
+        self.assertEqual(drill.transcript("s-1", self.run), os.path.join(self.conf, "projects", "C--run", "s-1.jsonl"))
+        self.assertIsNone(drill.transcript("s-1"))  # not in the user's config
+
+    def test_stop_deletes_the_config_and_keeps_the_transcripts(self):
+        drill.make_claude_config(self.run)
+        put(os.path.join(self.conf, "projects", "C--run", "s-1.jsonl"), "{}\n")
         old = drill.drop_session
         drill.drop_session = lambda: None
         try:
             self.assertEqual(drill.cmd_stop(Args(self.run)), 0)
         finally:
             drill.drop_session = old
-        self.assertEqual(json.loads(drill.read(self.claude_json))["projects"], {})
+        self.assertFalse(os.path.exists(self.conf))  # the copy of the login is gone
+        found = drill.transcript("s-1", self.run)
+        self.assertTrue(found and os.path.exists(found), found)
+        self.assertEqual(drill.cmd_stop(Args(self.run)), 0)  # a second stop: nothing left to do
+        self.assertTrue(os.path.exists(drill.transcript("s-1", self.run)))
+
+    def test_the_drill_never_writes_the_users_claude_state(self):
+        source = drill.read(os.path.join(drill.DRILL, "drill.py"))
+        self.assertNotIn('".claude.json")', source.replace(
+            'os.path.join(conf, ".claude.json")', ""))
+        for gone in ("untrust", "note_trust", "claude_json_path"):
+            self.assertFalse(hasattr(drill, gone), gone)
 
 
 class TestPartLimits(DrillBase):

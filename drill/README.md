@@ -8,7 +8,9 @@
 
 ## 필요한 것
 - `herdr`, `claude`, `git`, `python`(3.8 이상)이 PATH에 있어야 해요.
-- Claude Code 로그인, 그리고 사용자 범위에 설치된 superpowers 플러그인(없으면 `oke start`가 거절해요).
+- Claude Code 로그인(Windows·Linux는 `~/.claude/.credentials.json`; macOS는 Keychain이라 복사할 수 없으니
+  `CLAUDE_CODE_OAUTH_TOKEN` 또는 `ANTHROPIC_API_KEY`), 그리고 사용자 범위에 설치된 superpowers 플러그인.
+- 네트워크: drill이 자기 설정 폴더에 superpowers를 설치해요(내가 쓰는 것과 같은 마켓플레이스에서, 그때의 최신판).
 - 메모리 여유: orchestrator, 작업 세션, 드라이버가 동시에 떠요.
 
 ## 돌리기
@@ -48,9 +50,13 @@ python drill/drill.py stop   --run-dir D:/drill/run1   # drill의 herdr 세션 �
   `~/.oke`는 건드리지 않아요. herdr 서버는 `CLAUDE*`, `HERDR_*`, `OKE_*` 환경 변수를 지운 상태로 떠요.
 - orchestrator는 `--plugin-dir <저장소>/oke`로 뜨고, OKe가 띄우는 작업 세션에도 OKe가 같은 `--plugin-dir`을
   붙여요. 그래서 이 체크아웃의 OKe hook이 그대로 돌아요.
-- 4부는 `<run>/site`를 Claude Code가 믿는 폴더로 한 번 만들어요(herdr 창에서 `claude`를 띄워 신뢰 대화에 답하고
-  나감). 4부가 끝날 때(그리고 `stop`에서) drill이 더한 항목만 `~/.claude.json`에서 지워요. 원래 있던
-  항목과 다른 키는 그대로예요.
+- drill이 띄우는 모든 claude(orchestrator, 드라이버, OKe가 띄우는 작업 세션, 4부의 `claude --bg`)는 실행 폴더
+  안의 자기 Claude 설정 폴더(`<run>/claude-config`, `CLAUDE_CONFIG_DIR`)를 써요. drill은 거기에 내 로그인 파일
+  (`.credentials.json`) 하나만 복사하고, 첫 실행 설정을 끝낸 것으로 하고 실행 폴더를 믿는 폴더로 적은
+  `.claude.json`을 새로 쓰고, superpowers를 설치해요. 내 `~/.claude`는 읽기만 하고(로그인 파일, superpowers가 어느 마켓플레이스 것인지) `~/.claude.json`은 열지도 않아요.
+  신뢰 대화와 bypass 동의도 이 설정 폴더에 남아요.
+- `stop`이 그 설정 폴더를 지워요(로그인 사본이 들어 있어요). 세션 기록은 그 전에 `<run>/logs/claude-projects`로
+  옮겨 둬서 `verify`를 다시 돌릴 수 있어요. 그래서 `stop`은 확인을 마친 뒤에 하세요.
 - 장난감 저장소의 원격은 실행 폴더 안의 bare 저장소예요.
 - 끝나도 실행 폴더는 지우지 않아요. 확인한 뒤 `stop` 하고 폴더를 지우세요. `~/.herdr/worktrees/shop*`, `site*`가
   남아 있으면 같이 지우세요.
@@ -67,4 +73,8 @@ setup이 만드는 저장소, 지침의 빈칸, 결과표 판정을 손으로 �
   없으면 LOOK이고 드라이버의 줄을 읽어요.
 - `--model`이 없는지(1-NO-MODEL)는 1부가 끝날 때 herdr로 읽은 작업 세션 프로세스의 명령줄로 봐요. 그때 세션이
   꺼져 있으면 LOOK이에요.
-- 세션 기록은 `~/.claude/projects`(또는 `CLAUDE_CONFIG_DIR/projects`)에서 찾아요.
+- 세션 기록은 `<run>/claude-config/projects`(그리고 `stop` 뒤에는 `<run>/logs/claude-projects`)에서 찾아요.
+- 실행 폴더의 Claude 설정이 쓰는 필드(`hasCompletedOnboarding`, `projects.*.hasTrustDialogAccepted`)는 Claude Code
+  문서에 없는 이름이에요. Claude Code가 그래도 첫 실행 화면이나 신뢰 대화를 띄우면 drill이 화면에서 답해요(그 답도
+  실행 폴더의 설정에 남아요). 첫 실행 화면이 다른 모양이면 orchestrator가 뜨지 않으니 `herdr --session oke-drill`로
+  보세요.

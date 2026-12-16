@@ -57,7 +57,7 @@ yourself, never touch `~/.oke` or any herdr session but `{SESSION}`.
 - `{OKE_HOME}/work.json`, `{OKE_HOME}/work/<name>/log.jsonl` and `last.json`, the orchestrator's inbox
   (`{OKE_HOME}/orchestrator/inbox/read/`), `git log` / `git branch` / `git worktree list` / `git status` of the
   repos and of a session's worktree (its path is in its record).
-- Transcripts: `~/.claude/projects/<folder>/<session id>.jsonl` (ids: `session` in each record,
+- Transcripts: `{RUN}/claude-config/projects/<folder>/<session id>.jsonl` (the run's own Claude config) (ids: `session` in each record,
   `orchestrator.session` in `work.json`). Search them with grep or python; never print a whole file.
 
 ## Limits
