@@ -332,8 +332,10 @@ class TestHooksJson(unittest.TestCase):
         for event, word in (("PreToolUse", "pre-tool-use"), ("PermissionRequest", "permission-request")):
             [cmd] = [x for group in h[event] for x in group["hooks"]]
             self.assertEqual(cmd["command"], oke + word)
-            self.assertGreater(cmd["timeout"], hooks.ASK_WAIT_MAX)
-            self.assertNotIn("asyncRewake", cmd)
+            # the longest hold ends well before Claude Code kills the hook, and an ask outliving that kill is stale
+            self.assertGreaterEqual(cmd["timeout"], hooks.ASK_WAIT_MAX + 30)
+            self.assertEqual(cmd["timeout"], held.ASK_STALE)
+            self.assertEqual(sorted(cmd), ["command", "timeout", "type"])
         self.assertEqual(hooks.EVENTS, ("pre-tool-use", "permission-request"))
 
 

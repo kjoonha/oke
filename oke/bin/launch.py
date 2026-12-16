@@ -20,20 +20,34 @@ SUPERPOWERS_URL = "https://github.com/obra/superpowers"
 MODES = ("auto", "new", "here")
 
 
-def installed(name):
-    """Claude Code's record of the installed plugins called `name`: [(key, install folders, enabled)], from
-    installed_plugins.json and the user's enabledPlugins (enabled unless switched off there)."""
+def _enabled_in(path):
+    got = core.user_json(path).get("enabledPlugins")
+    return got if isinstance(got, dict) else {}
+
+
+def installed(name, cwd=None):
+    """Claude Code's record of the installed plugins called `name`: [(key, install folder, enabled)], one per
+    install, from installed_plugins.json. A user install is enabled unless the user's settings switch it off. A
+    project or local install counts only where its settings file says so: with `cwd`, the folder a session starts
+    in (`.claude/settings.json` for a project install, `.claude/settings.local.json` for a local one: a new worktree
+    has the first when it is committed, never the second); without it, by the user's settings as a user install."""
     base = core.claude_config_dir()
     plugins = core.user_json(os.path.join(base, "plugins", "installed_plugins.json")).get("plugins")
-    enabled = core.user_json(os.path.join(base, "settings.json")).get("enabledPlugins")
-    enabled = enabled if isinstance(enabled, dict) else {}
+    user = _enabled_in(os.path.join(base, "settings.json"))
     out = []
     for key, entries in sorted(plugins.items()) if isinstance(plugins, dict) else []:
         if key.split("@", 1)[0] != name:
             continue
-        paths = [e.get("installPath") for e in entries if isinstance(e, dict) and isinstance(e.get("installPath"), str)] \
-            if isinstance(entries, list) else []
-        out.append((key, paths, enabled.get(key) is not False))
+        for e in entries if isinstance(entries, list) else []:
+            if not isinstance(e, dict):
+                continue
+            scope = e.get("scope") or "user"
+            if cwd is None or scope == "user":
+                on = user.get(key) is not False
+            else:
+                here = "settings.local.json" if scope == "local" else "settings.json"
+                on = _enabled_in(os.path.join(cwd, ".claude", here)).get(key) is True and user.get(key) is not False
+            out.append((key, e.get("installPath") if isinstance(e.get("installPath"), str) else None, on))
     return out
 
 
@@ -46,14 +60,14 @@ def _same_folder(a, b):
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-def plugin_load(root):
+def plugin_load(root, cwd):
     """(extra claude arguments, enabledPlugins for the session's settings) that load exactly one OKe, the one at
-    `root` that starts the session. The installed copy, enabled, loads itself in every session. Any other copy (a
-    checkout) goes in with --plugin-dir, and every enabled installed OKe is switched off for that session: both
-    loaded, every hook would run twice."""
+    `root` that starts the session, in a session starting in `cwd`. An installed copy enabled there loads itself.
+    Any other copy (a checkout, or an install not enabled there) goes in with --plugin-dir, and every installed OKe
+    enabled there is switched off for that session: both loaded, every hook would run twice."""
     okes = installed(json.loads(core.read_text(os.path.join(root, ".claude-plugin", "plugin.json"), "{}") or "{}")
-                     .get("name") or "oke")
-    if any(on and any(_same_folder(p, root) for p in paths) for _, paths, on in okes):
+                     .get("name") or "oke", cwd)
+    if any(on and path and _same_folder(path, root) for _, path, on in okes):
         return [], {}
     return ["--plugin-dir", root], dict((key, False) for key, _, on in okes if on)
 
@@ -206,7 +220,7 @@ def start(name, request, path=None, worktree="auto", before=None, after=None):
         place = wt["place"] if wt and wt["place"] else rt.place_for_session(place_info)
         home = core.oke_home()
         settings = os.path.join(sdir, "settings.json")
-        load, switched_off = plugin_load(core.plugin_root())
+        load, switched_off = plugin_load(core.plugin_root(), cwd)
         session_settings = {"env": {"OKE_WORK": name, "OKE_HOME": home}}
         if switched_off:
             session_settings["enabledPlugins"] = switched_off

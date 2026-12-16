@@ -13,8 +13,9 @@ import time
 import core
 import work
 
-ASK_WAIT_MAX = 300  # hooks.json kills a hook at 360 s; never hold so long that close_ask is skipped
-# An ask older than this is closed, whatever its process: no hold lasts so long.
+ASK_WAIT_MAX = 300  # the longest hold: well inside hooks.json's timeout, so close_ask runs (test_hooks checks)
+# An ask older than this is closed, whatever its process: Claude Code has killed its hook by then (hooks.json's
+# timeout is this, test_hooks checks).
 ASK_STALE = ASK_WAIT_MAX + 60
 _last = [0]
 

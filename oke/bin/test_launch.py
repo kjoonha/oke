@@ -88,7 +88,7 @@ class TestSuperpowers(LaunchBase):
         self.assertFalse(launch.superpowers_installed())
         with open(os.path.join(other, "plugins", "installed_plugins.json"), "w") as f:
             json.dump({"version": 2, "plugins": {"oke@m": [{"installPath": self.tmp}]}}, f)
-        self.assertEqual(launch.installed("oke"), [("oke@m", [self.tmp], True)])
+        self.assertEqual(launch.installed("oke"), [("oke@m", self.tmp, True)])
         import runtime_bg
         self.assertEqual(runtime_bg.claude_json_path(), os.path.join(other, ".claude.json"))
         self.assertEqual(core.child_env()["CLAUDE_CONFIG_DIR"], other)  # what OKe's sessions inherit
@@ -164,6 +164,54 @@ class TestStart(LaunchBase):
         argv, settings = self.started_with(root, {"oke@m": [{"installPath": root}]}, {"oke@m": False})
         self.assertEqual(argv[argv.index("--plugin-dir") + 1], root)
         self.assertNotIn("enabledPlugins", settings)
+
+    def started_in(self, repo, root, plugins, files):
+        """Start from `repo`, its files (path -> json) committed first."""
+        for rel, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+            with open(os.path.join(repo, rel), "w") as f:
+                json.dump(data, f)
+        tracked = [r for r in files if not r.endswith(".local.json")]  # a local settings file is never committed
+        if tracked:
+            self.git(repo, "add", "-f", *tracked)
+            self.git(repo, "commit", "-qm", "settings")
+        self.plugins(dict({"superpowers@claude-plugins-official": [{}]}, **plugins))
+        orig = launch.core.plugin_root
+        launch.core.plugin_root = lambda: root
+        try:
+            launch.start("a", "r", path=repo)
+        finally:
+            launch.core.plugin_root = orig
+        argv = self.rt.started()[3]
+        with open(argv[argv.index("--settings") + 1]) as f:
+            return argv, json.load(f)
+
+    def test_a_local_install_does_not_reach_a_new_worktree(self):
+        # enabled only in the checkout's own settings.local.json, which a new worktree does not have
+        repo = self.git_repo("r")
+        root = self.path("local-copy")
+        argv, settings = self.started_in(repo, root, {"oke@m": [
+            {"scope": "local", "projectPath": repo, "installPath": root}]},
+            {".claude/settings.local.json": {"enabledPlugins": {"oke@m": True}}})
+        self.assertEqual(argv[argv.index("--plugin-dir") + 1], root)
+        self.assertNotIn("enabledPlugins", settings)
+
+    def test_a_project_install_committed_in_the_repo_loads_itself(self):
+        repo = self.git_repo("r")
+        root = self.path("project-copy")
+        argv, settings = self.started_in(repo, root, {"oke@m": [
+            {"scope": "project", "projectPath": repo, "installPath": root}]},
+            {".claude/settings.json": {"enabledPlugins": {"oke@m": True}}})
+        self.assertNotIn("--plugin-dir", argv)
+
+    def test_a_checkout_beside_a_project_install_of_the_repo_switches_it_off(self):
+        repo = self.git_repo("r")
+        root = self.path("checkout")
+        argv, settings = self.started_in(repo, root, {"oke@m": [
+            {"scope": "project", "projectPath": repo, "installPath": self.path("project-copy")}]},
+            {".claude/settings.json": {"enabledPlugins": {"oke@m": True}}})
+        self.assertEqual(argv[argv.index("--plugin-dir") + 1], root)
+        self.assertEqual(settings["enabledPlugins"], {"oke@m": False})
 
     def test_permission_mode_from_config(self):
         with open(os.path.join(self.home, "config.json"), "w") as f:
