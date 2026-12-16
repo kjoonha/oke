@@ -162,6 +162,10 @@ class TestBgRuntime(BgBase):
         self.assertEqual(core.text_of(said.encode("cp949"), fallback="cp949"), said)
         self.assertEqual(core.text_of(said.encode("utf-8"), fallback="cp949"), said)
         self.assertEqual(core.text_of(b"a\r\nb\xff", fallback="ascii"), u"a\nb\ufffd")
+        # each line on its own: one line in the code page (or a cut UTF-8 tail) leaves the other lines UTF-8
+        cut = u"한글".encode("utf-8")
+        self.assertEqual(core.text_of(cut + b"\n" + said.encode("cp949"), fallback="cp949"), u"한글\n" + said)
+        self.assertEqual(core.text_of(cut + b"\n" + cut[:-1], fallback="ascii"), u"한글\n한\ufffd")
 
     def test_child_env_drops_nesting_variables(self):
         saved = dict(os.environ)

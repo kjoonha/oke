@@ -260,19 +260,21 @@ def timed_out(p):
 
 
 def text_of(data, fallback=None):
-    """A child's output as text, with Unix line ends: UTF-8, else (cmd.exe's own messages on Windows) the console's
-    code page, else UTF-8 with replacement characters."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        enc = fallback or (_console_encoding() if os.name == "nt" else None)
+    """A child's output as text, with Unix line ends. Line by line: UTF-8, else (cmd.exe's own messages on Windows)
+    the console's code page, else UTF-8 with replacement characters."""
+    enc = []
+
+    def line(b):
         try:
-            text = data.decode(enc) if enc else None
-        except (UnicodeDecodeError, LookupError):
-            text = None
-        if text is None:
-            text = data.decode("utf-8", "replace")
-    return text.replace("\r\n", "\n")
+            return b.decode("utf-8")
+        except UnicodeDecodeError:
+            if not enc:
+                enc.append(fallback or (_console_encoding() if os.name == "nt" else None))
+            try:
+                return b.decode(enc[0]) if enc[0] else b.decode("utf-8", "replace")
+            except (UnicodeDecodeError, LookupError):
+                return b.decode("utf-8", "replace")
+    return u"\n".join(line(b) for b in data.split(b"\n")).replace("\r\n", "\n")
 
 
 def _console_encoding():
