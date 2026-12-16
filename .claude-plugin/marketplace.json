@@ -5,7 +5,7 @@
     {
       "name": "oke",
       "source": "./oke",
-      "description": "Run several Claude Code sessions the way you would by hand: OKe starts each job in its own session and worktree, and answers for you only as far as you let it."
+      "description": "Run several Claude Code sessions the way you would by hand: OKe starts each job in its own session and worktree, and an orchestrator session watches the ones you switch on and answers them as you would."
     }
   ]
 }
