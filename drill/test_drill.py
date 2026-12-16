@@ -353,6 +353,12 @@ class TestPartFour(DrillBase):
         text = "a: busy   before on\nheld question 0001-ab:\n  Q: x\nheld permission 0002-cd:\n  Bash {}\nlast message:\nheld question no"
         self.assertEqual(drill.held_ids(text), ["0001-ab", "0002-cd"])
 
+    def test_held_ids_and_oke_output_on_windows_line_ends(self):
+        text = "a: busy   before on\r\nheld question 0001-ab:\r\n  Q: x\r\nlast message:\r\n"
+        self.assertEqual(drill.held_ids(text), ["0001-ab"])
+        got = drill.oke(dict(os.environ), "--help")
+        self.assertNotIn("\r", got["stdout"] + got["stderr"])
+
     def test_a_release_only_at_the_hold_timeout_fails(self):
         self.part_four(released_at=400.0)
         self.assertEqual(self.results()["4-RELEASED"][0], "FAIL")

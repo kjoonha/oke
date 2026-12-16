@@ -176,7 +176,7 @@ def herdr(*args, timeout=HERDR_TIMEOUT, check=True):
     """Run `herdr --session oke-drill ...`; its JSON result, or its text."""
     got = subprocess.run(["herdr", "--session", SESSION] + list(args), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, timeout=timeout, env=clean_env())
-    out = got.stdout.decode("utf-8", "replace")
+    out = text_of(got.stdout)
     if check and got.returncode != 0:
         raise RuntimeError("herdr %s: %s" % (" ".join(args), (got.stderr.decode("utf-8", "replace") or out)[:300]))
     try:
@@ -191,7 +191,7 @@ def git(cwd, *args):
                          stderr=subprocess.PIPE, env=env)
     if got.returncode != 0:
         raise RuntimeError("git %s: %s" % (" ".join(args), got.stderr.decode("utf-8", "replace")[:300]))
-    return got.stdout.decode("utf-8", "replace").strip()
+    return text_of(got.stdout).strip()
 
 
 def git_maybe(cwd, *args):
@@ -607,11 +607,15 @@ def bg_env(run):
     return dict(clean_env(), OKE_CLAUDE=json.dumps([sys.executable, shim]), **run_env(run))
 
 
+def text_of(data):
+    """A command's output as text, Windows line ends made plain: a `$` in a pattern never sees a \\r."""
+    return data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
 def oke(env, *args, cwd=None):
     got = subprocess.run([sys.executable, OKE] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          env=env, cwd=cwd, timeout=600)
-    return {"code": got.returncode, "stdout": got.stdout.decode("utf-8", "replace")[-2000:],
-            "stderr": got.stderr.decode("utf-8", "replace")[-2000:]}
+    return {"code": got.returncode, "stdout": text_of(got.stdout)[-2000:], "stderr": text_of(got.stderr)[-2000:]}
 
 
 def wait_for(probe, seconds, every=2):
@@ -626,7 +630,7 @@ def wait_for(probe, seconds, every=2):
 
 def held_ids(text):
     """The ids of the held popups `oke look` shows."""
-    return re.findall(r"^held (?:question|permission) (\S+):$", text or "", re.M)
+    return re.findall(r"^held (?:question|permission) (\S+):\r?$", text or "", re.M)
 
 
 def watch_held(run, n, every=1.0):
@@ -713,7 +717,7 @@ def part_bg(run, hours):
     finally:
         if watcher is not None:
             watcher.kill()
-            ev["watch"] = watcher.communicate()[0].decode("utf-8", "replace")[-1000:]
+            ev["watch"] = text_of(watcher.communicate()[0])[-1000:]
     save()
     log(run, "part 4: done%s" % (" (%s)" % ev["error"] if ev.get("error") else ""))
     return 0
