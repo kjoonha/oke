@@ -83,8 +83,13 @@ def _gate(hook_input, env):
     if kind != "work":
         return None
     data = work.load_work()
-    if work.level_of(data, name) < 2 or not work.orchestrator_alive(data):
+    if work.level_of(data, name) < 2:
         return None
+    try:
+        if not work.orchestrator_alive(data):
+            return None
+    except work.LookError:
+        return None  # unsure whether anyone would answer: the person gets the question at once
     return name
 
 
@@ -191,7 +196,13 @@ def _write_last(name, kind, message):
 
 def _tell_orchestrator(name, kind, text):
     data = work.load_work()
-    if work.level_of(data, name) >= 2 and work.orchestrator_alive(data):
+    if work.level_of(data, name) < 2:
+        return
+    try:
+        live = work.orchestrator_alive(data)
+    except work.LookError:
+        live = True  # unsure: a note waits in its inbox, a note not posted is lost
+    if live:
         inbox.post("orchestrator", kind, text, name)
 
 

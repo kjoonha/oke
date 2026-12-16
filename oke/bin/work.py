@@ -23,6 +23,10 @@ class WorkError(Exception):
     pass
 
 
+class LookError(WorkError):
+    """The live sessions could not be listed (herdr or `claude agents` failed): whether one runs is unknown."""
+
+
 def work_path():
     return os.path.join(core.oke_home(), "work.json")
 
@@ -151,28 +155,30 @@ def _row_live(row):
 
 
 def live_sessions():
-    """Agents in herdr's shape: herdr's own (inside herdr) and the `claude agents --json --all` rows."""
+    """Agents in herdr's shape: herdr's own (inside herdr) and the `claude agents --json --all` rows. LookError
+    when either list cannot be had: a session missing from a failed look may well be running."""
     found = []
     if os.environ.get("HERDR_ENV") == "1":
         try:
             found.extend(runtime_herdr.list_agents())
-        except (runtime_herdr.HerdrError, ValueError, AttributeError):
-            pass
+        except (runtime_herdr.HerdrError, ValueError, AttributeError) as e:
+            raise LookError("cannot tell which sessions run: herdr agent list failed (%s)" % e)
     try:
         found.extend(runtime_bg.as_agent(row) for row in runtime_bg.BgRuntime().rows()
                      if isinstance(row, dict) and _row_live(row))
-    except (runtime_herdr.HerdrError, ValueError):
-        pass
+    except (runtime_herdr.HerdrError, ValueError) as e:
+        raise LookError("cannot tell which sessions run: claude agents failed (%s)" % e)
     return found
 
 
-def alive(record):
-    return any(same_agent(record, a) for a in live_sessions())
+def alive(record, agents=None):
+    """Whether the session of `record` runs, among `agents` (else a fresh look; LookError when that fails)."""
+    return any(same_agent(record, a) for a in (live_sessions() if agents is None else agents))
 
 
-def orchestrator_alive(data):
+def orchestrator_alive(data, agents=None):
     orch = data.get("orchestrator")
-    return isinstance(orch, dict) and alive(orch)
+    return isinstance(orch, dict) and alive(orch, agents)
 
 
 def _now():

@@ -504,6 +504,37 @@ class TestClean(LaunchBase):
             launch.clean("a")
 
 
+class TestFailedLook(LaunchBase):
+    def blind(self):
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+
+    def test_start_refuses_when_it_cannot_tell_the_name_is_free(self):
+        repo = self.git_repo("r")
+        self.blind()
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "r", path=repo)
+        self.assertIn("cannot tell", str(cm.exception))
+        self.assertEqual(self.rt.calls, [])
+
+    def test_clean_refuses_when_it_cannot_tell_it_stopped(self):
+        repo = self.git_repo("r")
+        rec = launch.start("a", "r", path=repo)
+        self.blind()
+        with self.assertRaises(work.WorkError) as cm:
+            launch.clean("a")
+        self.assertIn("cannot tell", str(cm.exception))
+        self.assertTrue(os.path.isdir(rec["worktree"]["path"]))
+        self.assertIn("a", work.load_work()["sessions"])
+
+    def test_close_refuses_when_it_cannot_tell_it_runs(self):
+        repo = self.git_repo("r")
+        launch.start("a", "r", path=repo)
+        self.blind()
+        with self.assertRaises(work.WorkError) as cm:
+            launch.close("a")
+        self.assertIn("cannot tell", str(cm.exception))
+
+
 class TestAttachClose(LaunchBase):
     def record(self, runtime):
         with core.locked("work"):

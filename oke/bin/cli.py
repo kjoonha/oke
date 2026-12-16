@@ -154,24 +154,34 @@ def parse_on_off(text):
 
 
 def cmd_sessions(args):
+    """One row per session; `alive` is null (unknown) when the live sessions cannot be listed."""
     data = work.load_work()
+    try:
+        agents = work.live_sessions()  # one look for every row
+    except work.LookError as e:
+        agents = None
+        sys.stderr.write(u"oke: %s\n" % e)
+
+    def alive(record):
+        return None if agents is None else work.alive(record, agents)
     rows = []
     for name in sorted(data["sessions"]):
         record = work.get_session(data, name)
         rows.append({"name": name, "request": record.get("request"), "level": work.level_of(data, name),
-                     "handoff": work.handoff_of(data, name), "alive": work.alive(record),
+                     "handoff": work.handoff_of(data, name), "alive": alive(record),
                      "path": record.get("path"), "started": record.get("started")})
-    orch = {"alive": work.orchestrator_alive(data)}
+    orch = {"alive": None if agents is None else work.orchestrator_alive(data, agents)}
     if args.json:
         say(json.dumps({"orchestrator": orch, "defaults": data["defaults"], "sessions": rows},
                        ensure_ascii=False, indent=2))
         return 0
-    say("orchestrator: %s" % ("running" if orch["alive"] else "none"))
+    say("orchestrator: %s" % {True: "running", False: "none", None: "unknown"}[orch["alive"]])
     if not rows:
         say("no work sessions")
     for r in rows:
         say("%s  level %d  handoff %s  %s  %s" % (r["name"], r["level"], "on" if r["handoff"] else "off",
-                                                   "running" if r["alive"] else "stopped", r["request"] or ""))
+                                                   {True: "running", False: "stopped", None: "unknown"}[r["alive"]],
+                                                   r["request"] or ""))
     return 0
 
 

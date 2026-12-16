@@ -93,7 +93,8 @@ class TestWork(WorkBase):
     def test_alive_without_any_runtime(self):
         import os
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
-        self.assertFalse(work.alive({"agent": "a"}))
+        with self.assertRaises(work.LookError):  # unknown, not stopped
+            work.alive({"agent": "a"})
 
 
 class TestCli(WorkBase):

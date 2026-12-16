@@ -93,8 +93,8 @@ def taken(data, name):
         return True
     try:
         return any(work.same_agent({"agent": name}, a) for a in work.live_sessions())
-    except (HerdrError, ValueError):
-        return False
+    except work.LookError as e:
+        raise work.WorkError("cannot tell whether a session named %s already runs (%s): try again" % (name, e))
 
 
 def start(name, request, path=None, worktree="auto", size=None, level=None, handoff=None):
@@ -234,16 +234,24 @@ def start(name, request, path=None, worktree="auto", size=None, level=None, hand
 
 
 def find_live(record):
+    """The running agent of `record`, or None; LookError when the live sessions cannot be listed."""
     for agent in work.live_sessions():
         if work.same_agent(record, agent):
             return agent
     return None
 
 
+def find_live_or_refuse(record, name, what):
+    try:
+        return find_live(record)
+    except work.LookError as e:
+        raise work.WorkError("cannot tell whether %s is running (%s): %s" % (name, e, what))
+
+
 def attach(name):
     data = work.load_work()
     record = work.get_session(data, name)
-    if find_live(record) is None:
+    if find_live_or_refuse(record, name, "try again") is None:
         raise work.WorkError("%s is not running" % name)
     rt = runtime_named(record.get("runtime"))
     try:
@@ -254,7 +262,7 @@ def attach(name):
 
 def close(name):
     record = work.get_session(work.load_work(), name)
-    agent = find_live(record)
+    agent = find_live_or_refuse(record, name, "nothing was closed; try again")
     if agent is None:
         return
     try:
@@ -299,7 +307,7 @@ def clean(name, force_branch=False, discard_ignored=False):
     the orchestrator's) first deletes the files git ignores when they are all that is left."""
     data = work.load_work()
     record = work.get_session(data, name)
-    if find_live(record) is not None:
+    if find_live_or_refuse(record, name, "nothing was removed; try again") is not None:
         raise work.WorkError("%s is still running: close it first (oke close %s)" % (name, name))
     wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else None
     out = {"worktree_removed": False, "branch_deleted": False, "branch": wt and wt.get("branch")}

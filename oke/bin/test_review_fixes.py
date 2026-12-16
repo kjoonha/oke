@@ -212,6 +212,69 @@ class TestWatcherOwner(HookBase):
         self.assertFalse(cli.owner_alive("alpha", None)())
 
 
+class TestFailedLook(HookBase):
+    """A look at the live sessions that cannot run (claude or herdr missing, hung, or answering garbage) says
+    "unknown", never "not running"."""
+
+    def blind(self):
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+
+    def test_alive_raises_when_it_cannot_look(self):
+        self.session()
+        self.blind()
+        with self.assertRaises(work.LookError):
+            work.alive(work.get_session(work.load_work(), "alpha"))
+        with self.assertRaises(work.LookError):
+            work.orchestrator_alive(work.load_work())
+
+    def test_a_watcher_keeps_waiting_when_it_cannot_look(self):
+        import cli
+        self.session()
+        self.blind()
+        start = time.time()
+        self.assertEqual(inbox.wait("alpha", 0.6, poll=0.05, alive=cli.owner_alive("alpha"), alive_every=0.05), [])
+        self.assertGreaterEqual(time.time() - start, 0.55)  # ran to its timeout: unsure is alive
+
+    def test_sessions_says_unknown(self):
+        self.session()
+        self.blind()
+        self.assertEqual(self.cli("sessions", "--json"), 0, self.err)
+        out = json.loads(self.out)
+        self.assertIsNone(out["sessions"][0]["alive"])
+        self.assertIsNone(out["orchestrator"]["alive"])
+        self.assertEqual(self.cli("sessions"), 0, self.err)
+        self.assertIn("orchestrator: unknown", self.out)
+        self.assertIn("alpha  level 2  handoff off  unknown", self.out)
+
+    def test_sessions_looks_once(self):
+        self.session()
+        self.session("beta")
+        looks = []
+        real = work.live_sessions
+
+        def counted():
+            looks.append(1)
+            return real()
+        work.live_sessions = counted
+        try:
+            self.assertEqual(self.cli("sessions"), 0, self.err)
+        finally:
+            work.live_sessions = real
+        self.assertEqual(len(looks), 1)
+
+    def test_a_question_passes_to_the_person_when_it_cannot_look(self):
+        env = self.session()
+        self.blind()
+        self.assertIsNone(hooks.pre_tool_use(self.ask_input(), env))
+        self.assertEqual(inbox.pending_asks("alpha"), [])
+
+    def test_a_turn_end_is_posted_when_it_cannot_look(self):
+        env = self.session()
+        self.blind()
+        hooks.stop({"hook_event_name": "Stop", "session_id": "s-alpha", "last_assistant_message": "m"}, env)
+        self.assertEqual([n["kind"] for n in inbox.take("orchestrator")], ["turn-end"])
+
+
 class TestOrchestrateHandover(HookBase):
     def test_orchestrate_ends_the_old_watcher(self):
         self.session()
