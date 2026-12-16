@@ -52,6 +52,16 @@ Nothing carries words between the person and a session.
    - The orchestrator session takes the name `oke-orchestrator` when `/oke:orchestrate` runs. First task of the
      plan: confirm this can be done (`/rename` or equivalent) and that a previous orchestrator can give the name up.
      If not, choose the simplest working alternative and record it here.
+   - **Checked (2026-12-16, Claude Code 2.1.348, one sonnet `--bg` session under its own `CLAUDE_CONFIG_DIR`):**
+     both work without the user typing `/rename`. A mod's `$.command.run({ command: 'rename', args })` renamed the
+     running session, and `claude agents --json` showed the new name at once (`probe-a` → `oke-orchestrator` →
+     `oke-orchestrator-old`); the command lands once the session is idle and leaves Claude a one-line note that the
+     session was named. A `UserPromptSubmit` hook's `sessionTitle` output also renamed it (the hook sees
+     `/oke:orchestrate` typed as the prompt), but it cannot give the name up later, so OKe uses the mod: the board
+     mod, which runs in every session with OKe, names its session `oke-orchestrator` when `work.json` registers it
+     as the orchestrator, and renames it `former-oke-orchestrator` once another session took over. Names need not
+     be unique: until the old session gives the name up, a send to `oke-orchestrator` needs the ref, but nothing
+     sends to the orchestrator, and a work session only reads who a message is from.
 8. **Launching strips the caller's session variables** (`CLAUDE_CODE_SESSION_ID`, the messaging socket and token,
    and the like) so a work session never looks like its parent.
 9. **Board.** Per session: the runtime's state as reported, the last message as it is, the two switches, the
