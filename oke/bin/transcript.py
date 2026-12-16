@@ -82,6 +82,26 @@ def _texts(entry):
             and isinstance(b.get("text"), str)]
 
 
+def typed_messages(path):
+    """What the person typed in the session, oldest first: the text of each user entry marked origin human (not a
+    tool result, slash command line, skill expansion, peer message or task notification). [] when unreadable."""
+    out = []
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                e = _entry(line)
+                if not e or e.get("type") != "user" or e.get("isMeta"):
+                    continue
+                if (e.get("origin") or {}).get("kind") != "human":
+                    continue
+                t = u"\n\n".join(x for x in _texts(e) if x.strip())
+                if t:
+                    out.append(t)
+    except (OSError, TypeError):
+        return []
+    return out
+
+
 def read(path, sender=None):
     """One pass from the end of the transcript: {"message": the text of the session's last assistant message that
     has any, its text blocks joined as written; "said", "said_at": the last message `sender` sent this session and

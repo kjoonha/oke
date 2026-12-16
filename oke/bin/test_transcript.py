@@ -123,6 +123,38 @@ class TestTranscript(WorkBase):
         self.assertIsNotNone(got["said_at"])
         self.assertEqual(transcript.read(None, "x"), {"message": u"", "said": None, "said_at": None})
 
+def human(content, **extra):
+    e = {"type": "user", "isSidechain": False, "origin": {"kind": "human"},
+         "message": {"role": "user", "content": content}}
+    e.update(extra)
+    return e
+
+
+class TypedMessagesTest(WorkBase):
+    def test_only_what_the_person_typed(self):
+        path = self.path("t.jsonl")
+        entries = [
+            human("fix the login bug"),
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+            human("Base directory for this skill", isMeta=True),
+            {"type": "user", "message": {"role": "user", "content": "<command-name>/clear</command-name>"}},
+            {"type": "user", "origin": {"kind": "peer", "name": "oke-orchestrator"},
+             "message": {"role": "user", "content": "approved"}},
+            human([{"type": "text", "text": "use bcrypt"}]),
+            human("sub", isSidechain=True),
+            {"type": "user", "origin": {"kind": "task-notification"},
+             "message": {"role": "user", "content": "<task-notification>done</task-notification>"}},
+        ]
+        with io.open(path, "w", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e) + u"\n")
+        self.assertEqual(transcript.typed_messages(path), ["fix the login bug", "use bcrypt"])
+
+    def test_missing_file(self):
+        self.assertEqual(transcript.typed_messages(None), [])
+        self.assertEqual(transcript.typed_messages(self.path("nope.jsonl")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
