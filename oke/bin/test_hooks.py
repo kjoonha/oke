@@ -141,6 +141,19 @@ class TestAsk(HookBase):
         self.assertLess(time.time() - start, 3)
         self.assertEqual(held.pending_asks("alpha"), [])
 
+    def test_an_ask_closed_by_someone_else_releases(self):
+        # an ask judged gone (its process looked dead) can be answered by nobody: the popup shows at once
+        self.config(ask_wait_seconds=30)
+        env = self.session()
+
+        def close():
+            for a in held.pending_asks("alpha"):
+                held.close_ask("alpha", a["id"])
+        self.later(close)
+        start = time.time()
+        self.assertIsNone(hooks.pre_tool_use(self.ask_input(), env))
+        self.assertLess(time.time() - start, 3)
+
     def test_a_heartbeat_gone_stale_while_held_releases(self):
         self.config(ask_wait_seconds=30)
         env = self.session()

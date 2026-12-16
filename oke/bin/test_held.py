@@ -1,8 +1,11 @@
 import json
 import os
+import subprocess
+import sys
 import time
 import unittest
 
+import core
 import held
 from worktestutil import WorkBase
 
@@ -41,6 +44,29 @@ class TestHeld(WorkBase):
         self.assertEqual(held.pending_asks("alpha"), [])
         self.assertFalse(os.path.exists(path))
         self.assertFalse(held.answer_ask("alpha", ask, {"behavior": "allow"}))
+
+    def test_an_ask_whose_hook_process_is_gone_is_closed(self):
+        # Esc kills the hook before it closes its ask: the ask is not listed and cannot be answered
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        dead = held.open_ask("alpha", "question", {}, pid=p.pid)
+        alive = held.open_ask("alpha", "question", {}, pid=os.getpid())
+        self.assertEqual([a["id"] for a in held.pending_asks("alpha")], [alive])
+        self.assertFalse(os.path.exists(os.path.join(held.held_dir("alpha"), dead + ".json")))
+        self.assertFalse(held.answer_ask("alpha", dead, {"answers": {}}))
+
+    def test_an_ask_whose_hooks_parent_is_gone_is_closed(self):
+        # on Windows `sh bin/oke` stays as python's parent: Esc may kill only that one
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        held.open_ask("alpha", "question", {}, pid=os.getpid(), parent=p.pid)
+        self.assertEqual(held.pending_asks("alpha"), [])
+
+    def test_the_hook_records_its_own_process(self):
+        ask = held.open_ask("alpha", "question", {})
+        self.assertEqual(held.pending_asks("alpha")[0]["pid"], os.getpid())
+        self.assertEqual(held.pending_asks("alpha")[0]["parent"], os.getppid())
+        self.assertTrue(core.pid_alive(os.getpid()))
 
     def test_ids_sort_in_the_order_made(self):
         ids = [held.open_ask("alpha", "question", {}) for _ in range(5)]

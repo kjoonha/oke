@@ -1,6 +1,8 @@
 import io
 import json
 import os
+import sys
+import subprocess
 import threading
 import time
 import unittest
@@ -81,6 +83,14 @@ class TestAnswer(HookBase):
         a = held.open_ask("alpha", "question", {"questions": QUESTIONS[:1]})
         self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--", "--", "keep", "--json"), 0, self.err)
         self.assertEqual(held.read_answer("alpha", a), {"answers": {u"어떤 색?": "-- keep --json"}})
+
+    def test_an_answer_to_an_ask_of_a_gone_hook_fails(self):
+        self.session()
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        ask = held.open_ask("alpha", "permission", {"tool_name": "Bash"}, pid=p.pid)
+        self.assertEqual(self.cli("answer", "alpha", "--ask", ask, "--", "allow"), 1)
+        self.assertIn("no longer held", self.err)
 
     def test_release(self):
         self.session()

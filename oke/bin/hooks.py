@@ -98,15 +98,16 @@ def wait_seconds():
 
 
 def _hold(name, kind, payload, started):
-    """Hold until the orchestrator answers (the answer), or releases it, a switch goes off, the heartbeat goes stale
-    or the wait runs out from `started` (None)."""
+    """Hold until the orchestrator answers (the answer), or releases it, both switches go off, the heartbeat goes
+    stale, the ask was closed for us (judged gone: nobody can answer it), or the wait runs out from `started`
+    (None)."""
     ask_id = held.open_ask(name, kind, payload)
     answer = None
     deadline = started + wait_seconds()
     try:
         while True:
             answer = held.read_answer(name, ask_id)
-            if answer is not None or time.time() >= deadline or not _holds(name):
+            if answer is not None or time.time() >= deadline or not _holds(name) or not held.is_open(name, ask_id):
                 break
             time.sleep(POLL)
     finally:

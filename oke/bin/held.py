@@ -14,7 +14,7 @@ import core
 import work
 
 ASK_WAIT_MAX = 300  # hooks.json kills a hook at 360 s; never hold so long that close_ask is skipped
-# An ask older than this is closed: its hook was killed (Esc, or the hook timeout) before close_ask ran.
+# An ask older than this is closed, whatever its process: no hold lasts so long.
 ASK_STALE = ASK_WAIT_MAX + 60
 _last = [0]
 
@@ -46,15 +46,23 @@ def _answer_path(name, ask_id):
     return os.path.join(held_dir(name), ask_id + ".answer.json")
 
 
-def open_ask(name, kind, payload):
-    """Record a held question (`kind` question or permission); returns its id."""
+def open_ask(name, kind, payload, pid=None, parent=None):
+    """Record a held question (`kind` question or permission) of the hook process `pid` (this one) started by
+    `parent` (this one's parent); returns its id."""
     ask_id = _stamp()
-    core.write_json_atomic(_ask_path(name, ask_id), {"id": ask_id, "kind": kind, "payload": payload, "at": time.time()})
+    core.write_json_atomic(_ask_path(name, ask_id), {"id": ask_id, "kind": kind, "payload": payload,
+                                                     "at": time.time(), "pid": pid or os.getpid(),
+                                                     "parent": parent or os.getppid()})
     return ask_id
 
 
 def _stale(ask):
+    """An ask no hook waits on: its hook process, or the one that started it, is gone (Esc kills the hook before it
+    closes the ask; on Windows `sh bin/oke` stays as python's parent and may be the one killed), or it is older than
+    any hold."""
     at = ask.get("at")
+    if any(isinstance(ask.get(k), int) and not core.pid_alive(ask[k]) for k in ("pid", "parent")):
+        return True
     return isinstance(at, (int, float)) and time.time() - at > ASK_STALE
 
 
@@ -103,6 +111,11 @@ def answer_ask(name, ask_id, answer):
             return False
         core.write_json_atomic(_answer_path(name, ask_id), answer)
         return True
+
+
+def is_open(name, ask_id):
+    """Whether the ask is still there (not closed by its hook or judged gone)."""
+    return os.path.exists(_ask_path(name, ask_id))
 
 
 def read_answer(name, ask_id):
