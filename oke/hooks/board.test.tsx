@@ -399,3 +399,88 @@ test('the band animates', async ($, on) => {
   expect(typeof blits[0].cells).toBe('string')
   await ui.unmount()
 })
+
+/** Every `ui.blit` the mod sends. */
+function blitted(on: any): any[] {
+  const blits: any[] = []
+  on('ui.blit', (_: any, e: any) => {
+    blits.push(e)
+    return { value: {} }
+  })
+  return blits
+}
+
+test('an idle band bobs at half speed', async ($, on) => {
+  const runs: Run[] = []
+  const blits = blitted(on)
+  const clock = await banded($, on, runs, info())
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await clock.advance(400)
+  expect(blits.length).toBe(0)
+  await clock.advance(400)
+  expect(blits.length).toBe(1)
+  await clock.advance(1600)
+  expect(blits.length).toBe(3)
+  await ui.unmount()
+})
+
+test('no blit once the band passes: off, then no OKe session', async ($, on) => {
+  const runs: Run[] = []
+  const blits = blitted(on)
+  const clock = await banded($, on, runs, info())
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: true }, surface: 'terminal' })
+  await clock.advance(400)
+  expect(blits.length).toBe(1)
+  for (const now of [info({ size: 'off' }), OUTSIDE]) {
+    bandNow = now
+    await clock.advance(10_000)
+    expect(await ui.find({ type: 'Raster' })).toBeFalsy()
+    const was = blits.length
+    await clock.advance(2000)
+    expect(blits.length).toBe(was)
+    if (now === OUTSIDE) break  // asked again only a minute later
+    bandNow = info()
+    await clock.advance(10_000)  // back: it bobs again
+    expect(await ui.find({ type: 'Raster' })).toBeTruthy()
+    const back = blits.length
+    await clock.advance(400)
+    expect(blits.length).toBe(back + 1)
+  }
+  await ui.unmount()
+})
+
+test('an unchanged band is not written again', async ($, on) => {
+  const runs: Run[] = []
+  const sets: any[] = []
+  on('state.set', (_: any, e: any, next: any) => {
+    if (e.key === 'band') sets.push(e.value)
+    return next(e)
+  })
+  const clock = await banded($, on, runs, info())
+  await clock.advance(30_000)
+  expect(bandRuns(runs)).toBeGreaterThanOrEqual(4)
+  expect(sets.length).toBe(1)
+  bandNow = info({ state: 'resting' })
+  await clock.advance(10_000)
+  expect(sets.length).toBe(2)
+})
+
+test('/oke:adopt asks for the band every tick during its turn and once as it ends', async ($, on) => {
+  const runs: Run[] = []
+  const renames: string[] = []
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  const clock = await banded($, on, runs, OUTSIDE, renames)
+  expect(bandRuns(runs)).toBe(1)
+  await $.prompt.submit({ text: '/oke:adopt login-fix', wait: false } as any)
+  await clock.advance(10_000)
+  expect(bandRuns(runs)).toBe(2)  // no slow poll while it adopts
+  bandNow = info()
+  await $.turn.complete({ answer: 'Adopted.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+  expect(bandRuns(runs)).toBe(3)  // as the turn ends, not a minute later
+  await clock.advance(1000)  // the ask that turn's end started settles: the name follows
+  expect(renames).toEqual(['login-fix'])
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await texts(ui)).toContain('login-fix ♫ orchestrator watching · before on · after off')
+  await ui.unmount()
+})

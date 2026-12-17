@@ -40,10 +40,12 @@ let sessionId: string | null = null
 let where: { work: string, orchestrator_name: string, former_name: string } | null = null
 let issued: string | null = null  // the last rename asked for: it lands once the session is idle
 // the band: an ask under way; whether the last answer was no OKe session (then asked only every OUTSIDE_EVERY
-// ticks, so the many sessions OKe has nothing to do with run python seldom); the ticks skipped since
+// ticks, so the many sessions OKe has nothing to do with run python seldom); the ticks skipped since; whether an
+// /oke:adopt turn runs here (asked every tick meanwhile, and once as it ends: the band and the name come at once)
 let asking = false
 let outside = false
 let skipped = 0
+let adopting = false
 const OUTSIDE_EVERY = 6
 // the band as last drawn, for the blits: its site (null while nothing is drawn), size, body, mood and frame
 let bandId: string | null = null
@@ -150,8 +152,9 @@ async function askBand($: any): Promise<void> {
     const r = await okeRun($, ['band', '--session', sessionId, '--json'])
     const b = r.ok ? lastJson(r.stdout) : null
     const info: BandInfo | null = b && typeof b === 'object' && 'role' in b ? b : null
-    outside = !info?.role  // a failure counts as outside too: python missing stays missing
-    await update($, band, () => info)
+    outside = !info?.role && !adopting  // a failure counts as outside too: python missing stays missing
+    // unchanged, the band is not drawn again (a draw starts its sprite over)
+    if (JSON.stringify(info) !== JSON.stringify(await read($, band))) await update($, band, () => info)
     void nameWork($, info)  // never wait here: a rename lands once the session is idle
   } finally {
     asking = false
@@ -219,7 +222,7 @@ export const register: Register = on => {
     sessionId = await $.session.id()
     void askBand($)  // the band shows from the start, not 10 s in
     $.clock.every(TICK_MS, async () => {
-      await askBand($)
+      void askBand($)  // never wait here either: the naming and the looks go on as before
       const orchestrator = await isOrchestrator($)
       if (orchestrator !== null) void nameSession($, orchestrator)  // never wait here: the looks go on meanwhile
       if (shown || orchestrator || (orchestrator === null && await read($, named))) await look($)
@@ -234,6 +237,25 @@ export const register: Register = on => {
       void $.ui.blit({ requestId: bandId, key: 'oke-band', cells: cellsOf(frames[at]!, drawn.body) })
         .catch(() => {})  // the band is gone meanwhile: the next draw sets it again
     })
+    return r
+  })
+
+  // /oke:adopt registers this session during its turn: ask for the band every tick meanwhile, and as it ends
+  on('prompt.submit', async ($, e, next) => {
+    if (e.command?.name === 'oke:adopt' || /^\/oke:adopt\b/.test(e.text)) {
+      adopting = true
+      outside = false
+      skipped = 0
+    }
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const r = await next(e)
+    if (adopting && !e.agentId) {
+      adopting = false
+      void askBand($)
+    }
     return r
   })
 
