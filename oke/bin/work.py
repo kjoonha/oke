@@ -186,6 +186,9 @@ def orchestrate(env=None):
     runtime = "herdr" if pane else "bg"
     with core.locked("work"):
         data = load_work()
+        for n, record in data["sessions"].items():
+            if isinstance(record, dict) and record.get("session") == sid:
+                raise WorkError("this session is OKe's work session %s: release it first (oke release %s)" % (n, n))
         data["orchestrator"] = {"session": sid, "pane": pane or None, "runtime": runtime, "at": _now()}
         save_work(data)
     return {"orchestrator": data["orchestrator"],

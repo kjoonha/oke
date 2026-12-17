@@ -74,6 +74,18 @@ class TestWork(WorkBase):
         self.assertEqual(work.caller({}, {"session_id": "other"}), (None, None))
         self.assertEqual(work.caller({}, {}), (None, None))
 
+    def test_orchestrate_refuses_an_adopted_session(self):
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["a"] = work.new_record(data, session="s-a", adopted=True)
+            work.save_work(data)
+        with self.assertRaises(work.WorkError) as c:
+            work.orchestrate({"CLAUDE_CODE_SESSION_ID": "s-a"})
+        self.assertEqual(str(c.exception), "this session is OKe's work session a: release it first (oke release a)")
+        self.assertIsNone(work.load_work()["orchestrator"])
+        work.orchestrate({"CLAUDE_CODE_SESSION_ID": "s-o"})
+        self.assertEqual(work.load_work()["orchestrator"]["session"], "s-o")
+
     def test_orchestrator_alive_false_when_unregistered_or_gone(self):
         self.fake_agents([row("orch", "s-o")])
         self.assertFalse(work.orchestrator_alive(work.load_work()))

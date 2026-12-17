@@ -88,12 +88,14 @@ You may already be partway through work in a session you opened yourself, in a p
 The first word is the name; the rest is an optional note for the orchestrator. The session then works like one OKe started: it has a board row, switches, held popups and watch lines. What it does:
 
 - It says to the session, as your own words, that you delegated this work to `oke-orchestrator`. Your own words still come first.
-- It records what the orchestrator needs to judge as you would: your note, and every message you typed in the session so far, in `request.md` under `~/.oke/work/<name>/`.
+- It records what the orchestrator needs to judge as you would: your note, and every message you typed in the session so far (not slash commands or `!` shell lines), in `request.md` under `~/.oke/work/<name>/`.
 - The session stays where it is. It gets no worktree. Its boundary is the git top of its folder, or the folder when it is outside git; permission requests beyond it stay yours.
 - The session's name changes to `<name>`. Switches start at the defaults (both off).
 - It does not change the flow the session was in.
 
 `/clear` gives the session a new id and ends the adoption without a word. Type `/oke:adopt` again under the same name: it replaces the record of an adopted session that no longer runs. A session that still runs keeps the name it was adopted under; another name is refused.
+
+An adopted session cannot become the orchestrator: `/oke:orchestrate` in it is refused until you release it (`oke release <name>`).
 
 When `crossSessionInbound` is not `accept` for the session, `/oke:adopt` prints: "Warning: crossSessionInbound is not "accept" for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe never edits your settings.
 

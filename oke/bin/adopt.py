@@ -40,7 +40,7 @@ def _check_name(data, name, sid):
         if isinstance(record, dict) and record.get("session") == sid:
             return False
         if record is not None:
-            if not (isinstance(record, dict) and record.get("adopted")) or work.alive(record):
+            if not (isinstance(record, dict) and record.get("adopted")) or _runs_elsewhere(record, sid):
                 raise work.WorkError(_taken(name))
             return True
         for a in work.live_sessions():
@@ -49,6 +49,13 @@ def _check_name(data, name, sid):
     except work.LookError as e:
         raise work.WorkError("cannot tell whether a session named %s already runs (%s): try again" % (name, e))
     return False
+
+
+def _runs_elsewhere(record, sid):
+    """Whether a running session other than `sid` is the one of `record`. After /clear the same process runs on
+    under the name the record gave it, with the new id `sid`: that one is not the record's any more."""
+    return any(work.same_agent(record, a) and launch.runtime_herdr.session_of(a) != sid
+               for a in work.live_sessions())
 
 
 def adopt(name, note=None, env=None, cwd=None):
@@ -60,6 +67,7 @@ def adopt(name, note=None, env=None, cwd=None):
         raise work.WorkError("this already is the work session %s" % env["OKE_WORK"])
     if not isinstance(name, str) or not work.NAME.match(name):
         raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
+    note = (note or u"").strip() or None  # a note of only whitespace is no note
     cwd = os.path.abspath(cwd or os.getcwd())
     top = launch.git_top(cwd)
     boundary = top or cwd
@@ -105,7 +113,7 @@ def release_session(name):
     released = 0
     for ask in held.pending_asks(name):
         if held.answer_ask(name, ask["id"], {"release": True}):
-            work.log_event(name, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "ask": ask["id"], "text": "",
+            work.log_event(name, {"at": time.time(), "ask": ask["id"], "text": "",
                                   "release": True})
             released += 1
     with core.locked("work"):

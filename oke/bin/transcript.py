@@ -82,9 +82,15 @@ def _texts(entry):
             and isinstance(b.get("text"), str)]
 
 
+# What Claude Code itself writes as a user entry marked origin human: a typed slash command (`<command-name>`, with
+# `<command-message>` and `<command-args>`), a local command's output or caveat, and a `!` shell line and its output.
+COMMAND_RECORD = re.compile(r"^\s*<(command-(name|message|args)|local-command-[a-z-]+|bash-[a-z-]+)>")
+
+
 def typed_messages(path):
-    """What the person typed in the session, oldest first: the text of each user entry marked origin human (not a
-    tool result, slash command line, skill expansion, peer message or task notification). [] when unreadable."""
+    """What the person typed in the session, oldest first: the text of each user entry marked origin human, but no
+    tool result, skill expansion (isMeta), peer message or task notification, and no record of a slash command, local
+    command or `!` shell line (Claude Code marks those origin human too). [] when unreadable."""
     out = []
     try:
         with open(path, "rb") as f:
@@ -96,7 +102,7 @@ def typed_messages(path):
                 if not isinstance(origin, dict) or origin.get("kind") != "human":
                     continue
                 t = u"\n\n".join(x for x in _texts(e) if x.strip())
-                if t:
+                if t and not (COMMAND_RECORD.match(t) or u"<command-name>" in t):
                     out.append(t)
     except (OSError, TypeError):
         return []

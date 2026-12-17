@@ -249,14 +249,77 @@ class AdoptTest(WorkBase):
         self.assertEqual(text, "a is your own terminal session: OKe cannot close it. End it in its own window.")
         self.assertIn("a", work.load_work()["sessions"])
 
-    def test_close_herdr_adopted_closes_the_pane(self):
-        self.put("a", adopted=True, runtime="herdr", pane="p1", session="sid-a")
+    def herdr_adopted(self, live=True):
+        """An adopted session in herdr pane w1:p1: herdr knows it under another name and not yet by its session;
+        `claude agents` lists it by its session id (its own id, not a pane)."""
+        self.put("a", adopted=True, runtime="herdr", pane="w1:p1", session="sid-a")
+        self.fake_agents([row("renamed", "sid-a")] if live else [])
+        ok = {"stdout": json.dumps({"id": "x", "result": {}})}
         self.fake_herdr({"agent list": [{"stdout": json.dumps({"id": "x", "result": {"agents": [
-            {"name": "a", "pane_id": "p1", "agent_status": "idle"}]}})}],
-            "pane close": [{"stdout": json.dumps({"id": "x", "result": {}})}]})
+            {"name": "other-name", "pane_id": "w1:p1", "agent_status": "idle"}]}})}],
+            "pane close": [ok], "agent focus": [ok]})
+
+    def herdr_calls(self):
+        path = os.path.join(self.herdr_dir, "calls.log")
+        if not os.path.exists(path):
+            return ""
+        with open(path) as f:
+            return f.read()
+
+    def test_close_herdr_adopted_closes_its_pane(self):
+        self.herdr_adopted()
         self.assertIsNone(launch.close("a"))
-        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
-            self.assertIn('["pane", "close", "p1"]', f.read())
+        calls = self.herdr_calls()
+        self.assertIn('["pane", "close", "w1:p1"]', calls)
+        self.assertNotIn("id-sid-a", calls)
+
+    def test_close_herdr_adopted_leaves_a_pane_that_holds_another_session(self):
+        self.put("a", adopted=True, runtime="herdr", pane="w1:p1", session="sid-a")
+        self.fake_agents([row("a", "sid-new")])
+        self.herdr_agents([{"name": "x", "pane_id": "w1:p1", "agent_session": {"value": "sid-new"}}])
+        self.assertEqual(launch.close("a"), "a: its pane w1:p1 now holds another session: nothing was closed.")
+        self.assertNotIn('"pane", "close"', self.herdr_calls())
+
+    def test_close_herdr_adopted_not_running_says_so(self):
+        self.herdr_adopted(live=False)
+        self.assertEqual(launch.close("a"), "a is not running: nothing was closed.")
+        self.assertNotIn('"pane", "close"', self.herdr_calls())
+
+    def test_attach_herdr_adopted_focuses_its_pane(self):
+        self.herdr_adopted()
+        self.assertEqual(launch.attach("a"), "")
+        self.assertIn('["agent", "focus", "w1:p1"]', self.herdr_calls())
+
+    def test_attach_herdr_adopted_not_running(self):
+        self.herdr_adopted(live=False)
+        with self.assertRaises(work.WorkError) as c:
+            launch.attach("a")
+        self.assertEqual(str(c.exception), "a is not running")
+        self.assertNotIn("focus", self.herdr_calls())
+
+    def test_readopt_after_clear_replaces_the_record(self):
+        # after /clear the same process runs on, still under the name the record gave it, with the new id
+        self.put("a", adopted=True, session="sid-old", request="old")
+        self.fake_agents([row("a", "sid-a")])
+        got = self.adopt("a", "again")
+        self.assertTrue(got["replaced"])
+        self.assertEqual(self.record()["session"], "sid-a")
+
+    def test_whitespace_note_is_no_note(self):
+        self.adopt("a", "   \n ")
+        self.assertEqual(self.record()["request"], "(adopted)")
+        self.assertNotIn("What I said", self.request_md())
+        self.adopt("a", "  merge it \n")
+        self.assertEqual(self.record()["request"], "merge it")
+
+    def test_release_logs_time_in_seconds(self):
+        import held
+        self.adopt("a", "x")
+        held.open_ask("a", "question", {"questions": []})
+        adopt.release_session("a")
+        with io.open(os.path.join(work.session_dir("a"), "log.jsonl"), encoding="utf-8") as f:
+            entry = json.loads(f.readline())
+        self.assertIsInstance(entry["at"], float)
 
     def test_attach_interactive(self):
         self.adopt("a", "x")

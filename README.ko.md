@@ -88,12 +88,14 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 첫 단어가 이름이고, 나머지는 orchestrator에게 남기는 메모(없어도 된다)다. 그 뒤로 이 세션은 OKe가 띄운 세션처럼 다룬다. 보드에 줄이 생기고, 스위치, 붙잡은 팝업, watch 줄이 모두 된다. 하는 일:
 
 - 이 일을 `oke-orchestrator`에 맡겼다는 말을 내 말로 세션에 전한다. 내 말이 먼저인 것은 그대로다.
-- orchestrator가 나처럼 판단하는 데 필요한 것을 `~/.oke/work/<이름>/`의 `request.md`에 적는다. 내 메모와, 그 세션에서 지금까지 내가 친 메시지 전부.
+- orchestrator가 나처럼 판단하는 데 필요한 것을 `~/.oke/work/<이름>/`의 `request.md`에 적는다. 내 메모와, 그 세션에서 지금까지 내가 친 메시지 전부(슬래시 명령과 `!` 셸 줄은 빼고).
 - 세션은 있던 자리에 그대로 있다. worktree는 생기지 않는다. 경계는 그 폴더의 git 최상위, git 밖이면 그 폴더다. 그 밖의 권한 요청은 내 몫이다.
 - 세션 이름이 `<이름>`으로 바뀐다. 스위치는 기본값(둘 다 꺼짐)으로 시작한다.
 - 세션이 따르던 흐름은 바꾸지 않는다.
 
 `/clear`를 하면 세션 id가 바뀌어 넘김이 말없이 끝난다. 같은 이름으로 `/oke:adopt`를 다시 치면, 더는 돌지 않는 넘긴 세션의 기록을 새로 바꾼다. 아직 도는 세션은 넘길 때의 이름을 그대로 두고, 다른 이름은 거절된다.
+
+넘긴 세션은 orchestrator가 될 수 없다. 그 세션에서 `/oke:orchestrate`를 치면 거절되고, 먼저 놓아줘야 한다(`oke release <이름>`).
 
 세션의 `crossSessionInbound`가 `accept`가 아니면 `/oke:adopt`가 이렇게 알린다. "Warning: crossSessionInbound is not "accept" for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe는 내 설정 파일을 고치지 않는다.
 

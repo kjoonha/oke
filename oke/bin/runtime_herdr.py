@@ -460,7 +460,7 @@ class HerdrRuntime(object):
         herdr("pane", "close", place)
 
     def attach(self, name):
-        """Show the agent to the user: herdr focuses its pane."""
+        """Show the agent to the user: herdr focuses its pane. `name`: a live agent's name or its pane id."""
         herdr("agent", "focus", name)
 
     def place_for_session(self, session):
