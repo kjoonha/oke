@@ -160,6 +160,32 @@ class TypedMessagesTest(WorkBase):
                 f.write(json.dumps(e) + u"\n")
         self.assertEqual(transcript.typed_messages(path), ["fix the login bug", "use bcrypt"])
 
+    def test_print_mode_prompts_have_no_origin(self):
+        path = self.path("p.jsonl")
+
+        def bare(content, **extra):
+            e = {"type": "user", "isSidechain": False, "message": {"role": "user", "content": content}}
+            e.update(extra)
+            return e
+        entries = [
+            bare("Remember this: the login timeout should be 30 minutes."),
+            bare("<command-message>oke:adopt</command-message>\n<command-name>/oke:adopt</command-name>"),
+            bare("Base directory for this skill: expanded body", isMeta=True),
+            bare([{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]),
+            bare("This session is being continued from a previous conversation...", isCompactSummary=True),
+            bare("shown only in the transcript", isVisibleInTranscriptOnly=True),
+            bare([{"type": "text", "text": "[Request interrupted by user for tool use]"}]),
+            bare("[Request interrupted by user]"),
+            bare("sub", isSidechain=True),
+            bare("from a peer", origin={"kind": "peer", "name": "x"}),
+            bare("typed too", origin={"kind": "human"}),
+        ]
+        with io.open(path, "w", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e) + u"\n")
+        self.assertEqual(transcript.typed_messages(path),
+                         ["Remember this: the login timeout should be 30 minutes.", "typed too"])
+
     def test_missing_file(self):
         self.assertEqual(transcript.typed_messages(None), [])
         self.assertEqual(transcript.typed_messages(self.path("nope.jsonl")), [])

@@ -86,23 +86,30 @@ def _texts(entry):
 # `<command-message>` and `<command-args>`), a local command's output or caveat, and a `!` shell line and its output.
 COMMAND_RECORD = re.compile(r"^\s*<(command-(name|message|args)|local-command-[a-z-]+|bash-[a-z-]+)>")
 
+INTERRUPTED = "[Request interrupted by user"
+
 
 def typed_messages(path):
-    """What the person typed in the session, oldest first: the text of each user entry marked origin human, but no
-    tool result, skill expansion (isMeta), peer message or task notification, and no record of a slash command, local
-    command or `!` shell line (Claude Code marks those origin human too). [] when unreadable."""
+    """What the person typed in the session, oldest first: the text of each user entry whose origin is missing (a
+    session run with `claude -p` or in the background writes typed prompts with no origin) or `origin.kind` "human"
+    (an interactive session). Not an entry of another origin kind (peer, task-notification, ...), a tool result, a
+    skill expansion (isMeta), a compact summary, a transcript-only entry (isVisibleInTranscriptOnly), a subagent's
+    entry, an interruption marker ("[Request interrupted by user..."), nor a record of a slash command, local
+    command or `!` shell line. [] when unreadable."""
     out = []
     try:
         with open(path, "rb") as f:
             for line in f:
                 e = _entry(line)
-                if not e or e.get("type") != "user" or e.get("isMeta"):
+                if not e or e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary") \
+                        or e.get("isVisibleInTranscriptOnly"):
                     continue
                 origin = e.get("origin")
-                if not isinstance(origin, dict) or origin.get("kind") != "human":
+                if origin is not None and not (isinstance(origin, dict) and origin.get("kind") == "human"):
                     continue
                 t = u"\n\n".join(x for x in _texts(e) if x.strip())
-                if t and not (COMMAND_RECORD.match(t) or u"<command-name>" in t):
+                if t and not (COMMAND_RECORD.match(t) or u"<command-name>" in t
+                              or t.lstrip().startswith(INTERRUPTED)):
                     out.append(t)
     except (OSError, TypeError):
         return []
