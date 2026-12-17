@@ -266,5 +266,15 @@ class AdoptTest(WorkBase):
         self.assertEqual(core.load_config()["band_size"], "medium")
 
 
+class AdoptCommandTest(unittest.TestCase):
+    def test_command_carries_the_delegation_verbatim(self):
+        path = os.path.join(core.plugin_root(), "commands", "adopt.md")
+        with io.open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn(launch.DELEGATION, text)
+        self.assertIn("$ARGUMENTS", text)
+        self.assertIn("adopt <name> --note-file -", text)
+
+
 if __name__ == "__main__":
     unittest.main()
