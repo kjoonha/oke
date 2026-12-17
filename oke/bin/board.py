@@ -9,6 +9,7 @@ import io
 import json
 import os
 
+import core
 import held
 import transcript
 import watch
@@ -93,6 +94,7 @@ def _row(data, name, rows):
     return {"name": name, "state": status, "waiting_for": waiting, "message": message,
             "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
             "before": work.switch_of(data, name, "before"), "after": work.switch_of(data, name, "after"),
+            "adopted": record.get("adopted") is True,
             "orchestrator_said": _orchestrator_said(name, got["said"], got["said_at"]), "runtime": record.get("runtime")}
 
 
@@ -120,6 +122,36 @@ def board():
     data = work.load_work()
     agents = _look()
     return {"header": header(data, agents), "rows": rows(data, agents)}
+
+
+BAND_SIZES = ("small", "medium", "large", "off")
+
+
+def band(session_id):
+    """One session's band: who it is to the orchestrator and whether it is watched. Reads work.json and the watch
+    heartbeat only (every session's mod asks every few seconds), never `claude agents`."""
+    data = work.load_work()
+    size = core.load_config().get("band_size")
+    out = {"role": None, "name": None, "adopted": False, "state": None, "before": False, "after": False,
+           "watched": 0, "size": size if size in BAND_SIZES else "medium"}
+    if not session_id:
+        return out
+    beating = watch.watching(data)
+    orch = data.get("orchestrator")
+    if isinstance(orch, dict) and orch.get("session") == session_id:
+        watched = sum(1 for n in data["sessions"] if work.any_switch(data, n))
+        out.update(role="orchestrator", watched=watched,
+                   state=("watching" if watched else "resting") if beating else "unwatched")
+        return out
+    for name in sorted(data["sessions"]):
+        record = data["sessions"][name]
+        if isinstance(record, dict) and record.get("session") == session_id:
+            out.update(role="work", name=name, adopted=record.get("adopted") is True,
+                       before=work.switch_of(data, name, "before"), after=work.switch_of(data, name, "after"))
+            out["state"] = ("resting" if not work.any_switch(data, name)
+                            else "watching" if beating else "unwatched")
+            break
+    return out
 
 
 def _on_off(on):

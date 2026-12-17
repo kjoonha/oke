@@ -79,6 +79,10 @@ def build_parser():
     bd = sub.add_parser("board", help="one row per work session: its state, last message and switches")
     bd.add_argument("--json", action="store_true")
     bd.set_defaults(func=cmd_board)
+    bn = sub.add_parser("band", help="one session's band: whether the orchestrator watches it")
+    bn.add_argument("--session", required=True)
+    bn.add_argument("--json", action="store_true")
+    bn.set_defaults(func=cmd_band)
     automate.add_parser(sub, automate.cmd)
     return parser
 
@@ -129,6 +133,11 @@ def cmd_where(args):
              "former_name": work.FORMER_NAME}
     say(json.dumps(paths) if args.json else "\n".join("%s: %s" % kv for kv in sorted(paths.items())))
     return 0
+
+
+def cmd_band(args):
+    b = board.band(args.session)
+    say(json.dumps(b, ensure_ascii=False) if args.json else u"%(role)s %(state)s" % b)
 
 
 def cmd_board(args):

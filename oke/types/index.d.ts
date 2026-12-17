@@ -14,10 +14,25 @@ export type BoardRow = {
   held: string | null
   before: boolean
   after: boolean
+  /** Whether the person's own session was adopted as a work session (not started by OKe). */
+  adopted: boolean
   /** The orchestrator's last message to the session in one line: a message it sent, or its answer to a held
    * popup, whichever came last; null before its first. */
   orchestrator_said: string | null
   runtime: string | null
+}
+
+/** `oke band --session <id> --json`: one session's band, from work.json and the watch heartbeat only. */
+export type BandInfo = {
+  role: 'orchestrator' | 'work' | null
+  name: string | null
+  adopted: boolean
+  state: 'watching' | 'resting' | 'unwatched' | null
+  before: boolean
+  after: boolean
+  /** The orchestrator's band: how many sessions have a switch on. */
+  watched: number
+  size: 'small' | 'medium' | 'large' | 'off'
 }
 
 /** The board's top line: whether an orchestrator runs and watches, and the switches of new sessions. */

@@ -127,6 +127,89 @@ class TestHeader(BoardBase):
         self.assertIn("alpha  idle  before on  after off\n    Design written.\n    \n    Shall I?", self.out)
 
 
+class TestBand(BoardBase):
+    def orchestrate(self, beating=True):
+        with core.locked("work"):
+            data = work.load_work()
+            data["orchestrator"] = {"session": "s-o"}
+            work.save_work(data)
+        if beating:
+            watch.beat("s-o")
+
+    def switches(self, name, before, after):
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"][name]["before"] = before
+            data["sessions"][name]["after"] = after
+            work.save_work(data)
+
+    def test_band_work_states(self):
+        self.session("a", before=True, after=False)
+        self.session("b", before=False, after=False, adopted=True)
+        self.orchestrate(beating=False)
+        got = board.band("s-a")
+        self.assertEqual((got["role"], got["name"], got["adopted"], got["state"], got["before"], got["after"]),
+                         ("work", "a", False, "unwatched", True, False))
+        self.assertEqual(board.band("s-b")["state"], "resting")
+        self.assertTrue(board.band("s-b")["adopted"])
+        watch.beat("s-o")
+        self.assertEqual(board.band("s-a")["state"], "watching")
+        self.assertEqual(board.band("s-b")["state"], "resting")
+        self.switches("a", False, True)
+        self.assertEqual(board.band("s-a")["state"], "watching")
+
+    def test_band_orchestrator(self):
+        self.session("a", before=True, after=False)
+        self.session("b", before=False, after=True)
+        self.session("c", before=False, after=False)
+        self.orchestrate(beating=False)
+        got = board.band("s-o")
+        self.assertEqual((got["role"], got["name"], got["state"], got["watched"]), ("orchestrator", None, "unwatched", 2))
+        watch.beat("s-o")
+        self.assertEqual(board.band("s-o")["state"], "watching")
+        self.switches("a", False, False)
+        self.switches("b", False, False)
+        got = board.band("s-o")
+        self.assertEqual((got["state"], got["watched"]), ("resting", 0))
+
+    def test_band_other_session(self):
+        self.session("a")
+        self.orchestrate()
+        got = board.band("s-nobody")
+        self.assertEqual(got, {"role": None, "name": None, "adopted": False, "state": None, "before": False,
+                               "after": False, "watched": 0, "size": "medium"})
+
+    def test_band_size(self):
+        for value, want in (("off", "off"), ("small", "small"), ("large", "large"), ("huge", "medium"), (3, "medium")):
+            core.write_json_atomic(os.path.join(core.oke_home(), "config.json"), {"band_size": value})
+            self.assertEqual(board.band("s-x")["size"], want)
+
+    def test_band_lists_no_agents(self):
+        self.session("a", before=True)
+        self.orchestrate()
+
+        def boom(*args, **kwargs):
+            raise AssertionError("band listed the agents")
+        real, watch.agent_rows = watch.agent_rows, boom
+        try:
+            self.assertEqual(board.band("s-a")["state"], "watching")
+            self.assertEqual(board.band("s-o")["role"], "orchestrator")
+        finally:
+            watch.agent_rows = real
+
+    def test_band_cli(self):
+        self.session("a")
+        self.orchestrate()
+        self.assertEqual(self.cli("band", "--session", "s-a", "--json"), 0)
+        self.assertEqual(json.loads(self.out)["name"], "a")
+
+    def test_row_adopted(self):
+        self.session("a")
+        self.session("b", adopted=True)
+        self.assertFalse(self.one("a")["adopted"])
+        self.assertTrue(self.one("b")["adopted"])
+
+
 class TestOneRead(BoardBase):
     def test_each_transcript_is_read_once_per_row(self):
         self.session(entries=[assistant("m", text("Done."))])
