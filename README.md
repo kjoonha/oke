@@ -75,7 +75,29 @@ Where the session runs:
 | inside herdr | in a new herdr tab (not focused), in the worktree's workspace. Worktrees go under `~/.herdr/worktrees/<repo>/`. |
 | outside herdr | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
 
-When a session is done, ask the orchestrator to close it (its tab or background session). superpowers' own finishing step removes the worktree when you merge or discard.
+When a session is done, ask the orchestrator to close it (its tab or background session). For an adopted session in your own terminal, OKe stops nothing and says so: that session is yours, end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
+
+## Handing over a running session
+
+You may already be partway through work in a session you opened yourself, in a plain terminal or a herdr tab. To have the orchestrator watch it, type this in that session:
+
+```
+/oke:adopt login-fix keep the API the same
+```
+
+The first word is the name; the rest is an optional note for the orchestrator. The session then works like one OKe started: it has a board row, switches, held popups and watch lines. What it does:
+
+- It says to the session, as your own words, that you delegated this work to `oke-orchestrator`. Your own words still come first.
+- It records what the orchestrator needs to judge as you would: your note, and every message you typed in the session so far, in `request.md` under `~/.oke/work/<name>/`.
+- The session stays where it is. It gets no worktree. Its boundary is the git top of its folder, or the folder when it is outside git; permission requests beyond it stay yours.
+- The session's name changes to `<name>`. Switches start at the defaults (both off).
+- It does not change the flow the session was in.
+
+`/clear` gives the session a new id and ends the adoption without a word. Type `/oke:adopt` again under the same name.
+
+When `crossSessionInbound` is not `accept` for the session, `/oke:adopt` prints: "Warning: crossSessionInbound is not "accept" for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe never edits your settings.
+
+To stop, tell the orchestrator "stop watching login-fix" (or run `oke release login-fix`). The session keeps running and OKe lets it go.
 
 ## The superpowers flow
 
@@ -128,13 +150,44 @@ Talk to it as you would to a person:
 
 It watches with `oke watch`, a plugin monitor that starts with `/oke:orchestrate` and runs for the whole session: each time a watched session ends a turn, waits on a dialog, has a held popup or exits, one line wakes it. It reads the session (`oke look <name>`) and answers it, or leaves it to you.
 
+## The band
+
+A small animated strip above the prompt, in the orchestrator and in every work session, so you can tell at a glance whether the orchestrator is watching this one. It takes a fixed height and never grows with the number of sessions. In the terminal it draws a small character beside one line of text; other surfaces show the line alone. The character is a placeholder and will change.
+
+A work session's line says one of three things:
+
+- `login-fix ♫ orchestrator watching · before on · after off`: a switch is on and the watch runs.
+- `login-fix ☾ yours (switches off)`: both switches are off; you answer it.
+- `login-fix ✗ no orchestrator watching`: a switch is on, but the watch does not run.
+
+The orchestrator's line is `oke-orchestrator ♫ watching 2 sessions`, `oke-orchestrator ☾ no session switched on`, or `oke-orchestrator ✗ not watching`.
+
+`band_size` sets the size: `small` (2 rows), `medium` (3 rows, the default), `large` (4 rows), or `off`.
+
 ## Scheduled runs
 
 `/oke:automate` runs a prompt on a schedule (every morning, every 2 hours, weekly...). It asks what, where and how often, then registers it with crontab (Linux, macOS) or Task Scheduler (Windows). At each time a background Claude Code session starts in that folder with the saved prompt.
 
+## Configuration
+
+OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file with its defaults:
+
+```json
+{
+  "ask_wait_seconds": 300,
+  "permission_mode": null,
+  "band_size": "medium"
+}
+```
+
+- `ask_wait_seconds`: how long a session holds its popup for the orchestrator before showing it to you.
+- `permission_mode`: the permission mode work sessions start in. `null` leaves it to your Claude Code settings.
+- `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
+
 ## Privacy and cost
 
 - OKe keeps its state on your machine, in `~/.oke`: the session list, each request, the popups held for the orchestrator and its answers to them. OKe itself sends nothing anywhere.
+- `/oke:adopt` reads the session's own transcript for the messages you typed, and keeps them in `~/.oke/work/<name>/request.md`. `oke release` leaves that file.
 - OKe runs no server or daemon. It works through Claude Code's hooks, `claude agents` and the sessions' own transcripts.
 - The orchestrator and the work sessions write to `~/.oke` (held popups, answers, the watch's heartbeat). An orchestrator whose Bash runs sandboxed without write access there cannot hold or answer popups: let it write to `~/.oke`.
 - Work sessions accept messages from other local Claude Code sessions without asking: OKe sets `crossSessionInbound: accept` in its own per-session settings. Their first prompt trusts messages from the name `oke-orchestrator`, which any local session can take. A work session's own permission prompts still apply.

@@ -19,6 +19,10 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--before on|off` / `--after on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort.
 
+## Adopted sessions
+
+The user can hand you a session they opened themselves (`/oke:adopt <name>`, typed in it). It is a work session like the others, with differences: it has no worktree of OKe's (its boundary is its git top, or its folder), and its `request.md` holds the user's note and the messages they typed in it before. Read those to judge as the user would. Stop acting for a session when the user says to stop watching it or takes it back: `$OKE release <name>` (it keeps running; held popups show to the user at once). `$OKE close <name>` on an adopted terminal session stops nothing and prints why: tell the user that line.
+
 ## When a watch line arrives
 
 A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), or exited.
@@ -46,5 +50,5 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
 $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
 $OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--before on|off] [--after on|off]
 $OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release
-$OKE attach <name>           $OKE close <name>
+$OKE attach <name>           $OKE close <name>           $OKE release <name>
 ```
