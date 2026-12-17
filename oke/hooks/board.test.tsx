@@ -19,6 +19,7 @@ const info = (more: Record<string, any> = {}) =>
   ({ role: 'work', name: 'login-fix', adopted: true, state: 'watching', before: true, after: false, watched: 0,
      size: 'medium', ...more })
 const OUTSIDE = info({ role: null, name: null, adopted: false, state: null })
+let sidNow = 'sid-1'  // what $.session.id() answers: a /clear changes it
 let bandNow: any = OUTSIDE  // what `oke band --json` answers: no OKe session unless a test says
 
 /** `oke board --json` answers `boardNow`, `oke band --json` `bandNow`, `oke where --json` the work.json path; every
@@ -37,7 +38,7 @@ function engine(on: any, runs: Run[], renames: string[] = []) {
     if (e.command === 'rename') renames.push(e.args)
     return renameHangs ? new Promise(() => {}) : { text: '' }
   })
-  on('session.id', () => ({ value: 'sid-1' }))
+  on('session.id', () => ({ value: sidNow }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('fs.exists', () => ({ value: false }))
   on('fs.read', (_: any, e: any) => (workJson !== null && /oke[\\/]work\.json$/.test(String(e.path))
@@ -304,8 +305,8 @@ const LINES: [Record<string, any>, string][] = [
   [{ before: false, after: true }, 'login-fix ♫ orchestrator watching · before off · after on'],
   [{ state: 'resting' }, 'login-fix ☾ yours (switches off)'],
   [{ state: 'unwatched' }, 'login-fix ✗ no orchestrator watching'],
-  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 3 }, 'oke-orchestrator ♫ watching 3 sessions'],
-  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 1 }, 'oke-orchestrator ♫ watching 1 session'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 3 }, 'oke-orchestrator ♫ watching · 3 sessions switched on'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 1 }, 'oke-orchestrator ♫ watching · 1 session switched on'],
   [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'resting' }, 'oke-orchestrator ☾ no session switched on'],
   [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'unwatched' }, 'oke-orchestrator ✗ not watching'],
 ]
@@ -477,10 +478,35 @@ test('/oke:adopt asks for the band every tick during its turn and once as it end
   expect(bandRuns(runs)).toBe(2)  // no slow poll while it adopts
   bandNow = info()
   await $.turn.complete({ answer: 'Adopted.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+  await clock.advance(1)  // the ask reads the session's id first
   expect(bandRuns(runs)).toBe(3)  // as the turn ends, not a minute later
   await clock.advance(1000)  // the ask that turn's end started settles: the name follows
   expect(renames).toEqual(['login-fix'])
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await texts(ui)).toContain('login-fix ♫ orchestrator watching · before on · after off')
   await ui.unmount()
+})
+
+test('/oke:orchestrate shows the band as its turn ends, not a minute later', async ($, on) => {
+  const runs: Run[] = []
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  const clock = await banded($, on, runs, OUTSIDE, [])
+  await $.prompt.submit({ text: '/oke:orchestrate', wait: false } as any)
+  await clock.advance(10_000)
+  expect(bandRuns(runs)).toBe(2)
+  await $.turn.complete({ answer: 'Watching.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as any)
+  await clock.advance(1)  // the ask reads the session's id first
+  expect(bandRuns(runs)).toBe(3)
+  await clock.advance(1000)  // the ask that turn's end started settles
+})
+
+test('after a /clear the band asks for the new session id', async ($, on) => {
+  const runs: Run[] = []
+  sidNow = 'sid-1'
+  const clock = await banded($, on, runs, info())
+  sidNow = 'sid-2'  // /clear: the process goes on under a new id, no session.start
+  await clock.advance(10_000)
+  expect(okeArgs(runs)).toContain('band --session sid-2 --json')
+  sidNow = 'sid-1'
 })

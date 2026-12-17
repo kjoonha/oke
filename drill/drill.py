@@ -414,7 +414,7 @@ def answer_start_dialogs(pane, run):
             r"permissions on|manual mode on|auto mode on|accept edits on|\? for shortcuts", s)]
         if ready and ready[-1] > max(s.rfind("trust this folder"), s.rfind("Yes, I accept")):
             return  # its prompt came after every dialog
-        if dialog_at >= 0 and "Enter to confirm" in s[s.rfind("trust this folder"):]:
+        if dialog_at >= 0 and "enter to confirm" in s[s.rfind("trust this folder"):].lower():
             # Claude Code preselects "No, exit": the second option trusts the folder
             herdr("pane", "send-keys", pane, "down")
             time.sleep(0.5)

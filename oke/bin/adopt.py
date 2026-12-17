@@ -12,7 +12,7 @@ import launch
 import transcript
 import work
 
-INBOUND_LINE = ("Warning: crossSessionInbound is not \"accept\" for this session, so the orchestrator's messages may "
+INBOUND_LINE = ("Warning: crossSessionInbound is set, and not to \"accept\", for this session, so the orchestrator's messages may "
                 "wait for you to approve them. Set it to \"accept\" in your settings to let them through.")
 NOTE_HEADING = u"(OKe) What I said when I handed this session over:"
 TYPED_HEADING = u"(OKe) What I typed in this session before handing it over, oldest first:"

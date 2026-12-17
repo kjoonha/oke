@@ -97,7 +97,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 넘긴 세션은 orchestrator가 될 수 없다. 그 세션에서 `/oke:orchestrate`를 치면 거절되고, 먼저 놓아줘야 한다(`oke release <이름>`).
 
-세션의 `crossSessionInbound`가 `accept`가 아니면 `/oke:adopt`가 이렇게 알린다. "Warning: crossSessionInbound is not "accept" for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe는 내 설정 파일을 고치지 않는다.
+`crossSessionInbound`를 따로 정하지 않았으면 orchestrator의 메시지는 그냥 들어온다(내 컴퓨터의 세션이 보낸 것이라서). 설정에서 `accept`가 아닌 값으로 정해 두었으면 `/oke:adopt`가 이렇게 알린다. "Warning: crossSessionInbound is set, and not to "accept", for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe는 내 설정 파일을 고치지 않는다.
 
 그만두려면 orchestrator에게 "login-fix 그만 봐"라고 하거나 `oke release login-fix`를 쓴다. 세션은 계속 돌고, OKe는 놓아 준다.
 
@@ -162,7 +162,7 @@ prompt 위의 작고 움직이는 띠다. orchestrator와 모든 작업 세션�
 - `login-fix ☾ yours (switches off)`: 둘 다 꺼짐. 내가 직접 답한다.
 - `login-fix ✗ no orchestrator watching`: 스위치는 켜져 있는데 watch가 돌지 않는다.
 
-orchestrator의 줄은 `oke-orchestrator ♫ watching 2 sessions`, `oke-orchestrator ☾ no session switched on`, `oke-orchestrator ✗ not watching` 중 하나다.
+orchestrator의 줄은 `oke-orchestrator ♫ watching · 2 sessions switched on`(스위치가 켜진 채 닫힌 세션도 센다), `oke-orchestrator ☾ no session switched on`, `oke-orchestrator ✗ not watching` 중 하나다.
 
 크기는 `band_size`로 정한다. `small`(2줄), `medium`(3줄, 기본), `large`(4줄), `off`.
 

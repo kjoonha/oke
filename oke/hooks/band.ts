@@ -46,7 +46,7 @@ const onOff = (on: boolean) => (on ? 'on' : 'off')
 /** The line beside the sprite: whether the orchestrator watches this session, or how many it watches. */
 export function bandLine(info: BandInfo): string {
   if (info.role === 'orchestrator') {
-    if (info.state === 'watching') return `oke-orchestrator ♫ watching ${info.watched} session${info.watched === 1 ? '' : 's'}`
+    if (info.state === 'watching') return `oke-orchestrator ♫ watching · ${info.watched} session${info.watched === 1 ? '' : 's'} switched on`  // a closed one too
     if (info.state === 'resting') return 'oke-orchestrator ☾ no session switched on'
     return 'oke-orchestrator ✗ not watching'
   }

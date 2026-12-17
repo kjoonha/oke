@@ -90,9 +90,19 @@ function lastJson(text: string): any {
   }
 }
 
+/** The session's id now: a /clear goes on under a new one and no session.start says so. */
+async function followId($: any): Promise<void> {
+  try {
+    sessionId = (await $.session.id()) || sessionId
+  } catch {
+    // the session ends: the id known so far stays
+  }
+}
+
 /** Whether this session is OKe's orchestrator (work.json names its session); null when that cannot be told now
  * (OKe not set up here, or work.json missing, being written or unreadable): no change. */
 async function isOrchestrator($: any): Promise<boolean | null> {
+  await followId($)
   if (!sessionId) return null
   if (!where) {
     const r = await okeRun($, ['where', '--json'])
@@ -144,11 +154,13 @@ async function nameWork($: any, info: BandInfo | null): Promise<void> {
 /** Ask `oke band --json` for this session's band into the atom; while the last answer was no OKe session, only at
  * every OUTSIDE_EVERY-th call. */
 async function askBand($: any): Promise<void> {
-  if (!sessionId || asking) return
+  if (asking) return
   if (outside && ++skipped < OUTSIDE_EVERY) return
   skipped = 0
   asking = true
   try {
+    await followId($)
+    if (!sessionId) return
     const r = await okeRun($, ['band', '--session', sessionId, '--json'])
     const b = r.ok ? lastJson(r.stdout) : null
     const info: BandInfo | null = b && typeof b === 'object' && 'role' in b ? b : null
@@ -240,9 +252,10 @@ export const register: Register = on => {
     return r
   })
 
-  // /oke:adopt registers this session during its turn: ask for the band every tick meanwhile, and as it ends
+  // /oke:adopt (and /oke:orchestrate) registers this session during its turn: ask for the band every tick
+  // meanwhile, and as it ends
   on('prompt.submit', async ($, e, next) => {
-    if (e.command?.name === 'oke:adopt' || /^\/oke:adopt\b/.test(e.text)) {
+    if (['oke:adopt', 'oke:orchestrate'].includes(e.command?.name) || /^\/oke:(adopt|orchestrate)\b/.test(e.text)) {
       adopting = true
       outside = false
       skipped = 0

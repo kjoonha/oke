@@ -169,7 +169,7 @@ Drawn by the board mod in `ui.render` of `AbovePrompt`, in the orchestrator's se
   - watching: a switch is on and the orchestrator's watch runs, e.g. `login-fix ♫ orchestrator watching · before on · after off`
   - resting: both switches off, e.g. `login-fix ☾ yours (switches off)`
   - no orchestrator: a switch is on but the watch does not run, e.g. `login-fix ✗ no orchestrator watching`
-  - the orchestrator: `oke-orchestrator ♫ watching N sessions`, or `☾` when none is on.
+  - the orchestrator: `oke-orchestrator ♫ watching · N sessions switched on`, or `☾` when none is on.
 - The state comes from `oke board --json`, which the mod already runs every 10 s in the orchestrator; a work session's
   mod asks for its own row only (a cheaper `oke band --json` or `board --json` filtered, builder's call).
 

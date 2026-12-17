@@ -185,6 +185,9 @@ class AdoptTest(WorkBase):
         self.addCleanup(os.chdir, old)
         self.assertEqual(self.cli("adopt", "a", "--note", "x"), 0)
         self.assertIn("adopted a (boundary: ", self.out)
+        self.assertNotIn(adopt.INBOUND_LINE, self.out)  # unset: messages from local sessions land without asking
+        core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "ask"})
+        self.assertEqual(self.cli("adopt", "a", "--note", "x"), 0)
         self.assertIn(adopt.INBOUND_LINE, self.out)
         core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "accept"})
         self.assertEqual(self.cli("adopt", "a", "--json"), 0)

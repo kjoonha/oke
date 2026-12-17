@@ -97,7 +97,7 @@ The first word is the name; the rest is an optional note for the orchestrator. T
 
 An adopted session cannot become the orchestrator: `/oke:orchestrate` in it is refused until you release it (`oke release <name>`).
 
-When `crossSessionInbound` is not `accept` for the session, `/oke:adopt` prints: "Warning: crossSessionInbound is not "accept" for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe never edits your settings.
+Left unset, `crossSessionInbound` lets the orchestrator's messages through (they come from a session on your own computer). When your settings set it to something other than `accept`, `/oke:adopt` prints: "Warning: crossSessionInbound is set, and not to "accept", for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe never edits your settings.
 
 To stop, tell the orchestrator "stop watching login-fix" (or run `oke release login-fix`). The session keeps running and OKe lets it go.
 
@@ -162,7 +162,7 @@ A work session's line says one of three things:
 - `login-fix ☾ yours (switches off)`: both switches are off; you answer it.
 - `login-fix ✗ no orchestrator watching`: a switch is on, but the watch does not run.
 
-The orchestrator's line is `oke-orchestrator ♫ watching 2 sessions`, `oke-orchestrator ☾ no session switched on`, or `oke-orchestrator ✗ not watching`.
+The orchestrator's line is `oke-orchestrator ♫ watching · 2 sessions switched on` (a closed session with a switch on counts too), `oke-orchestrator ☾ no session switched on`, or `oke-orchestrator ✗ not watching`.
 
 `band_size` sets the size: `small` (2 rows), `medium` (3 rows, the default), `large` (4 rows), or `off`.
 
