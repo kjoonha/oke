@@ -28,7 +28,10 @@ The user can hand you a session they opened themselves (`/oke:adopt <name>`, typ
 A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), or exited.
 
 1. Look: `$OKE look <name>` shows its state, its held popups and its last message as it is. Read the user's request (`$OKE_HOME/work/<name>/request.md`, `~/.oke` when OKE_HOME is not set) and, as needed, the session's design and plan in its worktree.
-2. Act, as the user would, within the switches (`look` shows them: **before** the handoff, **after** = the handoff and what follows):
+2. Act, as the user would, within the switches (`look` shows them: **before** the handoff, **after** = the handoff and what follows).
+   The handoff is the end of the work: merge locally, push and open a PR, or keep the branch. A plan's "Execution Handoff"
+   (approve the plan, pick how to execute it) is before, not the handoff; never tell a session to stop at "the handoff" in words
+   it could take for that one.
    - A plain question or a step to take: SendMessage to the session's name, with `notify_when_idle: true`. Write it as the user's answer or instruction.
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
    - Not yours to answer (an always-human item, a popup of a phase whose switch is off: popups are held whatever the phase, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
