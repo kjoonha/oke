@@ -75,7 +75,7 @@ Where the session runs:
 | inside herdr | in a new herdr tab (not focused), in the worktree's workspace. Worktrees go under `~/.herdr/worktrees/<repo>/`. |
 | outside herdr | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
 
-When a session is done, ask the orchestrator to close it (its tab or background session). For an adopted session in your own terminal, OKe stops nothing and says so: that session is yours, end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
+When a session is done, ask the orchestrator to close it (its tab or background session). An adopted session in a herdr tab has its pane closed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
 
 ## Handing over a running session
 
@@ -93,7 +93,7 @@ The first word is the name; the rest is an optional note for the orchestrator. T
 - The session's name changes to `<name>`. Switches start at the defaults (both off).
 - It does not change the flow the session was in.
 
-`/clear` gives the session a new id and ends the adoption without a word. Type `/oke:adopt` again under the same name.
+`/clear` gives the session a new id and ends the adoption without a word. Type `/oke:adopt` again under the same name: it replaces the record of an adopted session that no longer runs. A session that still runs keeps the name it was adopted under; another name is refused.
 
 When `crossSessionInbound` is not `accept` for the session, `/oke:adopt` prints: "Warning: crossSessionInbound is not "accept" for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe never edits your settings.
 
@@ -180,7 +180,7 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 }
 ```
 
-- `ask_wait_seconds`: how long a session holds its popup for the orchestrator before showing it to you.
+- `ask_wait_seconds`: how long a session holds its popup for the orchestrator before showing it to you. 300 seconds at most; a larger value is capped.
 - `permission_mode`: the permission mode work sessions start in. `null` leaves it to your Claude Code settings.
 - `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
 

@@ -75,7 +75,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 | herdr 안 | 새 herdr 탭(포커스는 옮기지 않음), worktree의 workspace. worktree는 `~/.herdr/worktrees/<저장소>/` 아래. |
 | herdr 밖 | 백그라운드 세션(`claude --bg`). `claude agents`로 보고 `claude attach <이름>`으로 연다. worktree는 `<저장소>/.claude/worktrees/` 아래. |
 
-끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). 내 터미널에서 넘긴 세션은 OKe가 멈추지 못하고, 그렇다고 알려 준다. 그 세션은 내 것이니 그 창에서 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
+끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). herdr 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫는다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
 
 ## 돌고 있는 세션 넘기기
 
@@ -93,7 +93,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 - 세션 이름이 `<이름>`으로 바뀐다. 스위치는 기본값(둘 다 꺼짐)으로 시작한다.
 - 세션이 따르던 흐름은 바꾸지 않는다.
 
-`/clear`를 하면 세션 id가 바뀌어 넘김이 말없이 끝난다. 같은 이름으로 `/oke:adopt`를 다시 친다.
+`/clear`를 하면 세션 id가 바뀌어 넘김이 말없이 끝난다. 같은 이름으로 `/oke:adopt`를 다시 치면, 더는 돌지 않는 넘긴 세션의 기록을 새로 바꾼다. 아직 도는 세션은 넘길 때의 이름을 그대로 두고, 다른 이름은 거절된다.
 
 세션의 `crossSessionInbound`가 `accept`가 아니면 `/oke:adopt`가 이렇게 알린다. "Warning: crossSessionInbound is not "accept" for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe는 내 설정 파일을 고치지 않는다.
 
@@ -180,7 +180,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 }
 ```
 
-- `ask_wait_seconds`: 세션이 팝업을 내게 보여 주기 전에 orchestrator를 위해 붙잡아 두는 시간(초).
+- `ask_wait_seconds`: 세션이 팝업을 내게 보여 주기 전에 orchestrator를 위해 붙잡아 두는 시간(초). 최대 300초이고, 더 크면 300으로 줄어든다.
 - `permission_mode`: 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정을 따른다.
 - `band_size`: `small`, `medium`, `large`, `off`. [밴드](#밴드) 참고.
 
