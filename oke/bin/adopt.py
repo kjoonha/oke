@@ -97,6 +97,24 @@ def adopt(name, note=None, env=None, cwd=None):
             "replaced": replaced}
 
 
+def release_session(name):
+    """Let the session go: its held popups show to the person, its record is deleted (files stay). Returns how
+    many popups it released."""
+    import held
+    work.get_session(work.load_work(), name)
+    released = 0
+    for ask in held.pending_asks(name):
+        if held.answer_ask(name, ask["id"], {"release": True}):
+            work.log_event(name, {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "ask": ask["id"], "text": "",
+                                  "release": True})
+            released += 1
+    with core.locked("work"):
+        data = work.load_work()
+        data["sessions"].pop(name, None)
+        work.save_work(data)
+    return released
+
+
 def _same_id_elsewhere(data, name, sid):
     for other, record in data["sessions"].items():
         if other != name and isinstance(record, dict) and record.get("session") == sid:

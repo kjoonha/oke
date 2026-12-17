@@ -191,6 +191,77 @@ class AdoptTest(WorkBase):
         self.assertNotIn(adopt.INBOUND_LINE, self.out)
         self.assertEqual(json.loads(self.out)["inbound"], "accept")
 
+    def test_note_file_drops_the_bom(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-a"
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+        f = self.path("note.txt")
+        with io.open(f, "wb") as fh:
+            fh.write(b"\xef\xbb\xbfmerge it")
+        self.assertEqual(self.cli("adopt", "a", "--note-file", f), 0)
+        self.assertEqual(self.record()["request"], "merge it")
+
+    def test_note_file_stdin(self):
+        import sys
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-a"
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+        real = sys.stdin
+        sys.stdin = io.TextIOWrapper(io.BytesIO(b"\xef\xbb\xbffrom stdin"), encoding="utf-8")
+        self.addCleanup(setattr, sys, "stdin", real)
+        self.assertEqual(self.cli("adopt", "a", "--note-file", "-"), 0)
+        self.assertEqual(self.record()["request"], "from stdin")
+
+    def test_release_removes_the_record_and_keeps_files(self):
+        self.adopt("a", "x")
+        self.assertEqual(adopt.release_session("a"), 0)
+        self.assertNotIn("a", work.load_work()["sessions"])
+        self.assertTrue(os.path.isfile(os.path.join(work.session_dir("a"), "request.md")))
+
+    def test_release_lets_held_popups_go(self):
+        import held
+        self.adopt("a", "x")
+        ask_id = held.open_ask("a", "question", {"questions": []})
+        self.assertEqual(adopt.release_session("a"), 1)
+        self.assertEqual(held.read_answer("a", ask_id), {"release": True})
+
+    def test_release_unknown(self):
+        with self.assertRaises(work.WorkError) as cm:
+            adopt.release_session("nope")
+        self.assertIn("unknown session", str(cm.exception))
+
+    def test_cli_release(self):
+        import held
+        self.adopt("a", "x")
+        held.open_ask("a", "question", {"questions": []})
+        self.assertEqual(self.cli("release", "a"), 0)
+        self.assertIn("released a", self.out)
+        self.assertIn("(1 held popup(s) shown to you)", self.out)
+
+    def test_close_interactive_adopted_stops_nothing(self):
+        import runtime_bg
+        from unittest import mock
+        self.adopt("a", "x")
+        with mock.patch.object(runtime_bg.BgRuntime, "close", side_effect=AssertionError("closed")):
+            text = launch.close("a")
+        self.assertEqual(text, "a is your own terminal session: OKe cannot close it. End it in its own window.")
+        self.assertIn("a", work.load_work()["sessions"])
+
+    def test_close_herdr_adopted_closes_the_pane(self):
+        self.put("a", adopted=True, runtime="herdr", pane="p1", session="sid-a")
+        self.fake_herdr({"agent list": [{"stdout": json.dumps({"id": "x", "result": {"agents": [
+            {"name": "a", "pane_id": "p1", "agent_status": "idle"}]}})}],
+            "pane close": [{"stdout": json.dumps({"id": "x", "result": {}})}]})
+        self.assertIsNone(launch.close("a"))
+        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
+            self.assertIn('["pane", "close", "p1"]', f.read())
+
+    def test_attach_interactive(self):
+        self.adopt("a", "x")
+        self.assertEqual(launch.attach("a"), "a is your own terminal session: go to its window.")
+
     def test_load_config_band_size_default(self):
         self.assertEqual(core.load_config()["band_size"], "medium")
 

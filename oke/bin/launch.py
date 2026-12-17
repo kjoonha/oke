@@ -326,6 +326,8 @@ def find_live_or_refuse(record, name, what):
 def attach(name):
     data = work.load_work()
     record = work.get_session(data, name)
+    if record.get("runtime") == "interactive":
+        return "%s is your own terminal session: go to its window." % name
     if find_live_or_refuse(record, name, "try again") is None:
         raise work.WorkError("%s is not running" % name)
     rt = runtime_named(record.get("runtime"))
@@ -337,6 +339,8 @@ def attach(name):
 
 def close(name):
     record = work.get_session(work.load_work(), name)
+    if record.get("adopted") and record.get("runtime") == "interactive":
+        return "%s is your own terminal session: OKe cannot close it. End it in its own window." % name
     agent = find_live_or_refuse(record, name, "nothing was closed; try again")
     if agent is None:
         return

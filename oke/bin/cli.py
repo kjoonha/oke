@@ -56,6 +56,9 @@ def build_parser():
         p = sub.add_parser(word, help=text)
         p.add_argument("name")
         p.set_defaults(func=func)
+    rl = sub.add_parser("release", help="let a work session go: the orchestrator stops acting for it")
+    rl.add_argument("name")
+    rl.set_defaults(func=cmd_release)
     sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator").set_defaults(
         func=cmd_orchestrate)
     an = sub.add_parser("answer", help="answer a work session's held popup, or release it to the person")
@@ -228,7 +231,7 @@ def cmd_adopt(args):
     if args.note_file:
         try:
             if args.note_file == "-":
-                note = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8-sig").read()
+                note = sys.stdin.buffer.read().decode("utf-8-sig")
             else:
                 with io.open(args.note_file, encoding="utf-8-sig") as f:
                     note = f.read()
@@ -252,7 +255,15 @@ def cmd_attach(args):
 
 
 def cmd_close(args):
-    launch.close(args.name)
+    text = launch.close(args.name)
+    if text:
+        say(text)
+    return 0
+
+
+def cmd_release(args):
+    n = adopt.release_session(args.name)
+    say("released %s" % args.name + (" (%d held popup(s) shown to you)" % n if n else ""))
     return 0
 
 
