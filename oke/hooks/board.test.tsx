@@ -1,5 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { bandLine } from './band'
+
 type Run = { argv: readonly string[] }
 
 const row = (name: string, state: string, more: Record<string, any> = {}) =>
@@ -13,13 +15,20 @@ let workJson: string | null = null  // what fs.read finds at work.json
 // the names `oke where --json` gives: the mod keeps no copy of its own
 const NAMES = { orchestrator_name: 'orch-from-cli', former_name: 'former-from-cli' }
 let renameHangs = false  // a rename waits for the session to go idle: here it never does
+const info = (more: Record<string, any> = {}) =>
+  ({ role: 'work', name: 'login-fix', adopted: true, state: 'watching', before: true, after: false, watched: 0,
+     size: 'medium', ...more })
+const OUTSIDE = info({ role: null, name: null, adopted: false, state: null })
+let bandNow: any = OUTSIDE  // what `oke band --json` answers: no OKe session unless a test says
 
-/** `oke board --json` answers `boardNow`, `oke where --json` the work.json path; every other oke.py call `{}`. */
+/** `oke board --json` answers `boardNow`, `oke band --json` `bandNow`, `oke where --json` the work.json path; every
+ * other oke.py call `{}`. */
 function engine(on: any, runs: Run[], renames: string[] = []) {
+  bandNow = OUTSIDE
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv })
     const args = e.argv.slice(2)
-    const out = args[0] === 'board' ? boardNow : args[0] === 'attach' ? 'claude attach beta'
+    const out = args[0] === 'board' ? boardNow : args[0] === 'band' ? bandNow : args[0] === 'attach' ? 'claude attach beta'
       : args[0] === 'where' ? { home: 'C:\\oke', work: 'C:\\oke\\work.json', ...NAMES } : {}
     return { value: { exitCode: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' } }
   })
@@ -257,4 +266,136 @@ test('a rename waiting for the session to go idle is not issued again', async ($
     workJson = null
     renameHangs = false
   }
+})
+
+const BAND = {
+  plugin: 'oke', component: 'AbovePrompt',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 80,
+           scroll: { offset: 0, bodyRows: 20 }, view: {} },
+} as const
+const bandRuns = (runs: Run[]) => runs.filter(r => r.argv[2] === 'band').length
+
+/** A session started with `now` as its band, and one tick gone. */
+async function banded($: any, on: any, runs: Run[], now: any, renames: string[] = []) {
+  const clock = mock.clock(on)
+  engine(on, runs, renames)
+  bandNow = now
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(10_000)
+  return clock
+}
+
+const texts = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
+
+test("the band draws the work session's line and raster", async ($, on) => {
+  const runs: Run[] = []
+  await banded($, on, runs, info())
+  expect(okeArgs(runs)).toContain('band --session sid-1 --json')
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  const raster = await ui.find({ type: 'Raster' })
+  expect(raster?.key).toBe('oke-band')
+  expect(raster?.props.columns).toBe(6)
+  expect(raster?.props.rows).toBe(3)
+  expect(await texts(ui)).toContain('login-fix ♫ orchestrator watching · before on · after off')
+  await ui.unmount()
+})
+
+const LINES: [Record<string, any>, string][] = [
+  [{ before: false, after: true }, 'login-fix ♫ orchestrator watching · before off · after on'],
+  [{ state: 'resting' }, 'login-fix ☾ yours (switches off)'],
+  [{ state: 'unwatched' }, 'login-fix ✗ no orchestrator watching'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 3 }, 'oke-orchestrator ♫ watching 3 sessions'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 1 }, 'oke-orchestrator ♫ watching 1 session'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'resting' }, 'oke-orchestrator ☾ no session switched on'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'unwatched' }, 'oke-orchestrator ✗ not watching'],
+]
+for (const [more, line] of LINES) {
+  test(`the band line: ${line}`, () => {
+    expect(bandLine(info(more) as any)).toBe(line)
+  })
+}
+
+test('small and large rasters are square', async ($, on) => {
+  const runs: Run[] = []
+  const clock = await banded($, on, runs, info({ size: 'small' }))
+  let ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 4, rows: 2 })
+  await ui.unmount()
+  bandNow = info({ size: 'large', role: 'orchestrator', state: 'resting' })
+  await clock.advance(10_000)
+  ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 8, rows: 4 })
+  await ui.unmount()
+})
+
+test('no band outside OKe and a slow poll', async ($, on) => {
+  const runs: Run[] = []
+  const clock = await banded($, on, runs, OUTSIDE)
+  await clock.advance(40_000)  // five ticks in all
+  expect(bandRuns(runs)).toBe(1)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Raster' })).toBeFalsy()
+  expect(await texts(ui)).toEqual([])
+  await ui.unmount()
+  await clock.advance(10_000)  // the sixth asks again
+  expect(bandRuns(runs)).toBe(2)
+})
+
+test('band off draws nothing', async ($, on) => {
+  const runs: Run[] = []
+  await banded($, on, runs, info({ size: 'off' }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Raster' })).toBeFalsy()
+  expect(await texts(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('a survey has the band to itself', async ($, on) => {
+  const runs: Run[] = []
+  await banded($, on, runs, info())
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, hasSurvey: true }, surface: 'terminal' })
+  expect(await ui.find({ type: 'Raster' })).toBeFalsy()
+  expect(await texts(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('desktop draws the line alone', async ($, on) => {
+  const runs: Run[] = []
+  await banded($, on, runs, info({ state: 'resting' }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ type: 'Raster' })).toBeFalsy()
+  expect(await texts(ui)).toContain('login-fix ☾ yours (switches off)')
+  await ui.unmount()
+})
+
+test('an adopted session takes its name once', async ($, on) => {
+  const runs: Run[] = []
+  const renames: string[] = []
+  const clock = await banded($, on, runs, info(), renames)
+  await clock.advance(10_000)
+  expect(renames).toEqual(['login-fix'])
+})
+
+test('a work session OKe started keeps the name it has', async ($, on) => {
+  const runs: Run[] = []
+  const renames: string[] = []
+  const clock = await banded($, on, runs, info({ adopted: false }), renames)
+  await clock.advance(10_000)
+  expect(renames).toEqual([])
+})
+
+test('the band animates', async ($, on) => {
+  const runs: Run[] = []
+  const blits: any[] = []
+  on('ui.blit', (_: any, e: any) => {
+    blits.push(e)
+    return { value: {} }
+  })
+  const clock = await banded($, on, runs, info())
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, isWorking: true }, surface: 'terminal' })
+  await clock.advance(400)
+  expect(blits.length).toBeGreaterThan(0)
+  expect(blits[0].key).toBe('oke-band')
+  expect(typeof blits[0].cells).toBe('string')
+  await ui.unmount()
 })

@@ -53,6 +53,10 @@ declare module 'claude-code' {
       named: Shaped<boolean>
       /** The board rows whose message shows only its last line. */
       folded: Shaped<Record<string, boolean>>
+      /** The board mod's last `oke band --session <id> --json`; null before it, or when it failed. */
+      band: Shaped<BandInfo | null>
+      /** The name the board mod last gave this session as an adopted work session; null before. */
+      workName: Shaped<string | null>
     }
   }
 }

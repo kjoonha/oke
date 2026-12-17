@@ -3,11 +3,14 @@
 // message as it is (it folds to its last line), a held popup, the orchestrator's last message to it, its two
 // switches and a go button. A session turning waiting or stopped raises one notification. The mod also gives the
 // orchestrator's session the name the CLI says (`oke where --json`) while work.json registers it, and gives the
-// name up once another session took over. All decisions live in bin/.
+// name up once another session took over. Above the prompt of the orchestrator and of every work session it draws
+// the band (`oke band --json`): a small sprite and one line saying whether the orchestrator watches; an adopted
+// session takes the name OKe gave it. All decisions live in bin/.
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BoardHeader, BoardRow } from '../types'
+import type { BandInfo, BoardHeader, BoardRow } from '../types'
+import { BAND_BG, bandLine, cellsOf, framesOf, SPRITES } from './band'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -22,6 +25,10 @@ const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, 
 const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
 // the rows whose message shows only its last line
 const folded = atom({ plugin: 'oke', key: 'folded' } as const, {} as Record<string, boolean>, { shape: 'folded-1' })
+// this session's band at the last ask
+const band = atom({ plugin: 'oke', key: 'band' } as const, null as BandInfo | null, { shape: 'band-1' })
+// the name this session took as an adopted work session
+const workName = atom({ plugin: 'oke', key: 'workName' } as const, null as string | null, { shape: 'work-name-1' })
 
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
@@ -32,6 +39,17 @@ let sessionId: string | null = null
 // and the one a former orchestrator takes
 let where: { work: string, orchestrator_name: string, former_name: string } | null = null
 let issued: string | null = null  // the last rename asked for: it lands once the session is idle
+// the band: an ask under way; whether the last answer was no OKe session (then asked only every OUTSIDE_EVERY
+// ticks, so the many sessions OKe has nothing to do with run python seldom); the ticks skipped since
+let asking = false
+let outside = false
+let skipped = 0
+const OUTSIDE_EVERY = 6
+// the band as last drawn, for the blits: its site (null while nothing is drawn), size, body, mood and frame
+let bandId: string | null = null
+let drawn: { size: keyof typeof SPRITES, body: 'c' | 'e' } | null = null
+let busy = false
+let frame = 0
 
 const INK = { ink: '#15141b', white: '#f4f1ff', dim: '#8c88a3', accent: '#ff7edb', yellow: '#fede5d', red: '#fe4450', green: '#72f1b8' }
 const STATE_INK: Record<string, string> = { busy: INK.green, waiting: INK.yellow, stopped: INK.red, idle: INK.dim }
@@ -106,6 +124,40 @@ async function nameSession($: any, orchestrator: boolean): Promise<void> {
   }
 }
 
+/** An adopted work session takes the name OKe gave it, once: as `nameSession`, one rename pending at a time. */
+async function nameWork($: any, info: BandInfo | null): Promise<void> {
+  const want = info?.role === 'work' && info.adopted ? info.name : null
+  if (!want || want === await read($, workName) || issued === want) return
+  issued = want
+  try {
+    await $.command.run({ command: 'rename', args: want })
+    await update($, workName, () => want)
+  } catch {
+    // the session ends, or refused: the next tick asks again
+  } finally {
+    if (issued === want) issued = null
+  }
+}
+
+/** Ask `oke band --json` for this session's band into the atom; while the last answer was no OKe session, only at
+ * every OUTSIDE_EVERY-th call. */
+async function askBand($: any): Promise<void> {
+  if (!sessionId || asking) return
+  if (outside && ++skipped < OUTSIDE_EVERY) return
+  skipped = 0
+  asking = true
+  try {
+    const r = await okeRun($, ['band', '--session', sessionId, '--json'])
+    const b = r.ok ? lastJson(r.stdout) : null
+    const info: BandInfo | null = b && typeof b === 'object' && 'role' in b ? b : null
+    outside = !info?.role  // a failure counts as outside too: python missing stays missing
+    await update($, band, () => info)
+    void nameWork($, info)  // never wait here: a rename lands once the session is idle
+  } finally {
+    asking = false
+  }
+}
+
 async function notify($: any, name: string, text: string): Promise<void> {
   try {
     await $.ui.notify(`${name}: ${text}`, { title: 'OKe', key: `oke-${name}` })
@@ -160,17 +212,54 @@ async function act($: any, args: string[]): Promise<string> {
 const onOff = (on: boolean) => (on ? 'on' : 'off')
 
 export const register: Register = on => {
-  // as a session starts: learn its id; every 10 s keep the orchestrator's name right and look (while the pane is
-  // open, or always in the orchestrator's session)
+  // as a session starts: learn its id; every 10 s ask for the band, keep the orchestrator's name right and look
+  // (while the pane is open, or always in the orchestrator's session)
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     sessionId = await $.session.id()
+    void askBand($)  // the band shows from the start, not 10 s in
     $.clock.every(TICK_MS, async () => {
+      await askBand($)
       const orchestrator = await isOrchestrator($)
       if (orchestrator !== null) void nameSession($, orchestrator)  // never wait here: the looks go on meanwhile
       if (shown || orchestrator || (orchestrator === null && await read($, named))) await look($)
     })
+    // the sprite bobs every 400 ms while a turn runs, at half speed while not
+    $.clock.every(400, () => {
+      if (!bandId || !drawn) return
+      frame += 1
+      if (!busy && frame % 2) return
+      const frames = framesOf(drawn.size, busy ? 'busy' : 'idle')
+      const at = Math.floor(busy ? frame : frame / 2) % frames.length
+      void $.ui.blit({ requestId: bandId, key: 'oke-band', cells: cellsOf(frames[at]!, drawn.body) })
+        .catch(() => {})  // the band is gone meanwhile: the next draw sets it again
+    })
     return r
+  })
+
+  // the band: a sprite and one line in the orchestrator's session and every work session; nothing elsewhere
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const info = e.props.hasSurvey ? null : await read($, band)
+    if (!info || !info.role || info.size === 'off') {
+      bandId = drawn = null
+      return next(e)
+    }
+    const { Box, Text, Raster } = $.ui.resolve(e) as any
+    const line = <Text color={INK.white} wrap="truncate-end">{bandLine(info)}</Text>
+    busy = e.props.isWorking
+    // no Raster here: the line alone, and the terminal's band, if one is drawn too, keeps its blits
+    if (e.surface !== 'terminal' || !Raster) return line
+    const sprite = SPRITES[info.size]
+    drawn = { size: info.size, body: info.role === 'orchestrator' ? 'c' : 'e' }
+    bandId = e.requestId
+    const frames = framesOf(info.size, busy ? 'busy' : 'idle')
+    return (
+      <Box flexDirection="row" backgroundColor={BAND_BG}>
+        <Raster key="oke-band" columns={sprite[0]!.length} rows={sprite.length / 2}
+          cells={cellsOf(frames[0]!, drawn.body)} />
+        <Box marginLeft={1}>{line}</Box>
+      </Box>
+    )
   })
 
   // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
