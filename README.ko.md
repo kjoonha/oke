@@ -166,6 +166,8 @@ orchestrator의 줄은 `oke-orchestrator ♫ watching · 2 sessions switched on`
 
 크기는 `band_size`로 정한다. `small`(2줄), `medium`(3줄, 기본), `large`(4줄), `off`.
 
+그림은 `band_mascot`으로 고른다. `cat`(기본), `slime`, `ghost`, `bunny`, `heart`, `star`, `moon`, `coffee`, `campfire`, `rocket`, `tulip`, `sprout`, `crown`, `house`, `umbrella`, `icecream`, `bell`, `raincloud`, `note`, `robot`, `gift`, `tree`, `mushroom`. 크기마다 따로 그려서 작아도 모양이 뭉개지지 않는다. 그림은 저마다 제 색이고 orchestrator와 작업 세션에서 같다(어느 쪽인지는 옆 문구가 말해 준다). 세션이 일하는 동안 더 빨리 움직인다.
+
 ## 예약 실행
 
 `/oke:automate`는 프롬프트를 일정에 맞춰 돌린다(매일 아침, 2시간마다, 매주...). 무엇을, 어디서, 얼마나 자주 할지 묻고 crontab(Linux, macOS)이나 작업 스케줄러(Windows)에 등록한다. 그 시각마다 그 폴더에서 저장한 프롬프트로 백그라운드 Claude Code 세션이 뜬다.
@@ -178,13 +180,15 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 {
   "ask_wait_seconds": 300,
   "permission_mode": null,
-  "band_size": "medium"
+  "band_size": "medium",
+  "band_mascot": "cat"
 }
 ```
 
 - `ask_wait_seconds`: 세션이 팝업을 내게 보여 주기 전에 orchestrator를 위해 붙잡아 두는 시간(초). 최대 300초이고, 더 크면 300으로 줄어든다.
 - `permission_mode`: 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정을 따른다.
 - `band_size`: `small`, `medium`, `large`, `off`. [밴드](#밴드) 참고.
+- `band_mascot`: [밴드](#밴드)에 있는 이름 중 하나. 모르는 이름이면 고양이가 나온다.
 
 ## 개인정보와 비용
 

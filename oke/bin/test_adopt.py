@@ -330,6 +330,7 @@ class AdoptTest(WorkBase):
 
     def test_load_config_band_size_default(self):
         self.assertEqual(core.load_config()["band_size"], "medium")
+        self.assertEqual(core.load_config()["band_mascot"], "cat")
 
 
 class AdoptCommandTest(unittest.TestCase):

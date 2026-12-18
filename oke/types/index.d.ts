@@ -33,6 +33,8 @@ export type BandInfo = {
   /** The orchestrator's band: how many sessions have a switch on. */
   watched: number
   size: 'small' | 'medium' | 'large' | 'off'
+  /** Who the band shows (`band_mascot`): one of hooks/band.ts's MASCOTS. */
+  mascot: string
 }
 
 /** The board's top line: whether an orchestrator runs and watches, and the switches of new sessions. */

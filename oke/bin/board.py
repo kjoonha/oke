@@ -125,15 +125,21 @@ def board():
 
 
 BAND_SIZES = ("small", "medium", "large", "off")
+# hooks/band.ts draws them
+MASCOTS = ("cat", "slime", "ghost", "bunny", "heart", "star", "moon", "coffee",
+           "campfire", "rocket", "tulip", "sprout", "crown", "house", "umbrella", "icecream",
+           "bell", "raincloud", "note", "robot", "gift", "tree", "mushroom")
 
 
 def band(session_id):
     """One session's band: who it is to the orchestrator and whether it is watched. Reads work.json and the watch
     heartbeat only (every session's mod asks every few seconds), never `claude agents`."""
     data = work.load_work()
-    size = core.load_config().get("band_size")
+    config = core.load_config()
+    size, mascot = config.get("band_size"), config.get("band_mascot")
     out = {"role": None, "name": None, "adopted": False, "state": None, "before": False, "after": False,
-           "watched": 0, "size": size if size in BAND_SIZES else "medium"}
+           "watched": 0, "size": size if size in BAND_SIZES else "medium",
+           "mascot": mascot if mascot in MASCOTS else "cat"}
     if not session_id:
         return out
     beating = watch.watching(data)

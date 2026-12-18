@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { bandLine } from './band'
+import { bandLine, cellsOf, framesOf, MASCOTS } from './band'
 
 type Run = { argv: readonly string[] }
 
@@ -17,7 +17,7 @@ const NAMES = { orchestrator_name: 'orch-from-cli', former_name: 'former-from-cl
 let renameHangs = false  // a rename waits for the session to go idle: here it never does
 const info = (more: Record<string, any> = {}) =>
   ({ role: 'work', name: 'login-fix', adopted: true, state: 'watching', before: true, after: false, watched: 0,
-     size: 'medium', ...more })
+     size: 'medium', mascot: 'cat', ...more })
 const OUTSIDE = info({ role: null, name: null, adopted: false, state: null })
 let sidNow = 'sid-1'  // what $.session.id() answers: a /clear changes it
 let bandNow: any = OUTSIDE  // what `oke band --json` answers: no OKe session unless a test says
@@ -316,11 +316,16 @@ for (const [more, line] of LINES) {
   })
 }
 
-test('small and large rasters are square', async ($, on) => {
+test('the raster takes the mascot\'s size: small, large, and another mascot', async ($, on) => {
   const runs: Run[] = []
   const clock = await banded($, on, runs, info({ size: 'small' }))
   let ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 4, rows: 2 })
+  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 5, rows: 2 })
+  await ui.unmount()
+  bandNow = info({ size: 'medium', mascot: 'heart' })
+  await clock.advance(10_000)
+  ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 7, rows: 3 })
   await ui.unmount()
   bandNow = info({ size: 'large', role: 'orchestrator', state: 'resting' })
   await clock.advance(10_000)
@@ -509,4 +514,34 @@ test('after a /clear the band asks for the new session id', async ($, on) => {
   await clock.advance(10_000)
   expect(okeArgs(runs)).toContain('band --session sid-2 --json')
   sidNow = 'sid-1'
+})
+
+const ROWS = { small: 4, medium: 6, large: 8 } as const
+for (const [mascot, sizes] of Object.entries(MASCOTS)) {
+  test(`${mascot}: each size two frames of one shape, near square, only known pixels`, () => {
+    for (const [size, frames] of Object.entries(sizes)) {
+      const width = frames[0][0]!.length
+      expect(frames.length).toBe(2)
+      for (const frame of frames) {
+        expect(frame.length).toBe(ROWS[size as keyof typeof ROWS])
+        for (const line of frame) {
+          expect(line.length).toBe(width)
+          expect(/^[.ckwmoygtbsv]+$/.test(line)).toBe(true)
+        }
+      }
+      expect(width <= frames[0].length + 1 && width >= frames[0].length).toBe(true)
+    }
+  })
+}
+
+test('an unknown mascot draws the cat', () => {
+  expect(framesOf('dragon', 'medium')).toBe(MASCOTS.cat.medium)
+})
+
+test('a mascot keeps its own colors, and an unknown one takes the cat\'s', () => {
+  const words = (b64: string) => new Uint32Array(Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer)
+  const heart = words(cellsOf(['cc', 'cc'], 'heart'))
+  expect([heart[1], heart[2]]).toEqual([0xff4d6d, 0xff4d6d])
+  expect(cellsOf(['cc', 'cc'], 'dragon')).toBe(cellsOf(['cc', 'cc'], 'cat'))
+  expect(cellsOf(['cc', 'cc'], 'heart')).not.toBe(cellsOf(['cc', 'cc'], 'star'))
 })

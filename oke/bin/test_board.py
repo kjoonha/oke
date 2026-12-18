@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import time
 import unittest
 
@@ -177,12 +178,22 @@ class TestBand(BoardBase):
         self.orchestrate()
         got = board.band("s-nobody")
         self.assertEqual(got, {"role": None, "name": None, "adopted": False, "state": None, "before": False,
-                               "after": False, "watched": 0, "size": "medium"})
+                               "after": False, "watched": 0, "size": "medium", "mascot": "cat"})
 
     def test_band_size(self):
         for value, want in (("off", "off"), ("small", "small"), ("large", "large"), ("huge", "medium"), (3, "medium")):
             core.write_json_atomic(os.path.join(core.oke_home(), "config.json"), {"band_size": value})
             self.assertEqual(board.band("s-x")["size"], want)
+
+    def test_band_mascot(self):
+        for value, want in (("heart", "heart"), ("crown", "crown"), ("disco", "cat"), ("dragon", "cat"), (None, "cat"), (3, "cat")):
+            core.write_json_atomic(os.path.join(core.oke_home(), "config.json"), {"band_mascot": value})
+            self.assertEqual(board.band("s-x")["mascot"], want)
+
+    def test_band_mascots_match_the_mod(self):
+        ts = open(os.path.join(os.path.dirname(__file__), "..", "hooks", "band.ts"), encoding="utf-8").read()
+        line = next(l for l in ts.splitlines() if l.startswith("export type Mascot ="))
+        self.assertEqual(sorted(re.findall(r"'(\w+)'", line)), sorted(board.MASCOTS))
 
     def test_band_lists_no_agents(self):
         self.session("a", before=True)

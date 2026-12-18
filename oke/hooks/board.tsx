@@ -10,7 +10,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { BandInfo, BoardHeader, BoardRow } from '../types'
-import { BAND_BG, bandLine, cellsOf, framesOf, SPRITES } from './band'
+import { BAND_BG, bandLine, type BandSize, cellsOf, framesOf } from './band'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
@@ -47,9 +47,9 @@ let outside = false
 let skipped = 0
 let adopting = false
 const OUTSIDE_EVERY = 6
-// the band as last drawn, for the blits: its site (null while nothing is drawn), size, body, mood and frame
+// the band as last drawn, for the blits: its site (null while nothing is drawn), size and mascot
 let bandId: string | null = null
-let drawn: { size: keyof typeof SPRITES, body: 'c' | 'e' } | null = null
+let drawn: { mascot: string, size: BandSize } | null = null
 let busy = false
 let frame = 0
 
@@ -244,9 +244,9 @@ export const register: Register = on => {
       if (!bandId || !drawn) return
       frame += 1
       if (!busy && frame % 2) return
-      const frames = framesOf(drawn.size, busy ? 'busy' : 'idle')
+      const frames = framesOf(drawn.mascot, drawn.size)
       const at = Math.floor(busy ? frame : frame / 2) % frames.length
-      void $.ui.blit({ requestId: bandId, key: 'oke-band', cells: cellsOf(frames[at]!, drawn.body) })
+      void $.ui.blit({ requestId: bandId, key: 'oke-band', cells: cellsOf(frames[at]!, drawn.mascot) })
         .catch(() => {})  // the band is gone meanwhile: the next draw sets it again
     })
     return r
@@ -284,14 +284,14 @@ export const register: Register = on => {
     busy = e.props.isWorking
     // no Raster here: the line alone, and the terminal's band, if one is drawn too, keeps its blits
     if (e.surface !== 'terminal' || !Raster) return line
-    const sprite = SPRITES[info.size]
-    drawn = { size: info.size, body: info.role === 'orchestrator' ? 'c' : 'e' }
+    drawn = { mascot: info.mascot, size: info.size }
     bandId = e.requestId
-    const frames = framesOf(info.size, busy ? 'busy' : 'idle')
+    const frames = framesOf(info.mascot, info.size)
+    const sprite = frames[0]
     return (
       <Box flexDirection="row" backgroundColor={BAND_BG}>
         <Raster key="oke-band" columns={sprite[0]!.length} rows={sprite.length / 2}
-          cells={cellsOf(frames[0]!, drawn.body)} />
+          cells={cellsOf(frames[0]!, info.mascot)} />
         <Box marginLeft={1}>{line}</Box>
       </Box>
     )

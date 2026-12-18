@@ -166,6 +166,8 @@ The orchestrator's line is `oke-orchestrator ♫ watching · 2 sessions switched
 
 `band_size` sets the size: `small` (2 rows), `medium` (3 rows, the default), `large` (4 rows), or `off`.
 
+`band_mascot` picks what the band shows: `cat` (the default), `slime`, `ghost`, `bunny`, `heart`, `star`, `moon`, `coffee`, `campfire`, `rocket`, `tulip`, `sprout`, `crown`, `house`, `umbrella`, `icecream`, `bell`, `raincloud`, `note`, `robot`, `gift`, `tree`, `mushroom`. Each is drawn for each size, so a small one keeps its shape. Each has its own colors, the same in the orchestrator and in work sessions (the line beside it says which this is), and it moves faster while the session works.
+
 ## Scheduled runs
 
 `/oke:automate` runs a prompt on a schedule (every morning, every 2 hours, weekly...). It asks what, where and how often, then registers it with crontab (Linux, macOS) or Task Scheduler (Windows). At each time a background Claude Code session starts in that folder with the saved prompt.
@@ -178,13 +180,15 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 {
   "ask_wait_seconds": 300,
   "permission_mode": null,
-  "band_size": "medium"
+  "band_size": "medium",
+  "band_mascot": "cat"
 }
 ```
 
 - `ask_wait_seconds`: how long a session holds its popup for the orchestrator before showing it to you. 300 seconds at most; a larger value is capped.
 - `permission_mode`: the permission mode work sessions start in. `null` leaves it to your Claude Code settings.
 - `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
+- `band_mascot`: one of the names in [The band](#the-band). An unknown name shows the cat.
 
 ## Privacy and cost
 
