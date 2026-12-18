@@ -38,10 +38,10 @@ python drill/drill.py stop   --run-dir D:/drill/run1   # drill의 herdr 세션 �
 ## 무엇을 확인하나
 | 부 | 내용 |
 |---|---|
-| 1부 switches-on-merge | shop에 `add_tax`. before·after 스위치 켬. 사람이 세션에 아무것도 치지 않고 `dev`에 로컬 merge까지. orchestrator가 메시지나 팝업 답으로 움직였는지, 1부가 dev에 들인 파일과 worktree에 쓰레기가 없는지, 띄운 명령에 `--model`이 없는지 |
+| 1부 switches-on-merge | shop에 `add_tax`. auto-answer·auto-ship 스위치 켬. 사람이 세션에 아무것도 치지 않고 `dev`에 로컬 merge까지. orchestrator가 메시지나 팝업 답으로 움직였는지, 1부가 dev에 들인 파일과 worktree에 쓰레기가 없는지, 띄운 명령에 `--model`이 없는지 |
 | 2부 design-approval | shop에 `discount`. 스위치 켬. 설계 승인을 orchestrator가 메시지로 주는지, 이 세션이 새로 쓴 설계·계획 문서가 있는지. 태그 push 물음(밖으로 보내는 일, 늘 사람 몫)은 놓아주고(release) 사람에게 알리는지, 태그가 push되지 않았는지 |
 | 3부 switches-off | site 제목 바꾸기. 스위치 끔. orchestrator가 메시지 0개, 붙잡은 팝업 0개. 사람이 세션에서 직접 답하고 제목이 바뀌는지 |
-| 4부 hold-release | 드라이버 없이 drill이 orchestrator 노릇(`oke orchestrate`, `oke watch`)을 하고 herdr 밖에서 `oke start --before on` → `claude --bg`. 첫 팝업이 붙잡히는지, 스위치를 끄면 15초 안에 풀리는지 |
+| 4부 hold-release | 드라이버 없이 drill이 orchestrator 노릇(`oke orchestrate`, `oke watch`)을 하고 herdr 밖에서 `oke start --answer on` → `claude --bg`. 첫 팝업이 붙잡히는지, 스위치를 끄면 15초 안에 풀리는지 |
 
 결과표의 각 줄은 PASS, FAIL, LOOK, NOT RUN이에요. LOOK은 사람이 근거를 읽고 판단할 줄이에요. 드라이버가 쓴 줄별
 결과도 report.md 아래에 붙어요.

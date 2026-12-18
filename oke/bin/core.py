@@ -53,6 +53,7 @@ def load_config():
         "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
         "band_size": "medium",  # how much of the screen the board band takes
         "band_mascot": "cat",  # who the band shows: board.MASCOTS
+        "theme": "default",  # the colors of the board and the band's line: board.THEMES
     }
     user = read_json(os.path.join(oke_home(), "config.json"), {})
     if isinstance(user, dict):

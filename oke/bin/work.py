@@ -14,10 +14,11 @@ import runtime_bg
 import runtime_herdr
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-SWITCHES = ("before", "after")
+SWITCHES = ("answer", "ship")  # answer: the orchestrator answers a session up to its handoff; ship: the handoff
+FORMER_SWITCHES = {"before": "answer", "after": "ship"}  # their names until 1.x, still read from work.json
 ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
-FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up  # the orchestrator acts before the handoff, and at and after it
-RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "before", "after",
+FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up
+RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "answer", "ship",
                  "started")
 
 
@@ -42,7 +43,7 @@ def orchestrator_dir():
 
 
 def default_work():
-    return {"orchestrator": None, "defaults": {"before": False, "after": False}, "sessions": {}}
+    return {"orchestrator": None, "defaults": {"answer": False, "ship": False}, "sessions": {}}
 
 
 def load_work():
@@ -50,6 +51,12 @@ def load_work():
     saved = core.read_json(work_path(), {})
     if isinstance(saved, dict):
         data.update(saved)
+    for record in [data.get("defaults")] + list((data.get("sessions") or {}).values()):
+        if isinstance(record, dict):
+            for old, new in FORMER_SWITCHES.items():  # a file from before the rename; a new name already there wins
+                was = record.pop(old, None)
+                if new not in record and isinstance(was, bool):
+                    record[new] = was
     defaults = default_work()["defaults"]
     if isinstance(data.get("defaults"), dict):
         defaults.update((k, v) for k, v in data["defaults"].items() if k in SWITCHES and isinstance(v, bool))
@@ -81,10 +88,10 @@ def new_record(data, **fields):
 
 
 def set_switch(name, which, on):
-    """Switch `which` (before or after the handoff) of session `name`; `name=None` changes the default of new
-    sessions."""
+    """Switch `which` (answer: up to the handoff; ship: the handoff itself) of session `name`; `name=None`
+    changes the default of new sessions."""
     if which not in SWITCHES:
-        raise WorkError("a switch is before or after")
+        raise WorkError("a switch is answer or ship")
     if not isinstance(on, bool):
         raise WorkError("a switch is on or off")
     with core.locked("work"):

@@ -47,6 +47,14 @@ class BoardBase(WorkBase):
                 for e in entries:
                     f.write(json.dumps(e, ensure_ascii=False) + u"\n")
 
+    def orchestrate(self, beating=True):
+        with core.locked("work"):
+            data = work.load_work()
+            data["orchestrator"] = {"session": "s-o"}
+            work.save_work(data)
+        if beating:
+            watch.beat("s-o")
+
     def one(self, name="alpha"):
         return next(r for r in board.rows() if r["name"] == name)
 
@@ -69,12 +77,12 @@ class TestRows(BoardBase):
         self.assertEqual(r["state"], "idle")  # a question mark is no state of its own
 
     def test_the_switches(self):
-        work.set_switch(None, "after", True)
-        self.session("a", before=True)
+        work.set_switch(None, "ship", True)
+        self.session("a", answer=True)
         self.session("b", runtime="herdr")
         a, b = board.rows()
-        self.assertEqual((a["before"], a["after"], a["runtime"]), (True, True, "bg"))
-        self.assertEqual((b["before"], b["after"], b["runtime"]), (False, True, "herdr"))
+        self.assertEqual((a["answer"], a["ship"], a["runtime"]), (True, True, "bg"))
+        self.assertEqual((b["answer"], b["ship"], b["runtime"]), (False, True, "herdr"))
 
     def test_a_held_popup(self):
         self.session(status="busy")
@@ -82,74 +90,109 @@ class TestRows(BoardBase):
         self.assertEqual(self.one()["held"], "Which color?")
         self.session("beta", status="waiting", waiting="permission prompt")
         held.open_ask("beta", "permission", {"tool_name": "Bash", "tool_input": {"command": "x"}})
-        self.assertEqual(self.one("beta")["held"], "Bash wants permission")
+        self.assertEqual(self.one("beta")["held"], "Bash: x")
         self.session("gamma")
         self.assertIsNone(self.one("gamma")["held"])
+
+    def test_a_held_permission_names_what_it_would_run(self):
+        self.session(status="waiting", waiting="permission prompt")
+        held.open_ask("alpha", "permission", {"tool_name": "Bash",
+                                             "tool_input": {"command": "npm install csv-stringify\nnpm test"}})
+        self.assertEqual(self.one()["held"], "Bash: npm install csv-stringify")
+        self.session("beta", status="waiting", waiting="permission prompt")
+        held.open_ask("beta", "permission", {"tool_name": "Edit", "tool_input": {"file_path": "src/app.py"}})
+        self.assertEqual(self.one("beta")["held"], "Edit: src/app.py")
+        self.session("gamma", status="waiting", waiting="permission prompt")
+        held.open_ask("gamma", "permission", {"tool_name": "WebFetch", "tool_input": {}})
+        self.assertEqual(self.one("gamma")["held"], "WebFetch wants permission")
 
     def test_the_orchestrators_last_message_by_message_or_answer(self):
         self.session(entries=[peer("oke-orchestrator", u"Approved.\nGo on.", "2026-12-16T02:00:00.000Z"),
                               peer("someone", "hi", "2026-12-16T03:00:00.000Z")])
         self.assertEqual(self.one()["orchestrator_said"], u"Approved.")
+        self.assertIsInstance(self.one()["said_at"], float)  # when, so the board can say how long ago
         ask = held.open_ask("alpha", "permission", {})
+        before = time.time()
         work.answer("alpha", ask, "allow")  # now: later than the message
         self.assertEqual(self.one()["orchestrator_said"], u"answered a held popup: allow")
+        self.assertGreaterEqual(self.one()["said_at"], before - 1)
         ask = held.open_ask("alpha", "permission", {})
         work.release("alpha", ask)
         self.assertEqual(self.one()["orchestrator_said"], u"released a held popup to you")
         self.session("beta")
         self.assertIsNone(self.one("beta")["orchestrator_said"])
+        self.assertIsNone(self.one("beta")["said_at"])
 
 
 class TestHeader(BoardBase):
     def test_header(self):
         self.session()
         self.assertEqual(board.header(), {"orchestrator": "none", "watching": False,
-                                          "defaults": {"before": False, "after": False}})
+                                          "defaults": {"answer": False, "ship": False},
+                                          "theme": "default", "mascot": "cat"})
         with core.locked("work"):
             data = work.load_work()
             data["orchestrator"] = {"session": "s-o"}
             work.save_work(data)
-        work.set_switch(None, "before", True)
+        work.set_switch(None, "answer", True)
         self.agents.append(live("whatever-name", "s-o", "busy"))
         self.fake_agents(self.agents)
         watch.beat("s-o")
         self.assertEqual(board.header(), {"orchestrator": "alive", "watching": True,
-                                          "defaults": {"before": True, "after": False}})
+                                          "defaults": {"answer": True, "ship": False},
+                                          "theme": "default", "mascot": "cat"})
+
+    def test_the_theme_and_the_mascot_come_from_config(self):
+        for value, want in (("claude", "claude"), ("plain", "plain"), ("light", "light"), ("mascot", "mascot"),
+                            ("neon", "default"), (3, "default"), (None, "default")):
+            core.write_json_atomic(os.path.join(core.oke_home(), "config.json"), {"theme": value, "band_mascot": "slime"})
+            self.assertEqual((board.header()["theme"], board.header()["mascot"]), (want, "slime"))
+            self.assertEqual(board.band("s-x")["theme"], want)
+
+    def test_each_row_says_whose_turn_it_is(self):
+        self.orchestrate()
+        self.session("busy-one", "busy", answer=True)
+        self.session("gone", None, answer=True)
+        self.session("asks-you", "waiting", "permission prompt", answer=True)  # a popup not held: always yours
+        self.session("held-one", "waiting", "permission prompt", answer=True)
+        held.open_ask("held-one", "permission", {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.session("yours-idle", "idle")  # switches off: nobody else answers it
+        self.session("orch-idle", "idle", answer=True)  # its turn ended: the orchestrator says what is next
+        got = dict((r["name"], r["group"]) for r in board.rows())
+        self.assertEqual(got, {"busy-one": "working", "gone": "done", "asks-you": "needs_you",
+                               "held-one": "orchestrator", "yours-idle": "needs_you", "orch-idle": "orchestrator"})
+
+    def test_with_no_watch_running_everything_waiting_is_yours(self):
+        self.orchestrate(beating=False)
+        self.session("orch-idle", "idle", answer=True)
+        self.assertEqual(self.one("orch-idle")["group"], "needs_you")
 
     def test_board_cli(self):
-        self.session(entries=[assistant("m", text("Design written.\n\nShall I?"))], before=True)
+        self.session(entries=[assistant("m", text("Design written.\n\nShall I?"))], answer=True)
         self.assertEqual(self.cli("board", "--json"), 0)
         got = json.loads(self.out)
         self.assertEqual(got["header"]["orchestrator"], "none")
         self.assertEqual([(r["name"], r["state"]) for r in got["rows"]], [("alpha", "idle")])
         self.assertEqual(self.cli("board"), 0)
-        self.assertIn("orchestrator: none (not watching)   new sessions: before off, after off", self.out)
+        self.assertIn("orchestrator: none (not watching)   new sessions: answer off, ship off", self.out)
         # the last message as it is, every line
-        self.assertIn("alpha  idle  before on  after off\n    Design written.\n    \n    Shall I?", self.out)
+        self.assertIn("alpha  idle  answer on  ship off\n    Design written.\n    \n    Shall I?", self.out)
 
 
 class TestBand(BoardBase):
-    def orchestrate(self, beating=True):
+    def switches(self, name, answer, ship):
         with core.locked("work"):
             data = work.load_work()
-            data["orchestrator"] = {"session": "s-o"}
-            work.save_work(data)
-        if beating:
-            watch.beat("s-o")
-
-    def switches(self, name, before, after):
-        with core.locked("work"):
-            data = work.load_work()
-            data["sessions"][name]["before"] = before
-            data["sessions"][name]["after"] = after
+            data["sessions"][name]["answer"] = answer
+            data["sessions"][name]["ship"] = ship
             work.save_work(data)
 
     def test_band_work_states(self):
-        self.session("a", before=True, after=False)
-        self.session("b", before=False, after=False, adopted=True)
+        self.session("a", answer=True, ship=False)
+        self.session("b", answer=False, ship=False, adopted=True)
         self.orchestrate(beating=False)
         got = board.band("s-a")
-        self.assertEqual((got["role"], got["name"], got["adopted"], got["state"], got["before"], got["after"]),
+        self.assertEqual((got["role"], got["name"], got["adopted"], got["state"], got["answer"], got["ship"]),
                          ("work", "a", False, "unwatched", True, False))
         self.assertEqual(board.band("s-b")["state"], "resting")
         self.assertTrue(board.band("s-b")["adopted"])
@@ -160,9 +203,9 @@ class TestBand(BoardBase):
         self.assertEqual(board.band("s-a")["state"], "watching")
 
     def test_band_orchestrator(self):
-        self.session("a", before=True, after=False)
-        self.session("b", before=False, after=True)
-        self.session("c", before=False, after=False)
+        self.session("a", answer=True, ship=False)
+        self.session("b", answer=False, ship=True)
+        self.session("c", answer=False, ship=False)
         self.orchestrate(beating=False)
         got = board.band("s-o")
         self.assertEqual((got["role"], got["name"], got["state"], got["watched"]), ("orchestrator", None, "unwatched", 2))
@@ -177,8 +220,8 @@ class TestBand(BoardBase):
         self.session("a")
         self.orchestrate()
         got = board.band("s-nobody")
-        self.assertEqual(got, {"role": None, "name": None, "adopted": False, "state": None, "before": False,
-                               "after": False, "watched": 0, "size": "medium", "mascot": "cat"})
+        self.assertEqual(got, {"role": None, "name": None, "adopted": False, "state": None, "answer": False,
+                               "ship": False, "watched": 0, "size": "medium", "mascot": "cat", "theme": "default"})
 
     def test_band_size(self):
         for value, want in (("off", "off"), ("small", "small"), ("large", "large"), ("huge", "medium"), (3, "medium")):
@@ -196,7 +239,7 @@ class TestBand(BoardBase):
         self.assertEqual(sorted(re.findall(r"'(\w+)'", line)), sorted(board.MASCOTS))
 
     def test_band_lists_no_agents(self):
-        self.session("a", before=True)
+        self.session("a", answer=True)
         self.orchestrate()
 
         def boom(*args, **kwargs):

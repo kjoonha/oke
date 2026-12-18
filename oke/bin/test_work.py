@@ -8,9 +8,26 @@ from worktestutil import WorkBase, row
 
 class TestWork(WorkBase):
     def test_defaults_when_no_file(self):
-        self.assertEqual(work.load_work()["defaults"], {"before": False, "after": False})
+        self.assertEqual(work.load_work()["defaults"], {"answer": False, "ship": False})
         self.assertEqual(work.load_work()["sessions"], {})
         self.assertIsNone(work.load_work()["orchestrator"])
+
+    def test_switches_saved_under_their_old_names_carry_over(self):
+        # before 1.x the switches were `before` (now answer) and `after` (now ship)
+        core.write_json_atomic(work.work_path(), {
+            "orchestrator": None, "defaults": {"before": True, "after": False},
+            "sessions": {"a": {"request": "r", "before": False, "after": True},
+                         "b": {"request": "r", "before": True, "answer": False}}})
+        data = work.load_work()
+        self.assertEqual(data["defaults"], {"answer": True, "ship": False})
+        self.assertEqual((work.switch_of(data, "a", "answer"), work.switch_of(data, "a", "ship")), (False, True))
+        self.assertFalse(work.switch_of(data, "b", "answer"))  # a new name already there wins
+        self.assertNotIn("before", data["sessions"]["a"])
+        work.set_switch("a", "answer", True)  # a save writes the new names only
+        saved = core.read_json(work.work_path(), {})
+        self.assertEqual(saved["defaults"], {"answer": True, "ship": False})
+        self.assertEqual({k: saved["sessions"]["a"].get(k) for k in ("answer", "ship", "before", "after")},
+                         {"answer": True, "ship": True, "before": None, "after": None})
 
     def add(self, name):
         with core.locked("work"):
@@ -19,19 +36,19 @@ class TestWork(WorkBase):
             work.save_work(data)
 
     def test_switches_default_and_override(self):
-        work.set_switch(None, "before", True)
+        work.set_switch(None, "answer", True)
         self.add("a")
         data = work.load_work()
-        self.assertTrue(work.switch_of(data, "a", "before"))
-        self.assertFalse(work.switch_of(data, "a", "after"))
+        self.assertTrue(work.switch_of(data, "a", "answer"))
+        self.assertFalse(work.switch_of(data, "a", "ship"))
         self.assertTrue(work.any_switch(data, "a"))
-        work.set_switch("a", "before", False)
-        work.set_switch("a", "after", True)
+        work.set_switch("a", "answer", False)
+        work.set_switch("a", "ship", True)
         data = work.load_work()
-        self.assertFalse(work.switch_of(data, "a", "before"))
-        self.assertTrue(work.switch_of(data, "a", "after"))
-        self.assertEqual(data["defaults"], {"before": True, "after": False})
-        work.set_switch("a", "after", False)
+        self.assertFalse(work.switch_of(data, "a", "answer"))
+        self.assertTrue(work.switch_of(data, "a", "ship"))
+        self.assertEqual(data["defaults"], {"answer": True, "ship": False})
+        work.set_switch("a", "ship", False)
         self.assertFalse(work.any_switch(work.load_work(), "a"))
 
     def test_switch_rejects_bad_values(self):
@@ -39,12 +56,12 @@ class TestWork(WorkBase):
         with self.assertRaises(work.WorkError):
             work.set_switch("a", "middle", True)
         with self.assertRaises(work.WorkError):
-            work.set_switch("a", "before", "yes")
+            work.set_switch("a", "answer", "yes")
         with self.assertRaises(work.WorkError):
-            work.set_switch("nobody", "before", True)
+            work.set_switch("nobody", "answer", True)
 
     def test_unknown_session_has_no_switch_on(self):
-        work.set_switch(None, "before", True)
+        work.set_switch(None, "answer", True)
         self.assertFalse(work.any_switch(work.load_work(), "nobody"))
 
     def test_get_session_unknown(self):
@@ -121,22 +138,22 @@ class TestCli(WorkBase):
 
     def test_switch_command(self):
         self.add("a")
-        self.assertEqual(self.cli("switch", "--default", "before", "on"), 0, self.err)
-        self.assertEqual(self.cli("switch", "a", "after", "on"), 0, self.err)
+        self.assertEqual(self.cli("switch", "--default", "answer", "on"), 0, self.err)
+        self.assertEqual(self.cli("switch", "a", "ship", "on"), 0, self.err)
         self.assertEqual(self.cli("switch", "a"), 0)
-        self.assertEqual(self.out.strip(), "before off, after on")
+        self.assertEqual(self.out.strip(), "answer off, ship on")
         self.assertEqual(self.cli("switch", "--default"), 0)
-        self.assertEqual(self.out.strip(), "before on, after off")
-        self.assertEqual(self.cli("switch", "a", "after", "maybe"), 1)
+        self.assertEqual(self.out.strip(), "answer on, ship off")
+        self.assertEqual(self.cli("switch", "a", "ship", "maybe"), 1)
         self.assertIn("on or off", self.err)
         self.assertEqual(self.cli("switch", "a", "middle", "on"), 1)
-        self.assertIn("before or after", self.err)
-        self.assertEqual(self.cli("switch", "nobody", "before", "on"), 1)
+        self.assertIn("answer or ship", self.err)
+        self.assertEqual(self.cli("switch", "nobody", "answer", "on"), 1)
         self.assertIn("unknown session: nobody", self.err)
         self.assertEqual(self.cli("switch"), 1)
         data = work.load_work()
-        self.assertEqual(data["defaults"], {"before": True, "after": False})
-        self.assertTrue(work.switch_of(data, "a", "after"))
+        self.assertEqual(data["defaults"], {"answer": True, "ship": False})
+        self.assertTrue(work.switch_of(data, "a", "ship"))
 
     def test_sessions_json(self):
         self.add("a", session="s-a")
@@ -147,12 +164,12 @@ class TestCli(WorkBase):
         self.assertTrue(out["sessions"][0]["alive"])
         self.assertFalse(out["orchestrator"]["alive"])
         self.assertEqual(self.cli("sessions"), 0)
-        self.assertIn("a  before off  after off  running  do it", self.out)
+        self.assertIn("a  answer off  ship off  running  do it", self.out)
 
     def test_oke_py_runs_cli(self):
         import oke
-        self.assertEqual(oke.main(["switch", "--default", "after", "on"]), 0)
-        self.assertTrue(work.load_work()["defaults"]["after"])
+        self.assertEqual(oke.main(["switch", "--default", "ship", "on"]), 0)
+        self.assertTrue(work.load_work()["defaults"]["ship"])
 
 
 if __name__ == "__main__":

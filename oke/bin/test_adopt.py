@@ -55,7 +55,7 @@ class AdoptTest(WorkBase):
         self.assertEqual(r["runtime"], "interactive")
         self.assertFalse(r.get("pane"))
         self.assertTrue(r["started"])
-        self.assertEqual((r["before"], r["after"]), (False, False))
+        self.assertEqual((r["answer"], r["ship"]), (False, False))
         self.assertTrue(os.path.isfile(os.path.join(work.session_dir("a"), "request.md")))
 
     def test_no_note_and_not_a_repo(self):
@@ -120,11 +120,11 @@ class AdoptTest(WorkBase):
 
     def test_again_under_the_same_name_keeps_switches(self):
         self.adopt("a", "one")
-        work.set_switch("a", "before", True)
+        work.set_switch("a", "answer", True)
         got = self.adopt("a", "two")
         self.assertFalse(got["replaced"])
         r = self.record()
-        self.assertEqual((r["request"], r["before"]), ("two", True))
+        self.assertEqual((r["request"], r["answer"]), ("two", True))
         self.assertIn("two", self.request_md())
 
     def test_replaces_a_stopped_adopted_record(self):

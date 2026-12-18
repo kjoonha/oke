@@ -30,10 +30,18 @@ def _last_line(text):
     return lines[-1][:LINE_MAX] if lines else u""
 
 
+PERMISSION_SUBJECT = ("command", "file_path", "notebook_path", "url", "path", "pattern")
+
+
 def _held_line(ask):
     payload = ask.get("payload") if isinstance(ask.get("payload"), dict) else {}
     if ask.get("kind") == "permission":
-        return _first_line(u"%s wants permission" % (payload.get("tool_name") or "a tool"))
+        tool = payload.get("tool_name") or "a tool"
+        given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+        for key in PERMISSION_SUBJECT:  # what it would run or touch, so the line says what is asked
+            if isinstance(given.get(key), str) and given[key].strip():
+                return _first_line(u"%s: %s" % (tool, _first_line(given[key])))
+        return _first_line(u"%s wants permission" % tool)
     for q in payload.get("questions") if isinstance(payload.get("questions"), list) else []:
         if isinstance(q, dict) and q.get("question"):
             return _first_line(q["question"])
@@ -60,11 +68,26 @@ def _last_answer(name):
 
 
 def _orchestrator_said(name, sent, sent_at):
-    """The later, by full time, of the orchestrator's last message to the session and its last popup answer."""
+    """(one line, when) of the later, by full time, of the orchestrator's last message to the session and its last
+    popup answer; (None, None) when it said neither."""
     answered_at, answered = _last_answer(name)
     if answered is not None and (sent is None or (sent_at or 0) <= answered_at):
-        return answered
-    return _first_line(sent) if sent is not None else None
+        return answered, float(answered_at)
+    return (_first_line(sent), float(sent_at) if sent_at is not None else None) if sent is not None else (None, None)
+
+
+def _group(data, name, status, asks):
+    """Whose turn it is: needs_you (only the person will answer), orchestrator (a switch is on, the watch runs and
+    the session waits on it: a held popup, or an ended turn), working (busy), done (not running)."""
+    if status == "stopped":
+        return "done"
+    if status in ("busy", "unknown"):
+        return "working"
+    if asks:
+        return "orchestrator"  # a popup is held only for a watching orchestrator
+    if status == "idle" and work.any_switch(data, name) and watch.watching(data):
+        return "orchestrator"
+    return "needs_you"  # a popup shown to the person, or an ended turn nobody else answers
 
 
 UNKNOWN = object()  # in place of the rows: the sessions could not be listed
@@ -91,11 +114,12 @@ def _row(data, name, rows):
     got = transcript.read(transcript.find(sid or record.get("session")), work.ORCHESTRATOR_NAME)
     message = got["message"]
     asks = held.pending_asks(name)
-    return {"name": name, "state": status, "waiting_for": waiting, "message": message,
+    said, said_at = _orchestrator_said(name, got["said"], got["said_at"])
+    return {"name": name, "state": status, "group": _group(data, name, status, asks), "waiting_for": waiting, "message": message,
             "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
-            "before": work.switch_of(data, name, "before"), "after": work.switch_of(data, name, "after"),
+            "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
-            "orchestrator_said": _orchestrator_said(name, got["said"], got["said_at"]), "runtime": record.get("runtime")}
+            "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime")}
 
 
 def rows(data=None, agents=None):
@@ -114,7 +138,17 @@ def header(data=None, agents=None):
         said = "unknown"
     else:
         said = "alive" if watch.status_of(watch.row_of(orch, agents)) is not None else "none"
-    return {"orchestrator": said, "watching": watch.watching(data), "defaults": dict(data["defaults"])}
+    config = core.load_config()
+    return {"orchestrator": said, "watching": watch.watching(data), "defaults": dict(data["defaults"]),
+            "theme": theme_of(config), "mascot": mascot_of(config)}
+
+
+def theme_of(config):
+    return config.get("theme") if config.get("theme") in THEMES else "default"
+
+
+def mascot_of(config):
+    return config.get("band_mascot") if config.get("band_mascot") in MASCOTS else "cat"
 
 
 def board():
@@ -125,6 +159,8 @@ def board():
 
 
 BAND_SIZES = ("small", "medium", "large", "off")
+# hooks/theme.ts colors them
+THEMES = ("default", "claude", "mascot", "plain", "light")
 # hooks/band.ts draws them
 MASCOTS = ("cat", "slime", "ghost", "bunny", "heart", "star", "moon", "coffee",
            "campfire", "rocket", "tulip", "sprout", "crown", "house", "umbrella", "icecream",
@@ -136,10 +172,10 @@ def band(session_id):
     heartbeat only (every session's mod asks every few seconds), never `claude agents`."""
     data = work.load_work()
     config = core.load_config()
-    size, mascot = config.get("band_size"), config.get("band_mascot")
-    out = {"role": None, "name": None, "adopted": False, "state": None, "before": False, "after": False,
+    size = config.get("band_size")
+    out = {"role": None, "name": None, "adopted": False, "state": None, "answer": False, "ship": False,
            "watched": 0, "size": size if size in BAND_SIZES else "medium",
-           "mascot": mascot if mascot in MASCOTS else "cat"}
+           "mascot": mascot_of(config), "theme": theme_of(config)}
     if not session_id:
         return out
     beating = watch.watching(data)
@@ -153,7 +189,7 @@ def band(session_id):
         record = data["sessions"][name]
         if isinstance(record, dict) and record.get("session") == session_id:
             out.update(role="work", name=name, adopted=record.get("adopted") is True,
-                       before=work.switch_of(data, name, "before"), after=work.switch_of(data, name, "after"))
+                       answer=work.switch_of(data, name, "answer"), ship=work.switch_of(data, name, "ship"))
             out["state"] = ("resting" if not work.any_switch(data, name)
                             else "watching" if beating else "unwatched")
             break
@@ -166,9 +202,9 @@ def _on_off(on):
 
 def text(b):
     h = b["header"]
-    out = [u"orchestrator: %s (%s)   new sessions: before %s, after %s" % (
+    out = [u"orchestrator: %s (%s)   new sessions: answer %s, ship %s" % (
         h["orchestrator"], "watching" if h["watching"] else "not watching",
-        _on_off(h["defaults"]["before"]), _on_off(h["defaults"]["after"]))]
+        _on_off(h["defaults"]["answer"]), _on_off(h["defaults"]["ship"]))]
     if not b["rows"]:
         out.append(u"no work sessions")
     for r in b["rows"]:
@@ -178,7 +214,7 @@ def text(b):
             extra += u"  [held: %s]" % r["held"]
         if r["orchestrator_said"]:
             extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
-        out.append(u"%s  %s  before %s  after %s%s" % (r["name"], state, _on_off(r["before"]), _on_off(r["after"]),
+        out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, _on_off(r["answer"]), _on_off(r["ship"]),
                                                       extra))
         out.extend(u"    " + line for line in r["message"].splitlines())  # the last message as it is
     return u"\n".join(out)

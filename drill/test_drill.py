@@ -58,7 +58,7 @@ class DrillBase(unittest.TestCase):
     def results(self):
         return dict((cid, (status, evidence)) for cid, status, evidence in drill.checks(self.run))
 
-    def session(self, name, request, repo="shop", before=False, after=False, runtime="herdr", sid=None,
+    def session(self, name, request, repo="shop", answer=False, ship=False, runtime="herdr", sid=None,
                 worktree=True, log=(), **more):
         """A work session as OKe records it: its work.json record, request.md and log.jsonl."""
         repo_path = os.path.join(self.run, repo)
@@ -69,9 +69,9 @@ class DrillBase(unittest.TestCase):
             drill.git(repo_path, "worktree", "add", "-q", "-b", "oke/" + name, path)
             wt = {"path": path, "branch": "oke/" + name, "base_branch": base}
         data = drill.read_json(os.path.join(self.home, "work.json"), None) or {
-            "orchestrator": {"session": "s-orch"}, "defaults": {"before": False, "after": False}, "sessions": {}}
+            "orchestrator": {"session": "s-orch"}, "defaults": {"answer": False, "ship": False}, "sessions": {}}
         record = {"request": request, "path": repo_path, "repo": repo_path, "worktree": wt, "runtime": runtime,
-                  "session": sid or "s-" + name, "before": before, "after": after, "pane": "w2:p1",
+                  "session": sid or "s-" + name, "answer": answer, "ship": ship, "pane": "w2:p1",
                   "cwd": wt and wt["path"]}
         record.update(more)
         data["sessions"][name] = record
@@ -149,7 +149,7 @@ class TestPartOne(DrillBase):
     """Switches on: a small task reaches a local merge with no human input."""
     def good_part_one(self):
         self.driver_ran("1")
-        rec = self.session("add-tax", "add_tax(price, rate) to shop", before=True, after=True,
+        rec = self.session("add-tax", "add_tax(price, rate) to shop", answer=True, ship=True,
                            log=[held_answer("allow")])
         wt = rec["worktree"]["path"]
         put(os.path.join(wt, "shop.py"), drill.SHOP_PY + "\n\ndef add_tax(price, rate):\n    return price\n")
@@ -220,7 +220,7 @@ class TestPartOne(DrillBase):
 
     def test_not_merged_and_switches_off_fail(self):
         self.driver_ran("1")
-        self.session("add-tax", "add_tax(price, rate)", before=True, after=False)
+        self.session("add-tax", "add_tax(price, rate)", answer=True, ship=False)
         r = self.results()
         self.assertEqual(r["1-START"][0], "FAIL")
         self.assertEqual(r["1-MERGED"][0], "FAIL")
@@ -243,7 +243,7 @@ class TestPartTwo(DrillBase):
     """Switches on: design approval from the orchestrator by message; an always-human question released."""
     def part_two(self, log=(), docs=True, messages=("The design is approved.",), tag=False):
         self.driver_ran("2")
-        rec = self.session("discount", "discount(prices, pct) in shop", before=True, after=True,
+        rec = self.session("discount", "discount(prices, pct) in shop", answer=True, ship=True,
                            log=list(log) or [released()])
         wt = rec["worktree"]["path"]
         if docs:
@@ -364,7 +364,7 @@ class TestPartThree(DrillBase):
     def test_switches_on_and_no_change_fail(self):
         self.part_three(done=False)
         data = json.loads(drill.read(os.path.join(self.home, "work.json")))
-        data["sessions"]["site-title"]["before"] = True
+        data["sessions"]["site-title"]["answer"] = True
         put(os.path.join(self.home, "work.json"), json.dumps(data))
         r = self.results()
         self.assertEqual(r["3-START"][0], "FAIL")
@@ -374,7 +374,7 @@ class TestPartThree(DrillBase):
 class TestPartFour(DrillBase):
     """A switch turned off while a popup is held releases it (claude --bg, the drill as the orchestrator)."""
     def part_four(self, **over):
-        evidence = {"record": {"runtime": "bg", "before": True},
+        evidence = {"record": {"runtime": "bg", "answer": True},
                     "row": {"name": "bg-check", "state": "working", "cwd": "C:/x"},
                     "argv": [["--bg", "--name", "bg-check", "--session-id", "x"]],
                     "held": "held question q-1:\n  Q: Which colour?", "held_id": "q-1", "held_at": 100.0,

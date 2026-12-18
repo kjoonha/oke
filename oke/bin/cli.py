@@ -27,8 +27,8 @@ def build_parser():
     s = sub.add_parser("sessions", help="the work sessions")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_sessions)
-    sw = sub.add_parser("switch", help="whether the orchestrator acts for a session before / after its handoff")
-    sw.add_argument("words", nargs="*", metavar="[name] [before|after] [on|off]")
+    sw = sub.add_parser("switch", help="whether the orchestrator answers a session (answer) and handles its handoff (ship)")
+    sw.add_argument("words", nargs="*", metavar="[name] [answer|ship] [on|off]")
     sw.add_argument("--default", action="store_true", help="the switches of new sessions")
     sw.set_defaults(func=cmd_switch)
     hk = sub.add_parser("hook", help="run one of the plugin's hooks (hook input JSON on stdin)")
@@ -41,8 +41,8 @@ def build_parser():
     group.add_argument("--request-file", metavar="FILE")
     st.add_argument("--path", metavar="P")
     st.add_argument("--worktree", choices=launch.MODES, default="auto")
-    st.add_argument("--before", choices=("on", "off"), help="the before-handoff switch (default: the default)")
-    st.add_argument("--after", choices=("on", "off"), help="the after-handoff switch (default: the default)")
+    st.add_argument("--answer", choices=("on", "off"), help="auto-answer: the orchestrator answers the session up to its handoff (default: the default)")
+    st.add_argument("--ship", choices=("on", "off"), help="auto-ship: the orchestrator handles the handoff: merge, PR or leave it (default: the default)")
     st.set_defaults(func=cmd_start)
     ad = sub.add_parser("adopt", help="hand this Claude Code session to the orchestrator as a work session")
     ad.add_argument("name")
@@ -174,10 +174,10 @@ def cmd_switch(args):
         say(", ".join("%s %s" % (w, on_off(v)) for w, v in zip(work.SWITCHES, values)))
         return 0
     if len(words) != 2:
-        return fail("use: switch <name> before|after on|off, or switch --default before|after on|off")
+        return fail("use: switch <name> answer|ship on|off, or switch --default answer|ship on|off")
     which, value = words
     if which not in work.SWITCHES:
-        return fail("a switch is before or after")
+        return fail("a switch is answer or ship")
     if value not in ("on", "off"):
         return fail("a switch is on or off")
     work.set_switch(name, which, value == "on")
@@ -198,8 +198,8 @@ def cmd_sessions(args):
     rows = []
     for name in sorted(data["sessions"]):
         record = work.get_session(data, name)
-        rows.append({"name": name, "request": record.get("request"), "before": work.switch_of(data, name, "before"),
-                     "after": work.switch_of(data, name, "after"), "alive": alive(record),
+        rows.append({"name": name, "request": record.get("request"), "answer": work.switch_of(data, name, "answer"),
+                     "ship": work.switch_of(data, name, "ship"), "alive": alive(record),
                      "path": record.get("path"), "started": record.get("started")})
     orch = {"alive": None if agents is None else work.orchestrator_alive(data, agents)}
     if args.json:
@@ -210,7 +210,7 @@ def cmd_sessions(args):
     if not rows:
         say("no work sessions")
     for r in rows:
-        say("%s  before %s  after %s  %s  %s" % (r["name"], on_off(r["before"]), on_off(r["after"]),
+        say("%s  answer %s  ship %s  %s  %s" % (r["name"], on_off(r["answer"]), on_off(r["ship"]),
                                                    {True: "running", False: "stopped", None: "unknown"}[r["alive"]],
                                                    r["request"] or ""))
     return 0
@@ -229,8 +229,8 @@ def cmd_start(args):
         except (IOError, OSError, ValueError) as e:
             return fail("cannot read %s: %s" % (args.request_file, e))
     record = launch.start(args.name, request, path=args.path, worktree=args.worktree,
-                          before=None if args.before is None else args.before == "on",
-                          after=None if args.after is None else args.after == "on")
+                          answer=None if args.answer is None else args.answer == "on",
+                          ship=None if args.ship is None else args.ship == "on")
     say("started %s%s" % (args.name, " in %s" % record["cwd"] if record.get("cwd") else ""))
     return 0
 

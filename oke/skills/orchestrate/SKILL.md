@@ -17,7 +17,7 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 ## Starting work
 
-Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--before on|off` / `--after on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort.
+Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--answer on|off` / `--ship on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort.
 
 ## Adopted sessions
 
@@ -28,9 +28,9 @@ The user can hand you a session they opened themselves (`/oke:adopt <name>`, typ
 A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), or exited.
 
 1. Look: `$OKE look <name>` shows its state, its held popups and its last message as it is. Read the user's request (`$OKE_HOME/work/<name>/request.md`, `~/.oke` when OKE_HOME is not set) and, as needed, the session's design and plan in its worktree.
-2. Act, as the user would, within the switches (`look` shows them: **before** the handoff, **after** = the handoff and what follows).
+2. Act, as the user would, within the switches (`look` shows them: **answer** = everything up to the handoff, **ship** = the handoff and what follows).
    The handoff is the end of the work: merge locally, push and open a PR, or keep the branch. A plan's "Execution Handoff"
-   (approve the plan, pick how to execute it) is before, not the handoff; never tell a session to stop at "the handoff" in words
+   (approve the plan, pick how to execute it) is under answer, not the handoff; never tell a session to stop at "the handoff" in words
    it could take for that one.
    - A plain question or a step to take: SendMessage to the session's name, with `notify_when_idle: true`. Write it as the user's answer or instruction.
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
@@ -45,13 +45,13 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
 
 ## Switches
 
-`$OKE switch <name> before|after on|off`; `$OKE switch --default before|after on|off` for new sessions; `$OKE switch <name>` prints both. "All on" means every session in `$OKE sessions --json`.
+The user sees them as **auto-answer** (`answer`: you answer the session up to its handoff) and **auto-ship** (`ship`: you handle the handoff itself); say "auto-answer" and "auto-ship" to the user. Older words for them, "before" and "after", mean the same two. `$OKE switch <name> answer|ship on|off`; `$OKE switch --default answer|ship on|off` for new sessions; `$OKE switch <name>` prints both. "All on" means every session in `$OKE sessions --json`.
 
 ## Commands
 
 ```
 $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
-$OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--before on|off] [--after on|off]
+$OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off]
 $OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release
 $OKE attach <name>           $OKE close <name>           $OKE release <name>
 ```

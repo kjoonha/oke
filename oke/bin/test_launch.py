@@ -497,24 +497,24 @@ class TestStart(LaunchBase):
         # the record is saved once the runtime knows the name; `oke switch` may run before start ends
         def slow(name, place, argv, prompt, trusted, registered=lambda: None):
             registered()
-            work.set_switch("a", "before", True)
-            work.set_switch("a", "after", True)
+            work.set_switch("a", "answer", True)
+            work.set_switch("a", "ship", True)
             return {"pane_id": "p", "agent_session": {"value": "real-sid"}}
         self.rt.start = slow
-        rec = launch.start("a", "r", path=self.git_repo("r"), before=False)
+        rec = launch.start("a", "r", path=self.git_repo("r"), answer=False)
         saved = work.load_work()["sessions"]["a"]
-        self.assertEqual((saved["before"], saved["after"]), (True, True))
+        self.assertEqual((saved["answer"], saved["ship"]), (True, True))
         self.assertEqual(saved["session"], "real-sid")
-        self.assertEqual((rec["before"], rec["session"]), (True, "real-sid"))
+        self.assertEqual((rec["answer"], rec["session"]), (True, "real-sid"))
 
     def test_switches_from_the_defaults_or_the_start(self):
-        work.set_switch(None, "before", True)
-        rec = launch.start("a", "r", path=self.git_repo("r"), after=True)
-        self.assertEqual((rec["before"], rec["after"]), (True, True))
-        rec = launch.start("b", "r", path=self.git_repo("r2"), before=False)
-        self.assertEqual((rec["before"], rec["after"]), (False, False))
+        work.set_switch(None, "answer", True)
+        rec = launch.start("a", "r", path=self.git_repo("r"), ship=True)
+        self.assertEqual((rec["answer"], rec["ship"]), (True, True))
+        rec = launch.start("b", "r", path=self.git_repo("r2"), answer=False)
+        self.assertEqual((rec["answer"], rec["ship"]), (False, False))
         with self.assertRaises(work.WorkError):
-            launch.start("c", "r", path=self.git_repo("r3"), before="yes")
+            launch.start("c", "r", path=self.git_repo("r3"), answer="yes")
 
 
 class TestFailedLook(LaunchBase):
@@ -688,15 +688,15 @@ class TestCli(LaunchBase):
         held = core.wait_lock
         core.wait_lock = lambda name, timeout: False
         self.addCleanup(setattr, core, "wait_lock", held)
-        self.assertEqual(self.cli("switch", "--default", "before", "on"), 1)
+        self.assertEqual(self.cli("switch", "--default", "answer", "on"), 1)
         self.assertEqual(self.err.strip(), "oke: lock work is held by another OKe process")
 
     def test_start_cli(self):
         repo = self.git_repo("r")
-        self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", repo, "--before", "on",
-                                  "--after", "off"), 0, self.err)
+        self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", repo, "--answer", "on",
+                                  "--ship", "off"), 0, self.err)
         rec = work.load_work()["sessions"]["a"]
-        self.assertEqual((rec["before"], rec["after"]), (True, False))
+        self.assertEqual((rec["answer"], rec["ship"]), (True, False))
         self.assertTrue(self.rt.started()[4].startswith(launch.DELEGATION))
         self.assertEqual(self.cli("start", "b", "--request", "x", "--path", repo, "--size", "small"), 1)
         self.assertEqual(self.cli("clean", "a"), 1)

@@ -30,13 +30,13 @@ class HookBase(WorkBase):
         with io.open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
             json.dump(values, f)
 
-    def session(self, name="alpha", before=True, after=False, watching=True, **fields):
+    def session(self, name="alpha", answer=True, ship=False, watching=True, **fields):
         """A work session record, the orchestrator registered, and (`watching`) its watch's heartbeat fresh."""
         with core.locked("work"):
             data = work.load_work()
             fields.setdefault("worktree", {"path": self.root, "branch": "oke/" + name})
             fields.setdefault("cwd", self.root)
-            data["sessions"][name] = work.new_record(data, session="s-" + name, before=before, after=after,
+            data["sessions"][name] = work.new_record(data, session="s-" + name, answer=answer, ship=ship,
                                                      **fields)
             data["orchestrator"] = {"session": "s-o"}
             work.save_work(data)
@@ -77,12 +77,12 @@ class HookBase(WorkBase):
 
 class TestAsk(HookBase):
     def test_passes_with_every_switch_off(self):
-        env = self.session(before=False, after=False)
+        env = self.session(answer=False, ship=False)
         self.assertIsNone(self.quick(hooks.pre_tool_use, self.ask_input(), env))
         self.assertEqual(held.pending_asks("alpha"), [])
 
     def test_either_switch_holds(self):
-        env = self.session(before=False, after=True)
+        env = self.session(answer=False, ship=True)
         self.answer_later("alpha", {"answers": {u"어떤 색?": "Red", "Which toppings?": "Ham"}})
         self.assertIsNotNone(hooks.pre_tool_use(self.ask_input(), env))
 
@@ -133,9 +133,9 @@ class TestAsk(HookBase):
 
     def test_a_switch_turned_off_while_held_releases(self):
         self.config(ask_wait_seconds=30)
-        env = self.session(before=True, after=True)
-        self.later(lambda: work.set_switch("alpha", "before", False))
-        self.later(lambda: work.set_switch("alpha", "after", False), 0.4)
+        env = self.session(answer=True, ship=True)
+        self.later(lambda: work.set_switch("alpha", "answer", False))
+        self.later(lambda: work.set_switch("alpha", "ship", False), 0.4)
         start = time.time()
         self.assertIsNone(hooks.pre_tool_use(self.ask_input(), env))
         self.assertLess(time.time() - start, 3)
@@ -277,7 +277,7 @@ class TestPermission(HookBase):
         self.assertEqual(held.pending_asks("alpha"), [])
 
     def test_passes_with_every_switch_off(self):
-        env = self.session(before=False)
+        env = self.session(answer=False)
         self.assertIsNone(self.quick(hooks.permission_request, self.perm_input(), env))
 
     def test_outside_worktree_passes_to_the_person(self):

@@ -1,7 +1,7 @@
 <h1 align="center">OKe</h1>
 
 <p align="center">
-  <a href="README.md">English</a> | <b>한국어</b>
+  <b>Claude Code 세션 여러 개를 한 번에.<br>그중 하나가 나 대신 나머지에 답한다.</b>
 </p>
 
 <p align="center">
@@ -13,188 +13,87 @@
 </p>
 
 <p align="center">
-  <b>Claude Code 세션 여러 개를 손으로 다루던 그대로.</b>
+  <a href="README.md">English</a> | <b>한국어</b>
 </p>
 
-## 무엇을 하나
+<p align="center">
+  <img src="docs/assets/hero.svg" alt="OKe orchestrator가 세션 셋을 띄우고, 한 세션의 물음에 나처럼 답한다" width="100%">
+</p>
 
-이렇게 일하고 있을지도 모른다. Claude Code 세션 몇 개를 나란히 띄운다. 작업마다 하나, 각자 자기 worktree에서. 세션 사이를 오가며 어디까지 왔는지 보고 답한다. "승인", "커밋해", "이 방향으로 다시 해봐". 세션이 많아지면 이렇게 오가는 것이 일이 된다.
+Claude Code 세션 다섯 개를 나란히 돌리면 빠를 것 같다. 하루가 탭 사이를 오가며 *"승인"*, *"응, 커밋해"*, *"A로 가"*를 치는 일로 바뀌기 전까지는. **OKe가 그 오가는 일을 대신한다.**
 
-OKe가 그 오가는 일을 대신한다.
+## ✨ 무엇을 주나
 
-- 작업마다 **Claude Code 세션 하나와 git worktree 하나**를 만들고, 요청을 넣는다.
-- 세션은 자기 맥락으로 일을 끝까지 한다. 설계, 코드, 테스트, 리뷰, 커밋, merge까지. 흐름은 [superpowers](https://github.com/obra/superpowers)를 그대로 따르고, 사람에게 묻듯 묻는다.
-- **orchestrator**(내 Claude Code 세션 하나)가 스위치를 켠 세션을 **지켜본다**. 내가 탭을 지켜보듯이. 세션이 멈춰 물으면 물음을 읽고 나처럼 답한다. 스위치를 끈 세션은 건드리지 않고, 그 세션에는 내가 직접 답한다.
-- **보드**에서 모든 세션을 한눈에 본다.
+- 🌿 **작업 하나에 세션 하나, worktree 하나.** *"로그인 버그 고치고, 따로 CSV 내보내기도 붙여"*라고 하면 세션 둘이 각자 브랜치에서 시작한다.
+- 🧭 **나처럼 답하는 대리인.** 세션이 멈춰 물으면 orchestrator가 물음을 읽고 내가 답했을 대로 답한다. 어느 세션에 답해도 되는지는 내가 정한다.
+- 🔒 **위험한 결정은 늘 내 몫.** worktree 밖을 건드리는 일, 밖으로 내보내는 일, 되돌릴 수 없는 일은 언제나 나에게 온다.
+- 👀 **한눈에.** 보드에 모든 세션이 보이고, 세션마다 작은 밴드가 지금 누가 답하는지 알려준다.
 
 작업 세션은 평범한 Claude Code 세션이다. 언제든 열어서 직접 말할 수 있고, 내 말이 먼저다.
 
-## 설치
+## 🚀 바로 시작
 
-필요한 것:
-
-- Claude Code 2.1.348 이상. OKe가 기대는 기능: `notify_when_idle`을 쓰는 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), `$.ui.notify`를 쓰는 mod(2.1.295), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
-- Python 3.8 이상
-- git
-- [superpowers](https://github.com/obra/superpowers) 플러그인. 작업 세션이 이 흐름을 따른다. 없으면 `oke start`가 설치 안내와 함께 멈춘다.
-  ```
-  claude plugin install superpowers@claude-plugins-official
-  ```
-- [herdr](https://herdr.dev) (선택). 없으면 세션이 백그라운드로 뜬다.
-
-그다음 OKe를 설치한다.
+설치:
 
 ```
+claude plugin install superpowers@claude-plugins-official
 claude plugin marketplace add kjoonha/oke
 claude plugin install oke@oke
 ```
 
-OKe는 모델과 effort를 정하지 않는다. 작업 세션은 내 Claude Code 설정을 그대로 쓴다. 바꾸고 싶으면 그 세션에서 `/model`을 친다.
+<sub>Claude Code 2.1.348 이상, Python 3.8 이상, git이 필요하다. [herdr](https://herdr.dev)는 선택이다. 있으면 세션마다 탭이 생기고, 없으면 세션은 백그라운드에서 돈다.</sub>
 
-### 0.9에서 올리는 경우
+그다음은 명령 세 개면 된다:
 
-OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없어졌다. 메모리 기능(`/oke:memory`, `/oke:hire`, PM, 학습)도 없어졌다. `~/.oke`의 옛 데이터는 그대로 둔다. OKe 1.0은 그것을 읽지 않는다. 필요 없으면 직접 지우면 된다.
+### 1. `/oke:orchestrate`: 일 맡기기
 
-## 세션 띄우기
-
-아무 Claude Code 세션에서 `/oke:orchestrate`를 친다. 그 세션이 orchestrator가 되고, 이름이 `oke-orchestrator`로 바뀐다. 그다음 하고 싶은 일을 평소 말로 한다.
+아무 Claude Code 세션에서 입력하면 그 세션이 orchestrator가 된다. 그리고 원하는 것을 내 말로 말한다.
 
 ```
-로그인 타임아웃 버그 고쳐 줘. 그리고 다른 세션으로 보고서 페이지에 CSV 내보내기를 넣어 줘.
+로그인 타임아웃 버그 고쳐 줘. 그리고 다른 세션에서 리포트 페이지에 CSV 내보내기를 붙여 줘.
 ```
 
-작업마다 세션을 하나씩, 작업 이름으로 띄운다. 일은 내가 말한 대로만 나눈다. 세션마다:
+<p align="center">
+  <img src="docs/assets/qs-orchestrate.svg" alt="요청이 orchestrator로 가고, orchestrator가 작업마다 세션 하나를 각자 브랜치에서 띄운다" width="100%">
+</p>
 
-- git 저장소 안이면 새 브랜치 `oke/<이름>`의 **자기 worktree**에서 일한다(git 밖 폴더는 그대로 쓴다).
-- 첫 지시는 이렇다. 먼저 이 일을 `oke-orchestrator`라는 세션에 맡겼고 그 세션의 메시지는 이 일에 대해 내 말과 같으며 내가 직접 한 말이 먼저라는 한 줄, 그다음 내 요청 그대로.
+작업마다 Claude Code 세션 하나와 worktree 하나가 생긴다. 새 브랜치 `oke/<이름>` 위에서. OKe는 내가 말한 대로만 일을 나눈다.
 
-세션이 뜨는 곳:
+### 2. `/oke:board`: 한눈에 보고, 누가 답할지 고르기
 
-| orchestrator가 도는 곳 | 작업 세션이 뜨는 곳 |
+<p align="center">
+  <img src="docs/assets/qs-board.svg" alt="보드: 세션을 나를 기다림, orchestrator 차례, 일하는 중으로 묶어 한 줄씩" width="100%">
+</p>
+
+세션을 "지금 누구 차례인가"로 묶는다. **나를 기다리는 세션**이 맨 위, 그다음 orchestrator가 답하는 중인 세션, 일하는 중인 세션. 세션마다 한 줄이고, 펼치면 메시지 전체가 보인다.
+
+스위치 두 개가 orchestrator가 그 세션에 무엇을 대신할지 정한다. **auto-answer**를 켜면 접근 방식과 계획부터 중간에 생긴 물음까지, 내가 했을 대로 답한다. **auto-ship**을 켜면 마무리까지 맡는다. merge, 또는 push하고 PR 열기. 둘 다 꺼진 채로 시작하니, 하나를 켜기 전까지는 아무 일도 하지 않는다. **go**를 누르면 그 세션으로 바로 간다. 보드 색은 `~/.oke/config.json`의 `"theme"`으로 고른다.
+
+### 3. `/oke:adopt`: 이미 시작한 세션 넘기기
+
+<p align="center">
+  <img src="docs/assets/qs-adopt.svg" alt="돌고 있는 세션에서 /oke:adopt login-fix로 넘기면, 프롬프트 위 밴드가 orchestrator가 지켜본다고 알려 준다" width="100%">
+</p>
+
+내가 직접 연 세션에서 일하던 중인가? 그 세션에서 `/oke:adopt <이름> [orchestrator에게 남길 말]`을 입력한다. 세션은 그 자리 그대로다. 다시 시작하지도, 새 worktree를 만들지도 않는다. 다른 세션처럼 보드 줄과 밴드가 생기고, orchestrator는 내가 거기서 지금까지 입력한 말을 읽는다.
+
+## 🐈 밴드 마스코트 고르기
+
+<p align="center">
+  <img src="docs/assets/mascots.svg" alt="밴드 마스코트 23종" width="100%">
+</p>
+
+`~/.oke/config.json`에 `"band_mascot": "rocket"`처럼 넣는다. 세션이 일하는 동안 더 빨리 움직인다.
+
+## 📖 더 보기
+
+| | |
 |---|---|
-| herdr 안 | 새 herdr 탭(포커스는 옮기지 않음), worktree의 workspace. worktree는 `~/.herdr/worktrees/<저장소>/` 아래. |
-| herdr 밖 | 백그라운드 세션(`claude --bg`). `claude agents`로 보고 `claude attach <이름>`으로 연다. worktree는 `<저장소>/.claude/worktrees/` 아래. |
+| [세션 띄우기](docs/guide.ko.md#세션-띄우기) | 세션이 어디서 도는지, worktree, 닫기 |
+| [돌고 있는 세션 넘기기](docs/guide.ko.md#돌고-있는-세션-넘기기) | `/oke:adopt` |
+| [스위치](docs/guide.ko.md#스위치-세션에-누가-답하나) | orchestrator가 답해도 되는 것, 늘 내 몫인 것 |
+| [보드](docs/guide.ko.md#보드) · [밴드](docs/guide.ko.md#밴드) | 한눈에 보기 |
+| [예약 실행](docs/guide.ko.md#예약-실행) | `/oke:automate`: 매일 아침 프롬프트 하나 |
+| [설정](docs/guide.ko.md#설정) · [개인정보와 비용](docs/guide.ko.md#개인정보와-비용) | 나머지 |
 
-끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). herdr 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫는다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
-
-## 돌고 있는 세션 넘기기
-
-내가 직접 연 세션(일반 터미널이나 herdr 탭)에서 이미 일하던 중일 수 있다. orchestrator가 그 세션을 지켜보게 하려면 그 세션에서 이렇게 친다.
-
-```
-/oke:adopt login-fix API는 그대로 둬
-```
-
-첫 단어가 이름이고, 나머지는 orchestrator에게 남기는 메모(없어도 된다)다. 그 뒤로 이 세션은 OKe가 띄운 세션처럼 다룬다. 보드에 줄이 생기고, 스위치, 붙잡은 팝업, watch 줄이 모두 된다. 하는 일:
-
-- 이 일을 `oke-orchestrator`에 맡겼다는 말을 내 말로 세션에 전한다. 내 말이 먼저인 것은 그대로다.
-- orchestrator가 나처럼 판단하는 데 필요한 것을 `~/.oke/work/<이름>/`의 `request.md`에 적는다. 내 메모와, 그 세션에서 지금까지 내가 친 메시지 전부(슬래시 명령과 `!` 셸 줄은 빼고).
-- 세션은 있던 자리에 그대로 있다. worktree는 생기지 않는다. 경계는 그 폴더의 git 최상위, git 밖이면 그 폴더다. 그 밖의 권한 요청은 내 몫이다.
-- 세션 이름이 `<이름>`으로 바뀐다. 스위치는 기본값(둘 다 꺼짐)으로 시작한다.
-- 세션이 따르던 흐름은 바꾸지 않는다.
-
-`/clear`를 하면 세션 id가 바뀌어 넘김이 말없이 끝난다. 같은 이름으로 `/oke:adopt`를 다시 치면, 더는 돌지 않는 넘긴 세션의 기록을 새로 바꾼다. 아직 도는 세션은 넘길 때의 이름을 그대로 두고, 다른 이름은 거절된다.
-
-넘긴 세션은 orchestrator가 될 수 없다. 그 세션에서 `/oke:orchestrate`를 치면 거절되고, 먼저 놓아줘야 한다(`oke release <이름>`).
-
-`crossSessionInbound`를 따로 정하지 않았으면 orchestrator의 메시지는 그냥 들어온다(내 컴퓨터의 세션이 보낸 것이라서). 설정에서 `accept`가 아닌 값으로 정해 두었으면 `/oke:adopt`가 이렇게 알린다. "Warning: crossSessionInbound is set, and not to "accept", for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe는 내 설정 파일을 고치지 않는다.
-
-그만두려면 orchestrator에게 "login-fix 그만 봐"라고 하거나 `oke release login-fix`를 쓴다. 세션은 계속 돌고, OKe는 놓아 준다.
-
-## superpowers 흐름
-
-흐름은 superpowers 그대로이고 OKe가 바꾸지 않는다. 세션이 일의 크기를 판단하고, 만들기 전에 설계하고, 승인을 받고, 계획을 쓰고, 일하고, 브랜치 리뷰를 받고, 끝에 어떻게 넘길지 묻는다. 넘길 때는 테스트가 통과해야 하고, 셋 중 하나를 고른다. 로컬 merge, push 후 PR, 그대로 두기. "discard"라고 하지 않으면 아무것도 버리지 않는다.
-
-## 스위치: 세션에 누가 답하나
-
-세션마다 스위치가 두 개 있고, 각각 켜짐/꺼짐이다.
-
-- **before**(인계 전): 접근법 고르기, 설계·계획 승인, 일하는 중 질문, 오류에서 다시 가기, worktree 안에서 끝나는 권한 요청.
-- **after**(인계와 그 뒤): 로컬 merge, push 후 PR, 그대로 두기.
-
-스위치가 켜지면 orchestrator가 그 세션을 지켜보다가 나처럼 답한다. 평문 질문은 메시지로, 팝업이나 권한 대화상자는 OKe를 거쳐서. 둘 다 꺼지면 orchestrator는 아무것도 보내지 않고 아무것도 붙잡지 않는다. 그 세션에는 내가 직접 답한다.
-
-새 세션은 기본값(둘 다 꺼짐)으로 시작한다. 기본값이나 세션 하나의 스위치는 언제든 보드에서, 또는 orchestrator에게 말로 바꾼다("login-fix는 before 켜 줘", "전부 켜").
-
-**스위치와 상관없이 늘 내가 답하는 것:**
-
-- worktree 밖을 건드리는 권한 요청(다른 폴더, 전역 설치, 설정 파일)
-- 인계가 아닌 외부 전송(웹, 이슈, 댓글, 배포)
-- 되돌릴 수 없는 일(discard, 커밋된 적 없는 파일 지우기, `reset --hard`, 강제 push)
-
-이런 것은 orchestrator가 세션의 팝업이나 대화상자를 그대로 띄우고, 어느 세션이 기다리는지 그 물음을 그대로 인용해 한 줄로 알려 준다. 보드의 **go to session**으로 세션을 열어 거기서 답한다.
-
-동작 방식: 스위치가 켜진 세션은 orchestrator가 지켜보는 동안 팝업이나 권한 대화상자를 잠시 붙잡아 둔다(최대 5분, `ask_wait_seconds`). orchestrator가 지켜보기를 멈추거나 내가 스위치를 끄면 팝업이 바로 내게 뜬다.
-
-## 보드
-
-`/oke:board`를 치면 작업 세션마다 한 줄씩 보이는 창이 열린다.
-
-- 상태. `claude agents`가 말하는 그대로다. **busy**, **idle**, **waiting**(무엇을 기다리는지, 예: "permission prompt"), **stopped**(돌지 않음), **unknown**(이번에는 세션 목록을 못 읽음)
-- 세션의 마지막 메시지, 그대로(**fold**를 누르면 마지막 줄만)
-- orchestrator를 위해 붙잡아 둔 팝업이 있으면 그것
-- orchestrator가 그 세션에 마지막으로 한 말
-- **before on / off**, **after on / off**
-- **go to session**: herdr 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄을 보여 준다.
-
-맨 윗줄에는 orchestrator가 돌며 지켜보는지와 새 세션의 스위치가 나온다. 세션이 기다리기 시작하거나 멈추면 알림이 한 번 뜬다.
-
-## orchestrator
-
-`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어가고, 앞 세션은 `oke-orchestrator`라는 이름을 내놓는다. orchestrator에서 `/clear`를 하면 세션 id가 바뀌어 역할이 말없이 끝난다. `/clear` 뒤에는 `/oke:orchestrate`를 다시 친다. 감독자가 아니라 내 대리인이다.
-
-사람에게 말하듯 말한다.
-
-- "이 세 개를 따로 띄워 줘."
-- "전부 main 위로 rebase하라고 해."
-- "다들 뭐 하고 있어?"
-- "docs 세션 스위치 켜 줘."
-
-`/oke:orchestrate`와 함께 시작해 세션 내내 도는 plugin monitor `oke watch`로 지켜본다. 지켜보는 세션이 턴을 끝내거나, 대화상자에서 기다리거나, 팝업이 붙잡히거나, 끝나면 한 줄이 와서 orchestrator를 깨운다. orchestrator는 그 세션을 읽고(`oke look <이름>`) 답하거나 내게 넘긴다.
-
-## 밴드
-
-prompt 위의 작고 움직이는 띠다. orchestrator와 모든 작업 세션에 나온다. 이 세션을 orchestrator가 지켜보는지 한눈에 알 수 있다. 높이가 정해져 있어서 세션이 늘어도 커지지 않는다. 터미널에서는 작은 캐릭터와 한 줄 글이 나오고, 다른 화면에서는 글 한 줄만 나온다. 캐릭터는 임시이고 바뀔 것이다.
-
-작업 세션의 줄은 셋 중 하나다.
-
-- `login-fix ♫ orchestrator watching · before on · after off`: 스위치가 켜져 있고 watch가 돈다.
-- `login-fix ☾ yours (switches off)`: 둘 다 꺼짐. 내가 직접 답한다.
-- `login-fix ✗ no orchestrator watching`: 스위치는 켜져 있는데 watch가 돌지 않는다.
-
-orchestrator의 줄은 `oke-orchestrator ♫ watching · 2 sessions switched on`(스위치가 켜진 채 닫힌 세션도 센다), `oke-orchestrator ☾ no session switched on`, `oke-orchestrator ✗ not watching` 중 하나다.
-
-크기는 `band_size`로 정한다. `small`(2줄), `medium`(3줄, 기본), `large`(4줄), `off`.
-
-그림은 `band_mascot`으로 고른다. `cat`(기본), `slime`, `ghost`, `bunny`, `heart`, `star`, `moon`, `coffee`, `campfire`, `rocket`, `tulip`, `sprout`, `crown`, `house`, `umbrella`, `icecream`, `bell`, `raincloud`, `note`, `robot`, `gift`, `tree`, `mushroom`. 크기마다 따로 그려서 작아도 모양이 뭉개지지 않는다. 그림은 저마다 제 색이고 orchestrator와 작업 세션에서 같다(어느 쪽인지는 옆 문구가 말해 준다). 세션이 일하는 동안 더 빨리 움직인다.
-
-## 예약 실행
-
-`/oke:automate`는 프롬프트를 일정에 맞춰 돌린다(매일 아침, 2시간마다, 매주...). 무엇을, 어디서, 얼마나 자주 할지 묻고 crontab(Linux, macOS)이나 작업 스케줄러(Windows)에 등록한다. 그 시각마다 그 폴더에서 저장한 프롬프트로 백그라운드 Claude Code 세션이 뜬다.
-
-## 설정
-
-OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값을 담은 전체 파일은 이렇다.
-
-```json
-{
-  "ask_wait_seconds": 300,
-  "permission_mode": null,
-  "band_size": "medium",
-  "band_mascot": "cat"
-}
-```
-
-- `ask_wait_seconds`: 세션이 팝업을 내게 보여 주기 전에 orchestrator를 위해 붙잡아 두는 시간(초). 최대 300초이고, 더 크면 300으로 줄어든다.
-- `permission_mode`: 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정을 따른다.
-- `band_size`: `small`, `medium`, `large`, `off`. [밴드](#밴드) 참고.
-- `band_mascot`: [밴드](#밴드)에 있는 이름 중 하나. 모르는 이름이면 고양이가 나온다.
-
-## 개인정보와 비용
-
-- OKe는 상태를 내 컴퓨터의 `~/.oke`에 둔다. 세션 목록, 요청, orchestrator를 위해 붙잡은 팝업과 그 답. OKe 자체는 아무것도 밖으로 보내지 않는다.
-- `/oke:adopt`는 세션 자신의 기록 파일에서 내가 친 메시지를 읽어 `~/.oke/work/<이름>/request.md`에 남긴다. `oke release`는 이 파일을 지우지 않는다.
-- OKe는 서버나 데몬을 돌리지 않는다. Claude Code의 hook, `claude agents`, 세션의 기록 파일로 일한다.
-- orchestrator와 작업 세션은 `~/.oke`에 쓴다(붙잡은 팝업, 답, watch의 heartbeat). Bash가 sandbox 안에서 돌아 그곳에 쓸 수 없는 orchestrator는 팝업을 붙잡거나 답할 수 없다. `~/.oke`에 쓸 수 있게 해 두자.
-- 작업 세션은 내 컴퓨터의 다른 Claude Code 세션이 보낸 메시지를 묻지 않고 받는다. OKe가 세션별 자기 설정에 `crossSessionInbound: accept`를 넣기 때문이다. 첫 프롬프트는 `oke-orchestrator`라는 이름의 메시지를 믿는데, 이 이름은 내 컴퓨터의 어느 세션이든 가질 수 있다. 작업 세션 자신의 권한 확인은 그대로다.
-- 작업 세션 하나하나가 온전한 Claude Code 세션이고, 내 계정으로 평소처럼 과금된다. 세션이 많을수록 비용이 든다. orchestrator도 세션 하나다.
+OKe는 내 컴퓨터에서 돈다. 서버도 데몬도 없다. 세션마다 내 Claude 계정으로 평소처럼 과금되니, 세션이 많을수록 비용도 늘어난다.

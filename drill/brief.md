@@ -6,7 +6,7 @@ person would be asked: a design or plan approval, a choice, how to hand the work
 the orchestrator: it starts the work sessions for you and watches the ones whose switches are on, answering them as
 you would.
 
-- Each session has two switches, on or off: **before** (everything before the handoff) and **after** (the handoff
+- Each session has two switches, on or off: **auto-answer** (`answer`: everything before the handoff) and **auto-ship** (`ship`: the handoff
   and what follows: merge locally, push and open a PR, keep the branch).
 - A switch on: the orchestrator answers that phase for you, by a message to the session or on its popup.
 - Both off: the orchestrator does nothing for the session; you answer it in its own pane.

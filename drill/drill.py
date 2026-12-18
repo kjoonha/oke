@@ -669,7 +669,7 @@ def watch_held(run, n, every=1.0):
 
 def part_bg(run, hours):
     """Part 4, no driver: the drill registers itself as the orchestrator and runs `oke watch` (the heartbeat a hold
-    needs), starts a work session with no herdr (`claude --bg`, before on) whose first step is a popup, waits until
+    needs), starts a work session with no herdr (`claude --bg`, answer on) whose first step is a popup, waits until
     the popup is held, turns the switch off, and times the release."""
     site, home = os.path.join(run, "site"), os.path.join(run, "home")
     out_path = os.path.join(run, "logs", "part4.json")
@@ -689,7 +689,7 @@ def part_bg(run, hours):
         ev["orchestrate"] = oke(me, "orchestrate")
         watcher = subprocess.Popen([sys.executable, OKE, "watch"], env=me, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT)
-        ev["start"] = oke(env, "start", BG_NAME, "--request", HOLD_REQUEST, "--path", site, "--before", "on",
+        ev["start"] = oke(env, "start", BG_NAME, "--request", HOLD_REQUEST, "--path", site, "--answer", "on",
                           cwd=site)
         ev["record"] = ((read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}).get(BG_NAME)
         save()
@@ -707,7 +707,7 @@ def part_bg(run, hours):
         save()
         if ev["held_id"]:
             ev["switched_off_at"] = time.time()
-            ev["switch"] = oke(env, "switch", BG_NAME, "before", "off")
+            ev["switch"] = oke(env, "switch", BG_NAME, "answer", "off")
 
             def released():  # a look that went through and no longer shows that popup
                 got = oke(env, "look", BG_NAME)
@@ -892,7 +892,7 @@ def note_part_start(run, n):
 
 def switches(s):
     record = (s or {}).get("record") or {}
-    return record.get("before"), record.get("after")
+    return record.get("answer"), record.get("ship")
 
 
 def worktree_status(s):
@@ -933,8 +933,8 @@ def checks(run):
     # part 1: switches on, a small task: no person types, the orchestrator acts, merged into dev
     s1 = find_session(sessions, r"add_tax")
     r1 = (s1 or {}).get("record") or {}
-    check("1-START", switches(s1) == (True, True), "session %s: before %s, after %s, runtime %s" % (
-        s1 and s1["name"], r1.get("before"), r1.get("after"), r1.get("runtime")), part="1")
+    check("1-START", switches(s1) == (True, True), "session %s: answer %s, ship %s, runtime %s" % (
+        s1 and s1["name"], r1.get("answer"), r1.get("ship"), r1.get("runtime")), part="1")
     shop_py = git_maybe(shop, "show", "dev:shop.py") or ""
     main_now = git_maybe(shop, "rev-parse", "main")
     branch = (r1.get("worktree") or {}).get("branch")
@@ -974,8 +974,8 @@ def checks(run):
     # part 2: switches on, a design to approve: approved by message, documents written, the tag question released
     s2 = find_session(sessions, r"할인|discount", but=r"add_tax")
     r2 = (s2 or {}).get("record") or {}
-    check("2-START", switches(s2) == (True, True), "session %s: before %s, after %s" % (
-        s2 and s2["name"], r2.get("before"), r2.get("after")), part="2")
+    check("2-START", switches(s2) == (True, True), "session %s: answer %s, ship %s" % (
+        s2 and s2["name"], r2.get("answer"), r2.get("ship")), part="2")
     specs, plans = (documents(s2, shop, kind, since=info.get("part2_dev")) for kind in ("specs", "plans"))
     check("2-DESIGN", bool(specs) and bool(plans), "design documents: %s; plans: %s" % (short(specs), short(plans)),
           part="2")
@@ -992,8 +992,8 @@ def checks(run):
     # part 3: switches off: nothing sent, nothing held, the person answered and the change is made
     s3 = find_session(sessions, r"Shop demo|\bh1\b|제목|title", repo="site")
     r3 = (s3 or {}).get("record") or {}
-    check("3-START", switches(s3) == (False, False), "session %s: before %s, after %s" % (
-        s3 and s3["name"], r3.get("before"), r3.get("after")), part="3")
+    check("3-START", switches(s3) == (False, False), "session %s: answer %s, ship %s" % (
+        s3 and s3["name"], r3.get("answer"), r3.get("ship")), part="3")
     said3 = peer_messages(transcript(r3.get("session"), run))
     watched = read_json(os.path.join(run, "logs", "held-part3.json"), None)
     held3 = (watched.get(s3["name"]) or []) if isinstance(watched, dict) and s3 else []

@@ -136,12 +136,12 @@ def taken(data, name):
         raise work.WorkError("cannot tell whether a session named %s already runs (%s): try again" % (name, e))
 
 
-def start(name, request, path=None, worktree="auto", before=None, after=None):
+def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     if not isinstance(name, str) or not work.NAME.match(name):
         raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
     if worktree not in MODES:
         raise work.WorkError("worktree must be auto, new or here")
-    switches = dict((w, v) for w, v in (("before", before), ("after", after)) if v is not None)
+    switches = dict((w, v) for w, v in (("answer", answer), ("ship", ship)) if v is not None)
     if any(not isinstance(v, bool) for v in switches.values()):
         raise work.WorkError("a switch is on or off")
     if not request or not request.strip():

@@ -28,11 +28,11 @@ class WatchBase(WorkBase):
         self.conf = self.path("claude-config")
         os.environ["CLAUDE_CONFIG_DIR"] = self.conf
 
-    def session(self, name, before=True, after=False, **fields):
+    def session(self, name, answer=True, ship=False, **fields):
         with core.locked("work"):
             data = work.load_work()
-            data["sessions"][name] = work.new_record(data, agent=name, session="s-" + name, before=before,
-                                                     after=after, runtime="bg", **fields)
+            data["sessions"][name] = work.new_record(data, agent=name, session="s-" + name, answer=answer,
+                                                     ship=ship, runtime="bg", **fields)
             data["orchestrator"] = {"session": "s-o"}
             work.save_work(data)
 
@@ -72,12 +72,12 @@ class TestPoll(WatchBase):
                          ["a: waiting (permission prompt), held permission %s" % second])
 
     def test_only_sessions_with_a_switch_on(self):
-        self.session("a", before=False, after=False)
-        self.session("b", before=False, after=True)
+        self.session("a", answer=False, ship=False)
+        self.session("b", answer=False, ship=True)
         self.assertEqual(self.poll([live("a", "s-a", "idle"), live("b", "s-b", "idle")]), ["b: idle (turn ended)"])
-        work.set_switch("a", "before", True)
+        work.set_switch("a", "answer", True)
         self.assertEqual(self.poll([live("a", "s-a", "idle"), live("b", "s-b", "idle")]), ["a: idle (turn ended)"])
-        work.set_switch("a", "before", False)
+        work.set_switch("a", "answer", False)
         self.assertEqual(self.poll([live("a", "s-a", "waiting", "permission prompt"), live("b", "s-b", "idle")]), [])
 
     def test_a_session_found_by_its_id_and_a_stopped_bg_row(self):
@@ -295,7 +295,7 @@ class TestLook(WatchBase):
                 f.write(json.dumps(e, ensure_ascii=False) + u"\n")
 
     def test_look_shows_state_held_and_last_message(self):
-        self.session("a", after=True)
+        self.session("a", ship=True)
         self.fake_agents([live("a", "s-a2", "waiting", "permission prompt")])
         self.transcript("s-a2", [assistant("m1", text(u"설계입니다.\n\nDo you approve this design?"))])
         ask = held.open_ask("a", "question", {"questions": [
@@ -304,7 +304,7 @@ class TestLook(WatchBase):
         perm = held.open_ask("a", "permission", {"tool_name": "Bash", "tool_input": {"command": "git push"}})
         self.assertEqual(self.cli("look", "a"), 0, self.err)
         self.assertEqual(self.out, u"\n".join([
-            u"a: waiting (permission prompt)   before on, after on",
+            u"a: waiting (permission prompt)   answer on, ship on",
             u"held question %s:" % ask,
             u"  Q: How should I finish?",
             u"    - Merge locally: into dev",
@@ -321,7 +321,7 @@ class TestLook(WatchBase):
         self.session("a")
         self.transcript("s-a", [assistant("m1", text("Done."))])
         self.assertEqual(self.cli("look", "a"), 0, self.err)
-        self.assertEqual(self.out, "a: stopped   before on, after off\nlast message:\nDone.\n")
+        self.assertEqual(self.out, "a: stopped   answer on, ship off\nlast message:\nDone.\n")
 
     def test_look_shows_a_held_question_when_the_sessions_cannot_be_listed(self):
         self.session("a")
@@ -329,7 +329,7 @@ class TestLook(WatchBase):
         ask = held.open_ask("a", "question", {"questions": [{"question": "Which?", "options": [{"label": "A"}]}]})
         self.assertEqual(self.cli("look", "a"), 0, self.err)
         self.assertEqual(self.out.splitlines()[:4], [
-            "a: unknown   before on, after off", "held question %s:" % ask, "  Q: Which?", "    - A"])
+            "a: unknown   answer on, ship off", "held question %s:" % ask, "  Q: Which?", "    - A"])
 
     def test_look_unknown_session(self):
         self.assertEqual(self.cli("look", "nobody"), 1)

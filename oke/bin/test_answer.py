@@ -27,7 +27,7 @@ class TestOrchestrate(HookBase):
         got = json.loads(self.out)
         self.assertEqual(got["orchestrator"]["session"], "s-new")
         self.assertEqual(got["orchestrator"]["pane"], "p-7")
-        self.assertEqual(got["sessions"], [{"name": "alpha", "before": True, "after": False}])
+        self.assertEqual(got["sessions"], [{"name": "alpha", "answer": True, "ship": False}])
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s-newer"
         os.environ.pop("HERDR_PANE_ID")
         self.cli("orchestrate")

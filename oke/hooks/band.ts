@@ -198,11 +198,11 @@ export function framesOf(mascot: string, size: BandSize): Frames {
 
 /** `frame` as Raster cells (RasterProps: base64 of [codePoint, fg, bg] u32 words): ▀ with the top pixel as its
  * foreground, the bottom as its background; `c` takes the mascot's own color (an unknown mascot: the default's). */
-export function cellsOf(frame: string[], mascot: string): string {
+export function cellsOf(frame: string[], mascot: string, background: number = BG): string {
   const body = BODY[mascot as Mascot] ?? BODY[DEFAULT_MASCOT]
   const width = frame[0]?.length ?? 0
   const rows = Math.floor(frame.length / 2)
-  const color = (ch: string | undefined) => (ch === 'c' ? body : PALETTE[ch ?? '.']) ?? BG
+  const color = (ch: string | undefined) => (ch === '.' || ch === undefined ? background : ch === 'c' ? body : PALETTE[ch]) ?? background
   const words = new Uint32Array(width * rows * 3)
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < width; col++) {
@@ -212,19 +212,27 @@ export function cellsOf(frame: string[], mascot: string): string {
   return (new Uint8Array(words.buffer) as any).toBase64()
 }
 
-export const BAND_BG = `#${BG.toString(16).padStart(6, '0')}`
+/** A mascot's own color as `#rrggbb` (an unknown mascot: the default's): the `mascot` theme's accent. */
+export function mascotColor(mascot: string): string {
+  return `#${(BODY[mascot as Mascot] ?? BODY[DEFAULT_MASCOT]).toString(16).padStart(6, '0')}`
+}
 
-const onOff = (on: boolean) => (on ? 'on' : 'off')
+export const BAND_BG = `#${BG.toString(16).padStart(6, '0')}`
 
 /** The line beside the sprite: whether the orchestrator watches this session, or how many it watches. */
 export function bandLine(info: BandInfo): string {
   if (info.role === 'orchestrator') {
-    if (info.state === 'watching') return `oke-orchestrator ♫ watching · ${info.watched} session${info.watched === 1 ? '' : 's'} switched on`  // a closed one too
-    if (info.state === 'resting') return 'oke-orchestrator ☾ no session switched on'
+    if (info.state === 'watching') return `oke-orchestrator ♫ watching ${info.watched} session${info.watched === 1 ? '' : 's'}`  // a closed one too
+    if (info.state === 'resting') return 'oke-orchestrator ☾ watching no session (all are yours)'
     return 'oke-orchestrator ✗ not watching'
   }
   const name = info.name ?? ''
-  if (info.state === 'watching') return `${name} ♫ orchestrator watching · before ${onOff(info.before)} · after ${onOff(info.after)}`
-  if (info.state === 'resting') return `${name} ☾ yours (switches off)`
+  // answer: the orchestrator answers the session; ship: it handles the handoff (merge, PR or leave)
+  if (info.state === 'watching') {
+    if (info.answer && info.ship) return `${name} ♫ orchestrator answers and ships`
+    if (info.answer) return `${name} ♫ orchestrator answers · you ship`
+    return `${name} ♫ you answer · orchestrator ships`
+  }
+  if (info.state === 'resting') return `${name} ☾ yours: you answer and ship`
   return `${name} ✗ no orchestrator watching`
 }

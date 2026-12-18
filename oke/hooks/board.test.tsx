@@ -1,14 +1,18 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { bandLine, cellsOf, framesOf, MASCOTS } from './band'
+import { bandLine, cellsOf, framesOf, MASCOTS, mascotColor } from './band'
+import { themeOf } from './theme'
 
 type Run = { argv: readonly string[] }
 
 const row = (name: string, state: string, more: Record<string, any> = {}) =>
-  ({ name, state, waiting_for: null, message: '', line: '', held: null, before: false, after: false,
-     orchestrator_said: null, runtime: 'herdr', ...more })
+  ({ name, state, group: GROUP_OF[state] ?? 'needs_you', waiting_for: null, message: '', line: '', held: null,
+     answer: false, ship: false, orchestrator_said: null, said_at: null, runtime: 'herdr', ...more })
+const GROUP_OF: Record<string, string> = { busy: 'working', unknown: 'working', stopped: 'done', idle: 'needs_you',
+                                           waiting: 'needs_you' }
 const head = (more: Record<string, any> = {}) =>
-  ({ orchestrator: 'alive', watching: true, defaults: { before: false, after: false }, ...more })
+  ({ orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'default', mascot: 'cat',
+     ...more })
 
 let boardNow: any = { header: head(), rows: [] }
 let workJson: string | null = null  // what fs.read finds at work.json
@@ -16,7 +20,7 @@ let workJson: string | null = null  // what fs.read finds at work.json
 const NAMES = { orchestrator_name: 'orch-from-cli', former_name: 'former-from-cli' }
 let renameHangs = false  // a rename waits for the session to go idle: here it never does
 const info = (more: Record<string, any> = {}) =>
-  ({ role: 'work', name: 'login-fix', adopted: true, state: 'watching', before: true, after: false, watched: 0,
+  ({ role: 'work', name: 'login-fix', adopted: true, state: 'watching', answer: true, ship: false, watched: 0,
      size: 'medium', mascot: 'cat', ...more })
 const OUTSIDE = info({ role: null, name: null, adopted: false, state: null })
 let sidNow = 'sid-1'  // what $.session.id() answers: a /clear changes it
@@ -71,35 +75,88 @@ function notes(on: any): string[] {
   return got
 }
 
-test('the board draws one row per session: state as reported, last message, held, orchestrator, switches, go', async ($, on) => {
+const textsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
+
+test('the board groups sessions by whose turn it is: needs you, for the orchestrator, working, done', async ($, on) => {
   const runs: Run[] = []
-  boardNow = { header: head({ orchestrator: 'none', watching: false, defaults: { before: true, after: false } }), rows: [
-    row('alpha', 'waiting', { waiting_for: 'permission prompt', held: 'Bash wants permission', before: true,
-                              orchestrator_said: 'Approved.' }),
-    row('beta', 'idle', { message: 'Design written.\n\nDo you approve this design?', line: 'Do you approve this design?',
-                          after: true }),
+  boardNow = { header: head(), rows: [
+    row('alpha', 'busy', { answer: true }),
+    row('beta', 'idle', { message: 'Bumped 14 packages.\n\nMerge, PR or leave it?', line: 'Merge, PR or leave it?' }),
+    row('gamma', 'waiting', { group: 'orchestrator', waiting_for: 'permission prompt', held: 'Bash: npm install x',
+                              answer: true }),
+    row('delta', 'stopped'),
   ] }
   await opened($, on, runs)
   expect(okeArgs(runs)).toContain('board --json')
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
-    const has = (re: RegExp) => texts.some(t => re.test(t))
-    expect(has(/no orchestrator/)).toBe(true)
-    expect(has(/waiting \(permission prompt\)/)).toBe(true)
-    expect(has(/held: Bash wants permission/)).toBe(true)
-    expect(has(/orchestrator: Approved\./)).toBe(true)
-    expect(has(/idle/)).toBe(true)
-    expect(has(/Design written\.\n\nDo you approve this design\?/)).toBe(true)  // the whole message, as it is
-    expect((await ui.find({ key: 'before-alpha' }))?.text).toMatch(/before on/)
-    expect((await ui.find({ key: 'after-alpha' }))?.text).toMatch(/after off/)
-    expect((await ui.find({ key: 'after-beta' }))?.text).toMatch(/after on/)
-    expect((await ui.find({ key: 'default-before' }))?.text).toMatch(/before on/)
-    expect((await ui.find({ key: 'default-after' }))?.text).toMatch(/after off/)
-    expect((await ui.find({ key: 'go-alpha' }))?.text).toMatch(/go to session/)
-    for (const k of ['commit-alpha', 'level-alpha', 'handoff-alpha']) expect(await ui.find({ key: k })).toBeFalsy()
+    const texts = await textsOf(ui)
+    const at = (re: RegExp) => texts.findIndex(t => re.test(t))
+    // the sections in order, each above its sessions
+    const order = [/^NEEDS YOU$/, /^beta$/, /^FOR THE ORCHESTRATOR$/, /^gamma$/, /^WORKING$/, /^alpha$/, /^DONE$/,
+                   /^delta$/].map(at)
+    expect(order.every(i => i >= 0)).toBe(true)
+    expect([...order].sort((x, y) => x - y)).toEqual(order)
+    expect(at(/1 needs you · 1 for the orchestrator · 1 working/)).toBeGreaterThanOrEqual(0)
+    expect(at(/^ ?watching ?$/)).toBeGreaterThanOrEqual(0)
+    expect(at(/^\? Bash: npm install x$/)).toBeGreaterThanOrEqual(0)  // a held popup says what it asks
+    expect(at(/orchestrator is answering/)).toBeGreaterThanOrEqual(0)
+    expect(at(/^Merge, PR or leave it\?$/)).toBeGreaterThanOrEqual(0)  // closed: the last line only
+    expect(at(/Bumped 14 packages/)).toBe(-1)
+    expect(at(/^ ?yours ?$/)).toBeGreaterThanOrEqual(0)  // both switches off
+    expect(at(/^ ?answer ?$/)).toBeGreaterThanOrEqual(0)
+    // one button a row (go for a session that needs you), the switches only when a row is open
+    expect((await ui.find({ key: 'go-beta' }))?.text).toMatch(/go/)
+    expect(await ui.find({ key: 'open-alpha' })).toBeTruthy()
+    for (const k of ['answer-alpha', 'ship-alpha', 'default-answer', 'fold-alpha']) expect(await ui.find({ key: k })).toBeFalsy()
     await ui.unmount()
   }
+})
+
+test('an empty group is not drawn; an empty board says what to do', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [row('alpha', 'busy')] }
+  await opened($, on, runs)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  let texts = await textsOf(ui)
+  expect(texts.some(t => /^NEEDS YOU$|^DONE$|^FOR THE ORCHESTRATOR$/.test(t))).toBe(false)
+  await ui.unmount()
+  boardNow = { header: head(), rows: [] }
+  await $.command.run({ command: 'oke:board' } as any)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  texts = await textsOf(ui)
+  expect(texts.some(t => /No work sessions yet/.test(t))).toBe(true)
+  expect(texts.some(t => /\/oke:adopt/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('opening a row shows its whole message, the orchestrator\'s last word and its buttons; one row at a time', async ($, on) => {
+  const runs: Run[] = []
+  const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1} ${'x'.repeat(100)}`).join('\n')
+  boardNow = { header: head(), rows: [
+    row('alpha', 'busy', { message: long, line: 'line 30', answer: true, orchestrator_said: 'Approved.',
+                           said_at: 1_000 }),
+    row('beta', 'busy', { message: 'beta says', line: 'beta says' }),
+  ] }
+  const clock = await opened($, on, runs)
+  await clock.set(1_000_000 + 4 * 60_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await textsOf(ui)).some(t => t.includes('line 1 x'))).toBe(false)
+  await ui.press({ key: 'open-alpha' })
+  let texts = await textsOf(ui)
+  expect(texts.some(t => t.includes('line 1 x') && t.includes('line 30 x'))).toBe(true)
+  expect(texts.some(t => /orchestrator: Approved\. · 4m ago/.test(t))).toBe(true)
+  expect((await ui.find({ key: 'answer-alpha' }))?.text).toMatch(/auto-answer on/)
+  expect((await ui.find({ key: 'ship-alpha' }))?.text).toMatch(/auto-ship off/)
+  expect((await ui.find({ key: 'go-alpha' }))?.text).toMatch(/go to session/)
+  await ui.press({ key: 'open-beta' })
+  texts = await textsOf(ui)
+  expect(texts.some(t => t.includes('line 1 x'))).toBe(false)  // alpha closed as beta opened
+  expect(await ui.find({ key: 'answer-alpha' })).toBeFalsy()
+  expect(await ui.find({ key: 'answer-beta' })).toBeTruthy()
+  await ui.press({ key: 'open-beta' })
+  expect(await ui.find({ key: 'answer-beta' })).toBeFalsy()
+  await ui.unmount()
 })
 
 test('the switch buttons flip with `oke switch`; go runs `oke attach` and shows its hint', async ($, on) => {
@@ -109,23 +166,64 @@ test('the switch buttons flip with `oke switch`; go runs `oke attach` and shows 
     toasts.push(JSON.stringify(e))
     return { value: undefined }
   })
-  boardNow = { header: head({ defaults: { before: false, after: true } }),
-               rows: [row('alpha', 'busy', { before: true }), row('beta', 'idle', { runtime: 'bg' })] }
+  boardNow = { header: head({ defaults: { answer: false, ship: true } }),
+               rows: [row('alpha', 'busy', { answer: true }), row('beta', 'idle', { runtime: 'bg' })] }
   await opened($, on, runs)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'before-alpha' })
-  await ui.press({ key: 'after-beta' })
-  await ui.press({ key: 'default-before' })
-  await ui.press({ key: 'default-after' })
+  expect((await ui.find({ key: 'defaults' }))?.text).toMatch(/new: off\/on/)
+  await ui.press({ key: 'defaults' })
+  expect((await ui.find({ key: 'default-answer' }))?.text).toMatch(/auto-answer: off/)
+  expect((await ui.find({ key: 'default-ship' }))?.text).toMatch(/auto-ship: on/)
+  await ui.press({ key: 'default-answer' })
+  await ui.press({ key: 'default-ship' })
+  await ui.press({ key: 'open-alpha' })
+  await ui.press({ key: 'answer-alpha' })
+  await ui.press({ key: 'open-beta' })
+  await ui.press({ key: 'ship-beta' })
   await ui.press({ key: 'go-beta' })
   const args = okeArgs(runs)
-  expect(args).toContain('switch alpha before off')
-  expect(args).toContain('switch beta after on')
-  expect(args).toContain('switch --default before on')
-  expect(args).toContain('switch --default after off')
+  expect(args).toContain('switch alpha answer off')
+  expect(args).toContain('switch beta ship on')
+  expect(args).toContain('switch --default answer on')
+  expect(args).toContain('switch --default ship off')
   expect(args).toContain('attach beta')
   expect(toasts.some(t => t.includes('claude attach beta'))).toBe(true)
   await ui.unmount()
+})
+
+test('the theme colors the board; plain, or a terminal with no color, uses none', async ($, on) => {
+  const runs: Run[] = []
+  const colorsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).flatMap((t: any) =>
+    [t.props?.color, t.props?.backgroundColor].filter(Boolean))
+  boardNow = { header: head({ theme: 'claude' }), rows: [row('alpha', 'busy', { answer: true })] }
+  await opened($, on, runs)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await colorsOf(ui)).toContain('#d97757')
+  expect(await ui.find({ type: 'Raster' })).toBeTruthy()  // the mascot heads the board
+  await ui.unmount()
+  boardNow = { header: head({ theme: 'mascot', mascot: 'slime' }), rows: [row('alpha', 'busy', { answer: true })] }
+  await $.command.run({ command: 'oke:board' } as any)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await colorsOf(ui)).toContain(mascotColor('slime'))
+  await ui.unmount()
+  boardNow = { header: head({ theme: 'plain' }), rows: [row('alpha', 'busy', { answer: true })] }
+  await $.command.run({ command: 'oke:board' } as any)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await colorsOf(ui)).toEqual([])
+  expect(await ui.find({ type: 'Raster' })).toBeFalsy()
+  await ui.unmount()
+  boardNow = { header: head({ theme: 'claude' }), rows: [row('alpha', 'busy', { answer: true })] }
+  await $.command.run({ command: 'oke:board', presentation: { isColorless: true } } as any)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await colorsOf(ui)).toEqual([])
+  await ui.unmount()
+})
+
+test('themes: an unknown name is default, mascot takes the mascot\'s color, a colorless terminal is plain', () => {
+  expect(themeOf('neon', 'cat').name).toBe('default')
+  expect(themeOf('mascot', 'rocket').accent).toBe(mascotColor('rocket'))
+  expect(themeOf('claude', 'cat', true).name).toBe('plain')
+  expect(themeOf('plain', 'cat').accent).toBeUndefined()
 })
 
 test('a session turning waiting or stopped notifies once; idle does not', async ($, on) => {
@@ -161,8 +259,8 @@ test('when OKe cannot tell what runs, the board says so and a waiting session do
   await clock.advance(10_000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
-  expect(texts.some(t => /orchestrator \?/.test(t))).toBe(true)
-  expect(texts.some(t => /unknown/.test(t))).toBe(true)
+  expect(texts.some(t => /cannot tell what runs/.test(t))).toBe(true)
+  expect(texts.some(t => /^alpha$/.test(t))).toBe(true)
   await ui.unmount()
   boardNow = { header: head(), rows: [row('alpha', 'waiting')] }
   await clock.advance(10_000)
@@ -215,22 +313,6 @@ test('the orchestrator looks with the board closed, takes the name and gives it 
   } finally {
     workJson = null
   }
-})
-
-test('a long message folds to its last line and unfolds again', async ($, on) => {
-  const runs: Run[] = []
-  const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1} ${'x'.repeat(100)}`).join('\n')
-  boardNow = { header: head(), rows: [row('alpha', 'idle', { message: long, line: 'line 30' })] }
-  await opened($, on, runs)
-  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const texts = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
-  expect((await texts()).some(t => t.includes('line 1 x') && t.includes('line 30 x'))).toBe(true)
-  await ui.press({ key: 'fold-alpha' })
-  expect((await texts()).some(t => t.includes('line 1 x'))).toBe(false)
-  expect((await texts()).some(t => t.includes('line 30'))).toBe(true)
-  await ui.press({ key: 'fold-alpha' })
-  expect((await texts()).some(t => t.includes('line 1 x'))).toBe(true)
-  await ui.unmount()
 })
 
 test('work.json that cannot be read is no change: the name stays', async ($, on) => {
@@ -297,17 +379,18 @@ test("the band draws the work session's line and raster", async ($, on) => {
   expect(raster?.key).toBe('oke-band')
   expect(raster?.props.columns).toBe(6)
   expect(raster?.props.rows).toBe(3)
-  expect(await texts(ui)).toContain('login-fix ♫ orchestrator watching · before on · after off')
+  expect(await texts(ui)).toContain('login-fix ♫ orchestrator answers · you ship')
   await ui.unmount()
 })
 
 const LINES: [Record<string, any>, string][] = [
-  [{ before: false, after: true }, 'login-fix ♫ orchestrator watching · before off · after on'],
-  [{ state: 'resting' }, 'login-fix ☾ yours (switches off)'],
+  [{ answer: false, ship: true }, 'login-fix ♫ you answer · orchestrator ships'],
+  [{ state: 'resting' }, 'login-fix ☾ yours: you answer and ship'],
+  [{ ship: true }, 'login-fix ♫ orchestrator answers and ships'],
   [{ state: 'unwatched' }, 'login-fix ✗ no orchestrator watching'],
-  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 3 }, 'oke-orchestrator ♫ watching · 3 sessions switched on'],
-  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 1 }, 'oke-orchestrator ♫ watching · 1 session switched on'],
-  [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'resting' }, 'oke-orchestrator ☾ no session switched on'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 3 }, 'oke-orchestrator ♫ watching 3 sessions'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 1 }, 'oke-orchestrator ♫ watching 1 session'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'resting' }, 'oke-orchestrator ☾ watching no session (all are yours)'],
   [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'unwatched' }, 'oke-orchestrator ✗ not watching'],
 ]
 for (const [more, line] of LINES) {
@@ -370,7 +453,7 @@ test('desktop draws the line alone', async ($, on) => {
   await banded($, on, runs, info({ state: 'resting' }))
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await ui.find({ type: 'Raster' })).toBeFalsy()
-  expect(await texts(ui)).toContain('login-fix ☾ yours (switches off)')
+  expect(await texts(ui)).toContain('login-fix ☾ yours: you answer and ship')
   await ui.unmount()
 })
 
@@ -488,7 +571,7 @@ test('/oke:adopt asks for the band every tick during its turn and once as it end
   await clock.advance(1000)  // the ask that turn's end started settles: the name follows
   expect(renames).toEqual(['login-fix'])
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await texts(ui)).toContain('login-fix ♫ orchestrator watching · before on · after off')
+  expect(await texts(ui)).toContain('login-fix ♫ orchestrator answers · you ship')
   await ui.unmount()
 })
 
