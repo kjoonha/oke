@@ -58,6 +58,7 @@ let busy = false
 let frame = 0
 let colorless = false  // the terminal shows no color (command.run's presentation says): the board draws plain
 
+const MAX_WIDTH = 100  // the board's content, in columns
 const GROUPS = [['needs_you', 'NEEDS YOU'], ['orchestrator', 'FOR THE ORCHESTRATOR'], ['working', 'WORKING'],
                 ['done', 'DONE']] as const
 const COUNTED: Record<string, string> = { needs_you: 'needs you', orchestrator: 'for the orchestrator', working: 'working' }
@@ -333,6 +334,9 @@ export const register: Register = on => {
     const open = await read($, opened)
     const T: Theme = themeOf(header.theme, header.mascot, colorless)
     const now = await $.clock.now()
+    // no wider than MAX_WIDTH: on a wide pane the buttons stay beside the text, not at the far edge
+    const cols = Number((e.props as any)?.bodyColumns) || MAX_WIDTH + 2
+    const width = Math.min(cols - 2, MAX_WIDTH)
     // a cell of color: a switch that is on, the orchestrator's state; plain: inverse
     const chip = (key: string, label: string, lit: boolean, bg?: string) => T.inverse
       ? <Text key={key} inverse={lit} bold={lit} dimColor={!lit}>{lit ? ` ${label} ` : `(${label})`}</Text>
@@ -356,15 +360,11 @@ export const register: Register = on => {
     const top = (
       <Box flexDirection="row">
         {mascot}
-        <Box flexDirection="column" flexGrow={1}>
-          <Box flexDirection="row">
-            {chip('orch', orch, watching, watching ? T.busy : header.orchestrator === 'none' ? T.stop : T.wait)}
-            {ink(T.dim, counts ? `  ${counts}` : '', { dimColor: T.inverse })}
-          </Box>
-          <Box flexDirection="row" justifyContent="flex-end">
-            <Button key="defaults" label={`new: ${onOff(d.answer)}/${onOff(d.ship)}`}
-              onPress={() => void update($, showDefaults, v => !v)} />
-          </Box>
+        <Box flexDirection="row" flexGrow={1}>
+          {chip('orch', orch, watching, watching ? T.busy : header.orchestrator === 'none' ? T.stop : T.wait)}
+          <Box flexGrow={1}>{ink(T.dim, counts ? `  ${counts}` : '', { dimColor: T.inverse, wrap: 'truncate-end' })}</Box>
+          <Button key="defaults" label={`new: ${onOff(d.answer)}/${onOff(d.ship)}`}
+            onPress={() => void update($, showDefaults, v => !v)} />
         </Box>
       </Box>
     )
@@ -380,7 +380,7 @@ export const register: Register = on => {
     ) : ''
     if (!rows.length) {
       return (
-        <Box flexDirection="column" paddingX={1}>
+        <Box flexDirection="column" paddingX={1} width={width + 2}>
           {top}{defaults}
           <Box marginTop={1} flexDirection="column">
             {ink(T.dim, 'No work sessions yet.', { dimColor: T.inverse })}
@@ -465,6 +465,6 @@ export const register: Register = on => {
         </Box>
       )
     })
-    return <Box flexDirection="column" paddingX={1}>{top}{defaults}{sections}</Box>
+    return <Box flexDirection="column" paddingX={1} width={width + 2}>{top}{defaults}{sections}</Box>
   })
 }

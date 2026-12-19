@@ -133,13 +133,15 @@ test('an empty group is not drawn; an empty board says what to do', async ($, on
 test('opening a row shows its whole message, the orchestrator\'s last word and its buttons; one row at a time', async ($, on) => {
   const runs: Run[] = []
   const long = Array.from({ length: 30 }, (_, i) => `line ${i + 1} ${'x'.repeat(100)}`).join('\n')
-  boardNow = { header: head(), rows: [
+  const rows = (saidAt: number | null) => [
     row('alpha', 'busy', { message: long, line: 'line 30', answer: true, orchestrator_said: 'Approved.',
-                           said_at: 1_000 }),
+                           said_at: saidAt }),
     row('beta', 'busy', { message: 'beta says', line: 'beta says' }),
-  ] }
+  ]
+  boardNow = { header: head(), rows: rows(null) }
   const clock = await opened($, on, runs)
-  await clock.set(1_000_000 + 4 * 60_000)
+  boardNow = { header: head(), rows: rows(clock.now() / 1000 - 4 * 60) }  // said four minutes ago
+  await clock.advance(10_000)  // the next look
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await textsOf(ui)).some(t => t.includes('line 1 x'))).toBe(false)
   await ui.press({ key: 'open-alpha' })
