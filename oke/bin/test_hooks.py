@@ -69,9 +69,11 @@ class HookBase(WorkBase):
         self.later(run, delay)
 
     def quick(self, fn, *args):
+        """fn(*args), which must not wait for ask_wait_seconds: far more than a busy computer takes without it."""
+        self.config(ask_wait_seconds=30)
         start = time.time()
         out = fn(*args)
-        self.assertLess(time.time() - start, 1.0)
+        self.assertLess(time.time() - start, 10)
         return out
 
 
