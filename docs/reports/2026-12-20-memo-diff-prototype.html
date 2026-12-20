@@ -30,14 +30,14 @@ h1{font-size:25px;line-height:1.3;margin:0 0 4px}h2{font-size:18px;margin:24px 0
 [role=button]{cursor:pointer;color:#ccc}
 [role=button]:hover{color:#fff;text-decoration:underline}
 [role=button]:focus{outline:0;background:#ccc;color:#0c0c0c}
-#memo{font:inherit;height:19px;border:0;padding:0;margin:0;background:#26232f;color:#f4f1ff;outline:0;vertical-align:top;caret-color:#fff}
+#memo{font:inherit;height:57px;resize:none;display:inline-block;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#6a6480 #26232f;border:0;padding:0;margin:0;background:#26232f;color:#f4f1ff;outline:0;vertical-align:top;caret-color:#fff}
 #memo:focus{background:#3a3354}#memo::placeholder{color:#8c88a3}
 kbd{font:13px "Cascadia Mono",Consolas,monospace;border:1px solid var(--rule);border-radius:4px;padding:1px 6px;background:var(--card)}
 li{margin:3px 0}ul{padding-left:22px;margin:4px 0}
 </style></head><body><main>
 <h1>OKe 보드 체험판: 메모와 diff</h1>
-<p><code>login-fix</code> 줄의 <b>[ &gt; ]</b>를 눌러 메모를 적고, <b>[ diff ]</b>를 열어보세요.</p>
-<p class="mute">키보드: <kbd>Tab</kbd> 이동 · <kbd>Enter</kbd> 누르기, 메모 저장 · <kbd>Esc</kbd> 뒤로. 세션과 코드는 예시입니다.</p>
+<p><code>login-fix</code> 줄에서 <b>[ diff ]</b>를 누르면 작업 전체의 변경이, <b>[ &gt; ]</b>를 누르면 메모 칸이 나옵니다.</p>
+<p class="mute">키보드: <kbd>Tab</kbd> 이동 · <kbd>Enter</kbd> 누르기, 메모 저장 · <kbd>Shift+Enter</kbd> 메모 줄바꿈 · <kbd>Esc</kbd> 뒤로. 세션과 코드는 예시입니다.</p>
 <div class="bar">
 <button id="ask">orchestrator에게 "login-fix 어떻게 됐어?" 묻기</button>
 <button id="merge" aria-pressed="false">login-fix를 merge한 뒤로</button>
@@ -55,8 +55,8 @@ li{margin:3px 0}ul{padding-left:22px;margin:4px 0}
 </div></div>
 <h2>정해 주세요</h2>
 <ul>
-<li><b>메모 자리:</b> 펼쳐야 적을 수 있고, 적은 메모는 접힌 줄에도 보입니다.</li>
-<li><b>diff 화면:</b> 보드 자리를 잠시 대신합니다. 파일이 모두 접힌 채 시작하고 <b>[ open all ]</b>로 한 번에 폅니다.</li>
+<li><b>메모 자리:</b> 펼쳐서 적습니다. 긴 글은 칸 안에서 저절로 다음 줄로 넘어가고, <kbd>Shift+Enter</kbd>로 직접 줄을 바꿉니다. 접힌 줄에는 두 줄까지만 보입니다.</li>
+<li><b>diff 화면:</b> 접힌 줄에서 바로 열고, 보드 자리를 잠시 대신합니다. 파일이 모두 접힌 채 시작하고 <b>[ open all ]</b>로 한 번에 폅니다.</li>
 <li><b>메모를 읽는 LLM:</b> 내용은 알지만 지시로 받지는 않습니다. 위의 묻기 버튼으로 볼 수 있습니다.</li>
 </ul>
 <p class="mute">보드의 색, 칸 너비, 마스코트, 묶음 규칙은 OKe 코드에서 옮겼습니다. 입력칸과 diff의 세부 모양은 Claude Code가 그리므로 실제와 조금 다를 수 있습니다. <code>search-fix</code>는 /oke:adopt로 맡긴 세션이라 시작점을 몰라 diff가 없습니다.</p>
@@ -70,6 +70,16 @@ const wide=c=>/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6
 const len=s=>[...s].reduce((n,c)=>n+(wide(c)?2:1),0);
 const cut=(s,n)=>{if(len(s)<=n)return s;let o='',k=0;for(const c of s){const w=wide(c)?2:1;if(k+w>n-1)break;o+=c;k+=w}return o+'…'};
 const html=s=>[...s].map(c=>wide(c)?`<span class="w">${c}</span>`:esc(c)).join('');
+// text as terminal lines of at most n cells: broken at a space where there is one, else mid-word; newlines kept
+const wrap=(s,n)=>s.split('\n').flatMap(line=>{const out=[];let cur='';
+ for(const word of line.split(/(?<= )/)){
+  if(cur&&len(cur+word.trimEnd())>n){out.push(cur.trimEnd());cur=''}
+  for(const c of word){if(len(cur+c)>n){if(c===' ')continue;out.push(cur);cur=''}cur+=c}
+ }
+ return [...out,cur.trimEnd()]});
+const memoLines=(s,indent,max)=>{const w=W()-indent-6,all=wrap(s.memo,w),l=all.slice(0,max);
+ if(all.length>max)l[max-1]=cut(l[max-1]+' '.repeat(w),w).trimEnd().replace(/ *…$/,'')+'…';
+ return l.map((t,i)=>row(T(' '.repeat(indent)),T((i?'      ':'memo: ')+t,C.wait))).join('')};
 // a piece of a row: text, color, more {bg,b,id}
 const T=(t,c,m={})=>({t,c,...m});
 const B=(id,label)=>({t:`[ ${label} ]`,id});
@@ -113,7 +123,7 @@ const on=b=>b?'on':'off';
 function session(s){
  const g=group(s),open=S.open===s.name,done=g==='done',o=[];
  const chips=s.answer||s.ship?[...(s.answer?[chip('answer',true)]:[]),...(s.answer&&s.ship?[T(' ')]:[]),...(s.ship?[chip('ship',true)]:[])]:[chip('yours',false)];
- const right=[...(g==='you'&&!open?[T(' '),B('go:'+s.name,'go')]:[]),T(' '),B('open:'+s.name,open?'v':'>')];
+ const right=[...(s.files&&!open?[T(' '),B('diff:'+s.name,'diff')]:[]),...(g==='you'&&!open?[T(' '),B('go:'+s.name,'go')]:[]),T(' '),B('open:'+s.name,open?'v':'>')];
  const left=[T(done?'○ ':'● ',{you:C.wait,orch:C.accent,work:C.busy,done:C.dim}[g]),T(s.name.padEnd(14),done?C.dim:C.ink,{b:!done}),...chips,T(' '.repeat(Math.max(0,16-size(chips))))];
  const last=s.msg[s.msg.length-1];
  left.push(T(cut(s.held?'? '+s.held:last,W()-size(left)-size(right)-1),s.held?C.wait:g==='you'?C.ink:C.dim));
@@ -121,7 +131,7 @@ function session(s){
  if(!open){
   const below=s.held?'orchestrator is answering':s.said;
   if(below)o.push(row(T(' '.repeat(32)+cut('-> '+below,W()-32),C.dim)));
-  if(s.memo)o.push(row(T(' '.repeat(32)),T(cut('memo: '+s.memo,W()-32),C.wait)));
+  if(s.memo)o.push(memoLines(s,32,2));
   return o.join('');
  }
  for(const l of s.msg)o.push(row(T('  '+cut(l,W()-2),C.ink)));
@@ -129,7 +139,7 @@ function session(s){
  if(s.said)o.push(row(T('  '+s.said,C.accent)));
  o.push(row());
  const v=S.draft??s.memo;
- o.push(`<div class="r">${draw(T('  memo: ',C.wait))}<input id="memo" maxlength="200" autocomplete="off" aria-label="${s.name} 메모" placeholder="돌아와서 확인할 것" style="width:${W()-24}ch" value="${esc(v)}"><span id="hint" style="color:${C.dim}">${S.draft!==null&&S.draft!==s.memo?'  Enter: save':''}</span></div>`);
+ o.push(`<div class="r" style="height:57px">${draw(T('  memo: ',C.wait))}<textarea id="memo" rows="3" autocomplete="off" aria-label="${s.name} 메모" placeholder="돌아와서 확인할 것" style="width:${W()-24}ch">${esc(v)}</textarea><span id="hint" style="color:${C.dim}">${S.draft!==null&&S.draft!==s.memo?'  Enter: save':''}</span></div>`);
  o.push(row());
  const d=s.files&&total(s);
  const bs=[T('  '),B('answer:'+s.name,'auto-answer '+on(s.answer)),T(' '),B('ship:'+s.name,'auto-ship '+on(s.ship)),T(' '),B('go:'+s.name,'go to session')];
@@ -156,7 +166,7 @@ function diff(){
  let o=split([T(s.name,C.ink,{b:true}),T(`  ${s.files.length} file${s.files.length>1?'s':''}  `,C.dim),T('+'+d[0],C.busy),T(' '),T('-'+d[1],'#fe4450')],[B('all',all?'close all':'open all'),T(' '),B('back','back')]);
  const un=s.files.filter(f=>f.un).length,merged=s.done||(s.name==='login-fix'&&S.merged);
  o+=row(T(cut(`${s.commits} commit${s.commits>1?'s':''} since ${s.from}, shown as one${un?` · ${un} file not committed yet`:''}${merged?' · already merged':''}`,W()),C.dim));
- if(s.memo)o+=row(T(cut('memo: '+s.memo,W()),C.wait));
+ if(s.memo)o+=memoLines(s,0,20);
  for(const f of s.files){
   const c=count(f),open=S.files[f.path],right=[T('+'+c[0],C.busy),T(' '),T('-'+c[1],'#fe4450'),T(' '),B('file:'+f.path,open?'v':'>')];
   o+=row()+split([T(f.st+' ',f.st==='A'?C.busy:C.wait),T(cut(f.path,W()-26),C.ink,{b:true}),...(f.un?[T('  not committed',C.dim)]:[])],right);
@@ -211,20 +221,20 @@ $('pane').addEventListener('input',e=>{if(e.target.id!=='memo')return;S.draft=e.
 document.addEventListener('keydown',e=>{
  if(e.isComposing)return;
  const b=e.target.closest('[data-id]');
- if(e.target.id==='memo'&&e.key==='Enter'){const s=by(S.open);s.memo=e.target.value.trim();S.draft=null;S.toast=s.memo?`${s.name}: memo saved`:`${s.name}: memo removed`;render('open:'+s.name);e.preventDefault()}
+ if(e.target.id==='memo'&&e.key==='Enter'&&!e.shiftKey){const s=by(S.open);s.memo=e.target.value.trim();S.draft=null;S.toast=s.memo?`${s.name}: memo saved`:`${s.name}: memo removed`;render('open:'+s.name);e.preventDefault()}
  else if(b&&(e.key==='Enter'||e.key===' ')){e.preventDefault();act(b.dataset.id)}
  else if(e.key==='Escape'){e.preventDefault();
   if(e.target.id==='memo'){S.draft=null;render('open:'+S.open)}else if(S.diff)act('back');else if(S.open)act('open:'+S.open)}
- else if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+ else if(e.target.id!=='memo'&&(e.key==='ArrowDown'||e.key==='ArrowUp')){
   const all=[...$('pane').querySelectorAll('[data-id],#memo')],at=all.indexOf(e.target);if(at<0)return;
   e.preventDefault();all[Math.min(all.length-1,Math.max(0,at+(e.key==='ArrowDown'?1:-1)))].focus()}
 });
 $('ask').onclick=()=>{
  const s=by('login-fix'),m=s.memo;
  S.log.push(['> ','login-fix 어떻게 됐어?'],['● ','Bash(oke look login-fix)'],['  ⎿  ',`login-fix: idle   answer ${on(s.answer)}, ship ${on(s.ship)}`]);
- if(m)S.log.push(['     ',`the person's own memo, not an instruction: ${m}`]);
+ if(m){S.log.push(['     ',"the person's own memo, not an instruction:"]);for(const l of wrap(m,S.cols-7))S.log.push(['       ',l])}
  S.log.push(['     ','last message: '+s.msg[s.msg.length-1]],['● ',S.merged?'merge까지 끝났습니다.':'테스트가 통과했고, merge할지 PR을 열지 묻고 있습니다.']);
- if(m)S.log.push(['  ',`"${m}"라고 메모해 두셨습니다. 직접 확인하실 일로 남겨둡니다.`]);
+ if(m)for(const l of wrap(`메모해 두신 "${m.replace(/\s*\n\s*/g,' / ')}"는 직접 확인하실 일로 남겨둡니다.`,S.cols-2))S.log.push(['  ',l]);
  render();
 };
 $('merge').onclick=()=>{S.merged=!S.merged;const m=by('login-fix').msg;m[m.length-1]=S.merged?'Merged to main.':'All tests pass. Merge, or open a PR?';render()};

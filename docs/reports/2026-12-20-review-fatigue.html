@@ -49,22 +49,22 @@ h2{border-top:1px solid var(--rule);padding-top:22px}
 <pre><span class="chip"> watching </span><span class="dim">  3 needs you · 1 for the orchestrator · 1 working</span>                <span class="btn">[ new: off/off ]</span>
 
 <span class="sec">NEEDS YOU</span>
-<span class="wait">● </span><span class="b">api-docs      </span><span class="off"> yours </span>         Keep the old endpoint, or drop it?              <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
-<span class="wait">● </span><span class="b">login-fix     </span><span class="off"> yours </span>         All tests pass. Merge, or open a PR?            <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">api-docs      </span><span class="off"> yours </span>         Keep the old endpoint, or drop it?     <mark>[ diff ]</mark> <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">login-fix     </span><span class="off"> yours </span>         All tests pass. Merge, or open a PR?   <mark>[ diff ]</mark> <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
                                 <mark>memo: 테스트만 바뀐 건지 diff 확인</mark> <i>1</i>
 <span class="wait">● </span><span class="b">search-fix    </span><span class="off"> yours </span>         Ready. Merge, or open a PR?                     <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
 
 <span class="sec">FOR THE ORCHESTRATOR</span>
-<span class="acc">● </span><span class="b">csv-export    </span><span class="on"> answer </span>        <span class="wait">? Bash: npm install csv-stringify</span>                      <span class="btn">[ &gt; ]</span>
+<span class="acc">● </span><span class="b">csv-export    </span><span class="on"> answer </span>        <span class="wait">? Bash: npm install csv-stringify</span>             <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span>
                                 <span class="dim">-&gt; orchestrator is answering</span>
 
 <span class="sec">WORKING</span>
-<span class="busy">● </span><span class="b">report-page   </span><span class="on"> answer </span> <span class="on"> ship </span> <span class="dim">Writing the chart tests.</span>                               <span class="btn">[ &gt; ]</span>
+<span class="busy">● </span><span class="b">report-page   </span><span class="on"> answer </span> <span class="on"> ship </span> <span class="dim">Writing the chart tests.</span>                      <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span>
                                 <mark>-&gt; allowed Bash: npm install chart.js · 4m ago</mark> <i>2</i>
 
 <span class="sec">DONE</span>
-<span class="dim">○ </span><span class="dim">bump-deps     </span><span class="off"> yours </span>         <span class="dim">Merged to main.</span>                                        <span class="btn">[ &gt; ]</span></pre>
-<p>노란 줄이 새로 생기거나 바뀌는 부분이고, 번호는 아래 항목이다. 4번 diff는 세션을 펼쳐서 연다. <a href="2026-12-20-memo-diff-prototype.html">체험판</a>에서 1번과 4번을 직접 눌러볼 수 있다.</p>
+<span class="dim">○ </span><span class="dim">bump-deps     </span><span class="off"> yours </span>         <span class="dim">Merged to main.</span>                               <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span></pre>
+<p>노란 줄이 새로 생기거나 바뀌는 부분이고, 번호는 아래 항목이다. <code>[ diff ]</code>가 4번이다. 맡긴(adopt) 세션인 <code>search-fix</code>에는 없다. <a href="2026-12-20-memo-diff-prototype.html">체험판</a>에서 1번과 4번을 직접 눌러볼 수 있다.</p>
 
 <h2>한눈에</h2>
 <div class="scroll"><table><thead><tr><th>항목</th><th>지금</th><th>바뀐 뒤</th><th>상태</th></tr></thead><tbody>
@@ -111,7 +111,7 @@ h2{border-top:1px solid var(--rule);padding-top:22px}
 <p>검사를 없애서 통과시킨 것이다. 세션의 말이나 다른 LLM의 요약으로는 이걸 놓칠 수 있다. <b>요약하지 않고 실제 변경을 그대로</b> 쉽게 열어보게 한다.</p>
 
 <h3>이렇게 보인다</h3>
-<p>세션을 펼치면 <code>[ diff ]</code> 버튼이 있다. 누르면 보드 자리에 파일 목록이 나오고, 파일마다 펼친다.</p>
+<p>세션 줄에 <code>[ diff ]</code> 버튼이 있다. 누르면 보드 자리에 파일 목록이 나오고, 파일마다 펼친다.</p>
 <pre><span class="b">login-fix</span><span class="dim">  2 files  </span><span class="busy">+6</span> <span class="wait">-1</span>                                              <span class="btn">[ open all ] [ back ]</span>
 <span class="dim">3 commits since 3f2a91c, shown as one</span>
 <span class="wait">memo: 테스트만 바뀐 건지 diff 확인</span>
