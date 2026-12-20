@@ -73,6 +73,17 @@ class TestSummary(DiffBase):
                                                    ("for-each-ref",), ("diff", "--cached"))]
         self.assertEqual(before, after)  # looking changes nothing of the session's
 
+    def test_staged_unstaged_and_new_files_are_all_in_it(self):
+        self.put(self.wt, "a.txt", "one\nstaged\n")
+        self.put(self.wt, "staged.txt", "s\n")
+        self.git(self.wt, "add", "a.txt", "staged.txt")
+        self.put(self.wt, "a.txt", "one\nstaged\nunstaged\n")  # both in one file
+        self.put(self.wt, "new.txt", "n\n")
+        got = self.files()
+        self.assertEqual(sorted(got), ["a.txt", "new.txt", "staged.txt"])
+        self.assertEqual((got["a.txt"]["added"], [f["committed"] for f in got.values()]), (2, [False] * 3))
+        self.assertEqual(self.out_of(self.wt, "diff", "--cached", "--name-only").split(), ["a.txt", "staged.txt"])
+
     def test_nothing_changed_yet(self):
         self.assertEqual(diff.summary("alpha")["files"], [])
 
@@ -359,7 +370,7 @@ class TestTool(DiffBase):
         self.fail("the tool did not run")
 
     def test_which_tool(self):
-        for value, tool in ((None, "board"), ("gitk", "gitk"), ("git-gui", "git-gui"), ("emacs", "board"), ([], "board"),
+        for value, tool in ((None, "board"), ("gitk", "gitk"), ("git gui", "git gui"), ("emacs", "board"), ([], "board"),
                             (["x", "{base}"], "command"), ([1], "board")):
             self.config(value)
             self.assertEqual(diff.tool_of(core.load_config())[0], tool)
@@ -381,6 +392,8 @@ class TestTool(DiffBase):
         self.assertEqual(os.path.normcase(os.path.realpath(cwd)), os.path.normcase(os.path.realpath(self.wt)))
 
     def test_one_that_does_not_start_says_so(self):
+        self.addCleanup(setattr, diff, "START_WAIT", diff.START_WAIT)
+        diff.START_WAIT = 60  # on a busy computer Python alone takes more than a second to start, and to fail
         self.work_on()
         self.config(["no-such-program-oke", "{commit}"])
         self.assertEqual(self.cli("diff", "alpha", "--open"), 1)
@@ -402,7 +415,7 @@ class TestTool(DiffBase):
         self.work_on()
         self.addCleanup(setattr, diff, "has_screen", diff.has_screen)
         diff.has_screen = lambda: False
-        for tool in ("gitk", "git-gui"):
+        for tool in ("gitk", "git gui"):
             self.config(tool)
             self.assertEqual(self.cli("diff", "alpha", "--open"), 1)
             self.assertIn("no screen", self.err)

@@ -28,11 +28,11 @@ Agreed in conversation on 2026-12-20 ("맞아. 전부 진행해"); the screen is
 
 - **`[ diff ]`** on every row that has one, closed or open. By default the diff takes the board's place: the memo, then
   one line per file with `+/-`, all closed; `[ open all ]`; `[ back ]`. Only opened files are read.
-- **`diff_tool`** in `config.json` opens a program instead: `"board"` (default), `"gitk"`, `"git-gui"`, or a list such
+- **`diff_tool`** in `config.json` opens a program instead: `"board"` (default), `"gitk"`, `"git gui"`, or a list such
   as `["mytool", "{base}", "{commit}"]`, run in the repository. If it does not start, the board says why and shows the
   diff itself. An unknown value is `"board"`.
   - `gitk` gets one commit that holds it all, on no branch.
-  - `git-gui` has no way to show a commit, so it gets a copy (a small repository of its own in `~/.oke/work/<name>/`
+  - `git gui` has no way to show a commit, so it gets a copy (a small repository of its own in `~/.oke/work/<name>/`
     that borrows the session's objects) where everything is staged. A commit or a revert there reaches nothing.
 - CLI: `oke diff <name> [--json]` lists the files; `--patch [--file F]` gives hunks; `--open` starts the program.
 

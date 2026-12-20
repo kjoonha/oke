@@ -208,7 +208,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 - `band_size`: `small`, `medium`, `large`, `off`. [밴드](#밴드) 참고.
 - `band_mascot`: [밴드](#밴드)에 있는 이름 중 하나. 모르는 이름이면 고양이가 나온다.
 - `theme`: 보드와 밴드 문구의 색. `default`, `claude`(주황 강조색 하나), `mascot`(밴드 마스코트의 색), `plain`(색 없이 굵게, 흐리게, 반전만), `light`(밝은 바탕 터미널용). 모르는 이름이면 `default`, 색을 못 쓰는 터미널(`NO_COLOR`, `--no-color`)은 늘 `plain`.
-- `diff_tool`: **diff**를 누르면 무엇으로 열지. `board`는 보드에서 보여 준다. `gitk`는 커밋 하나로 보여 준다. `git-gui`에는 커밋을 보는 화면이 없어서, 전부 스테이징된 임시 복사본을 연다. 거기서 커밋하거나 되돌려도 세션에는 닿지 않는다. 목록을 적으면 내 명령이다. 세션 폴더에서 실행되고 `{base}`와 `{commit}`이 채워진다: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. 프로그램이 뜨지 않거나 Claude Code가 창을 띄울 수 없는 곳(SSH, Windows 서비스)에서 돌면, 보드가 이유를 알리고 diff를 직접 보여 준다. 모르는 값이면 `board`.
+- `diff_tool`: **diff**를 누르면 무엇으로 열지. `board`는 보드에서 보여 준다. `gitk`는 커밋 하나로 보여 준다. `git gui`에는 커밋을 보는 화면이 없어서, 전부 스테이징된 임시 복사본을 연다. 거기서 커밋하거나 되돌려도 세션에는 닿지 않는다. 목록을 적으면 내 명령이다. 세션 폴더에서 실행되고 `{base}`와 `{commit}`이 채워진다: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. 프로그램이 뜨지 않거나 Claude Code가 창을 띄울 수 없는 곳(SSH, Windows 서비스)에서 돌면, 보드가 이유를 알리고 diff를 직접 보여 준다. 모르는 값이면 `board`.
 
 ## 개인정보와 비용
 

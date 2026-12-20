@@ -21,7 +21,7 @@ import work
 
 PATCH_LIMIT = 100000  # characters: what Claude Code draws of a diff at once
 NOTE_TIMEOUT = 10  # seconds for one git command of note(), which a popup waits on
-TOOLS = ("board", "gitk", "git-gui")
+TOOLS = ("board", "gitk", "git gui")
 
 
 # settings of the user's that would make a look fail, or leave files in the session's git folder
@@ -476,7 +476,7 @@ def open_tool(name):
     repo = record["repo"]
     span = _span(record)
     base, head, to = span["base"], span["head"], span["to"]
-    if which == "git-gui":
+    if which == "git gui":
         copy = staged_copy(name, base, to)
         pid = _run(["git", "gui"], copy)
         core.write_json_atomic(_pid_file(copy), pid)

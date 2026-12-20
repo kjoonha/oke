@@ -86,7 +86,7 @@ export type BoardHeader = {
   theme: string
   mascot: string
   /** What shows a diff (`diff_tool`): the board itself, or a program `oke diff <name> --open` starts. */
-  diff_tool: 'board' | 'gitk' | 'git-gui' | 'command'
+  diff_tool: 'board' | 'gitk' | 'git gui' | 'command'
 }
 
 declare module 'claude-code' {

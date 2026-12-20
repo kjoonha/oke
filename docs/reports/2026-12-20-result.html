@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OKe 작업 결과</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#121019);--ink:light-dark(#15121d,#ece9f5);--mute:light-dark(#5d5872,#a39dba);--rule:light-dark(#d4d0e0,#322c44)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Noto Sans KR",sans-serif;word-break:keep-all}
+main{max-width:900px;margin:0 auto;padding:36px 20px 60px}
+h1{font-size:30px;line-height:1.3;margin:0 0 6px}h2{font-size:21px;margin:36px 0 8px}p{margin:6px 0}.mute{color:var(--mute);font-size:15px}
+pre{margin:8px 0;padding:16px;background:#0f0d15;color:#dcd8e8;border-radius:10px;overflow-x:auto;font:13.5px/1.65 "Cascadia Mono",Consolas,"D2Coding",monospace}
+pre .b{font-weight:700}.dim{color:#928ca8}.sec{color:#b9a5f5;font-weight:700}.wait{color:#ffc46b}.acc{color:#c3a6ff}.busy{color:#72f1b8}.btn{color:#a9c7ff}
+.on,.chip{background:#72f1b8;color:#10241b;font-weight:700}.off{background:#2d283b;color:#b3adc6}
+mark{background:#5a4711;color:#fff1c9}
+i{display:inline-block;font:700 13px/20px "Segoe UI",sans-serif;width:20px;text-align:center;border-radius:50%;background:#ffc46b;color:#241a05}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--rule);padding:9px 8px;text-align:left;vertical-align:top}th{font-size:14px;color:var(--mute)}
+code{font-family:"Cascadia Mono",Consolas,monospace;font-size:.92em}
+
+h3{font-size:16px;margin:20px 0 4px}ul,ol{margin:6px 0;padding-left:22px}li{margin:3px 0}
+td code,p code,li code{background:light-dark(#f1edfb,#241d36);padding:.1em .3em;border-radius:4px}
+.scroll{overflow-x:auto}tr.pick td{background:light-dark(#f3eefe,#241d36)}
+h2{border-top:1px solid var(--rule);padding-top:22px}
+
+.card{border:1px solid var(--rule);border-radius:10px;padding:14px 18px;margin:14px 0}.card h3{margin:0 0 4px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}.two>*{margin:0}@media(max-width:640px){.two{grid-template-columns:1fr}}
+.no{color:light-dark(#b3261e,#ff8a92);font-weight:700}.yes{color:light-dark(#17703c,#72f1b8);font-weight:700}
+svg{display:block;width:100%;height:auto;margin:10px 0}svg text{font:14px "Segoe UI","Malgun Gothic",sans-serif;fill:var(--ink)}svg .m{fill:var(--mute);font-size:13px}
+.ln{stroke:var(--mute);stroke-width:2;fill:none}.mine{fill:light-dark(#7a4fd0,#c3a6ff)}.other{fill:light-dark(#b9b4c8,#57506c)}.loose{fill:var(--bg);stroke:light-dark(#b06a00,#ffc46b);stroke-width:3}
+.band{fill:light-dark(#efe8fd,#2a2042)}.warn{fill:light-dark(#fff0d6,#3d2f12)}.fig{overflow-x:auto}.fig svg{min-width:600px}
+pre .add{background:#1d4429;color:#d9f7e2}pre .del{background:#572530;color:#ffdbe0}nav a{margin-right:14px}a{color:light-dark(#5b36b0,#c3a6ff)}</style></head>
+<body><main>
+<h1>OKe 작업 결과: 그림으로 보기</h1>
+<p>세션이 "다 됐다"고 할 때 <b>내가 직접 확인할 수단</b>이 없던 문제를 풀었습니다. 구현, 테스트, 리뷰까지 끝났고 merge만 남았습니다.</p>
+<p class="mute">2026-12-20 · 브랜치 oke-notifications-decisions (push 안 함) · 화면 속 세션은 예시</p>
+<nav><a href="#board">보드</a><a href="#decide">결정하실 것 3가지</a><a href="#diff">diff 원리</a><a href="#patch">우회 코드</a><a href="#hard">하드코딩</a><a href="#left">남은 문제</a><a href="#mine">임의로 정한 것</a></nav>
+
+<h2 id="board">보드: 전과 후</h2>
+<h3>전</h3><pre><span class="chip"> watching </span><span class="dim">  3 needs you · 1 for the orchestrator · 1 working</span>                  <span class="btn">[ new: off/off ]</span>
+
+<span class="sec">NEEDS YOU</span>
+<span class="wait">● </span><span class="b">api-docs     </span><span class="off"> yours </span>         Keep the old endpoint, or drop it?                 <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">login-fix    </span><span class="off"> yours </span>         All tests pass. Merge, or open a PR?               <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">search-fix   </span><span class="off"> yours </span>         Ready. Merge, or open a PR?                        <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+
+<span class="sec">FOR THE ORCHESTRATOR</span>
+<span class="acc">● </span><span class="b">csv-export   </span><span class="on"> answer </span>        <span class="wait">? Bash: npm install csv-stringify</span>                         <span class="btn">[ &gt; ]</span>
+                               <span class="dim">-&gt; orchestrator is answering</span>
+
+<span class="sec">WORKING</span>
+<span class="busy">● </span><span class="b">report-page  </span><span class="on"> answer </span> <span class="on"> ship </span> <span class="dim">Writing the chart tests.</span>                                  <span class="btn">[ &gt; ]</span>
+                               <span class="dim">-&gt; orchestrator: answered a held popup: allow · 4m ago</span>
+
+<span class="sec">DONE</span>
+<span class="dim">○ </span><span class="dim">bump-deps    </span><span class="off"> yours </span>         <span class="dim">Merged to main.</span>                                           <span class="btn">[ &gt; ]</span></pre>
+<p>login-fix는 "테스트 통과"라고만 합니다. 무엇이 바뀌었는지, 내가 뭘 확인하려 했는지, orchestrator가 <b>무엇을</b> 허용했는지 알 수 없습니다.</p>
+<h3>후</h3><pre><span class="chip"> watching </span><span class="dim">  3 needs you · 1 for the orchestrator · 1 working</span>                  <span class="btn">[ new: off/off ]</span>
+
+<span class="sec">NEEDS YOU</span>
+<span class="wait">● </span><span class="b">api-docs     </span><span class="off"> yours </span>         Keep the old endpoint, or drop it?        <mark>[ diff ]</mark> <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">login-fix    </span><span class="off"> yours </span>         All tests pass. Merge, or open a PR?      <mark>[ diff ]</mark> <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+                               <mark>memo: check that only the tests changed,</mark>
+                               <mark>      and that a session still lasts 30 min</mark>
+<span class="wait">● </span><span class="b">search-fix   </span><span class="off"> yours </span>         Ready. Merge, or open a PR?                        <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+
+<span class="sec">FOR THE ORCHESTRATOR</span>
+<span class="acc">● </span><span class="b">csv-export   </span><span class="on"> answer </span>        <span class="wait">? Bash: npm install csv-stringify</span>                <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span>
+                               <span class="dim">-&gt; orchestrator is answering</span>
+
+<span class="sec">WORKING</span>
+<span class="busy">● </span><span class="b">report-page  </span><span class="on"> answer </span> <span class="on"> ship </span> <span class="dim">Writing the chart tests.</span>                         <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span>
+                               <span class="dim">-&gt; orchestrator: </span><mark>allowed Bash: npm install chart.js</mark><span class="dim"> · 4m ago</span>
+
+<span class="sec">DONE</span>
+<span class="dim">○ </span><span class="dim">bump-deps    </span><span class="off"> yours </span>         <span class="dim">Merged to main.</span>                                  <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span></pre>
+<table><tr><th>새로 생긴 것</th><th>무엇을 해결하나</th></tr>
+<tr><td><b>[ diff ]</b></td><td>세션의 말 대신 실제로 바뀐 코드를 봅니다. 커밋이 몇 개든 하나로 합쳐 보입니다.</td></tr>
+<tr><td><b>memo</b></td><td>나중의 나에게 남기는 쪽지입니다. 펼쳐서 적고, 저장에 LLM을 거치지 않습니다.</td></tr>
+<tr><td><b>allowed Bash: …</b></td><td>무엇을 허용했는지 보입니다. 전체 목록은 <code>oke decisions &lt;이름&gt;</code>입니다.</td></tr>
+<tr><td><b>알림 제거</b></td><td>OKe가 따로 보내던 알림을 없앴습니다. 알림은 herdr와 Claude Code에 맡깁니다.</td></tr></table>
+
+<h2 id="decide">결정하실 것 3가지</h2>
+<div class="card"><h3>1. merge할까요, PR로 올릴까요? 버전은요?</h3>
+<p>지금은 1.2.0 그대로입니다. 알림을 없앤 것은 쓰던 사람에게 <b>있던 기능이 사라지는 변경</b>이라, 버전을 올릴 때 이를 드러낼지 정해야 합니다.</p></div>
+<div class="card"><h3>2. 팝업이 약 0.2초 늦어져도 괜찮을까요?</h3><div class="fig"><svg viewBox="0 0 860 150" role="img" aria-label="팝업 지연 0.58초에서 0.76초"><text class="m" x="10" y="45" text-anchor="start">전</text><rect class="band" x="60" y="25" width="435" height="30" rx="8"/><text class="" x="277" y="45" text-anchor="middle">팝업이 뜨기까지 0.58초</text><text class="m" x="10" y="105" text-anchor="start">후</text><rect class="band" x="60" y="85" width="435" height="30" rx="8"/><rect class="warn" x="497" y="85" width="135" height="30" rx="8"/><text class="" x="277" y="105" text-anchor="middle">0.58초</text><text class="" x="564" y="105" text-anchor="middle">+0.18초</text><text class="m" x="650" y="105" text-anchor="start">시작·마지막 커밋 번호를 적는 시간</text></svg></div>
+<p>세션은 팝업에서 "merge할까요?"라고 묻고, 답을 받자마자 같은 턴에서 merge와 정리까지 끝낼 수 있습니다. worktree와 브랜치가 지워지면 무엇을 했는지 찾을 단서도 사라집니다. 그래서 팝업이 뜨기 직전에 <b>이 세션의 시작 커밋과 마지막 커밋 번호</b>를 적어 둡니다. diff는 이 둘 사이를 비교합니다.</p>
+<div class="two"><p><span class="yes">유지(추천)</span><br>팝업마다 0.2초 늦지만, 정리된 작업의 diff도 볼 수 있습니다.</p><p><span class="no">제거</span><br>빨라지지만, 한 턴에 끝난 작업은 diff가 빠질 수 있습니다.</p></div></div>
+<div class="card"><h3>3. [ diff ]를 무엇으로 열까요?</h3>
+<p><code>~/.oke/config.json</code>에 <code>"diff_tool": "gitk"</code>처럼 적습니다.</p>
+<div class="scroll"><table><tr><th>값</th><th>보이는 모습</th><th>알아둘 점</th></tr>
+<tr><td><code>board</code> (기본)</td><td>보드 안에서 파일별로 펼쳐 봄</td><td>실제 Claude Code에서 확인함</td></tr>
+<tr class="pick"><td><code>gitk</code></td><td>합친 커밋 하나</td><td>외부 툴이라면 추천. 보기 전용에 가장 가까움</td></tr>
+<tr><td><code>git gui</code></td><td>전부 스테이징된 임시 복사본</td><td>거기서 커밋해도 실제 작업에는 닿지 않음</td></tr></table></div>
+<p>두 프로그램은 <b>뜨는 것까지만</b> 확인했습니다. 이 PC의 제 세션에는 화면이 없어 창 내용은 못 봤으니, 회사에서 한 번 봐주세요.</p></div>
+
+<h2 id="diff">diff는 어떻게 "하나로" 보이나</h2>
+<p>커밋을 실제로 합치지 않습니다. <b>시작점과 지금, 두 시점만 비교</b>하면 중간에 커밋이 몇 개든 결과는 하나입니다. stage한 것, stage하지 않은 것, 새로 만든 파일도 모두 들어갑니다(<code>.gitignore</code>에 걸리는 파일만 제외).</p><div class="fig"><svg viewBox="0 0 860 190" role="img" aria-label="갈라진 지점부터 미커밋 파일까지를 하나로 비교한다"><rect class="band" x="285" y="92" width="400" height="88" rx="8"/><path class="ln" d="M40 50 L820 50"/><path class="ln" d="M240 50 L320 125 L640 125"/><circle class="other" cx="80" cy="50" r="9"/><circle class="other" cx="240" cy="50" r="9"/><circle class="other" cx="480" cy="50" r="9"/><circle class="other" cx="720" cy="50" r="9"/><circle class="mine" cx="340" cy="125" r="9"/><circle class="mine" cx="440" cy="125" r="9"/><circle class="mine" cx="540" cy="125" r="9"/><circle class="loose" cx="640" cy="125" r="9"/><text class="m" x="80" y="28" text-anchor="middle">main</text><text class="" x="240" y="28" text-anchor="middle">갈라진 지점 = 비교 시작</text><text class="m" x="600" y="28" text-anchor="middle">그 사이 다른 사람의 커밋: 들어가지 않음</text><text class="" x="440" y="165" text-anchor="middle">세션의 커밋 3개</text><text class="" x="640" y="165" text-anchor="middle">미커밋 파일</text><text class="" x="775" y="130" text-anchor="middle">→ 하나로 보임</text></svg></div>
+<h3>merge한 뒤에는 왜 어려운가</h3>
+<p>merge하면 세션의 커밋이 main의 일부가 되어 갈라진 지점이 사라집니다. 처음 구현은 마지막으로 적어 둔 커밋 번호에 의존해서, 리뷰에서 두 가지로 틀렸습니다.</p>
+<div class="scroll"><table><tr><th>상황</th><th>처음 구현이 보여준 것</th><th>지금 보여주는 것</th></tr>
+<tr><td>기록한 뒤 커밋을 더 하고 merge</td><td><span class="no">마지막 커밋이 빠짐</span></td><td><span class="yes">전부 나옴</span></td></tr>
+<tr><td>merge 뒤 main을 따라가고 파일이 하나 남음</td><td><span class="no">남의 커밋까지 섞임</span></td><td><span class="yes">내 커밋과 남은 파일만</span></td></tr></table></div>
+<p>그래서 git이 폴더마다 남기는 작업 일지인 <b>reflog</b>를 읽어, 그 세션이 직접 만든 커밋만 고르게 바꿨습니다.</p><div class="fig"><svg viewBox="0 0 860 170" role="img" aria-label="merge 후에는 reflog로 세션이 만든 커밋만 고른다"><path class="ln" d="M40 60 L820 60"/><rect class="band" x="215" y="38" width="290" height="112" rx="8"/><path class="ln" d="M240 60 L480 60"/><circle class="other" cx="90" cy="60" r="9"/><circle class="other" cx="160" cy="60" r="9"/><circle class="mine" cx="260" cy="60" r="9"/><circle class="mine" cx="360" cy="60" r="9"/><circle class="mine" cx="460" cy="60" r="9"/><circle class="other" cx="600" cy="60" r="9"/><circle class="other" cx="720" cy="60" r="9"/><text class="m" x="125" y="28" text-anchor="middle">전부터 있던 커밋</text><text class="m" x="660" y="28" text-anchor="middle">merge 뒤 남의 커밋</text><text class="" x="360" y="100" text-anchor="middle">reflog에 이 폴더에서</text><text class="" x="360" y="122" text-anchor="middle">"commit"한 것으로 남은 커밋</text></svg></div>
+<p>worktree와 브랜치가 둘 다 지워지면 reflog도 없습니다. 이때만 적어 둔 커밋 번호를 쓰고, 화면에 "OKe가 마지막으로 본 상태"라고 알립니다.</p>
+
+<h2 id="patch">band-aid와 우회 코드</h2>
+<p>원인이 어디 있는지로 나눴습니다. 앞의 네 개는 <b>바깥 프로그램의 동작</b> 때문이라 OKe 안에서 근본 원인을 없앨 수 없습니다.</p>
+<div class="scroll"><table><tr><th>겪은 문제</th><th>왜 생기나</th><th>넣은 우회</th><th>남는 위험</th></tr>
+<tr><td>메모를 저장하면 칸이 비어 보임</td><td>Enter를 누르면 Claude Code가 칸을 비우고, 직전과 같은 값은 다시 채우지 않음</td><td>저장할 때마다 새 칸으로 그림</td><td>거의 없음</td></tr>
+<tr><td>gitk가 떴는데 실패로 판정</td><td>Windows의 gitk.exe는 창을 띄워 둔 채 259로 끝남</td><td>Windows에서 259는 성공으로 봄</td><td>진짜 259 오류를 놓침</td></tr>
+<tr><td>프로그램이 제대로 떴는지 모름</td><td>창이 뜬 것을 알려주는 공통 방법이 없음</td><td>1초 안에 죽는지만 봄</td><td>더 늦게 죽으면 모름</td></tr>
+<tr><td>git gui로 합친 커밋을 못 봄</td><td>커밋하기 전 화면만 있는 도구</td><td>전부 스테이징된 임시 복사본</td><td>다음에 열거나 release할 때까지 복사본이 남음</td></tr>
+<tr><td>커밋 번호 기록이 실패할 수 있음</td><td>git 오류 등</td><td>오류만 남기고 팝업은 계속</td><td>나중에 diff가 덜 정확할 수 있음</td></tr>
+<tr class="pick"><td><b>orchestrator가 메모를 쓸 수도 있음</b></td><td>보드와 같은 <code>oke memo</code> 명령을 쓸 수 있음</td><td>"읽기만 하라"는 지침</td><td><b>강제가 아님.</b> 이 표에서 약속과 실제가 가장 다른 항목</td></tr></table></div>
+
+<h2 id="hard">하드코딩</h2>
+<div class="scroll"><table><tr><th>정도</th><th>무엇</th><th>언제 문제가 되나</th></tr>
+<tr class="pick"><td><b>주의</b></td><td>reflog의 <code>commit</code>, <code>rebase (pick)</code> 같은 문구</td><td>git이 문구를 바꾸면 merge 뒤 diff가 틀어짐</td></tr>
+<tr><td>중복</td><td>그리기 한도 10만 자(파이썬과 보드), 한 줄 최대 200자(파이썬 두 곳)</td><td>한쪽만 고치면 서로 어긋남</td></tr>
+<tr><td>한 곳</td><td>메모 4,000자, diff 목록 300개, 기록용 git 제한 10초, 알림 표시 8초, 메모 들여쓰기 32칸, gitk용 커밋 작성자 <code>OKe</code></td><td>값을 바꾸고 싶을 때 코드를 고쳐야 함</td></tr></table></div>
+
+<h2 id="left">고치지 않고 남긴 문제</h2>
+<div class="card"><h3>줄 끝만 바뀐 파일은 똑같은 줄이 바뀐 것처럼 보입니다</h3>
+<div class="two"><pre><span class="del">-timeout = 30</span>
+<span class="add">+timeout = 30</span></pre><p>실제로는 <code>CRLF</code>가 <code>LF</code>로 바뀐 것입니다. 화면에 안 보이는 글자라 두 줄이 같아 보이고, 설명도 나오지 않습니다.</p></div></div>
+<div class="card"><h3>남의 변경이 내 것으로 보일 수 있습니다</h3>
+<p>세션이 작업 중에 main을 <b>자기 브랜치로 merge</b>했고, 그 뒤 기록 없이 merge까지 끝난 경우입니다. main에서 가져온 변경도 세션의 것으로 나옵니다.</p></div>
+<div class="card"><h3>그 밖</h3><ul>
+<li>OKe가 띄운 세션에서 <code>/clear</code>를 하면 턴이 끝날 때의 커밋 번호 기록이 멈춥니다. 팝업 때의 기록은 계속됩니다.</li>
+<li>새 파일이 5,000개면 diff를 여는 데 17초쯤 걸립니다. 다른 시험과 함께 돌린 측정입니다.</li>
+<li>대상을 알 수 없는 권한은 "allowed Foo wants permission"처럼 어색하게 나옵니다.</li>
+<li>직접 지정한 diff 명령은 화면이 없는 환경인지 확인하지 않습니다.</li>
+<li>보드 코드의 타입 오류 2개는 이번 작업 전부터 있었습니다.</li></ul></div>
+
+<h2 id="mine">제가 임의로 정한 것</h2>
+<div class="scroll"><table><tr><th>정한 것</th><th>이유</th></tr>
+<tr><td>1번(메모)과 4번(diff)은 설계 문서를 따로 승인받지 않음</td><td>"전부 진행해"를 승인으로 봤습니다.</td></tr>
+<tr><td>별도 worktree 없이 이 브랜치에서 작업</td><td>승인된 커밋이 이미 여기 있었습니다.</td></tr>
+<tr><td>체험판의 <code>2 files +6 -1</code>을 세션 줄에서 뺌</td><td>10초마다 모든 세션에 git을 돌려야 합니다. diff를 열면 나옵니다.</td></tr>
+<tr><td>메모가 4,000자를 넘으면 자르지 않고 거부</td><td>모르는 사이에 글이 잘리지 않게 했습니다.</td></tr>
+<tr><td><code>oke release</code>를 하면 메모도 지워짐</td><td>나중에 같은 이름을 쓰는 세션이 옛 메모를 물려받지 않게 했습니다.</td></tr>
+<tr><td>git이 못 읽는 파일은 빼고 이름을 알림</td><td>파일 하나 때문에 diff 전체가 안 열리던 문제를 막습니다.</td></tr>
+<tr><td>옛 보드 문구를 고정하던 테스트를 새 문구로 고침</td><td>승인된 설계에서 문구가 바뀌었습니다.</td></tr></table></div>
+
+<h2>한 문장으로</h2>
+<p><b>이제 세션의 말이 아니라 바뀐 코드와 결정 기록을 보고 판단할 수 있고, 남은 것은 merge 방식, 팝업 0.2초, diff 프로그램을 정하는 일입니다.</b></p>
+<p class="mute">확인한 것: 파이썬 테스트 315개, drill 51개, 보드 68개 통과. 실제 Claude Code에서 메모와 보드 diff 조작. 확인하지 못한 것: gitk와 git gui의 창 내용, Windows Terminal과 herdr에서의 Shift+Enter.</p>
+</main></body></html>
