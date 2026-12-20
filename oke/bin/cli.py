@@ -9,6 +9,7 @@ import adopt
 import automate
 import board
 import core
+import decisions
 import hooks
 import launch
 import watch
@@ -73,6 +74,10 @@ def build_parser():
     lk = sub.add_parser("look", help="a work session's state, held popups and last message")
     lk.add_argument("name")
     lk.set_defaults(func=cmd_look)
+    dc = sub.add_parser("decisions", help="what the orchestrator answered a work session, and to what")
+    dc.add_argument("name")
+    dc.add_argument("--json", action="store_true")
+    dc.set_defaults(func=cmd_decisions)
     wh = sub.add_parser("where", help="where OKe keeps its files")
     wh.add_argument("--json", action="store_true")
     wh.set_defaults(func=cmd_where)
@@ -125,6 +130,12 @@ def cmd_watch(args):
 
 def cmd_look(args):
     say(watch.look(args.name))
+    return 0
+
+
+def cmd_decisions(args):
+    found = decisions.entries(args.name)
+    say(json.dumps(found, ensure_ascii=False) if args.json else decisions.text(found))
     return 0
 
 

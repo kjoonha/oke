@@ -278,16 +278,21 @@ def _question_lines(questions):
     return lines
 
 
+def session_id(record, row):
+    """The Claude Code session id of `record`, whose row is `row`: the row's while it runs (a /clear gives a new
+    one), else the record's."""
+    return (row.get("sessionId") if status_of(row) is not None else None) or record.get("session")
+
+
 def look(name):
     """What the orchestrator reads before it acts: the state, the held popups, the last message as it is."""
     data = work.load_work()
     record = work.get_session(data, name)
     try:
         row = row_of(record, agent_rows())
-        state = status_of(row)
-        shown = state_line(state)
+        shown = state_line(status_of(row))
     except work.LookError:
-        row, state, shown = None, None, u"unknown"
+        row, shown = None, u"unknown"
     switches = u", ".join(u"%s %s" % (w, "on" if work.switch_of(data, name, w) else "off") for w in work.SWITCHES)
     lines = [u"%s: %s   %s" % (name, shown, switches)]
     for a in held.pending_asks(name):
@@ -298,8 +303,7 @@ def look(name):
                                                                             ensure_ascii=False)))
         else:
             lines.extend(_question_lines(payload.get("questions")))
-    sid = (row or {}).get("sessionId") if state is not None else None
-    message = transcript.last_message(transcript.find(sid or record.get("session")))
+    message = transcript.last_message(transcript.find(session_id(record, row)))
     lines.append(u"last message:")
     lines.append(message)
     return u"\n".join(lines)

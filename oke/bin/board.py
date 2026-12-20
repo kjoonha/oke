@@ -94,8 +94,7 @@ def _row(data, name, rows):
         status, waiting = "stopped", None
     else:
         status, waiting = state
-    sid = agent.get("sessionId") if state is not None else None
-    got = transcript.read(transcript.find(sid or record.get("session")), work.ORCHESTRATOR_NAME)
+    got = transcript.read(transcript.find(watch.session_id(record, agent)), work.ORCHESTRATOR_NAME)
     message = got["message"]
     asks = held.pending_asks(name)
     said, said_at = _orchestrator_said(name, got["said"], got["said_at"])

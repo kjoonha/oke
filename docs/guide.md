@@ -114,6 +114,19 @@ For those, the orchestrator lets the session's own popup or dialog show and tell
 
 How it works: a session with a switch on holds its popup or permission dialog for a moment while the orchestrator is watching (at most 5 minutes, `ask_wait_seconds`). If the orchestrator stops watching, or you switch the session off, the popup shows to you at once.
 
+### What the orchestrator decided
+
+`oke decisions <name>`, or asking the orchestrator "what did you decide for login-fix?", lists what it answered for you, oldest first, with what each answer was to:
+
+```
+12-20 14:02  permission  Bash: npm install csv-stringify -> allow
+12-20 14:10  question    Which CSV encoding? -> UTF-8 with BOM
+12-20 14:25  message     Approach A or B? -> Go with A.
+12-20 14:31  permission  Bash: git push --force -> left to you
+```
+
+The messages are read from the session's current transcript: ones from before a `/clear` are not listed, answers to popups are. `--json` gives the whole answers.
+
 ## The board
 
 `/oke:board` opens a pane that groups the work sessions by whose turn it is:
@@ -194,6 +207,7 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 ## Privacy and cost
 
 - OKe keeps its state on your machine, in `~/.oke`: the session list, each request, the popups held for the orchestrator and its answers to them. OKe itself sends nothing anywhere.
+- With each answer it keeps one line on what was asked (`~/.oke/work/<name>/log.jsonl`): for a command, its first line as it is, a secret written in it included.
 - `/oke:adopt` reads the session's own transcript for the messages you typed, and keeps them in `~/.oke/work/<name>/request.md`. `oke release` leaves that file.
 - OKe runs no server or daemon. It works through Claude Code's hooks, `claude agents` and the sessions' own transcripts.
 - The orchestrator and the work sessions write to `~/.oke` (held popups, answers, the watch's heartbeat). An orchestrator whose Bash runs sandboxed without write access there cannot hold or answer popups: let it write to `~/.oke`.

@@ -114,6 +114,19 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 동작 방식: 스위치가 켜진 세션은 orchestrator가 지켜보는 동안 팝업이나 권한 대화상자를 잠시 붙잡아 둔다(최대 5분, `ask_wait_seconds`). orchestrator가 지켜보기를 멈추거나 내가 스위치를 끄면 팝업이 바로 내게 뜬다.
 
+### orchestrator가 대신 내린 결정
+
+`oke decisions <이름>`을 치거나 orchestrator에게 "login-fix에서 뭘 결정했어?"라고 물으면, 나 대신 답한 것을 무엇에 대한 답이었는지와 함께 오래된 순서로 보여 준다.
+
+```
+12-20 14:02  permission  Bash: npm install csv-stringify -> allow
+12-20 14:10  question    Which CSV encoding? -> UTF-8 with BOM
+12-20 14:25  message     Approach A or B? -> Go with A.
+12-20 14:31  permission  Bash: git push --force -> left to you
+```
+
+메시지는 세션의 지금 기록 파일에서 읽으므로 `/clear` 전의 것은 나오지 않는다. 팝업에 한 답은 나온다. `--json`을 붙이면 답 전체가 나온다.
+
 ## 보드
 
 `/oke:board`를 치면 작업 세션을 "지금 누구 차례인가"로 묶어 보여 주는 창이 열린다.
@@ -194,6 +207,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 ## 개인정보와 비용
 
 - OKe는 상태를 내 컴퓨터의 `~/.oke`에 둔다. 세션 목록, 요청, orchestrator를 위해 붙잡은 팝업과 그 답. OKe 자체는 아무것도 밖으로 보내지 않는다.
+- 답마다 무엇에 대한 답이었는지 한 줄을 남긴다(`~/.oke/work/<이름>/log.jsonl`). 명령이면 첫 줄을 그대로 남기므로, 거기 적힌 비밀 값도 남는다.
 - `/oke:adopt`는 세션 자신의 기록 파일에서 내가 친 메시지를 읽어 `~/.oke/work/<이름>/request.md`에 남긴다. `oke release`는 이 파일을 지우지 않는다.
 - OKe는 서버나 데몬을 돌리지 않는다. Claude Code의 hook, `claude agents`, 세션의 기록 파일로 일한다.
 - orchestrator와 작업 세션은 `~/.oke`에 쓴다(붙잡은 팝업, 답, watch의 heartbeat). Bash가 sandbox 안에서 돌아 그곳에 쓸 수 없는 orchestrator는 팝업을 붙잡거나 답할 수 없다. `~/.oke`에 쓸 수 있게 해 두자.
