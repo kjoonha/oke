@@ -329,10 +329,6 @@ class AdoptTest(WorkBase):
         self.adopt("a", "x")
         self.assertEqual(launch.attach("a"), "a is your own terminal session: go to its window.")
 
-    def test_load_config_band_size_default(self):
-        self.assertEqual(core.load_config()["band_size"], "medium")
-        self.assertEqual(core.load_config()["band_mascot"], "cat")
-
 
 class AdoptCommandTest(unittest.TestCase):
     def test_command_carries_the_delegation_verbatim(self):

@@ -89,6 +89,29 @@ claude plugin install oke@oke
 
 `~/.oke/config.json`에 `"band_mascot": "rocket"`처럼 넣는다. 세션이 일하는 동안 더 빨리 움직인다.
 
+## ⚙️ 설정
+
+설정은 `~/.oke/config.json` 한 파일에 적는다. 파일이 없으면 만들고, 바꿀 것만 넣으면 된다. 나머지는 기본값으로 동작한다.
+
+```json
+{
+  "band_mascot": "rocket",
+  "theme": "light",
+  "diff_tool": "git gui"
+}
+```
+
+| 키 | 기본값 | 정하는 것 |
+|---|---|---|
+| `ask_wait_seconds` | `300` | 팝업을 내게 보여 주기 전에 orchestrator의 답을 기다리는 시간(초, 최대 300) |
+| `permission_mode` | `null` | 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정 |
+| `band_size` | `"medium"` | 밴드 크기: `small`, `medium`, `large`, `off` |
+| `band_mascot` | `"cat"` | 밴드 마스코트 |
+| `theme` | `"default"` | 보드와 밴드의 색: `default`, `claude`, `mascot`, `plain`, `light` |
+| `diff_tool` | `"board"` | **diff**를 여는 곳: `board`, `gitk`, `git gui`, 또는 내 명령 |
+
+자세한 설명은 [가이드의 설정](docs/guide.ko.md#설정)에 있다. 잘못 적은 설정은 세션을 시작할 때 알려 준다.
+
 ## 📖 더 보기
 
 | | |

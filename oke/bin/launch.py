@@ -9,6 +9,7 @@ import shutil
 import time
 import uuid
 
+import config
 import core
 import files
 import runtime_bg
@@ -251,7 +252,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         files.write_text_atomic(os.path.join(sdir, "request.md"), request)
         session = str(uuid.uuid4())
         argv = ["--session-id", session, "--name", name, "--settings", settings] + load
-        mode = core.load_config().get("permission_mode")
+        mode = config.load()["permission_mode"]
         if mode:
             argv += ["--permission-mode", mode]
         prompt = first_prompt(request, cwd, wt)
