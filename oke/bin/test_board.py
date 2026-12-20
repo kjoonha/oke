@@ -129,7 +129,7 @@ class TestHeader(BoardBase):
         self.session()
         self.assertEqual(board.header(), {"orchestrator": "none", "watching": False,
                                           "defaults": {"answer": False, "ship": False},
-                                          "theme": "default", "mascot": "cat"})
+                                          "theme": "default", "mascot": "cat", "diff_tool": "board"})
         with core.locked("work"):
             data = work.load_work()
             data["orchestrator"] = {"session": "s-o"}
@@ -140,7 +140,7 @@ class TestHeader(BoardBase):
         watch.beat("s-o")
         self.assertEqual(board.header(), {"orchestrator": "alive", "watching": True,
                                           "defaults": {"answer": True, "ship": False},
-                                          "theme": "default", "mascot": "cat"})
+                                          "theme": "default", "mascot": "cat", "diff_tool": "board"})
 
     def test_the_theme_and_the_mascot_come_from_config(self):
         for value, want in (("claude", "claude"), ("plain", "plain"), ("light", "light"), ("mascot", "mascot"),

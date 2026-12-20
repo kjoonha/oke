@@ -142,6 +142,8 @@ An opened session shows its whole message, what it waits for, and **auto-answer 
 
 **Memo**: an opened session has a field for a note to yourself ("check the tests before merging"). Enter saves it, an emptied one is deleted, and a newline is typed as in Claude Code's own prompt. It stays in full in the opened session and shows as two lines at most under a closed one. No model is involved in writing it. The orchestrator can read it, and is told that it is no instruction. A memo goes with its session: `oke release` deletes it.
 
+**Diff**: **diff** on a session's line shows everything it changed as if it were one commit, however many it made: files not committed yet are included and marked, and it still works after the merge and once the worktree is gone. It takes the board's place: one line per file, **>** opens one, **open all** opens them, **back** returns. No model sums anything up. `oke diff <name>` prints the same. To see it in a program of your own, set [`diff_tool`](#configuration). A session you adopted has no diff: OKe does not know where its work began.
+
 The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group. **new: off/off** shows the switches new sessions start with.
 
 ### Notifications
@@ -196,7 +198,8 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
   "permission_mode": null,
   "band_size": "medium",
   "band_mascot": "cat",
-  "theme": "default"
+  "theme": "default",
+  "diff_tool": "board"
 }
 ```
 
@@ -205,6 +208,7 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 - `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
 - `band_mascot`: one of the names in [The band](#the-band). An unknown name shows the cat.
 - `theme`: the colors of the board and of the band's line. `default`, `claude` (one orange accent), `mascot` (the band mascot's color), `plain` (no color: bold, dim and inverse only) or `light` (for a light terminal). An unknown name is `default`; a terminal that shows no color (`NO_COLOR`, `--no-color`) always gets `plain`.
+- `diff_tool`: what **diff** opens. `board` shows it on the board. `gitk` shows it as one commit. `git-gui` has no view of a commit, so it opens a throwaway copy where everything is staged: a commit or a revert there does not reach the session. A list is a command of your own, run in the session's folder, with `{base}` and `{commit}` filled in: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. When the program does not start, or Claude Code runs where no window can show (over SSH, as a Windows service), the board shows the diff and says why. An unknown value is `board`.
 
 ## Privacy and cost
 

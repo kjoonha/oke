@@ -10,6 +10,7 @@ import automate
 import board
 import core
 import decisions
+import diff
 import hooks
 import launch
 import watch
@@ -74,6 +75,17 @@ def build_parser():
     lk = sub.add_parser("look", help="a work session's state, held popups and last message")
     lk.add_argument("name")
     lk.set_defaults(func=cmd_look)
+    df = sub.add_parser("diff", help="everything a work session changed, as one commit")
+    df.add_argument("name")
+    df.add_argument("--json", action="store_true")
+    what = df.add_mutually_exclusive_group()
+    what.add_argument("--patch", action="store_true", help="the changed lines, not only the files")
+    what.add_argument("--open", action="store_true", help="show it in config.json's diff_tool")
+    what.add_argument("--note", action="store_true", help="note where the work stands, for a diff after its merge")
+    df.add_argument("--file", action="append", metavar="PATH", help="with --patch: only this file (repeatable)")
+    df.add_argument("--from", dest="start", metavar="COMMIT", help="with --patch: base of an earlier --json")
+    df.add_argument("--to", metavar="TREE", help="with --patch: to of an earlier --json")
+    df.set_defaults(func=cmd_diff)
     mm = sub.add_parser("memo", help="the person's own memo on a work session")
     mm.add_argument("name")
     mm.add_argument("--file", metavar="FILE", help="write it from a file (- reads stdin); an empty one deletes it")
@@ -134,6 +146,25 @@ def cmd_watch(args):
 
 def cmd_look(args):
     say(watch.look(args.name))
+    return 0
+
+
+def cmd_diff(args):
+    if args.note:
+        diff.note(args.name)
+    elif args.open:
+        diff.open_tool(args.name)
+    elif args.patch:
+        ends = (args.start, args.to)
+        if not all(ends):
+            s = diff.summary(args.name)
+            ends = (s["base"], s["to"])
+        found = diff.patches(args.name, ends[0], ends[1], args.file)
+        say(json.dumps(found, ensure_ascii=False) if args.json else u"\n".join(
+            u"%s%s\n%s" % (p["path"], u" (cut)" if p["cut"] else u"", p["patch"]) for p in found))
+    else:
+        s = diff.summary(args.name)
+        say(json.dumps(s, ensure_ascii=False) if args.json else diff.text(s))
     return 0
 
 

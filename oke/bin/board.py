@@ -6,6 +6,7 @@ session's last message as it is (from its transcript), a held popup, the two swi
 message to it (a message it sent, or an answer to a held popup, whichever came last) and how to go to it.
 """
 import core
+import diff
 import held
 import transcript
 import watch
@@ -103,7 +104,7 @@ def _row(data, name, rows):
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
             "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
-            "memo": work.memo_of(record)}
+            "memo": work.memo_of(record), "diff": diff.available(record)}
 
 
 def rows(data=None, agents=None):
@@ -124,7 +125,7 @@ def header(data=None, agents=None):
         said = "alive" if watch.status_of(watch.row_of(orch, agents)) is not None else "none"
     config = core.load_config()
     return {"orchestrator": said, "watching": watch.watching(data), "defaults": dict(data["defaults"]),
-            "theme": theme_of(config), "mascot": mascot_of(config)}
+            "theme": theme_of(config), "mascot": mascot_of(config), "diff_tool": diff.tool_of(config)[0]}
 
 
 def theme_of(config):

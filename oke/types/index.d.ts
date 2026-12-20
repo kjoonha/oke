@@ -28,6 +28,36 @@ export type BoardRow = {
   runtime: string | null
   /** The person's own memo on the session, its lines as typed; null when there is none. */
   memo: string | null
+  /** Whether `oke diff` can show what the session changed: OKe started it, in a git repository. */
+  diff: boolean
+}
+
+/** One file of `oke diff <name> --json` (bin/diff.py). */
+export type DiffFile = {
+  path: string
+  /** Its name before, when it was renamed. */
+  old: string | null
+  /** git's letter: M, A, D, R, T. */
+  status: string
+  /** Lines added and removed; null for a binary file. */
+  added: number | null
+  removed: number | null
+  /** Whether its last change is in a commit. */
+  committed: boolean
+}
+
+/** A file's hunks (`oke diff <name> --patch --json`); `cut` when lines were left out. */
+export type DiffPatch = { path: string; patch: string; cut: boolean }
+
+/** The diff shown in the board's place. */
+export type DiffView = {
+  name: string
+  /** `oke diff <name> --json`; null until it is there. */
+  summary: { base: string; head: string; to: string; files: DiffFile[] } | null
+  /** Why there is none. */
+  error: string | null
+  /** The files shown open, by path. */
+  open: Record<string, DiffPatch>
 }
 
 /** `oke band --session <id> --json`: one session's band, from work.json and the watch heartbeat only. */
@@ -55,6 +85,8 @@ export type BoardHeader = {
   /** `theme` and `band_mascot` from config.json: the board draws with them. */
   theme: string
   mascot: string
+  /** What shows a diff (`diff_tool`): the board itself, or a program `oke diff <name> --open` starts. */
+  diff_tool: 'board' | 'gitk' | 'git-gui' | 'command'
 }
 
 declare module 'claude-code' {
@@ -66,6 +98,10 @@ declare module 'claude-code' {
       named: Shaped<boolean>
       /** The board row shown open, its whole message and its buttons; null when none is. */
       opened: Shaped<string | null>
+      /** How often a memo was sent from the board: the key of its field. */
+      memoSaves: Shaped<number>
+      /** The diff shown in the board's place; null while the board shows. */
+      diff: Shaped<DiffView | null>
       /** Whether the board shows the switches new sessions start with. */
       showDefaults: Shaped<boolean>
       /** The board mod's last `oke band --session <id> --json`; null before it, or when it failed. */

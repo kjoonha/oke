@@ -11,9 +11,10 @@ const row = (name: string, state: string, more: Record<string, any> = {}) =>
 const GROUP_OF: Record<string, string> = { busy: 'working', unknown: 'working', stopped: 'done', idle: 'needs_you',
                                            waiting: 'needs_you' }
 const head = (more: Record<string, any> = {}) =>
-  ({ orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'default', mascot: 'cat',
+  ({ diff_tool: 'board', orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'default', mascot: 'cat',
      ...more })
 
+let diffNow: Record<string, any> = {}  // what `oke diff` answers: to --json, to --patch, to --open (its exit code)
 let memoFails = false  // `oke memo` exits 1
 let boardNow: any = { header: head(), rows: [] }
 let workJson: string | null = null  // what fs.read finds at work.json
@@ -35,6 +36,12 @@ function engine(on: any, runs: Run[], renames: string[] = []) {
     runs.push({ argv: e.argv, init: e.init ?? (e as any) })
     const args = e.argv.slice(2)
     if (args[0] === 'memo' && memoFails) return { value: { exitCode: 1, stdout: '', stderr: 'oke: too long' } }
+    if (args[0] === 'diff') {
+      const what = args.includes('--open') ? 'open' : args.includes('--patch') ? 'patch' : args.includes('--note') ? 'note' : 'summary'
+      const got = typeof diffNow[what] === 'function' ? diffNow[what](args) : diffNow[what]
+      return { value: typeof got === 'string' ? { exitCode: 1, stdout: '', stderr: got }
+        : { exitCode: 0, stdout: JSON.stringify(got ?? {}), stderr: '' } }
+    }
     const out = args[0] === 'board' ? boardNow : args[0] === 'band' ? bandNow : args[0] === 'attach' ? 'claude attach beta'
       : args[0] === 'where' ? { home: 'C:\\oke', work: 'C:\\oke\\work.json', ...NAMES } : {}
     return { value: { exitCode: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' } }
@@ -202,33 +209,159 @@ test('the memo: written in the opened row, several lines, saved whole on Enter',
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const closed = (await ui.findAll({ type: 'Text' })).find((t: any) => String(t.text).includes('one\ntwo'))
   expect(closed?.props?.maxLines).toBe(2)  // a closed row shows two lines at most
-  expect(await ui.find({ key: 'memo-alpha' })).toBeFalsy()
+  expect(await ui.find({ type: 'Input' })).toBeFalsy()
   await ui.press({ key: 'open-alpha' })
-  const field = await ui.find({ key: 'memo-alpha' })
+  const field = await ui.find({ type: 'Input' })
   expect(field?.props?.value).toBe('one\ntwo')
   expect(field?.props?.rows).toBe(3)
+  expect(field?.props?.label).toBe('memo')  // Claude Code puts the colon
   const draft = 'check the tests\n\n  둘째 줄 ' + 'x'.repeat(300)
-  await ui.input({ key: 'memo-alpha', text: draft, kind: 'change' })
+  await ui.input({ key: (await ui.find({ type: 'Input' }))!.key!, text: draft, kind: 'change' })
   await clock.advance(10_000)  // the board looks and draws again: what is typed stays
-  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe(draft)
+  expect((await ui.find({ type: 'Input' }))?.props?.value).toBe(draft)
   await ui.press({ key: 'open-beta' })  // another row and back: still there
-  expect((await ui.find({ key: 'memo-beta' }))?.props?.value).toBe('')
+  expect((await ui.find({ type: 'Input' }))?.props?.value).toBe('')
   await ui.press({ key: 'open-alpha' })
-  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe(draft)
+  expect((await ui.find({ type: 'Input' }))?.props?.value).toBe(draft)
   memoFails = true
   try {
-    await ui.input({ key: 'memo-alpha', text: draft })
+    await ui.input({ key: (await ui.find({ type: 'Input' }))!.key!, text: draft })
   } finally {
     memoFails = false
   }
-  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe(draft)  // not saved, not lost
+  expect((await ui.find({ type: 'Input' }))?.props?.value).toBe(draft)  // not saved, not lost
+  // Enter empties the field, and the same value drawn again does not fill it: it must be a new field
+  const after = (await ui.find({ type: 'Input' }))?.key
+  expect(after).not.toBe(field?.key)
   boardNow = { header: head(), rows: [row('alpha', 'idle', { memo: 'saved' }), row('beta', 'idle')] }
-  await ui.input({ key: 'memo-alpha', text: draft })
+  await ui.input({ key: (await ui.find({ type: 'Input' }))!.key!, text: draft })
   const run = runs.filter(r => r.argv[2] === 'memo').at(-1)!
   expect(run.argv.slice(2)).toEqual(['memo', 'alpha', '--file', '-'])
   expect(run.init?.stdin).toBe(draft)  // never through the command line
-  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe('saved')  // the board's again
+  expect((await ui.find({ type: 'Input' }))?.props?.value).toBe('saved')  // the board's again
+  expect((await ui.find({ type: 'Input' }))?.key).not.toBe(after)
   await ui.unmount()
+})
+
+const FILES = [
+  { path: 'src/a.ts', old: null, status: 'M', added: 2, removed: 1, committed: true },
+  { path: 'b.txt', old: null, status: 'A', added: 1, removed: 0, committed: false },
+  { path: 'x.bin', old: null, status: 'A', added: null, removed: null, committed: true },
+]
+const hunk = (line: string) => `@@ -0,0 +1,1 @@\n+${line}\n`
+
+test('diff takes the board\'s place: files closed, read as they open, back to the board', async ($, on) => {
+  const runs: Run[] = []
+  diffNow = { summary: { base: 'b1', head: 'h1', to: 't1', files: FILES },
+              patch: (args: string[]) => FILES.filter(f => !args.some(a => a.startsWith('--file=')) || args.includes(`--file=${f.path}`))
+                .map(f => ({ path: f.path, patch: f.added === null ? '' : hunk(f.path), cut: f.path === 'b.txt' })) }
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { diff: true, memo: 'one\ntwo\nthree' }), row('beta', 'idle')] }
+  const clock = await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'diff-beta' })).toBeFalsy()  // adopted: it has none
+  await ui.press({ key: 'diff-alpha' })
+  let texts = await textsOf(ui)
+  expect(texts.some(t => /alpha: 3 files \+3 -1/.test(t))).toBe(true)
+  expect(texts.some(t => t.includes('one\ntwo\nthree'))).toBe(true)  // the whole memo over it
+  expect(texts.some(t => /not committed/.test(t))).toBe(true)
+  expect(texts).not.toContain('NEEDS YOU')
+  expect(await ui.findAll({ type: 'Code' })).toHaveLength(0)
+  expect(okeArgs(runs).some(a => a.includes('--patch'))).toBe(false)
+  await ui.press({ key: 'file-src/a.ts' })
+  expect(okeArgs(runs)).toContain('diff alpha --patch --json --from b1 --to t1 --file=src/a.ts')
+  const code = await ui.findAll({ type: 'Code' })
+  expect(code).toHaveLength(1)
+  expect(code[0]!.props).toMatchObject({ source: hunk('src/a.ts'), format: 'diff', path: 'src/a.ts' })
+  await clock.advance(10_000)  // the board's look leaves the diff open
+  expect(await ui.findAll({ type: 'Code' })).toHaveLength(1)
+  await ui.press({ key: 'file-src/a.ts' })
+  expect(await ui.findAll({ type: 'Code' })).toHaveLength(0)
+  await ui.press({ key: 'diff-all' })
+  expect(await ui.findAll({ type: 'Code' })).toHaveLength(2)
+  texts = await textsOf(ui)
+  expect(texts.some(t => /nothing to show as lines/.test(t))).toBe(true)  // the binary
+  expect(texts.some(t => /more lines left out/.test(t))).toBe(true)  // b.txt was cut
+  await ui.press({ key: 'diff-all' })
+  expect(await ui.findAll({ type: 'Code' })).toHaveLength(0)
+  await ui.press({ key: 'diff-back' })
+  expect(await textsOf(ui)).toContain('NEEDS YOU')
+  await ui.unmount()
+})
+
+test('what is open never passes what one drawing takes', async ($, on) => {
+  const runs: Run[] = []
+  diffNow = { summary: { base: 'b1', head: 'h1', to: 't1', files: FILES },
+              patch: (args: string[]) => FILES.filter(f => args.includes(`--file=${f.path}`))
+                .map(f => ({ path: f.path, patch: hunk('x'.repeat(60_000)), cut: false })) }
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { diff: true })] }
+  await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'diff-alpha' })
+  await ui.press({ key: 'file-src/a.ts' })
+  await ui.press({ key: 'file-b.txt' })
+  expect(await ui.findAll({ type: 'Code' })).toHaveLength(1)
+  expect((await textsOf(ui)).some(t => /too much to draw at once/.test(t))).toBe(true)
+  await ui.press({ key: 'file-src/a.ts' })
+  expect(await ui.findAll({ type: 'Code' })).toHaveLength(1)  // the other one has room now
+  await ui.unmount()
+})
+
+test('a diff that cannot be made says why, and an empty one says so', async ($, on) => {
+  const runs: Run[] = []
+  diffNow = { summary: 'oke: its worktree is gone' }
+  boardNow = { header: head(), rows: [row('alpha', 'stopped', { diff: true })] }
+  await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'diff-alpha' })
+  expect((await textsOf(ui)).some(t => /its worktree is gone/.test(t))).toBe(true)
+  await ui.press({ key: 'diff-back' })
+  diffNow = { summary: { base: 'b', head: 'b', to: 'b', files: [] } }
+  await ui.press({ key: 'diff-alpha' })
+  expect((await textsOf(ui)).some(t => /nothing changed/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('with a diff_tool the program opens instead; one that does not start gives way to the board\'s diff', async ($, on) => {
+  const runs: Run[] = []
+  const toasts: string[] = []
+  on('ui.toast', (_: any, e: any) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  diffNow = { summary: { base: 'b1', head: 'h1', to: 't1', files: FILES } }
+  boardNow = { header: head({ diff_tool: 'gitk' }), rows: [row('alpha', 'idle', { diff: true })] }
+  await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'diff-alpha' })
+  expect(okeArgs(runs)).toContain('diff alpha --open')
+  expect(await textsOf(ui)).toContain('NEEDS YOU')  // the board stays
+  diffNow.open = 'oke: gitk did not start'
+  await ui.press({ key: 'diff-alpha' })
+  expect(toasts.some(t => t.includes('gitk did not start'))).toBe(true)
+  expect((await textsOf(ui)).some(t => /alpha: 3 files/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('a work session OKe started notes its work as each turn ends', async ($, on) => {
+  const runs: Run[] = []
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  const clock = await banded($, on, runs, info({ adopted: false }))
+  const end = (more: Record<string, any> = {}) =>
+    $.turn.complete({ answer: 'Done.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer', ...more } as any)
+  const noted = () => okeArgs(runs).filter(a => a === 'diff login-fix --note').length
+  await end({ agentId: 'sub' })
+  await clock.advance(1)
+  expect(noted()).toBe(0)  // a subagent's turn is not the session's
+  await end()
+  await clock.advance(1)
+  expect(noted()).toBe(1)
+  for (const now of [info({ adopted: true }), info({ role: 'orchestrator', adopted: false })]) {
+    bandNow = now
+    await clock.advance(10_000)
+    await end()
+    await clock.advance(1)
+  }
+  expect(noted()).toBe(1)
 })
 
 test('the theme colors the board; plain, or a terminal with no color, uses none', async ($, on) => {

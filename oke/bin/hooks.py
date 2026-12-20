@@ -15,6 +15,7 @@ import sys
 import time
 
 import core
+import diff
 import held
 import watch
 import work
@@ -93,6 +94,17 @@ def _gate(hook_input, env):
     return name
 
 
+def _note_diff(hook_input, env):
+    """Note where the session's work stands (diff.note): it may ask to merge and merge in this very turn."""
+    kind, name = work.caller(env, hook_input)
+    if kind != "work":
+        return
+    try:
+        diff.note(name)
+    except Exception as e:  # the popup comes first: the diff is only less exact without this
+        sys.stderr.write(u"oke hook: the diff of %s was not noted: %s\n" % (name, e))
+
+
 def wait_seconds():
     return min(float(core.load_config().get("ask_wait_seconds", ASK_WAIT_MAX)), ASK_WAIT_MAX)
 
@@ -123,6 +135,7 @@ def pre_tool_use(hook_input, env):
     started = time.time()
     if hook_input.get("tool_name", "AskUserQuestion") != "AskUserQuestion":
         return None
+    _note_diff(hook_input, env)
     name = _gate(hook_input, env)
     if name is None:
         return None
@@ -142,6 +155,7 @@ def permission_request(hook_input, env):
     tool = hook_input.get("tool_name")
     if tool == "AskUserQuestion":
         return None  # PreToolUse already held this question; never wait twice
+    _note_diff(hook_input, env)
     name = _gate(hook_input, env)
     if name is None:
         return None

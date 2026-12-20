@@ -11,7 +11,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BandInfo, BoardHeader, BoardRow } from '../types'
+import type { BandInfo, BoardHeader, BoardRow, DiffView } from '../types'
 import { BAND_BG, bandLine, type BandSize, cellsOf, framesOf } from './band'
 import { hexOf, type Theme, themeOf } from './theme'
 
@@ -20,13 +20,18 @@ const TICK_MS = 10_000
 
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', watching: false, defaults: { answer: false, ship: false }, theme: 'default',
-            mascot: 'cat' }, rows: [] }
-const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-3' })
+            mascot: 'cat', diff_tool: 'board' }, rows: [] }
+const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-4' })
 // whether this session took the orchestrator's name
 const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
 // the row shown open, and whether the switches of new sessions show
 const opened = atom({ plugin: 'oke', key: 'opened' } as const, null as string | null, { shape: 'opened-1' })
 const showDefaults = atom({ plugin: 'oke', key: 'showDefaults' } as const, false, { shape: 'show-defaults-1' })
+// the diff shown in the board's place
+const diffView = atom({ plugin: 'oke', key: 'diff' } as const, null as DiffView | null, { shape: 'diff-1' })
+// how often a memo was sent: Enter empties the field, and Claude Code fills it again only when it is drawn with
+// another value than before, so each time it is drawn as a new field
+const memoSaves = atom({ plugin: 'oke', key: 'memoSaves' } as const, 0, { shape: 'memo-saves-1' })
 // this session's band at the last ask
 const band = atom({ plugin: 'oke', key: 'band' } as const, null as BandInfo | null, { shape: 'band-1' })
 // the name this session took as an adopted work session
@@ -58,6 +63,7 @@ let frame = 0
 let colorless = false  // the terminal shows no color (command.run's presentation says): the board draws plain
 
 const MAX_WIDTH = 100  // the board's content, in columns
+const DRAW_MAX = 100_000  // characters of `Code` one drawing takes (Claude Code's limit)
 const GROUPS = [['needs_you', 'NEEDS YOU'], ['orchestrator', 'FOR THE ORCHESTRATOR'], ['working', 'WORKING'],
                 ['done', 'DONE']] as const
 const COUNTED: Record<string, string> = { needs_you: 'needs you', orchestrator: 'for the orchestrator', working: 'working' }
@@ -217,6 +223,35 @@ async function saveMemo($: any, name: string, text: string): Promise<void> {
   if (!r.ok) $.ui.toast(`OKe: ${r.err || 'the memo was not saved'}`, { timeoutMs: 8000 })
   else if (drafts.get(name) === text) drafts.delete(name)  // typed on meanwhile: that stays
   await look($)
+  await update($, memoSaves, n => n + 1)
+}
+
+/** Show what session `name` changed: in the program config.json names, else (or when that does not start) here. */
+async function openDiff($: any, name: string): Promise<void> {
+  if ((await read($, work)).header.diff_tool !== 'board') {
+    const r = await okeRun($, ['diff', name, '--open'])
+    if (r.ok) return
+    $.ui.toast(`OKe: ${r.err || 'the diff tool did not start'}`, { timeoutMs: 8000 })
+  }
+  await update($, diffView, () => ({ name, summary: null, error: null, open: {} }))
+  const r = await okeRun($, ['diff', name, '--json'])
+  const summary = r.ok ? lastJson(r.stdout) : null
+  const error = Array.isArray(summary?.files) ? null : r.err.replace(/^oke: /, '') || 'the diff could not be read'
+  await update($, diffView, v => (v?.name === name ? { ...v, summary: error ? null : summary, error } : v))
+}
+
+/** Open files of the diff shown: `path`, or all of them. */
+async function openFiles($: any, view: DiffView, path?: string): Promise<void> {
+  const s = view.summary!
+  const r = await okeRun($, ['diff', view.name, '--patch', '--json', '--from', s.base, '--to', s.to,
+                             ...(path === undefined ? [] : [`--file=${path}`])])
+  const got = r.ok ? lastJson(r.stdout) : null
+  if (!Array.isArray(got)) {
+    $.ui.toast(`OKe: ${r.err || 'the diff could not be read'}`, { timeoutMs: 8000 })
+    return
+  }
+  const open = Object.fromEntries(got.map((p: any) => [p.path, p]))
+  await update($, diffView, v => (v?.name === view.name && v.summary?.to === s.to ? { ...v, open: { ...v.open, ...open } } : v))
 }
 
 const onOff = (on: boolean) => (on ? 'on' : 'off')
@@ -260,6 +295,9 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
+    const mine = e.agentId ? null : await read($, band)
+    // where its work stands, for a diff after its merge; never wait here: the turn is over
+    if (mine?.role === 'work' && mine.name && !mine.adopted) void okeRun($, ['diff', mine.name, '--note'])
     if (adopting && !e.agentId) {
       adopting = false
       void askBand($)
@@ -309,10 +347,11 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input, Raster } = $.ui.resolve(e) as any
+    const { Box, Text, Button, Input, Code, Raster } = $.ui.resolve(e) as any
     shown = true  // drawn, so open: also after a reload cleared the flag
     const { header, rows } = await read($, work)
     const open = await read($, opened)
+    const saves = await read($, memoSaves)
     const T: Theme = themeOf(header.theme, header.mascot, colorless)
     const now = await $.clock.now()
     // no wider than MAX_WIDTH: on a wide pane the buttons stay beside the text, not at the far edge
@@ -325,6 +364,63 @@ export const register: Register = on => {
           bold={lit}>{` ${label} `}</Text>
     const ink = (color: string | undefined, text: string, more: Record<string, any> = {}) =>
       <Text color={T.inverse ? undefined : color} {...more}>{text}</Text>
+
+    const view = await read($, diffView)
+    if (view) {
+      const files = view.summary?.files ?? []
+      const sum = (k: 'added' | 'removed') => files.reduce((n, f) => n + (f[k] ?? 0), 0)
+      const memo = rows.find(r => r.name === view.name)?.memo
+      const allOpen = files.length > 0 && files.every(f => view.open[f.path])
+      let room = DRAW_MAX
+      const drawFile = (f: (typeof files)[number]) => {
+        const p = view.open[f.path]
+        const fits = !p || p.patch.length <= room
+        if (p && fits) room -= p.patch.length
+        return (
+          <Box key={`diff-${f.path}`} flexDirection="column">
+            <Box flexDirection="row">
+              <Box width={2}>{ink(f.status === 'A' ? T.busy : f.status === 'D' ? T.stop : T.wait, f.status)}</Box>
+              <Box flexGrow={1}>
+                {ink(T.ink, `${f.old ? `${f.old} -> ` : ''}${f.path}${f.committed ? '' : '  (not committed)'}`, { wrap: 'truncate-middle' })}
+              </Box>
+              <Box marginLeft={1}>{ink(T.dim, f.added === null ? 'binary' : `+${f.added} -${f.removed}`, { dimColor: T.inverse })}</Box>
+              <Box marginLeft={1}>
+                <Button key={`file-${f.path}`} label={p ? 'v' : '>'} onPress={() => void (p
+                  ? update($, diffView, v => v && { ...v, open: Object.fromEntries(Object.entries(v.open).filter(([k]) => k !== f.path)) })
+                  : openFiles($, view, f.path))} />
+              </Box>
+            </Box>
+            {p && !fits ? ink(T.wait, '  too much to draw at once: close a file above') : ''}
+            {p && fits && p.patch ? <Code source={p.patch} format="diff" path={f.path} /> : ''}
+            {p && !p.patch && !p.cut ? ink(T.dim, '  nothing to show as lines', { dimColor: T.inverse }) : ''}
+            {p && fits && p.cut ? ink(T.wait, '  more lines left out: too long to draw here') : ''}
+          </Box>
+        )
+      }
+      return (
+        <Box flexDirection="column" paddingX={1} width={width + 2}>
+          <Box flexDirection="row">
+            <Box flexGrow={1}>
+              {ink(T.ink, view.summary ? `${view.name}: ${files.length} file${files.length === 1 ? '' : 's'} +${sum('added')} -${sum('removed')}`
+                : view.name, { bold: true, wrap: 'truncate-end' })}
+            </Box>
+            {files.length ? (
+              <Button key="diff-all" label={allOpen ? 'close all' : 'open all'} onPress={() => void (allOpen
+                ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))} />
+            ) : ''}
+            <Box marginLeft={1}><Button key="diff-back" label="back" onPress={() => void update($, diffView, () => null)} /></Box>
+          </Box>
+          {view.summary ? ink(T.dim, `everything since ${view.summary.base.slice(0, 8)}, as one commit`, { dimColor: T.inverse }) : ''}
+          {memo ? ink(T.wait, `memo: ${memo}`, { wrap: 'wrap' }) : ''}
+          <Box flexDirection="column" marginTop={1}>
+            {view.error ? ink(T.wait, view.error, { wrap: 'wrap' }) : ''}
+            {!view.error && !view.summary ? ink(T.dim, 'reading...', { dimColor: T.inverse }) : ''}
+            {view.summary && !files.length ? ink(T.dim, 'nothing changed', { dimColor: T.inverse }) : ''}
+            {files.map(drawFile)}
+          </Box>
+        </Box>
+      )
+    }
 
     // the header: the mascot, the orchestrator, how many sessions are where, the switches of new sessions
     const d = header.defaults
@@ -406,6 +502,9 @@ export const register: Register = on => {
                 ? ink(T.wait, `? ${row.held}`, { wrap: 'truncate-end', bold: T.inverse })
                 : ink(row.group === 'needs_you' ? T.ink : T.dim, row.line || row.state, { wrap: 'truncate-end' })}
             </Box>
+            {row.diff ? (
+              <Box marginLeft={1}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
+            ) : ''}
             {row.group === 'needs_you' && !isOpen ? <Box marginLeft={1}>{go(row, 'go')}</Box> : ''}
             <Box marginLeft={1}>
               <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
@@ -426,7 +525,7 @@ export const register: Register = on => {
               {row.held ? ink(T.wait, `held: ${row.held}`, { wrap: 'truncate-end' }) : ''}
               {said ? ink(T.accent, said, { wrap: 'truncate-end' }) : ''}
               <Box marginTop={1}>
-                <Input key={`memo-${row.name}`} label="memo: " placeholder="a note to yourself" rows={3} submitLabel="save"
+                <Input key={`memo-${row.name}-${saves}`} label="memo" placeholder="a note to yourself" rows={3} submitLabel="save"
                   value={drafts.get(row.name) ?? row.memo ?? ''}
                   onInput={(text: string) => void drafts.set(row.name, text)}
                   onSubmit={(text: string) => void saveMemo($, row.name, text)} />

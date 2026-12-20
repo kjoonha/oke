@@ -123,6 +123,15 @@ def current_branch(repo):
     return runtime_herdr.git("-C", repo, "rev-parse", "HEAD")[1].strip()
 
 
+def start_commit(folder, base):
+    """The commit a session in `folder` starts from: where its branch left `base`, else HEAD; None without one."""
+    for args in ((("merge-base", base, "HEAD"),) if base else ()) + (("rev-parse", "--verify", "HEAD"),):
+        code, out, _ = runtime_herdr.git("-C", folder, *args)
+        if code == 0 and out.strip():
+            return out.strip()
+    return None
+
+
 def real(path):
     return runtime_herdr.norm_path(path)
 
@@ -226,6 +235,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
                   "base_branch": base, "spare": made.get("spare")}
             cwd = made["path"]
+        began = start_commit(cwd, wt and wt["base_branch"]) if top else None
         sdir = work.session_dir(name)
         place_info = {"name": name, "cwd": cwd, "git": bool(top)}
         place = wt["place"] if wt and wt["place"] else rt.place_for_session(place_info)
@@ -269,7 +279,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                 raise work.WorkError("the record of %s is no longer this start's (another start took "
                                      "the name)" % name)
             record.update(agent=name, request=request, path=path, repo=top, worktree=wt, runtime=rt.name,
-                          session=sid or session, cwd=cwd)
+                          session=sid or session, cwd=cwd, start_commit=began)
             if final:
                 record.pop("start")
             work.save_work(data)

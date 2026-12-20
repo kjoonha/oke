@@ -58,5 +58,5 @@ $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
 $OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off]
 $OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release
 $OKE attach <name>           $OKE close <name>           $OKE release <name>
-$OKE decisions <name> [--json]   $OKE memo <name>
+$OKE decisions <name> [--json]   $OKE memo <name>           $OKE diff <name> [--patch [--file F]]
 ```
