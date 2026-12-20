@@ -7,6 +7,7 @@ import time
 import unittest
 
 import board
+import config
 import core
 import diff
 import hooks
@@ -373,7 +374,7 @@ class TestTool(DiffBase):
         for value, tool in ((None, "board"), ("gitk", "gitk"), ("git gui", "git gui"), ("emacs", "board"), ([], "board"),
                             (["x", "{base}"], "command"), ([1], "board")):
             self.config(value)
-            self.assertEqual(diff.tool_of(core.load_config())[0], tool)
+            self.assertEqual(diff.tool_of(config.load())[0], tool)
         self.config("gitk")
         self.assertEqual(board.header()["diff_tool"], "gitk")
 

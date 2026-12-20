@@ -16,12 +16,12 @@ import sys
 import tempfile
 import time
 
+import config
 import core
 import work
 
 PATCH_LIMIT = 100000  # characters: what Claude Code draws of a diff at once
 NOTE_TIMEOUT = 10  # seconds for one git command of note(), which a popup waits on
-TOOLS = ("board", "gitk", "git gui")
 
 
 # settings of the user's that would make a look fail, or leave files in the session's git folder
@@ -350,13 +350,10 @@ def notices(s):
     return out
 
 
-def tool_of(config):
-    """(which, argv) of config.json's `diff_tool`: one of TOOLS with no argv, or "command" with its list. Anything
-    else is the board."""
-    value = config.get("diff_tool")
-    if isinstance(value, list) and value and all(isinstance(x, str) and x for x in value):
-        return "command", value
-    return (value if value in TOOLS else "board") if isinstance(value, str) else "board", None
+def tool_of(settings):
+    """(which, argv) of the settings' `diff_tool`: one of config.TOOLS with no argv, or "command" with its list."""
+    value = settings["diff_tool"]
+    return ("command", value) if isinstance(value, list) else (value, None)
 
 
 def _one_commit(name, repo, base, head, to):
@@ -467,7 +464,7 @@ def _run(argv, cwd):
 
 def open_tool(name):
     """Show the diff in the program config.json's `diff_tool` names."""
-    which, command = tool_of(core.load_config())
+    which, command = tool_of(config.load())
     if which == "board":
         raise work.WorkError("diff_tool in config.json names no program: the diff shows on the board")
     if which != "command" and not has_screen():

@@ -5,7 +5,7 @@ A row shows what is there, judged by nothing else: the state and what it waits f
 session's last message as it is (from its transcript), a held popup, the two switches, the orchestrator's last
 message to it (a message it sent, or an answer to a held popup, whichever came last) and how to go to it.
 """
-import core
+import config
 import diff
 import held
 import transcript
@@ -123,17 +123,9 @@ def header(data=None, agents=None):
         said = "unknown"
     else:
         said = "alive" if watch.status_of(watch.row_of(orch, agents)) is not None else "none"
-    config = core.load_config()
+    settings = config.load()
     return {"orchestrator": said, "watching": watch.watching(data), "defaults": dict(data["defaults"]),
-            "theme": theme_of(config), "mascot": mascot_of(config), "diff_tool": diff.tool_of(config)[0]}
-
-
-def theme_of(config):
-    return config.get("theme") if config.get("theme") in THEMES else "default"
-
-
-def mascot_of(config):
-    return config.get("band_mascot") if config.get("band_mascot") in MASCOTS else "cat"
+            "theme": settings["theme"], "mascot": settings["band_mascot"], "diff_tool": diff.tool_of(settings)[0]}
 
 
 def board():
@@ -143,24 +135,14 @@ def board():
     return {"header": header(data, agents), "rows": rows(data, agents)}
 
 
-BAND_SIZES = ("small", "medium", "large", "off")
-# hooks/theme.ts colors them
-THEMES = ("default", "claude", "mascot", "plain", "light")
-# hooks/band.ts draws them
-MASCOTS = ("cat", "slime", "ghost", "bunny", "heart", "star", "moon", "coffee",
-           "campfire", "rocket", "tulip", "sprout", "crown", "house", "umbrella", "icecream",
-           "bell", "raincloud", "note", "robot", "gift", "tree", "mushroom")
-
-
 def band(session_id):
     """One session's band: who it is to the orchestrator and whether it is watched. Reads work.json and the watch
     heartbeat only (every session's mod asks every few seconds), never `claude agents`."""
     data = work.load_work()
-    config = core.load_config()
-    size = config.get("band_size")
+    settings = config.load()
     out = {"role": None, "name": None, "adopted": False, "state": None, "answer": False, "ship": False,
-           "watched": 0, "size": size if size in BAND_SIZES else "medium",
-           "mascot": mascot_of(config), "theme": theme_of(config)}
+           "watched": 0, "size": settings["band_size"],
+           "mascot": settings["band_mascot"], "theme": settings["theme"]}
     if not session_id:
         return out
     beating = watch.watching(data)

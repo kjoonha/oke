@@ -110,7 +110,7 @@ claude plugin install oke@oke
 | `theme` | `"default"` | 보드와 밴드의 색: `default`, `claude`, `mascot`, `plain`, `light` |
 | `diff_tool` | `"board"` | **diff**를 여는 곳: `board`, `gitk`, `git gui`, 또는 내 명령 |
 
-자세한 설명은 [가이드의 설정](docs/guide.ko.md#설정)에 있다.
+자세한 설명은 [가이드의 설정](docs/guide.ko.md#설정)에 있다. 잘못 적은 설정은 세션을 시작할 때 알려 준다.
 
 ## 📖 더 보기
 

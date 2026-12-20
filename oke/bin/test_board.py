@@ -6,6 +6,7 @@ import time
 import unittest
 
 import board
+import config
 import core
 import held
 import launch
@@ -236,7 +237,7 @@ class TestBand(BoardBase):
     def test_band_mascots_match_the_mod(self):
         ts = open(os.path.join(os.path.dirname(__file__), "..", "hooks", "band.ts"), encoding="utf-8").read()
         line = next(l for l in ts.splitlines() if l.startswith("export type Mascot ="))
-        self.assertEqual(sorted(re.findall(r"'(\w+)'", line)), sorted(board.MASCOTS))
+        self.assertEqual(sorted(re.findall(r"'(\w+)'", line)), sorted(config.MASCOTS))
 
     def test_band_lists_no_agents(self):
         self.session("a", answer=True)

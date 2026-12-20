@@ -1,4 +1,4 @@
-"""The popup hooks of a work session. Python 3.8 or later.
+"""The plugin's hooks: a work session's popups, and the settings as a session starts. Python 3.8 or later.
 
 `oke hook <event>` reads the hook input JSON on stdin and writes the hook output JSON on stdout (nothing at all to
 let Claude Code go on as usual). An AskUserQuestion or a permission request of a work session is held for the
@@ -14,6 +14,7 @@ import re
 import sys
 import time
 
+import config
 import core
 import diff
 import held
@@ -22,7 +23,7 @@ import work
 
 ASK_WAIT_MAX = held.ASK_WAIT_MAX
 POLL = 0.25  # seconds between the hook's looks while it holds
-EVENTS = ("pre-tool-use", "permission-request")
+EVENTS = ("pre-tool-use", "permission-request", "session-start")
 PATH_KEYS = {"Edit": ("file_path",), "MultiEdit": ("file_path",), "Write": ("file_path",),
              "NotebookEdit": ("notebook_path",), "Read": ("file_path", "path"),
              "Glob": ("path",), "Grep": ("path",)}
@@ -106,7 +107,7 @@ def _note_diff(hook_input, env):
 
 
 def wait_seconds():
-    return min(float(core.load_config().get("ask_wait_seconds", ASK_WAIT_MAX)), ASK_WAIT_MAX)
+    return min(config.load()["ask_wait_seconds"], ASK_WAIT_MAX)
 
 
 def _hold(name, kind, payload, started):
@@ -174,7 +175,14 @@ def permission_request(hook_input, env):
     return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}
 
 
-HANDLERS = {"pre-tool-use": pre_tool_use, "permission-request": permission_request}
+def session_start(hook_input, env):
+    """Tell the person what is wrong with their settings. systemMessage: Claude Code shows nobody the stderr of a hook
+    that went well."""
+    wrong = config.problems()
+    return {"systemMessage": u"\n".join(wrong)} if wrong else None
+
+
+HANDLERS = {"pre-tool-use": pre_tool_use, "permission-request": permission_request, "session-start": session_start}
 
 
 def run(event, env=None):

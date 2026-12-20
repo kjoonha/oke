@@ -110,7 +110,7 @@ Settings live in one file, `~/.oke/config.json`. Create it if it is not there, a
 | `theme` | `"default"` | the colors of the board and the band: `default`, `claude`, `mascot`, `plain`, `light` |
 | `diff_tool` | `"board"` | where **diff** opens: `board`, `gitk`, `git gui`, or a command of your own |
 
-[Configuration](docs/guide.md#configuration) in the guide has the details.
+[Configuration](docs/guide.md#configuration) in the guide has the details. A setting OKe cannot use is pointed out as a session starts.
 
 ## 📖 Learn more
 

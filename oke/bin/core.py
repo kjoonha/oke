@@ -46,22 +46,6 @@ def oke_home():
     return home
 
 
-def load_config():
-    """OKe's defaults with ~/.oke/config.json laid over them."""
-    config = {
-        "ask_wait_seconds": 300,  # how long a work session's popup is held for the orchestrator (300 at most)
-        "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
-        "band_size": "medium",  # how much of the screen the board band takes
-        "band_mascot": "cat",  # who the band shows: board.MASCOTS
-        "theme": "default",  # the colors of the board and the band's line: board.THEMES
-        "diff_tool": "board",  # what shows a session's diff: diff.TOOLS, or a list with {base} and {commit}
-    }
-    user = read_json(os.path.join(oke_home(), "config.json"), {})
-    if isinstance(user, dict):
-        config.update(user)
-    return config
-
-
 def write_json_atomic(path, obj):
     # fsync: a crash must not leave the file empty
     write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + u"\n", fsync=True)

@@ -331,14 +331,16 @@ class TestHooksJson(unittest.TestCase):
         self.assertEqual(monitor["when"], "on-skill-invoke:oke:orchestrate")
         self.assertEqual(monitor["command"], 'sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" watch')
 
-    def test_only_the_two_holding_hooks(self):
+    def test_the_hooks(self):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(hooks.__file__))), "hooks", "hooks.json")
         with io.open(path, encoding="utf-8") as f:
             data = json.load(f)
         self.assertEqual(data["modules"], ["./board.tsx"])
         h = data["hooks"]
-        self.assertEqual(sorted(h), ["PermissionRequest", "PreToolUse"])
+        self.assertEqual(sorted(h), ["PermissionRequest", "PreToolUse", "SessionStart"])
         oke = 'sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" hook '
+        [start] = h["SessionStart"]
+        self.assertEqual((start["matcher"], start["hooks"][0]["command"]), ("startup|resume", oke + "session-start"))
         self.assertEqual(h["PreToolUse"][0]["matcher"], "AskUserQuestion")
         for event, word in (("PreToolUse", "pre-tool-use"), ("PermissionRequest", "permission-request")):
             [cmd] = [x for group in h[event] for x in group["hooks"]]
@@ -347,7 +349,7 @@ class TestHooksJson(unittest.TestCase):
             self.assertGreaterEqual(cmd["timeout"], hooks.ASK_WAIT_MAX + 30)
             self.assertEqual(cmd["timeout"], held.ASK_STALE)
             self.assertEqual(sorted(cmd), ["command", "timeout", "type"])
-        self.assertEqual(hooks.EVENTS, ("pre-tool-use", "permission-request"))
+        self.assertEqual(hooks.EVENTS, ("pre-tool-use", "permission-request", "session-start"))
 
 
 if __name__ == "__main__":

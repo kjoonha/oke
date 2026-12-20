@@ -8,6 +8,7 @@ import sys
 import adopt
 import automate
 import board
+import config
 import core
 import decisions
 import diff
@@ -354,6 +355,9 @@ def main(argv):
         args.text = list(args.text or []) + tail
     if not getattr(args, "func", None):
         return fail("missing command")
+    if sys.stderr.isatty():  # a person's terminal: the board reads stderr as why a command failed
+        for line in config.problems():
+            sys.stderr.write(line + u"\n")
     try:
         return args.func(args) or 0
     except (work.WorkError, core.LockError) as e:
