@@ -21,7 +21,7 @@ OKe가 그 오가는 일을 대신한다.
 
 필요한 것:
 
-- Claude Code 2.1.348 이상. OKe가 기대는 기능: `notify_when_idle`을 쓰는 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), `$.ui.notify`를 쓰는 mod(2.1.295), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
+- Claude Code 2.1.348 이상. OKe가 기대는 기능: `notify_when_idle`을 쓰는 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
 - Python 3.8 이상
 - git
 - [superpowers](https://github.com/obra/superpowers) 플러그인. 작업 세션이 이 흐름을 따른다. 없으면 `oke start`가 설치 안내와 함께 멈춘다.
@@ -127,7 +127,16 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 펼친 세션은 메시지 전체, 무엇을 기다리는지, **auto-answer on / off**, **auto-ship on / off**, **go to session**(herdr 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄)을 보여 준다. 한 번에 하나만 펼쳐진다.
 
-맨 윗줄에는 밴드 마스코트, orchestrator가 지켜보는지, 묶음마다 몇 개인지가 나온다. **new: off/off**를 누르면 새 세션이 어떤 스위치로 시작하는지 나온다. 세션이 기다리기 시작하거나 멈추면 알림이 한 번 뜬다.
+맨 윗줄에는 밴드 마스코트, orchestrator가 지켜보는지, 묶음마다 몇 개인지가 나온다. **new: off/off**를 누르면 새 세션이 어떤 스위치로 시작하는지 나온다.
+
+### 알림
+
+OKe는 알림을 직접 보내지 않는다. 터미널, Claude Code, herdr가 이미 보내므로 하나 더 보내면 겹치기만 한다. 세션이 나를 기다릴 때 알고 싶으면 쓰는 도구에서 켠다.
+
+- **herdr**: 뒤에 있는 에이전트가 끝나거나 입력이 필요하면 기본으로 소리를 낸다. 팝업도 받으려면 herdr `config.toml`의 `[ui.toast]` 아래에 `delivery = "system"`을 넣고 `herdr server reload-config`를 실행한다. herdr는 orchestrator가 답할 세션인지 모르므로 그런 세션도 알릴 수 있다.
+- **Claude Code**: Claude Code 설정의 `preferredNotifChannel`. 기본값(`auto`)에서는 Ghostty, Kitty, iTerm2가 데스크톱 알림을 띄우고 다른 터미널은 대부분 아무것도 띄우지 않는다. `"terminal_bell"`로 하면 대신 벨이 울린다.
+
+열어 두지 않은 백그라운드 세션은 알림을 띄울 터미널이 없다. herdr 없이 쓴다면 보드의 **NEEDS YOU**를 본다.
 
 ## orchestrator
 

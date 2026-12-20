@@ -1,8 +1,9 @@
-// OKe board mod: the /oke:board pane (`oke board --json`, every 10 s while the pane is open, or always in the
-// orchestrator's session). Sessions are grouped by whose turn it is (needs you, for the orchestrator, working,
+// OKe board mod: the /oke:board pane (`oke board --json`, every 10 s while the pane is open).
+// Sessions are grouped by whose turn it is (needs you, for the orchestrator, working,
 // done); each is one line (its switches, its last line or held popup, a button) and one more for the
 // orchestrator's last word to it; opened, a row shows its whole message and its buttons. `theme` in config.json
-// colors it (hooks/theme.ts). A session turning waiting or stopped raises one notification. The mod also gives the
+// colors it (hooks/theme.ts). It raises no notification: the terminal, Claude Code and herdr
+// have their own. The mod also gives the
 // orchestrator's session the name the CLI says (`oke where --json`) while work.json registers it, and gives the
 // name up once another session took over. Above the prompt of the orchestrator and of every work session it draws
 // the band (`oke band --json`): a small sprite and one line saying whether the orchestrator watches; an adopted
@@ -16,14 +17,11 @@ import { hexOf, type Theme, themeOf } from './theme'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
-const NOTIFY_STATES = ['waiting', 'stopped']  // the person may be needed, or it ended
 
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', watching: false, defaults: { answer: false, ship: false }, theme: 'default',
             mascot: 'cat' }, rows: [] }
 const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-3' })
-// each session's state at the last look, so a change into waiting or stopped notifies once
-const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, string>, { shape: 'seen-1' })
 // whether this session took the orchestrator's name
 const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
 // the row shown open, and whether the switches of new sessions show
@@ -36,7 +34,6 @@ const workName = atom({ plugin: 'oke', key: 'workName' } as const, null as strin
 
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
-let looked = false  // a look went through: a name new after it is a session that joined
 let python: string | null = null
 let sessionId: string | null = null
 // what `oke where --json` says, asked once: where work.json is, the name work sessions know the orchestrator by,
@@ -187,41 +184,13 @@ async function askBand($: any): Promise<void> {
   }
 }
 
-async function notify($: any, name: string, text: string): Promise<void> {
-  try {
-    await $.ui.notify(`${name}: ${text}`, { title: 'OKe', key: `oke-${name}` })
-  } catch {
-    // no channel, or the person turned notifications off
-  }
-}
-
-/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting or
- * stopped. */
+/** One look: `oke board --json` into the atom. */
 async function look($: any): Promise<void> {
   if (looking) return looking
   looking = (async () => {
     const r = await okeRun($, ['board', '--json'])
     const b = lastJson(r.stdout)
-    if (!r.ok || !b || !Array.isArray(b.rows)) return
-    await update($, work, () => b)
-    const before = await read($, seen)
-    const first = !looked && Object.keys(before).length === 0
-    looked = true
-    const now: Record<string, string> = {}
-    for (const row of b.rows as BoardRow[]) {
-      const was = before[row.name]
-      // OKe could not tell what runs: no change, so the state before it still counts
-      const unknown = row.state === 'unknown'
-      const kept = unknown ? was : row.state
-      if (kept !== undefined) now[row.name] = kept
-      // the very first look only learns what is there; after it, a session new to the board counts as a change too
-      const changed = !unknown && (was !== undefined ? was !== row.state : !first)
-      if (changed && NOTIFY_STATES.includes(row.state)) {
-        const what = row.waiting_for ? ` (${row.waiting_for})` : ''
-        await notify($, row.name, `${row.state}${what}${row.line ? ` — ${row.line}` : ''}`)
-      }
-    }
-    await update($, seen, () => now)
+    if (r.ok && b && Array.isArray(b.rows)) await update($, work, () => b)
   })()
   try {
     await looking
@@ -242,7 +211,7 @@ const onOff = (on: boolean) => (on ? 'on' : 'off')
 
 export const register: Register = on => {
   // as a session starts: learn its id; every 10 s ask for the band, keep the orchestrator's name right and look
-  // (while the pane is open, or always in the orchestrator's session)
+  // (while the pane is open)
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     sessionId = await $.session.id()
@@ -251,7 +220,7 @@ export const register: Register = on => {
       void askBand($)  // never wait here either: the naming and the looks go on as before
       const orchestrator = await isOrchestrator($)
       if (orchestrator !== null) void nameSession($, orchestrator)  // never wait here: the looks go on meanwhile
-      if (shown || orchestrator || (orchestrator === null && await read($, named))) await look($)
+      if (shown) await look($)
     })
     // the sprite bobs every 400 ms while a turn runs, at half speed while not
     $.clock.every(400, () => {

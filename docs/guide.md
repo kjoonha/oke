@@ -21,7 +21,7 @@ A work session is a normal Claude Code session. You can open it and talk to it a
 
 You need:
 
-- Claude Code 2.1.348 or later. OKe relies on cross-session `SendMessage` with `notify_when_idle` (on Windows since 2.1.239), `claude agents --json --all` with `waitingFor` (2.1.169), PreToolUse hooks answering `AskUserQuestion` (2.1.85), mods with `$.ui.notify` (2.1.295), and a mod renaming its session, which was checked on 2.1.348.
+- Claude Code 2.1.348 or later. OKe relies on cross-session `SendMessage` with `notify_when_idle` (on Windows since 2.1.239), `claude agents --json --all` with `waitingFor` (2.1.169), PreToolUse hooks answering `AskUserQuestion` (2.1.85), and a mod renaming its session, which was checked on 2.1.348.
 - Python 3.8 or later
 - git
 - the [superpowers](https://github.com/obra/superpowers) plugin. Work sessions follow its workflow, and `oke start` stops with a hint when it is missing:
@@ -127,7 +127,16 @@ Each session is one line: its switches (**answer**, **ship**, or **yours** when 
 
 An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr tab, or the `claude attach <name>` line for a background session). One session is open at a time.
 
-The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group. **new: off/off** shows the switches new sessions start with. A session that starts waiting or stops raises one notification.
+The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group. **new: off/off** shows the switches new sessions start with.
+
+### Notifications
+
+OKe raises none of its own: your terminal, Claude Code and herdr already do, and one more would only repeat them. To hear when a session needs you, set up the one you use:
+
+- **herdr**: plays a sound by default when a background agent finishes or needs input. For a popup too, set `delivery = "system"` under `[ui.toast]` in its `config.toml`, then run `herdr server reload-config`. herdr does not know which sessions the orchestrator will answer, so it may also tell you about those.
+- **Claude Code**: `preferredNotifChannel` in your Claude Code settings. By default (`auto`) Ghostty, Kitty and iTerm2 show a desktop notification and most other terminals show nothing; `"terminal_bell"` rings the bell instead.
+
+A background session you are not attached to has no terminal to notify you in. Without herdr, look at the board's **NEEDS YOU** for those.
 
 ## The orchestrator
 

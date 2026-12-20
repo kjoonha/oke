@@ -60,8 +60,6 @@ declare module 'claude-code' {
     oke: {
       /** The board mod's last `oke board --json`. */
       work: Shaped<{ header: BoardHeader, rows: BoardRow[] }>
-      /** The board mod's state per work session at its last look, so a change notifies once. */
-      seen: Shaped<Record<string, string>>
       /** Whether this session took the orchestrator's name (`oke where --json`: orchestrator_name). */
       named: Shaped<boolean>
       /** The board row shown open, its whole message and its buttons; null when none is. */

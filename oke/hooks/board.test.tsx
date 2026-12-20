@@ -228,58 +228,29 @@ test('themes: an unknown name is default, mascot takes the mascot\'s color, a co
   expect(themeOf('plain', 'cat').accent).toBeUndefined()
 })
 
-test('a session turning waiting or stopped notifies once; idle does not', async ($, on) => {
-  const runs: Run[] = []
-  const got = notes(on)
-  boardNow = { header: head(), rows: [row('alpha', 'busy'), row('beta', 'waiting')] }
-  const clock = await opened($, on, runs)
-  expect(got.length).toBe(0)  // what already waited when the board first looked: no notification
-  boardNow = { ...boardNow, rows: [row('alpha', 'idle', { line: 'Shall I go on?' }), row('beta', 'waiting')] }
-  await clock.advance(10_000)
-  expect(got.length).toBe(0)
-  boardNow = { ...boardNow, rows: [row('alpha', 'waiting', { waiting_for: 'input needed' }), row('beta', 'waiting')] }
-  await clock.advance(10_000)
-  await clock.advance(10_000)  // still waiting: no second one
-  expect(got.filter(n => n.includes('alpha')).length).toBe(1)
-  expect(got[0]).toContain('input needed')
-  expect(got[0]).toContain('"title":"OKe"')
-  boardNow = { ...boardNow, rows: [row('alpha', 'stopped'), row('beta', 'waiting')] }
-  await clock.advance(10_000)
-  expect(got.filter(n => n.includes('alpha')).length).toBe(2)
-  expect(got.filter(n => n.includes('beta')).length).toBe(0)
-})
-
-test('when OKe cannot tell what runs, the board says so and a waiting session does not notify again', async ($, on) => {
+test('OKe raises no notification, whatever a session turns: that is the terminal\'s, Claude Code\'s or herdr\'s', async ($, on) => {
   const runs: Run[] = []
   const got = notes(on)
   boardNow = { header: head(), rows: [row('alpha', 'busy')] }
   const clock = await opened($, on, runs)
-  boardNow = { ...boardNow, rows: [row('alpha', 'waiting')] }
-  await clock.advance(10_000)
-  expect(got.length).toBe(1)
+  for (const state of ['waiting', 'idle', 'busy', 'stopped']) {
+    boardNow = { ...boardNow, rows: [row('alpha', state), row('gamma', 'waiting')] }
+    await clock.advance(10_000)
+  }
+  expect(got).toEqual([])
+})
+
+test('when OKe cannot tell what runs, the board says so and keeps its rows', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [row('alpha', 'busy')] }
+  const clock = await opened($, on, runs)
   boardNow = { header: head({ orchestrator: 'unknown' }), rows: [row('alpha', 'unknown')] }
   await clock.advance(10_000)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  const texts = (await ui.findAll({ type: 'Text' })).map((t: any) => String(t.text))
-  expect(texts.some(t => /cannot tell what runs/.test(t))).toBe(true)
-  expect(texts.some(t => /^alpha$/.test(t))).toBe(true)
+  const texts = await textsOf(ui)
+  expect(texts.some((t: string) => /cannot tell what runs/.test(t))).toBe(true)
+  expect(texts.some((t: string) => /^alpha$/.test(t))).toBe(true)
   await ui.unmount()
-  boardNow = { header: head(), rows: [row('alpha', 'waiting')] }
-  await clock.advance(10_000)
-  expect(got.length).toBe(1)  // still the same wait: an unknown look in between is no change
-})
-
-test('a session that joins after the first look already waiting notifies; the first look never does', async ($, on) => {
-  const runs: Run[] = []
-  const got = notes(on)
-  boardNow = { header: head(), rows: [row('alpha', 'stopped')] }
-  const clock = await opened($, on, runs)
-  expect(got.length).toBe(0)
-  boardNow = { ...boardNow, rows: [row('alpha', 'stopped'), row('gamma', 'waiting')] }
-  await clock.advance(10_000)
-  await clock.advance(10_000)
-  expect(got.filter(n => n.includes('gamma')).length).toBe(1)
-  expect(got.filter(n => n.includes('alpha')).length).toBe(0)
 })
 
 test('the open board looks every 10 s', async ($, on) => {
@@ -292,7 +263,7 @@ test('the open board looks every 10 s', async ($, on) => {
   expect(looks()).toBe(first + 3)
 })
 
-test('the orchestrator looks with the board closed, takes the name and gives it up when replaced', async ($, on) => {
+test('the orchestrator takes the name and gives it up when replaced; with the board closed nothing looks', async ($, on) => {
   const runs: Run[] = []
   const renames: string[] = []
   const clock = mock.clock(on)
@@ -306,11 +277,11 @@ test('the orchestrator looks with the board closed, takes the name and gives it 
   workJson = JSON.stringify({ orchestrator: { session: 'sid-1' } })
   try {
     await clock.advance(20_000)
-    expect(looks()).toBe(2)
+    expect(looks()).toBe(0)
     expect(renames).toEqual(['orch-from-cli'])  // once, not at every look
     workJson = JSON.stringify({ orchestrator: { session: 'sid-2' } })
     await clock.advance(20_000)
-    expect(looks()).toBe(2)
+    expect(looks()).toBe(0)
     expect(renames).toEqual(['orch-from-cli', 'former-from-cli'])
   } finally {
     workJson = null
@@ -341,6 +312,7 @@ test('a rename waiting for the session to go idle is not issued again', async ($
   const clock = mock.clock(on)
   engine(on, runs, renames)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'oke:board' } as any)
   workJson = JSON.stringify({ orchestrator: { session: 'sid-1' } })
   renameHangs = true
   try {
