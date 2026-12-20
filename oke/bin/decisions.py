@@ -3,7 +3,6 @@
 Two sources, joined by time: the answers to held popups (the session's log.jsonl) and the messages the orchestrator
 sent the session (its transcript). Nothing is summed up: each question and answer is shown as it was.
 """
-import json
 import time
 
 import transcript
@@ -40,15 +39,7 @@ def _line(text, last=False):
 def _answer(entry):
     if entry["release"]:
         return u"left to you"
-    if entry["kind"] == "question":
-        try:
-            values = json.loads(entry["text"])
-        except ValueError:
-            values = None
-        if isinstance(values, dict):  # several questions answered at once (`oke answer --json`)
-            flat = [x for v in values.values() for x in (v if isinstance(v, list) else [v])]
-            return _line(u", ".join(str(x) for x in flat))
-    return _line(entry["text"])
+    return _line(work.answer_text(entry))
 
 
 def text(found):

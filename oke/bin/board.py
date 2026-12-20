@@ -34,7 +34,7 @@ def _held_line(ask):
 def _answer_line(e):
     """One line on the log entry of an answer to a held popup; one from before the log said what it was about
     (no `about`) names the answer alone."""
-    about, text = e.get("about"), _first_line(e.get("text"))
+    about, text = e.get("about"), _first_line(work.answer_text(e))
     if e.get("release"):
         return u"left to you: %s" % about if about else u"released a held popup to you"
     if not about:

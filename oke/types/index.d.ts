@@ -53,7 +53,7 @@ export type DiffPatch = { path: string; patch: string; cut: boolean }
 export type DiffView = {
   name: string
   /** `oke diff <name> --json`; null until it is there. */
-  summary: { base: string; head: string; to: string; files: DiffFile[] } | null
+  summary: { base: string; head: string; to: string; files: DiffFile[]; notices?: string[] } | null
   /** Why there is none. */
   error: string | null
   /** The files shown open, by path. */

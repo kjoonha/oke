@@ -251,6 +251,19 @@ def log_answer(name, ask, text, release):
                      "text": text, "release": release})
 
 
+def answer_text(entry):
+    """The answer of a log entry as a person reads it: the values alone of several questions answered at once."""
+    text = entry.get("text") or u""
+    if entry.get("kind") == "question":
+        try:
+            values = json.loads(text)
+        except ValueError:
+            return text
+        if isinstance(values, dict):
+            return u", ".join(str(x) for v in values.values() for x in (v if isinstance(v, list) else [v]))
+    return text
+
+
 def _question_answer(ask, text, as_json):
     questions = (ask.get("payload") or {}).get("questions")
     texts = [q.get("question") for q in questions if isinstance(q, dict)] if isinstance(questions, list) else []

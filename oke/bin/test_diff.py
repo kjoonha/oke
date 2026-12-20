@@ -98,6 +98,104 @@ class TestSummary(DiffBase):
         self.commit(self.repo, "later")
         self.assertEqual(sorted(self.files()), sorted(["a.txt", "b.txt", "gone.txt", NEW]))
 
+    def test_a_commit_made_and_merged_after_the_last_note(self):
+        self.work_on()
+        self.commit(self.wt, "c3")
+        diff.note("alpha")
+        self.put(self.wt, "last.txt", "x\n")
+        self.commit(self.wt, "c4")
+        self.git(self.repo, "merge", "-q", "oke/alpha")  # no turn ended, no popup came in between
+        self.assertIn("last.txt", self.files())
+        self.git(self.repo, "worktree", "remove", self.wt)
+        self.assertIn("last.txt", self.files())  # the branch is still there
+        self.assertFalse(diff.summary("alpha")["as_noted"])
+        self.git(self.repo, "branch", "-D", "oke/alpha")
+        got = diff.summary("alpha")
+        self.assertTrue(got["as_noted"])  # what OKe saw last, and it says so
+        self.assertIn("as OKe last saw it", diff.text(got))
+
+    def test_committed_and_merged_with_nothing_noted(self):
+        self.work_on()
+        self.commit(self.wt, "c3")
+        self.git(self.repo, "merge", "-q", "oke/alpha")
+        self.assertEqual(len(self.files()), 4)
+
+    def others(self, where, name="other.txt"):
+        self.put(where, name, "x\n")
+        self.commit(where, "someone else's " + name)
+
+    def test_a_rebase_on_the_remote_while_local_main_is_behind(self):
+        remote = self.path("remote")
+        self.git(self.tmp, "clone", "-q", self.repo, remote)
+        self.others(remote)
+        self.git(self.repo, "remote", "add", "origin", remote)
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.git(self.repo, "branch", "--set-upstream-to=origin/main", "main")
+        self.work_on()
+        self.commit(self.wt, "c3")
+        self.git(self.wt, "rebase", "-q", "origin/main")
+        self.assertNotIn("other.txt", self.files())
+        self.assertEqual(len(self.files()), 4)
+
+    def test_merged_and_moved_on_to_main_with_a_file_left(self):
+        self.work_on()
+        self.commit(self.wt, "c3")
+        diff.note("alpha")
+        self.git(self.repo, "merge", "-q", "oke/alpha")
+        self.others(self.repo)
+        self.git(self.wt, "merge", "-q", "--ff-only", "main")
+        clean = sorted(self.files())
+        self.assertEqual(len(clean), 4)
+        self.put(self.wt, "left.txt", "x\n")
+        got = self.files()
+        self.assertEqual(sorted(got), sorted(clean + ["left.txt"]))
+        self.assertEqual([p for p in got if not got[p]["committed"]], ["left.txt"])
+
+    def test_only_moved_on_to_main(self):
+        self.others(self.repo)
+        self.git(self.wt, "merge", "-q", "--ff-only", "main")
+        self.assertEqual(self.files(), {})  # it committed nothing: none of this is its work
+
+    def test_a_commit_taken_back_is_not_its_work(self):
+        self.put(self.wt, "b.txt", "b\n")
+        self.commit(self.wt, "c1")
+        self.git(self.wt, "reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(self.files(), {})
+
+    def test_what_git_cannot_add_is_left_out_and_named(self):
+        self.work_on()
+        inner = os.path.join(self.wt, "inner")
+        os.makedirs(inner)
+        self.git(inner, "init", "-q")  # a repository with no commit: git add refuses everything for it
+        self.put(inner, "x.txt", "x\n")
+        got = diff.summary("alpha")
+        self.assertEqual(len(got["files"]), 4)
+        self.assertEqual(got["left_out"], ["inner/"])
+        self.assertIn("left out, git could not read: inner/", diff.text(got))
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_a_file_named_nul(self):
+        self.work_on()
+        path = u"\\\\?\\" + os.path.join(os.path.realpath(self.wt), "nul")  # what a stray `> nul` of Git Bash leaves
+        with open(path, "w") as f:
+            f.write("x")
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        got = diff.summary("alpha")
+        os.remove(path)
+        self.assertEqual((len(got["files"]), got["left_out"]), (4, ["nul"]))
+
+    def test_the_users_git_settings_hide_nothing_and_break_nothing(self):
+        for k, v in (("status.showUntrackedFiles", "no"), ("core.autocrlf", "true"), ("core.safecrlf", "true"),
+                     ("core.splitIndex", "true"), ("log.showSignature", "true")):
+            self.git(self.repo, "config", k, v)
+        self.put(self.wt, "new.txt", "x\n")
+        self.assertEqual(list(self.files()), ["new.txt"])
+        git_dir = self.out_of(self.wt, "rev-parse", "--absolute-git-dir")
+        before = sorted(os.listdir(git_dir))
+        s = diff.summary("alpha")
+        self.assertEqual(sorted(os.listdir(git_dir)), before)
+        self.assertTrue(diff._one_commit("alpha", self.repo, s["base"], s["head"], s["to"]))
+
     def test_the_worktree_gone_and_nothing_noted(self):
         self.git(self.repo, "worktree", "remove", self.wt)
         self.git(self.repo, "branch", "-D", "oke/alpha")
@@ -156,6 +254,26 @@ class TestPatches(DiffBase):
                      ("diff.context", "0")):
             self.git(self.repo, "config", k, v)
         self.assertEqual(self.patches("a.txt")["a.txt"]["patch"], "@@ -1,1 +1,3 @@\n one\n+two\n+three\n")
+
+    def test_a_renamed_file_and_a_folder_that_took_its_name(self):
+        self.put(self.wt, "k", "kept line\n" * 5)
+        self.commit(self.wt, "k")
+        self.git(self.repo, "merge", "-q", "oke/alpha")  # `k` is on main now
+        self.git(self.wt, "mv", "k", "z")
+        os.makedirs(os.path.join(self.wt, "k"))
+        self.put(os.path.join(self.wt, "k"), "b", "not z\n")
+        self.commit(self.wt, "z")
+        self.assertEqual(self.patches("z")["z"]["patch"], "")  # only renamed
+        self.assertEqual(self.patches("k/b")["k/b"]["patch"], "@@ -0,0 +1,1 @@\n+not z\n")
+
+    def test_blank_lines_are_kept(self):
+        self.git(self.repo, "config", "diff.suppressBlankEmpty", "true")
+        self.put(self.wt, "a.txt", "one\n\ntwo\n")
+        self.commit(self.wt, "c")
+        self.git(self.repo, "merge", "-q", "oke/alpha")
+        self.put(self.wt, "a.txt", "one\n\ntwo\nthree\n")
+        self.commit(self.wt, "d")
+        self.assertEqual(self.patches("a.txt")["a.txt"]["patch"], "@@ -1,3 +1,4 @@\n one\n \n two\n+three\n")
 
     def test_a_name_git_would_read_as_a_pattern(self):
         self.put(self.wt, "[a].txt", "x\n")
@@ -302,9 +420,29 @@ class TestTool(DiffBase):
         self.git(copy, "commit", "-q", "-m", "pressed by mistake")
         self.assertEqual(self.out_of(self.repo, "log", "--format=%s", "main"), "start\ninit")
         self.assertEqual(len(self.out_of(self.repo, "worktree", "list").splitlines()), 2)  # git knows of no copy
+        core.write_json_atomic(os.path.join(copy, ".git", "oke-pid"), 0)  # its program has ended
         again = diff.staged_copy("alpha", s["base"], s["to"])
         self.assertFalse(os.path.exists(copy))  # the one before is cleared
         self.assertTrue(os.path.exists(os.path.join(again, "a.txt")))
+
+    def test_a_copy_about_to_open_is_not_cleared(self):
+        self.work_on()
+        s = diff.summary("alpha")
+        copy = diff.staged_copy("alpha", s["base"], s["to"])
+        starting = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        self.addCleanup(starting.communicate)
+        self.assertEqual(core.read_json(os.path.join(copy, ".git", "oke-pid"), None), os.getpid())
+        core.write_json_atomic(os.path.join(copy, ".git", "oke-pid"), starting.pid)  # as another `oke diff --open`
+        diff.staged_copy("alpha", s["base"], s["to"])
+        self.assertTrue(os.path.exists(os.path.join(copy, "a.txt")))
+
+    def test_release_clears_the_copies(self):
+        self.work_on()
+        s = diff.summary("alpha")
+        copy = diff.staged_copy("alpha", s["base"], s["to"])
+        core.write_json_atomic(os.path.join(copy, ".git", "oke-pid"), 0)
+        self.assertEqual(self.cli("release", "alpha"), 0, self.err)
+        self.assertFalse(os.path.exists(copy))
 
 
 class TestStart(BoardBase):

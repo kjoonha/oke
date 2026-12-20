@@ -14,6 +14,7 @@ const head = (more: Record<string, any> = {}) =>
   ({ diff_tool: 'board', orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'default', mascot: 'cat',
      ...more })
 
+let boardSlow: Promise<void> | null = null  // `oke board` answers what it read, once this is done
 let diffNow: Record<string, any> = {}  // what `oke diff` answers: to --json, to --patch, to --open (its exit code)
 let memoFails = false  // `oke memo` exits 1
 let boardNow: any = { header: head(), rows: [] }
@@ -41,6 +42,10 @@ function engine(on: any, runs: Run[], renames: string[] = []) {
       const got = typeof diffNow[what] === 'function' ? diffNow[what](args) : diffNow[what]
       return { value: typeof got === 'string' ? { exitCode: 1, stdout: '', stderr: got }
         : { exitCode: 0, stdout: JSON.stringify(got ?? {}), stderr: '' } }
+    }
+    if (args[0] === 'board' && boardSlow) {
+      const read = JSON.stringify(boardNow)
+      return boardSlow.then(() => ({ value: { exitCode: 0, stdout: read, stderr: '' } }))
     }
     const out = args[0] === 'board' ? boardNow : args[0] === 'band' ? bandNow : args[0] === 'attach' ? 'claude attach beta'
       : args[0] === 'where' ? { home: 'C:\\oke', work: 'C:\\oke\\work.json', ...NAMES } : {}
@@ -285,6 +290,47 @@ test('diff takes the board\'s place: files closed, read as they open, back to th
   expect(await ui.findAll({ type: 'Code' })).toHaveLength(0)
   await ui.press({ key: 'diff-back' })
   expect(await textsOf(ui)).toContain('NEEDS YOU')
+  await ui.unmount()
+})
+
+test('a diff of very many files draws some and says how many more; /oke:board leads back to the board', async ($, on) => {
+  const runs: Run[] = []
+  const many = Array.from({ length: 5000 }, (_, i) => ({ ...FILES[0]!, path: `gen/${i}.ts` }))
+  diffNow = { summary: { base: 'b1', head: 'h1', to: 't1', files: many,
+                         notices: ['left out, git could not read: nul', 'as OKe last saw it'] } }
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { diff: true })] }
+  await opened($, on, runs)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'diff-alpha' })
+  const texts = await textsOf(ui)
+  expect(texts.some(t => /alpha: 5000 files/.test(t))).toBe(true)
+  expect(texts.some(t => /and 4700 more: oke diff alpha/.test(t))).toBe(true)
+  expect(texts.some(t => /left out, git could not read: nul/.test(t))).toBe(true)
+  expect(texts.some(t => /as OKe last saw it/.test(t))).toBe(true)
+  expect(await ui.find({ key: 'diff-back' })).toBeTruthy()
+  await ui.unmount()
+  await $.command.run({ command: 'oke:board' } as any)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await textsOf(ui)).toContain('NEEDS YOU')
+  await ui.unmount()
+})
+
+test('a memo saved while the board is looking shows as saved', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { memo: 'old' })] }
+  const clock = await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'open-alpha' })
+  let done = () => {}
+  boardSlow = new Promise(r => { done = r })
+  await clock.advance(10_000)  // a look is under way, and has read the old memo
+  const saving = ui.input({ key: (await ui.find({ type: 'Input' }))!.key!, text: 'new' })
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { memo: 'new' })] }
+  boardSlow = null
+  done()
+  await saving
+  await clock.advance(1)
+  expect((await ui.find({ type: 'Input' }))?.props?.value).toBe('new')
   await ui.unmount()
 })
 

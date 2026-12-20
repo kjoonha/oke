@@ -273,6 +273,8 @@ class TestOneRead(BoardBase):
                 (dict(bash, text=" Allow "), "allowed Bash: npm i x"),
                 (dict(bash, text="deny: no"), "denied Bash: npm i x"),
                 ({"kind": "question", "about": "Color?", "text": "Blue", "release": False}, "answered Color?: Blue"),
+                ({"kind": "question", "about": "A? / B?", "text": '{"A?": "x", "B?": ["y", "z"]}', "release": False},
+                 "answered A? / B?: x, y, z"),
                 ({"kind": "permission", "about": "Bash: rm y", "text": "", "release": True},
                  "left to you: Bash: rm y"),
                 ({"text": "allow", "release": False}, "answered a held popup: allow"),

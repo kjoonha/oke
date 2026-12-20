@@ -12,14 +12,16 @@ Agreed in conversation on 2026-12-20 ("맞아. 전부 진행해"); the screen is
 
 | | from | to |
 |---|---|---|
-| In a worktree, work not merged | where its branch left the base branch (`git merge-base`) | the files now, uncommitted and new ones included |
-| Merged, or the worktree is gone | the last pair OKe saw before the merge | the same |
+| In a worktree, work not merged | where its branch left the base branch, or the remote branch that one follows, whichever is closer (`git merge-base`) | the files now, uncommitted and new ones included |
+| Merged, the worktree or the branch still there | the commits made in that checkout, by git's own log of it (reflog) | the last of them, and files not committed |
+| Both gone | the last pair OKe noted | the same, and the diff says so |
 | In the folder itself (`--worktree here`) | the commit at `oke start` | the files now |
 
 - **The last pair** is noted in the session's record (`span`) as each of its turns ends and as each of its popups comes
-  up (a session may ask "merge?" and merge in one turn). Nothing is noted once the branch has nothing of its own.
+  up (a session may ask "merge?" and merge in one turn). A session with no commit of its own has none.
 - **The files now** are written as a git tree through an index of OKe's own: the session's index, commits, branches and
-  files are not touched. `.gitignore` is respected. Files that differ from the last commit are marked "not committed".
+  files are not touched. `.gitignore` is respected. Files that differ from the last commit are marked "not committed". A file git cannot read (Windows' `nul`, one a program holds, a repository with no commit)
+  is left out and named.
 - An adopted session has no diff: OKe does not know where its work began. Nor has one outside git.
 
 ## Where it shows
@@ -45,4 +47,9 @@ Agreed in conversation on 2026-12-20 ("맞아. 전부 진행해"); the screen is
 - The pair is commit numbers, not a branch: once a squash merge dropped the commits, git may delete them (two weeks by
   default), and the diff says it can no longer be read.
 - A big untracked file that is not ignored is copied into the repository's object store when a diff is made.
+- A session that merges its base branch into its own, then is merged without a note in between, shows what it took in
+  as its work.
+- A commit made, merged and cleaned up within one turn, with no popup, is missing: the diff then says it is as OKe last
+  saw it.
+- The board lists 300 files, and says how many more there are.
 - Claude Code draws at most 100,000 characters of diff at once: past it the board says so.

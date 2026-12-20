@@ -110,8 +110,10 @@ def adopt(name, note=None, env=None, cwd=None):
 def release_session(name):
     """Let the session go: its held popups show to the person, its record is deleted (files stay). Returns how
     many popups it released."""
+    import diff
     import held
     work.get_session(work.load_work(), name)
+    diff.clear_copies(name)
     released = 0
     for ask in held.pending_asks(name):
         if held.answer_ask(name, ask["id"], {"release": True}):

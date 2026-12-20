@@ -63,7 +63,9 @@ let frame = 0
 let colorless = false  // the terminal shows no color (command.run's presentation says): the board draws plain
 
 const MAX_WIDTH = 100  // the board's content, in columns
-const DRAW_MAX = 100_000  // characters of `Code` one drawing takes (Claude Code's limit)
+const DRAW_MAX = 100_000  // characters of `Code` one drawing takes (Claude Code's limit; bin/diff.py's PATCH_LIMIT)
+const FILES_MAX = 300  // files listed of a diff: Claude Code refuses a drawing of more than 20000 parts
+const TOAST_MS = 8000
 const GROUPS = [['needs_you', 'NEEDS YOU'], ['orchestrator', 'FOR THE ORCHESTRATOR'], ['working', 'WORKING'],
                 ['done', 'DONE']] as const
 const COUNTED: Record<string, string> = { needs_you: 'needs you', orchestrator: 'for the orchestrator', working: 'working' }
@@ -96,7 +98,7 @@ async function okeRun($: any, args: string[], stdin?: string): Promise<{ ok: boo
   try {
     const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args],
       { timeoutMs: 120_000, ...(stdin === undefined ? {} : { stdin }) })
-    return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim() }
+    return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim().replace(/^oke: /, '') }
   } catch (e) {
     return { ok: false, stdout: '', err: String(e) }
   }
@@ -208,11 +210,17 @@ async function look($: any): Promise<void> {
   }
 }
 
+/** A look that starts now, so that it sees what was just written: one under way may have read before that. */
+async function lookAfter($: any): Promise<void> {
+  await looking?.catch(() => {})
+  await look($)
+}
+
 /** Run an oke command from a button, then look again; a failure goes to a toast. */
 async function act($: any, args: string[]): Promise<string> {
   const r = await okeRun($, args)
-  if (!r.ok) $.ui.toast(`OKe: ${r.err || `oke ${args[0]} failed`}`, { timeoutMs: 8000 })
-  await look($)
+  if (!r.ok) $.ui.toast(`OKe: ${r.err || `oke ${args[0]} failed`}`, { timeoutMs: TOAST_MS })
+  await lookAfter($)
   return r.stdout.trim()
 }
 
@@ -220,9 +228,9 @@ async function act($: any, args: string[]): Promise<string> {
 async function saveMemo($: any, name: string, text: string): Promise<void> {
   drafts.set(name, text)
   const r = await okeRun($, ['memo', name, '--file', '-'], text)
-  if (!r.ok) $.ui.toast(`OKe: ${r.err || 'the memo was not saved'}`, { timeoutMs: 8000 })
+  if (!r.ok) $.ui.toast(`OKe: ${r.err || 'the memo was not saved'}`, { timeoutMs: TOAST_MS })
   else if (drafts.get(name) === text) drafts.delete(name)  // typed on meanwhile: that stays
-  await look($)
+  await lookAfter($)
   await update($, memoSaves, n => n + 1)
 }
 
@@ -231,12 +239,12 @@ async function openDiff($: any, name: string): Promise<void> {
   if ((await read($, work)).header.diff_tool !== 'board') {
     const r = await okeRun($, ['diff', name, '--open'])
     if (r.ok) return
-    $.ui.toast(`OKe: ${r.err || 'the diff tool did not start'}`, { timeoutMs: 8000 })
+    $.ui.toast(`OKe: ${r.err || 'the diff tool did not start'}`, { timeoutMs: TOAST_MS })
   }
   await update($, diffView, () => ({ name, summary: null, error: null, open: {} }))
   const r = await okeRun($, ['diff', name, '--json'])
   const summary = r.ok ? lastJson(r.stdout) : null
-  const error = Array.isArray(summary?.files) ? null : r.err.replace(/^oke: /, '') || 'the diff could not be read'
+  const error = Array.isArray(summary?.files) ? null : r.err || 'the diff could not be read'
   await update($, diffView, v => (v?.name === name ? { ...v, summary: error ? null : summary, error } : v))
 }
 
@@ -247,7 +255,7 @@ async function openFiles($: any, view: DiffView, path?: string): Promise<void> {
                              ...(path === undefined ? [] : [`--file=${path}`])])
   const got = r.ok ? lastJson(r.stdout) : null
   if (!Array.isArray(got)) {
-    $.ui.toast(`OKe: ${r.err || 'the diff could not be read'}`, { timeoutMs: 8000 })
+    $.ui.toast(`OKe: ${r.err || 'the diff could not be read'}`, { timeoutMs: TOAST_MS })
     return
   }
   const open = Object.fromEntries(got.map((p: any) => [p.path, p]))
@@ -334,6 +342,7 @@ export const register: Register = on => {
   // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
   on('command.run', { command: 'oke:board' }, async ($, e: any) => {
     shown = true
+    await update($, diffView, () => null)
     colorless = e?.presentation?.isColorless === true
     await look($)
     const theme = themeOf((await read($, work)).header.theme, (await read($, work)).header.mascot, colorless)
@@ -416,7 +425,9 @@ export const register: Register = on => {
             {view.error ? ink(T.wait, view.error, { wrap: 'wrap' }) : ''}
             {!view.error && !view.summary ? ink(T.dim, 'reading...', { dimColor: T.inverse }) : ''}
             {view.summary && !files.length ? ink(T.dim, 'nothing changed', { dimColor: T.inverse }) : ''}
-            {files.map(drawFile)}
+            {files.slice(0, FILES_MAX).map(drawFile)}
+            {files.length > FILES_MAX ? ink(T.wait, `and ${files.length - FILES_MAX} more: oke diff ${view.name}`) : ''}
+            {(view.summary?.notices ?? []).map((n, i) => <Box key={`notice-${i}`}>{ink(T.wait, n, { wrap: 'wrap' })}</Box>)}
           </Box>
         </Box>
       )
@@ -475,7 +486,7 @@ export const register: Register = on => {
       <Button key={`go-${row.name}`} label={label} onPress={async () => {
         // herdr focuses its tab; a background session answers how to attach to it
         const hint = await act($, ['attach', row.name])
-        if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: 8000 })
+        if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: TOAST_MS })
       }} />
     )
     const DOT: Record<string, [string, string | undefined]> = { needs_you: ['!', T.wait], orchestrator: ['~', T.accent],

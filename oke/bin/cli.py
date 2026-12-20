@@ -164,7 +164,7 @@ def cmd_diff(args):
             u"%s%s\n%s" % (p["path"], u" (cut)" if p["cut"] else u"", p["patch"]) for p in found))
     else:
         s = diff.summary(args.name)
-        say(json.dumps(s, ensure_ascii=False) if args.json else diff.text(s))
+        say(json.dumps(dict(s, notices=diff.notices(s)), ensure_ascii=False) if args.json else diff.text(s))
     return 0
 
 
