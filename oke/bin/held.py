@@ -57,6 +57,35 @@ def open_ask(name, kind, payload, pid=None, parent=None):
     return ask_id
 
 
+ABOUT_MAX = 200
+PERMISSION_SUBJECT = ("command", "file_path", "notebook_path", "url", "path", "pattern")
+
+
+def _first_line(text):
+    """The first line of `text` that is not blank, or ""."""
+    lines = text.splitlines() if isinstance(text, str) else []
+    return next((l.strip() for l in lines if l.strip()), u"")
+
+
+def subjects(ask):
+    """What the ask is about: a permission's tool and what it would run or touch, in one line; a question's
+    questions, one line each."""
+    payload = ask.get("payload") if isinstance(ask.get("payload"), dict) else {}
+    if ask.get("kind") == "permission":
+        tool = payload.get("tool_name") or "a tool"
+        given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+        what = next((l for l in (_first_line(given.get(k)) for k in PERMISSION_SUBJECT) if l), None)
+        return [u"%s: %s" % (tool, what) if what else u"%s wants permission" % tool]
+    questions = payload.get("questions") if isinstance(payload.get("questions"), list) else []
+    lines = [_first_line(q.get("question")) for q in questions if isinstance(q, dict)]
+    return [l for l in lines if l] or [u"a question"]
+
+
+def about(ask):
+    """subjects(ask) in one line, as the log keeps it."""
+    return u" / ".join(subjects(ask))[:ABOUT_MAX]
+
+
 def _stale(ask):
     """An ask no hook waits on: its hook process, or the one that started it, is gone (Esc kills the hook before it
     closes the ask; on Windows `sh bin/oke` stays as python's parent and may be the one killed), or it is older than

@@ -212,6 +212,26 @@ def log_event(name, entry):
             f.write(line)
 
 
+def log_entries(name):
+    """log.jsonl's entries in the order written, each with a time; a broken line is skipped. [] when there is none."""
+    out = []
+    for line in core.read_text(os.path.join(session_dir(name), "log.jsonl")).split("\n"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and isinstance(e.get("at"), (int, float)):
+            out.append(e)
+    return out
+
+
+def log_answer(name, ask, text, release):
+    """Log the answer `text` to held ask `ask` (its dict), or that it was left to the person (`release`)."""
+    import held
+    log_event(name, {"at": _now(), "ask": ask.get("id"), "kind": ask.get("kind"), "about": held.about(ask),
+                     "text": text, "release": release})
+
+
 def _question_answer(ask, text, as_json):
     questions = (ask.get("payload") or {}).get("questions")
     texts = [q.get("question") for q in questions if isinstance(q, dict)] if isinstance(questions, list) else []
@@ -239,9 +259,13 @@ def _question_answer(ask, text, as_json):
     return {"answers": {texts[0]: text}}
 
 
+def permission_word(text):
+    """allow or deny, of a permission's answer ("deny: use npm")."""
+    return text.partition(":")[0].strip().lower()
+
+
 def _permission_answer(text):
-    word, sep, message = text.partition(":")
-    word = word.strip().lower()
+    word, message = permission_word(text), text.partition(":")[2]
     if word not in ("allow", "deny"):
         raise WorkError("a permission answer is allow or deny[: message]")
     out = {"behavior": word}
@@ -276,13 +300,13 @@ def answer(name, ask, text, as_json=False):
         payload = _question_answer(found, text, as_json)
     if not held.answer_ask(name, ask, payload):
         raise closed_ask(name, ask)
-    log_event(name, {"at": _now(), "ask": ask, "text": text, "release": False})
+    log_answer(name, found, text, False)
 
 
 def release(name, ask):
     """Let held ask `ask` go: the session's own popup or dialog shows to the person at once."""
     import held
-    _open_ask(name, ask)
+    found = _open_ask(name, ask)
     if not held.answer_ask(name, ask, {"release": True}):
         raise closed_ask(name, ask)
-    log_event(name, {"at": _now(), "ask": ask, "text": "", "release": True})
+    log_answer(name, found, "", True)

@@ -73,6 +73,16 @@ class TestHeld(WorkBase):
         self.assertEqual(ids, sorted(ids))
         self.assertEqual([a["id"] for a in held.pending_asks("alpha")], ids)
 
+    def test_about_is_one_line(self):
+        bash = {"kind": "permission", "payload": {"tool_name": "Bash", "tool_input": {"command": "\nnpm i x\nrm y"}}}
+        self.assertEqual(held.about(bash), "Bash: npm i x")
+        self.assertEqual(held.about({"kind": "permission", "payload": {"tool_name": "Foo"}}), "Foo wants permission")
+        two = {"kind": "question", "payload": {"questions": [{"question": "A?\nmore"}, {"question": "B?"}]}}
+        self.assertEqual(held.about(two), "A? / B?")
+        self.assertEqual(held.about({"kind": "question", "payload": {}}), "a question")
+        long = {"kind": "question", "payload": {"questions": [{"question": "x" * 500}]}}
+        self.assertEqual(len(held.about(long)), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

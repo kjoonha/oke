@@ -323,6 +323,7 @@ class AdoptTest(WorkBase):
         with io.open(os.path.join(work.session_dir("a"), "log.jsonl"), encoding="utf-8") as f:
             entry = json.loads(f.readline())
         self.assertIsInstance(entry["at"], float)
+        self.assertEqual((entry["kind"], entry["about"], entry["release"]), ("question", "a question", True))
 
     def test_attach_interactive(self):
         self.adopt("a", "x")

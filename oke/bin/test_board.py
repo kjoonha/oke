@@ -111,14 +111,14 @@ class TestRows(BoardBase):
                               peer("someone", "hi", "2026-12-16T03:00:00.000Z")])
         self.assertEqual(self.one()["orchestrator_said"], u"Approved.")
         self.assertIsInstance(self.one()["said_at"], float)  # when, so the board can say how long ago
-        ask = held.open_ask("alpha", "permission", {})
+        ask = held.open_ask("alpha", "permission", {"tool_name": "Bash", "tool_input": {"command": "npm i x"}})
         before = time.time()
         work.answer("alpha", ask, "allow")  # now: later than the message
-        self.assertEqual(self.one()["orchestrator_said"], u"answered a held popup: allow")
+        self.assertEqual(self.one()["orchestrator_said"], "allowed Bash: npm i x")
         self.assertGreaterEqual(self.one()["said_at"], before - 1)
-        ask = held.open_ask("alpha", "permission", {})
+        ask = held.open_ask("alpha", "permission", {"tool_name": "Bash", "tool_input": {"command": "npm i x"}})
         work.release("alpha", ask)
-        self.assertEqual(self.one()["orchestrator_said"], u"released a held popup to you")
+        self.assertEqual(self.one()["orchestrator_said"], "left to you: Bash: npm i x")
         self.session("beta")
         self.assertIsNone(self.one("beta")["orchestrator_said"])
         self.assertIsNone(self.one("beta")["said_at"])
@@ -265,6 +265,21 @@ class TestBand(BoardBase):
 
 
 class TestOneRead(BoardBase):
+    def test_the_last_answer_says_what_it_was_about(self):
+        self.session(entries=[])
+        bash = {"kind": "permission", "about": "Bash: npm i x", "release": False}
+        for entry, line in (
+                (dict(bash, text="allow"), "allowed Bash: npm i x"),
+                (dict(bash, text=" Allow "), "allowed Bash: npm i x"),
+                (dict(bash, text="deny: no"), "denied Bash: npm i x"),
+                ({"kind": "question", "about": "Color?", "text": "Blue", "release": False}, "answered Color?: Blue"),
+                ({"kind": "permission", "about": "Bash: rm y", "text": "", "release": True},
+                 "left to you: Bash: rm y"),
+                ({"text": "allow", "release": False}, "answered a held popup: allow"),
+                ({"text": "", "release": True}, "released a held popup to you")):
+            work.log_event("alpha", dict(entry, at=1797386700.5, ask="q"))
+            self.assertEqual(board.rows()[0]["orchestrator_said"], line)
+
     def test_each_transcript_is_read_once_per_row(self):
         self.session(entries=[assistant("m", text("Done."))])
         opened = []

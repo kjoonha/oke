@@ -113,8 +113,7 @@ def release_session(name):
     released = 0
     for ask in held.pending_asks(name):
         if held.answer_ask(name, ask["id"], {"release": True}):
-            work.log_event(name, {"at": time.time(), "ask": ask["id"], "text": "",
-                                  "release": True})
+            work.log_answer(name, ask, "", True)
             released += 1
     with core.locked("work"):
         data = work.load_work()
