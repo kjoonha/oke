@@ -103,6 +103,25 @@ def set_switch(name, which, on):
         save_work(data)
 
 
+MEMO_MAX = 4000  # characters
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # every control character but tab and newline
+
+
+def set_memo(name, text):
+    """Keep the person's own memo on session `name`, its lines as typed; a blank one deletes it."""
+    memo = CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n")).rstrip()
+    if len(memo) > MEMO_MAX:
+        raise WorkError("a memo is at most %d characters, this one has %d: it was not saved" % (MEMO_MAX, len(memo)))
+    with core.locked("work"):
+        data = load_work()
+        get_session(data, name)["memo"] = memo or None
+        save_work(data)
+
+
+def memo_of(record):
+    return record.get("memo") if isinstance(record.get("memo"), str) else None
+
+
 def switch_of(data, name, which):
     record = (data.get("sessions") or {}).get(name)
     on = record.get(which) if isinstance(record, dict) else None

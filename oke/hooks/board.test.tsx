@@ -3,17 +3,18 @@ import { expect, mock, test } from 'claude-code/testing'
 import { bandLine, cellsOf, framesOf, MASCOTS, mascotColor } from './band'
 import { themeOf } from './theme'
 
-type Run = { argv: readonly string[] }
+type Run = { argv: readonly string[], init?: { stdin?: string } }
 
 const row = (name: string, state: string, more: Record<string, any> = {}) =>
   ({ name, state, group: GROUP_OF[state] ?? 'needs_you', waiting_for: null, message: '', line: '', held: null,
-     answer: false, ship: false, orchestrator_said: null, said_at: null, runtime: 'herdr', ...more })
+     answer: false, ship: false, orchestrator_said: null, said_at: null, runtime: 'herdr', memo: null, diff: false, ...more })
 const GROUP_OF: Record<string, string> = { busy: 'working', unknown: 'working', stopped: 'done', idle: 'needs_you',
                                            waiting: 'needs_you' }
 const head = (more: Record<string, any> = {}) =>
   ({ orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'default', mascot: 'cat',
      ...more })
 
+let memoFails = false  // `oke memo` exits 1
 let boardNow: any = { header: head(), rows: [] }
 let workJson: string | null = null  // what fs.read finds at work.json
 // the names `oke where --json` gives: the mod keeps no copy of its own
@@ -31,8 +32,9 @@ let bandNow: any = OUTSIDE  // what `oke band --json` answers: no OKe session un
 function engine(on: any, runs: Run[], renames: string[] = []) {
   bandNow = OUTSIDE
   on('process.run', (_: any, e: Run) => {
-    runs.push({ argv: e.argv })
+    runs.push({ argv: e.argv, init: e.init ?? (e as any) })
     const args = e.argv.slice(2)
+    if (args[0] === 'memo' && memoFails) return { value: { exitCode: 1, stdout: '', stderr: 'oke: too long' } }
     const out = args[0] === 'board' ? boardNow : args[0] === 'band' ? bandNow : args[0] === 'attach' ? 'claude attach beta'
       : args[0] === 'where' ? { home: 'C:\\oke', work: 'C:\\oke\\work.json', ...NAMES } : {}
     return { value: { exitCode: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' } }
@@ -190,6 +192,42 @@ test('the switch buttons flip with `oke switch`; go runs `oke attach` and shows 
   expect(args).toContain('switch --default ship off')
   expect(args).toContain('attach beta')
   expect(toasts.some(t => t.includes('claude attach beta'))).toBe(true)
+  await ui.unmount()
+})
+
+test('the memo: written in the opened row, several lines, saved whole on Enter', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { memo: 'one\ntwo' }), row('beta', 'idle')] }
+  const clock = await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const closed = (await ui.findAll({ type: 'Text' })).find((t: any) => String(t.text).includes('one\ntwo'))
+  expect(closed?.props?.maxLines).toBe(2)  // a closed row shows two lines at most
+  expect(await ui.find({ key: 'memo-alpha' })).toBeFalsy()
+  await ui.press({ key: 'open-alpha' })
+  const field = await ui.find({ key: 'memo-alpha' })
+  expect(field?.props?.value).toBe('one\ntwo')
+  expect(field?.props?.rows).toBe(3)
+  const draft = 'check the tests\n\n  둘째 줄 ' + 'x'.repeat(300)
+  await ui.input({ key: 'memo-alpha', text: draft, kind: 'change' })
+  await clock.advance(10_000)  // the board looks and draws again: what is typed stays
+  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe(draft)
+  await ui.press({ key: 'open-beta' })  // another row and back: still there
+  expect((await ui.find({ key: 'memo-beta' }))?.props?.value).toBe('')
+  await ui.press({ key: 'open-alpha' })
+  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe(draft)
+  memoFails = true
+  try {
+    await ui.input({ key: 'memo-alpha', text: draft })
+  } finally {
+    memoFails = false
+  }
+  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe(draft)  // not saved, not lost
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { memo: 'saved' }), row('beta', 'idle')] }
+  await ui.input({ key: 'memo-alpha', text: draft })
+  const run = runs.filter(r => r.argv[2] === 'memo').at(-1)!
+  expect(run.argv.slice(2)).toEqual(['memo', 'alpha', '--file', '-'])
+  expect(run.init?.stdin).toBe(draft)  // never through the command line
+  expect((await ui.find({ key: 'memo-alpha' }))?.props?.value).toBe('saved')  // the board's again
   await ui.unmount()
 })
 

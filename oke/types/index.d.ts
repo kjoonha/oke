@@ -26,6 +26,8 @@ export type BoardRow = {
   /** When it said it, in seconds since the epoch; null when unknown. */
   said_at: number | null
   runtime: string | null
+  /** The person's own memo on the session, its lines as typed; null when there is none. */
+  memo: string | null
 }
 
 /** `oke band --session <id> --json`: one session's band, from work.json and the watch heartbeat only. */

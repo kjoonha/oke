@@ -102,7 +102,8 @@ def _row(data, name, rows):
             "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
-            "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime")}
+            "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
+            "memo": work.memo_of(record)}
 
 
 def rows(data=None, agents=None):

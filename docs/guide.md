@@ -140,6 +140,8 @@ Each session is one line: its switches (**answer**, **ship**, or **yours** when 
 
 An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr tab, or the `claude attach <name>` line for a background session). One session is open at a time.
 
+**Memo**: an opened session has a field for a note to yourself ("check the tests before merging"). Enter saves it, an emptied one is deleted, and a newline is typed as in Claude Code's own prompt. It stays in full in the opened session and shows as two lines at most under a closed one. No model is involved in writing it. The orchestrator can read it, and is told that it is no instruction. A memo goes with its session: `oke release` deletes it.
+
 The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group. **new: off/off** shows the switches new sessions start with.
 
 ### Notifications

@@ -32,6 +32,8 @@ const band = atom({ plugin: 'oke', key: 'band' } as const, null as BandInfo | nu
 // the name this session took as an adopted work session
 const workName = atom({ plugin: 'oke', key: 'workName' } as const, null as string | null, { shape: 'work-name-1' })
 
+// what is typed in a row's memo field and not saved yet: the board is drawn again every look, and must not take it back
+const drafts = new Map<string, string>()
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
 let python: string | null = null
@@ -81,12 +83,13 @@ async function findPython($: any): Promise<string | null> {
   return null
 }
 
-/** Run `oke.py <args>`: its exit code, stdout and stderr. */
-async function okeRun($: any, args: string[]): Promise<{ ok: boolean, stdout: string, err: string }> {
+/** Run `oke.py <args>`, `stdin` on its standard input: its exit code, stdout and stderr. */
+async function okeRun($: any, args: string[], stdin?: string): Promise<{ ok: boolean, stdout: string, err: string }> {
   const py = await findPython($)
   if (!py) return { ok: false, stdout: '', err: 'no python' }
   try {
-    const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args], { timeoutMs: 120_000 })
+    const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args],
+      { timeoutMs: 120_000, ...(stdin === undefined ? {} : { stdin }) })
     return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim() }
   } catch (e) {
     return { ok: false, stdout: '', err: String(e) }
@@ -207,6 +210,15 @@ async function act($: any, args: string[]): Promise<string> {
   return r.stdout.trim()
 }
 
+/** Save the memo on session `name` as typed; one that could not be saved stays in its field. */
+async function saveMemo($: any, name: string, text: string): Promise<void> {
+  drafts.set(name, text)
+  const r = await okeRun($, ['memo', name, '--file', '-'], text)
+  if (!r.ok) $.ui.toast(`OKe: ${r.err || 'the memo was not saved'}`, { timeoutMs: 8000 })
+  else if (drafts.get(name) === text) drafts.delete(name)  // typed on meanwhile: that stays
+  await look($)
+}
+
 const onOff = (on: boolean) => (on ? 'on' : 'off')
 
 export const register: Register = on => {
@@ -297,7 +309,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
+    const { Box, Text, Button, Input, Raster } = $.ui.resolve(e) as any
     shown = true  // drawn, so open: also after a reload cleared the flag
     const { header, rows } = await read($, work)
     const open = await read($, opened)
@@ -403,6 +415,9 @@ export const register: Register = on => {
           {below && !isOpen ? (
             <Box paddingLeft={32}>{ink(T.dim, `-> ${below}`, { wrap: 'truncate-end', dimColor: T.inverse })}</Box>
           ) : ''}
+          {row.memo && !isOpen ? (
+            <Box paddingLeft={32}>{ink(T.wait, `memo: ${row.memo}`, { wrap: 'wrap', maxLines: 2 })}</Box>
+          ) : ''}
           {isOpen ? (
             <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
               {row.state === 'waiting' && row.waiting_for
@@ -410,6 +425,12 @@ export const register: Register = on => {
               {row.message ? ink(T.ink, row.message, { wrap: 'wrap' }) : ''}
               {row.held ? ink(T.wait, `held: ${row.held}`, { wrap: 'truncate-end' }) : ''}
               {said ? ink(T.accent, said, { wrap: 'truncate-end' }) : ''}
+              <Box marginTop={1}>
+                <Input key={`memo-${row.name}`} label="memo: " placeholder="a note to yourself" rows={3} submitLabel="save"
+                  value={drafts.get(row.name) ?? row.memo ?? ''}
+                  onInput={(text: string) => void drafts.set(row.name, text)}
+                  onSubmit={(text: string) => void saveMemo($, row.name, text)} />
+              </Box>
               <Box flexDirection="row" marginTop={1}>
                 <Button key={`answer-${row.name}`} label={`auto-answer ${onOff(row.answer)}`}
                   onPress={() => void act($, ['switch', row.name, 'answer', onOff(!row.answer)])} />

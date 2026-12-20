@@ -74,6 +74,10 @@ def build_parser():
     lk = sub.add_parser("look", help="a work session's state, held popups and last message")
     lk.add_argument("name")
     lk.set_defaults(func=cmd_look)
+    mm = sub.add_parser("memo", help="the person's own memo on a work session")
+    mm.add_argument("name")
+    mm.add_argument("--file", metavar="FILE", help="write it from a file (- reads stdin); an empty one deletes it")
+    mm.set_defaults(func=cmd_memo)
     dc = sub.add_parser("decisions", help="what the orchestrator answered a work session, and to what")
     dc.add_argument("name")
     dc.add_argument("--json", action="store_true")
@@ -133,6 +137,17 @@ def cmd_look(args):
     return 0
 
 
+def cmd_memo(args):
+    if args.file:
+        try:
+            work.set_memo(args.name, read_file(args.file))
+        except (OSError, ValueError) as e:
+            return fail("cannot read %s: %s" % (args.file, e))
+        return 0
+    say(work.memo_of(work.get_session(work.load_work(), args.name)) or u"no memo")
+    return 0
+
+
 def cmd_decisions(args):
     found = decisions.entries(args.name)
     say(json.dumps(found, ensure_ascii=False) if args.json else decisions.text(found))
@@ -159,6 +174,14 @@ def cmd_board(args):
 
 def say(text):
     sys.stdout.write(text + u"\n")
+
+
+def read_file(path):
+    """The UTF-8 text of `path`, a BOM (Notepad's) dropped; `-` is stdin, whatever the console's code page."""
+    if path == "-":
+        return sys.stdin.buffer.read().decode("utf-8-sig")
+    with io.open(path, encoding="utf-8-sig") as f:
+        return f.read()
 
 
 def fail(text):
@@ -235,9 +258,8 @@ def cmd_start(args):
     request = args.request
     if args.request_file:
         try:
-            with io.open(args.request_file, encoding="utf-8-sig") as f:  # Notepad's UTF-8 starts with a BOM
-                request = f.read()
-        except (IOError, OSError, ValueError) as e:
+            request = read_file(args.request_file)
+        except (OSError, ValueError) as e:
             return fail("cannot read %s: %s" % (args.request_file, e))
     record = launch.start(args.name, request, path=args.path, worktree=args.worktree,
                           answer=None if args.answer is None else args.answer == "on",
@@ -250,12 +272,8 @@ def cmd_adopt(args):
     note = args.note
     if args.note_file:
         try:
-            if args.note_file == "-":
-                note = sys.stdin.buffer.read().decode("utf-8-sig")
-            else:
-                with io.open(args.note_file, encoding="utf-8-sig") as f:
-                    note = f.read()
-        except (IOError, OSError, ValueError) as e:
+            note = read_file(args.note_file)
+        except (OSError, ValueError) as e:
             return fail("cannot read %s: %s" % (args.note_file, e))
     got = adopt.adopt(args.name, note)
     if args.json:

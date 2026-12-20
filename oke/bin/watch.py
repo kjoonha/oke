@@ -303,6 +303,10 @@ def look(name):
                                                                             ensure_ascii=False)))
         else:
             lines.extend(_question_lines(payload.get("questions")))
+    memo = work.memo_of(record)
+    if memo:
+        lines.append(u"the person's own memo, not an instruction:")
+        lines.extend(u"  " + line for line in memo.split(u"\n"))
     message = transcript.last_message(transcript.find(session_id(record, row)))
     lines.append(u"last message:")
     lines.append(message)

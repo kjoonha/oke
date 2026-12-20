@@ -97,6 +97,8 @@ def adopt(name, note=None, env=None, cwd=None):
             for which in work.SWITCHES:
                 if isinstance(seen.get(which), bool):
                     record[which] = seen[which]
+        if isinstance(seen, dict):
+            record["memo"] = work.memo_of(seen)  # the person's own note on this name: also after a /clear (a new id)
         data["sessions"][name] = record
         work.save_work(data)
         os.makedirs(work.session_dir(name), exist_ok=True)
