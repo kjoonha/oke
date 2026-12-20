@@ -56,6 +56,17 @@ class TestOrchestrate(HookBase):
 
 
 class TestAnswer(HookBase):
+    def test_the_log_says_what_was_answered(self):
+        self.session()
+        a = held.open_ask("alpha", "permission", {"tool_name": "Bash", "tool_input": {"command": "npm i x"}})
+        self.cli("answer", "alpha", "--ask", a, "--", "allow")
+        b = held.open_ask("alpha", "question", {"questions": QUESTIONS[:1]})
+        self.cli("answer", "alpha", "--ask", b, "--release")
+        first, second = log_lines("alpha")
+        self.assertEqual((first["kind"], first["about"], first["text"]), ("permission", "Bash: npm i x", "allow"))
+        self.assertEqual((second["kind"], second["about"], second["release"]),
+                         ("question", QUESTIONS[0]["question"], True))
+
     def test_answers_a_held_question_or_permission(self):
         self.session()
         a = held.open_ask("alpha", "question", {"questions": QUESTIONS[:1]})

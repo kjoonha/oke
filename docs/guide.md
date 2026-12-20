@@ -21,7 +21,7 @@ A work session is a normal Claude Code session. You can open it and talk to it a
 
 You need:
 
-- Claude Code 2.1.348 or later. OKe relies on cross-session `SendMessage` with `notify_when_idle` (on Windows since 2.1.239), `claude agents --json --all` with `waitingFor` (2.1.169), PreToolUse hooks answering `AskUserQuestion` (2.1.85), mods with `$.ui.notify` (2.1.295), and a mod renaming its session, which was checked on 2.1.348.
+- Claude Code 2.1.348 or later. OKe relies on cross-session `SendMessage` with `notify_when_idle` (on Windows since 2.1.239), `claude agents --json --all` with `waitingFor` (2.1.169), PreToolUse hooks answering `AskUserQuestion` (2.1.85), and a mod renaming its session, which was checked on 2.1.348.
 - Python 3.8 or later
 - git
 - the [superpowers](https://github.com/obra/superpowers) plugin. Work sessions follow its workflow, and `oke start` stops with a hint when it is missing:
@@ -114,6 +114,19 @@ For those, the orchestrator lets the session's own popup or dialog show and tell
 
 How it works: a session with a switch on holds its popup or permission dialog for a moment while the orchestrator is watching (at most 5 minutes, `ask_wait_seconds`). If the orchestrator stops watching, or you switch the session off, the popup shows to you at once.
 
+### What the orchestrator decided
+
+`oke decisions <name>`, or asking the orchestrator "what did you decide for login-fix?", lists what it answered for you, oldest first, with what each answer was to:
+
+```
+12-20 14:02  permission  Bash: npm install csv-stringify -> allow
+12-20 14:10  question    Which CSV encoding? -> UTF-8 with BOM
+12-20 14:25  message     Approach A or B? -> Go with A.
+12-20 14:31  permission  Bash: git push --force -> left to you
+```
+
+The messages are read from the session's current transcript: ones from before a `/clear` are not listed, answers to popups are. `--json` gives the whole answers.
+
 ## The board
 
 `/oke:board` opens a pane that groups the work sessions by whose turn it is:
@@ -127,7 +140,20 @@ Each session is one line: its switches (**answer**, **ship**, or **yours** when 
 
 An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr tab, or the `claude attach <name>` line for a background session). One session is open at a time.
 
-The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group. **new: off/off** shows the switches new sessions start with. A session that starts waiting or stops raises one notification.
+**Memo**: an opened session has a field for a note to yourself ("check the tests before merging"). Enter saves it, an emptied one is deleted, and a newline is typed as in Claude Code's own prompt. It stays in full in the opened session and shows as two lines at most under a closed one. No model is involved in writing it. The orchestrator can read it, and is told that it is no instruction. A memo goes with its session: `oke release` deletes it.
+
+**Diff**: **diff** on a session's line shows everything it changed as if it were one commit, however many it made: files not committed yet are included and marked, and it still works after the merge and once the worktree is gone. It takes the board's place: one line per file, **>** opens one, **open all** opens them, **back** returns. No model sums anything up. `oke diff <name>` prints the same. To see it in a program of your own, set [`diff_tool`](#configuration). A session you adopted has no diff: OKe does not know where its work began.
+
+The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group. **new: off/off** shows the switches new sessions start with.
+
+### Notifications
+
+OKe raises none of its own: your terminal, Claude Code and herdr already do, and one more would only repeat them. To hear when a session needs you, set up the one you use:
+
+- **herdr**: plays a sound by default when a background agent finishes or needs input. For a popup too, set `delivery = "system"` under `[ui.toast]` in its `config.toml`, then run `herdr server reload-config`. herdr does not know which sessions the orchestrator will answer, so it may also tell you about those.
+- **Claude Code**: `preferredNotifChannel` in your Claude Code settings. By default (`auto`) Ghostty, Kitty and iTerm2 show a desktop notification and most other terminals show nothing; `"terminal_bell"` rings the bell instead.
+
+A background session you are not attached to has no terminal to notify you in. Without herdr, look at the board's **NEEDS YOU** for those.
 
 ## The orchestrator
 
@@ -172,7 +198,8 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
   "permission_mode": null,
   "band_size": "medium",
   "band_mascot": "cat",
-  "theme": "default"
+  "theme": "default",
+  "diff_tool": "board"
 }
 ```
 
@@ -181,10 +208,12 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 - `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
 - `band_mascot`: one of the names in [The band](#the-band). An unknown name shows the cat.
 - `theme`: the colors of the board and of the band's line. `default`, `claude` (one orange accent), `mascot` (the band mascot's color), `plain` (no color: bold, dim and inverse only) or `light` (for a light terminal). An unknown name is `default`; a terminal that shows no color (`NO_COLOR`, `--no-color`) always gets `plain`.
+- `diff_tool`: what **diff** opens. `board` shows it on the board. `gitk` shows it as one commit. `git gui` has no view of a commit, so it opens a throwaway copy where everything is staged: a commit or a revert there does not reach the session. A list is a command of your own, run in the session's folder, with `{base}` and `{commit}` filled in: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. When the program does not start, or Claude Code runs where no window can show (over SSH, as a Windows service), the board shows the diff and says why. An unknown value is `board`.
 
 ## Privacy and cost
 
 - OKe keeps its state on your machine, in `~/.oke`: the session list, each request, the popups held for the orchestrator and its answers to them. OKe itself sends nothing anywhere.
+- With each answer it keeps one line on what was asked (`~/.oke/work/<name>/log.jsonl`): for a command, its first line as it is, a secret written in it included.
 - `/oke:adopt` reads the session's own transcript for the messages you typed, and keeps them in `~/.oke/work/<name>/request.md`. `oke release` leaves that file.
 - OKe runs no server or daemon. It works through Claude Code's hooks, `claude agents` and the sessions' own transcripts.
 - The orchestrator and the work sessions write to `~/.oke` (held popups, answers, the watch's heartbeat). An orchestrator whose Bash runs sandboxed without write access there cannot hold or answer popups: let it write to `~/.oke`.

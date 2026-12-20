@@ -5,11 +5,8 @@ A row shows what is there, judged by nothing else: the state and what it waits f
 session's last message as it is (from its transcript), a held popup, the two switches, the orchestrator's last
 message to it (a message it sent, or an answer to a held popup, whichever came last) and how to go to it.
 """
-import io
-import json
-import os
-
 import core
+import diff
 import held
 import transcript
 import watch
@@ -30,40 +27,28 @@ def _last_line(text):
     return lines[-1][:LINE_MAX] if lines else u""
 
 
-PERMISSION_SUBJECT = ("command", "file_path", "notebook_path", "url", "path", "pattern")
-
-
 def _held_line(ask):
-    payload = ask.get("payload") if isinstance(ask.get("payload"), dict) else {}
-    if ask.get("kind") == "permission":
-        tool = payload.get("tool_name") or "a tool"
-        given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        for key in PERMISSION_SUBJECT:  # what it would run or touch, so the line says what is asked
-            if isinstance(given.get(key), str) and given[key].strip():
-                return _first_line(u"%s: %s" % (tool, _first_line(given[key])))
-        return _first_line(u"%s wants permission" % tool)
-    for q in payload.get("questions") if isinstance(payload.get("questions"), list) else []:
-        if isinstance(q, dict) and q.get("question"):
-            return _first_line(q["question"])
-    return u"a question"
+    return held.subjects(ask)[0][:LINE_MAX]
+
+
+def _answer_line(e):
+    """One line on the log entry of an answer to a held popup; one from before the log said what it was about
+    (no `about`) names the answer alone."""
+    about, text = e.get("about"), _first_line(work.answer_text(e))
+    if e.get("release"):
+        return u"left to you: %s" % about if about else u"released a held popup to you"
+    if not about:
+        return u"answered a held popup: %s" % text
+    if e.get("kind") == "permission":
+        return u"%s %s" % (u"denied" if work.permission_word(text) == "deny" else u"allowed", about)
+    return u"answered %s: %s" % (about, text)
 
 
 def _last_answer(name):
     """(time, one line) of the orchestrator's last answer to a held popup, or (None, None)."""
     last = (None, None)
-    try:
-        with io.open(os.path.join(work.session_dir(name), "log.jsonl"), encoding="utf-8") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(e, dict) and isinstance(e.get("at"), (int, float)):
-                    said = (u"released a held popup to you" if e.get("release")
-                            else u"answered a held popup: %s" % _first_line(e.get("text")))
-                    last = (e["at"], said[:LINE_MAX])
-    except (IOError, OSError):
-        pass
+    for e in work.log_entries(name):
+        last = (e["at"], _answer_line(e)[:LINE_MAX])
     return last
 
 
@@ -110,8 +95,7 @@ def _row(data, name, rows):
         status, waiting = "stopped", None
     else:
         status, waiting = state
-    sid = agent.get("sessionId") if state is not None else None
-    got = transcript.read(transcript.find(sid or record.get("session")), work.ORCHESTRATOR_NAME)
+    got = transcript.read(transcript.find(watch.session_id(record, agent)), work.ORCHESTRATOR_NAME)
     message = got["message"]
     asks = held.pending_asks(name)
     said, said_at = _orchestrator_said(name, got["said"], got["said_at"])
@@ -119,7 +103,8 @@ def _row(data, name, rows):
             "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
-            "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime")}
+            "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
+            "memo": work.memo_of(record), "diff": diff.available(record)}
 
 
 def rows(data=None, agents=None):
@@ -140,7 +125,7 @@ def header(data=None, agents=None):
         said = "alive" if watch.status_of(watch.row_of(orch, agents)) is not None else "none"
     config = core.load_config()
     return {"orchestrator": said, "watching": watch.watching(data), "defaults": dict(data["defaults"]),
-            "theme": theme_of(config), "mascot": mascot_of(config)}
+            "theme": theme_of(config), "mascot": mascot_of(config), "diff_tool": diff.tool_of(config)[0]}
 
 
 def theme_of(config):

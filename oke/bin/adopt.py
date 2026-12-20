@@ -97,6 +97,8 @@ def adopt(name, note=None, env=None, cwd=None):
             for which in work.SWITCHES:
                 if isinstance(seen.get(which), bool):
                     record[which] = seen[which]
+        if isinstance(seen, dict):
+            record["memo"] = work.memo_of(seen)  # the person's own note on this name: also after a /clear (a new id)
         data["sessions"][name] = record
         work.save_work(data)
         os.makedirs(work.session_dir(name), exist_ok=True)
@@ -108,13 +110,14 @@ def adopt(name, note=None, env=None, cwd=None):
 def release_session(name):
     """Let the session go: its held popups show to the person, its record is deleted (files stay). Returns how
     many popups it released."""
+    import diff
     import held
     work.get_session(work.load_work(), name)
+    diff.clear_copies(name)
     released = 0
     for ask in held.pending_asks(name):
         if held.answer_ask(name, ask["id"], {"release": True}):
-            work.log_event(name, {"at": time.time(), "ask": ask["id"], "text": "",
-                                  "release": True})
+            work.log_answer(name, ask, "", True)
             released += 1
     with core.locked("work"):
         data = work.load_work()

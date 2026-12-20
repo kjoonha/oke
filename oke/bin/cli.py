@@ -9,6 +9,8 @@ import adopt
 import automate
 import board
 import core
+import decisions
+import diff
 import hooks
 import launch
 import watch
@@ -73,6 +75,25 @@ def build_parser():
     lk = sub.add_parser("look", help="a work session's state, held popups and last message")
     lk.add_argument("name")
     lk.set_defaults(func=cmd_look)
+    df = sub.add_parser("diff", help="everything a work session changed, as one commit")
+    df.add_argument("name")
+    df.add_argument("--json", action="store_true")
+    what = df.add_mutually_exclusive_group()
+    what.add_argument("--patch", action="store_true", help="the changed lines, not only the files")
+    what.add_argument("--open", action="store_true", help="show it in config.json's diff_tool")
+    what.add_argument("--note", action="store_true", help="note where the work stands, for a diff after its merge")
+    df.add_argument("--file", action="append", metavar="PATH", help="with --patch: only this file (repeatable)")
+    df.add_argument("--from", dest="start", metavar="COMMIT", help="with --patch: base of an earlier --json")
+    df.add_argument("--to", metavar="TREE", help="with --patch: to of an earlier --json")
+    df.set_defaults(func=cmd_diff)
+    mm = sub.add_parser("memo", help="the person's own memo on a work session")
+    mm.add_argument("name")
+    mm.add_argument("--file", metavar="FILE", help="write it from a file (- reads stdin); an empty one deletes it")
+    mm.set_defaults(func=cmd_memo)
+    dc = sub.add_parser("decisions", help="what the orchestrator answered a work session, and to what")
+    dc.add_argument("name")
+    dc.add_argument("--json", action="store_true")
+    dc.set_defaults(func=cmd_decisions)
     wh = sub.add_parser("where", help="where OKe keeps its files")
     wh.add_argument("--json", action="store_true")
     wh.set_defaults(func=cmd_where)
@@ -128,6 +149,42 @@ def cmd_look(args):
     return 0
 
 
+def cmd_diff(args):
+    if args.note:
+        diff.note(args.name)
+    elif args.open:
+        diff.open_tool(args.name)
+    elif args.patch:
+        ends = (args.start, args.to)
+        if not all(ends):
+            s = diff.summary(args.name)
+            ends = (s["base"], s["to"])
+        found = diff.patches(args.name, ends[0], ends[1], args.file)
+        say(json.dumps(found, ensure_ascii=False) if args.json else u"\n".join(
+            u"%s%s\n%s" % (p["path"], u" (cut)" if p["cut"] else u"", p["patch"]) for p in found))
+    else:
+        s = diff.summary(args.name)
+        say(json.dumps(dict(s, notices=diff.notices(s)), ensure_ascii=False) if args.json else diff.text(s))
+    return 0
+
+
+def cmd_memo(args):
+    if args.file:
+        try:
+            work.set_memo(args.name, read_file(args.file))
+        except (OSError, ValueError) as e:
+            return fail("cannot read %s: %s" % (args.file, e))
+        return 0
+    say(work.memo_of(work.get_session(work.load_work(), args.name)) or u"no memo")
+    return 0
+
+
+def cmd_decisions(args):
+    found = decisions.entries(args.name)
+    say(json.dumps(found, ensure_ascii=False) if args.json else decisions.text(found))
+    return 0
+
+
 def cmd_where(args):
     paths = {"home": core.oke_home(), "work": work.work_path(), "orchestrator_name": work.ORCHESTRATOR_NAME,
              "former_name": work.FORMER_NAME}
@@ -148,6 +205,14 @@ def cmd_board(args):
 
 def say(text):
     sys.stdout.write(text + u"\n")
+
+
+def read_file(path):
+    """The UTF-8 text of `path`, a BOM (Notepad's) dropped; `-` is stdin, whatever the console's code page."""
+    if path == "-":
+        return sys.stdin.buffer.read().decode("utf-8-sig")
+    with io.open(path, encoding="utf-8-sig") as f:
+        return f.read()
 
 
 def fail(text):
@@ -224,9 +289,8 @@ def cmd_start(args):
     request = args.request
     if args.request_file:
         try:
-            with io.open(args.request_file, encoding="utf-8-sig") as f:  # Notepad's UTF-8 starts with a BOM
-                request = f.read()
-        except (IOError, OSError, ValueError) as e:
+            request = read_file(args.request_file)
+        except (OSError, ValueError) as e:
             return fail("cannot read %s: %s" % (args.request_file, e))
     record = launch.start(args.name, request, path=args.path, worktree=args.worktree,
                           answer=None if args.answer is None else args.answer == "on",
@@ -239,12 +303,8 @@ def cmd_adopt(args):
     note = args.note
     if args.note_file:
         try:
-            if args.note_file == "-":
-                note = sys.stdin.buffer.read().decode("utf-8-sig")
-            else:
-                with io.open(args.note_file, encoding="utf-8-sig") as f:
-                    note = f.read()
-        except (IOError, OSError, ValueError) as e:
+            note = read_file(args.note_file)
+        except (OSError, ValueError) as e:
             return fail("cannot read %s: %s" % (args.note_file, e))
     got = adopt.adopt(args.name, note)
     if args.json:

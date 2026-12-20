@@ -54,6 +54,7 @@ def load_config():
         "band_size": "medium",  # how much of the screen the board band takes
         "band_mascot": "cat",  # who the band shows: board.MASCOTS
         "theme": "default",  # the colors of the board and the band's line: board.THEMES
+        "diff_tool": "board",  # what shows a session's diff: diff.TOOLS, or a list with {base} and {commit}
     }
     user = read_json(os.path.join(oke_home(), "config.json"), {})
     if isinstance(user, dict):

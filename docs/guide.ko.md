@@ -21,7 +21,7 @@ OKe가 그 오가는 일을 대신한다.
 
 필요한 것:
 
-- Claude Code 2.1.348 이상. OKe가 기대는 기능: `notify_when_idle`을 쓰는 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), `$.ui.notify`를 쓰는 mod(2.1.295), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
+- Claude Code 2.1.348 이상. OKe가 기대는 기능: `notify_when_idle`을 쓰는 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
 - Python 3.8 이상
 - git
 - [superpowers](https://github.com/obra/superpowers) 플러그인. 작업 세션이 이 흐름을 따른다. 없으면 `oke start`가 설치 안내와 함께 멈춘다.
@@ -114,6 +114,19 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 동작 방식: 스위치가 켜진 세션은 orchestrator가 지켜보는 동안 팝업이나 권한 대화상자를 잠시 붙잡아 둔다(최대 5분, `ask_wait_seconds`). orchestrator가 지켜보기를 멈추거나 내가 스위치를 끄면 팝업이 바로 내게 뜬다.
 
+### orchestrator가 대신 내린 결정
+
+`oke decisions <이름>`을 치거나 orchestrator에게 "login-fix에서 뭘 결정했어?"라고 물으면, 나 대신 답한 것을 무엇에 대한 답이었는지와 함께 오래된 순서로 보여 준다.
+
+```
+12-20 14:02  permission  Bash: npm install csv-stringify -> allow
+12-20 14:10  question    Which CSV encoding? -> UTF-8 with BOM
+12-20 14:25  message     Approach A or B? -> Go with A.
+12-20 14:31  permission  Bash: git push --force -> left to you
+```
+
+메시지는 세션의 지금 기록 파일에서 읽으므로 `/clear` 전의 것은 나오지 않는다. 팝업에 한 답은 나온다. `--json`을 붙이면 답 전체가 나온다.
+
 ## 보드
 
 `/oke:board`를 치면 작업 세션을 "지금 누구 차례인가"로 묶어 보여 주는 창이 열린다.
@@ -127,7 +140,20 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 펼친 세션은 메시지 전체, 무엇을 기다리는지, **auto-answer on / off**, **auto-ship on / off**, **go to session**(herdr 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄)을 보여 준다. 한 번에 하나만 펼쳐진다.
 
-맨 윗줄에는 밴드 마스코트, orchestrator가 지켜보는지, 묶음마다 몇 개인지가 나온다. **new: off/off**를 누르면 새 세션이 어떤 스위치로 시작하는지 나온다. 세션이 기다리기 시작하거나 멈추면 알림이 한 번 뜬다.
+**메모**: 펼친 세션에는 나에게 남기는 쪽지 칸이 있다("merge 전에 테스트 확인"). Enter로 저장하고, 비우고 저장하면 지워진다. 줄바꿈은 Claude Code 입력창에서 하던 대로 한다. 펼치면 전부 보이고, 접힌 줄에는 두 줄까지만 보인다. 적을 때 모델을 거치지 않는다. orchestrator는 읽을 수 있지만 지시로 받아들이지 않도록 되어 있다. 메모는 세션과 함께 간다. `oke release`를 하면 지워진다.
+
+**Diff**: 세션 줄의 **diff**를 누르면 그 세션이 바꾼 전부가 커밋 하나처럼 나온다. 커밋이 몇 개든 상관없고, 아직 커밋하지 않은 파일도 표시와 함께 들어가며, merge한 뒤나 worktree가 지워진 뒤에도 볼 수 있다. 보드 자리에 파일마다 한 줄씩 나오고, **>**로 하나를, **open all**로 전부를 펴고, **back**으로 돌아간다. 모델이 요약하지 않는다. `oke diff <이름>`도 같은 것을 보여 준다. 쓰던 프로그램으로 보려면 [`diff_tool`](#설정)을 정한다. 넘겨받은(adopt) 세션은 어디서 일이 시작됐는지 OKe가 몰라서 diff가 없다.
+
+맨 윗줄에는 밴드 마스코트, orchestrator가 지켜보는지, 묶음마다 몇 개인지가 나온다. **new: off/off**를 누르면 새 세션이 어떤 스위치로 시작하는지 나온다.
+
+### 알림
+
+OKe는 알림을 직접 보내지 않는다. 터미널, Claude Code, herdr가 이미 보내므로 하나 더 보내면 겹치기만 한다. 세션이 나를 기다릴 때 알고 싶으면 쓰는 도구에서 켠다.
+
+- **herdr**: 뒤에 있는 에이전트가 끝나거나 입력이 필요하면 기본으로 소리를 낸다. 팝업도 받으려면 herdr `config.toml`의 `[ui.toast]` 아래에 `delivery = "system"`을 넣고 `herdr server reload-config`를 실행한다. herdr는 orchestrator가 답할 세션인지 모르므로 그런 세션도 알릴 수 있다.
+- **Claude Code**: Claude Code 설정의 `preferredNotifChannel`. 기본값(`auto`)에서는 Ghostty, Kitty, iTerm2가 데스크톱 알림을 띄우고 다른 터미널은 대부분 아무것도 띄우지 않는다. `"terminal_bell"`로 하면 대신 벨이 울린다.
+
+열어 두지 않은 백그라운드 세션은 알림을 띄울 터미널이 없다. herdr 없이 쓴다면 보드의 **NEEDS YOU**를 본다.
 
 ## orchestrator
 
@@ -172,7 +198,8 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
   "permission_mode": null,
   "band_size": "medium",
   "band_mascot": "cat",
-  "theme": "default"
+  "theme": "default",
+  "diff_tool": "board"
 }
 ```
 
@@ -181,10 +208,12 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 - `band_size`: `small`, `medium`, `large`, `off`. [밴드](#밴드) 참고.
 - `band_mascot`: [밴드](#밴드)에 있는 이름 중 하나. 모르는 이름이면 고양이가 나온다.
 - `theme`: 보드와 밴드 문구의 색. `default`, `claude`(주황 강조색 하나), `mascot`(밴드 마스코트의 색), `plain`(색 없이 굵게, 흐리게, 반전만), `light`(밝은 바탕 터미널용). 모르는 이름이면 `default`, 색을 못 쓰는 터미널(`NO_COLOR`, `--no-color`)은 늘 `plain`.
+- `diff_tool`: **diff**를 누르면 무엇으로 열지. `board`는 보드에서 보여 준다. `gitk`는 커밋 하나로 보여 준다. `git gui`에는 커밋을 보는 화면이 없어서, 전부 스테이징된 임시 복사본을 연다. 거기서 커밋하거나 되돌려도 세션에는 닿지 않는다. 목록을 적으면 내 명령이다. 세션 폴더에서 실행되고 `{base}`와 `{commit}`이 채워진다: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. 프로그램이 뜨지 않거나 Claude Code가 창을 띄울 수 없는 곳(SSH, Windows 서비스)에서 돌면, 보드가 이유를 알리고 diff를 직접 보여 준다. 모르는 값이면 `board`.
 
 ## 개인정보와 비용
 
 - OKe는 상태를 내 컴퓨터의 `~/.oke`에 둔다. 세션 목록, 요청, orchestrator를 위해 붙잡은 팝업과 그 답. OKe 자체는 아무것도 밖으로 보내지 않는다.
+- 답마다 무엇에 대한 답이었는지 한 줄을 남긴다(`~/.oke/work/<이름>/log.jsonl`). 명령이면 첫 줄을 그대로 남기므로, 거기 적힌 비밀 값도 남는다.
 - `/oke:adopt`는 세션 자신의 기록 파일에서 내가 친 메시지를 읽어 `~/.oke/work/<이름>/request.md`에 남긴다. `oke release`는 이 파일을 지우지 않는다.
 - OKe는 서버나 데몬을 돌리지 않는다. Claude Code의 hook, `claude agents`, 세션의 기록 파일로 일한다.
 - orchestrator와 작업 세션은 `~/.oke`에 쓴다(붙잡은 팝업, 답, watch의 heartbeat). Bash가 sandbox 안에서 돌아 그곳에 쓸 수 없는 orchestrator는 팝업을 붙잡거나 답할 수 없다. `~/.oke`에 쓸 수 있게 해 두자.

@@ -116,6 +116,39 @@ def typed_messages(path):
     return out
 
 
+def _peer_message(entry, sender):
+    """What session `sender` sent in `entry`, or None when it is no message of its."""
+    origin = entry.get("origin")
+    if not (isinstance(origin, dict) and origin.get("kind") == "peer" and origin.get("name") == sender):
+        return None
+    body = origin.get("body")
+    return body if isinstance(body, str) else u""
+
+
+def messages_from(path, sender):
+    """Every message session `sender` sent this session, oldest first: {"at": its time in seconds or None, "text",
+    "after": the text of the session's last assistant message before it, or ""}. [] when unreadable."""
+    out = []
+    mid, parts = None, []
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                e = _entry(line)
+                if not e:
+                    continue
+                if e.get("type") == "assistant" and _texts(e):
+                    this = (e.get("message") or {}).get("id")
+                    if this is None or this != mid:
+                        mid, parts = this, []
+                    parts.extend(_texts(e))
+                said = _peer_message(e, sender)
+                if said is not None:
+                    out.append({"at": _seconds(e.get("timestamp")), "text": said, "after": u"\n\n".join(parts)})
+    except (OSError, TypeError):
+        return []
+    return out
+
+
 def read(path, sender=None):
     """One pass from the end of the transcript: {"message": the text of the session's last assistant message that
     has any, its text blocks joined as written; "said", "said_at": the last message `sender` sent this session and
@@ -134,11 +167,9 @@ def read(path, sender=None):
                     parts.extend(reversed(_texts(e)))
                 else:
                     message_done = True
-        origin = e.get("origin")
-        if sender and out["said"] is None and isinstance(origin, dict) and origin.get("kind") == "peer" \
-                and origin.get("name") == sender:
-            body = origin.get("body")
-            out["said"], out["said_at"] = (body if isinstance(body, str) else u""), _seconds(e.get("timestamp"))
+        said = _peer_message(e, sender) if sender and out["said"] is None else None
+        if said is not None:
+            out["said"], out["said_at"] = said, _seconds(e.get("timestamp"))
         if message_done and (not sender or out["said"] is not None):
             break
     out["message"] = u"\n\n".join(reversed(parts))

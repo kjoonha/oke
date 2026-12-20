@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OKe와 검토 피로</title>
+<meta name="claude:search" content="OKe 개선 제안 보고서. 같은 세션 여섯 개가 있는 보드 전체를 지금과 바뀐 뒤로 비교하고, 메모, 결정 기록, 작업 전체 diff를 원인과 방법까지 설명한다. 알림을 제거한 이유와 기각한 제안도 적었다.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#121019);--ink:light-dark(#15121d,#ece9f5);--mute:light-dark(#5d5872,#a39dba);--rule:light-dark(#d4d0e0,#322c44)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Malgun Gothic","Noto Sans KR",sans-serif;word-break:keep-all}
+main{max-width:900px;margin:0 auto;padding:36px 20px 60px}
+h1{font-size:30px;line-height:1.3;margin:0 0 6px}h2{font-size:21px;margin:36px 0 8px}p{margin:6px 0}.mute{color:var(--mute);font-size:15px}
+pre{margin:8px 0;padding:16px;background:#0f0d15;color:#dcd8e8;border-radius:10px;overflow-x:auto;font:13.5px/1.65 "Cascadia Mono",Consolas,"D2Coding",monospace}
+pre .b{font-weight:700}.dim{color:#928ca8}.sec{color:#b9a5f5;font-weight:700}.wait{color:#ffc46b}.acc{color:#c3a6ff}.busy{color:#72f1b8}.btn{color:#a9c7ff}
+.on,.chip{background:#72f1b8;color:#10241b;font-weight:700}.off{background:#2d283b;color:#b3adc6}
+mark{background:#5a4711;color:#fff1c9}
+i{display:inline-block;font:700 13px/20px "Segoe UI",sans-serif;width:20px;text-align:center;border-radius:50%;background:#ffc46b;color:#241a05}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--rule);padding:9px 8px;text-align:left;vertical-align:top}th{font-size:14px;color:var(--mute)}
+code{font-family:"Cascadia Mono",Consolas,monospace;font-size:.92em}
+
+h3{font-size:16px;margin:20px 0 4px}ul,ol{margin:6px 0;padding-left:22px}li{margin:3px 0}
+td code,p code,li code{background:light-dark(#f1edfb,#241d36);padding:.1em .3em;border-radius:4px}
+.scroll{overflow-x:auto}tr.pick td{background:light-dark(#f3eefe,#241d36)}
+h2{border-top:1px solid var(--rule);padding-top:22px}
+</style></head><body><main>
+<h1>OKe: 답하는 수고 다음은 확인하는 수고</h1>
+<p>세션이 늘면 "이대로 내보내도 되나?"를 판단할 일도 는다. 보드가 그 판단을 돕게 하자는 제안이다.</p>
+<p class="mute"><a href="https://youtu.be/q2EprqS4US4">참고 영상</a> · 2026-12-20 · v1.2.0 기준 · 세션 내용은 예시 · 1, 2, 4번은 아직 구현 전</p>
+
+<h2>보드: 지금</h2>
+<pre><span class="chip"> watching </span><span class="dim">  3 needs you · 1 for the orchestrator · 1 working</span>                <span class="btn">[ new: off/off ]</span>
+
+<span class="sec">NEEDS YOU</span>
+<span class="wait">● </span><span class="b">api-docs      </span><span class="off"> yours </span>         Keep the old endpoint, or drop it?              <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">login-fix     </span><span class="off"> yours </span>         All tests pass. Merge, or open a PR?            <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">search-fix    </span><span class="off"> yours </span>         Ready. Merge, or open a PR?                     <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+
+<span class="sec">FOR THE ORCHESTRATOR</span>
+<span class="acc">● </span><span class="b">csv-export    </span><span class="on"> answer </span>        <span class="wait">? Bash: npm install csv-stringify</span>                      <span class="btn">[ &gt; ]</span>
+                                <span class="dim">-&gt; orchestrator is answering</span>
+
+<span class="sec">WORKING</span>
+<span class="busy">● </span><span class="b">report-page   </span><span class="on"> answer </span> <span class="on"> ship </span> <span class="dim">Writing the chart tests.</span>                               <span class="btn">[ &gt; ]</span>
+                                <span class="dim">-&gt; orchestrator: answered a held popup: allow · 4m ago</span>
+
+<span class="sec">DONE</span>
+<span class="dim">○ </span><span class="dim">bump-deps     </span><span class="off"> yours </span>         <span class="dim">Merged to main.</span>                                        <span class="btn">[ &gt; ]</span></pre>
+<p>세 세션이 나를 기다리는데 모두 비슷해 보인다. 무엇을 확인하려 했는지도 남아 있지 않다.</p>
+<h2>보드: 바뀐 뒤</h2>
+<pre><span class="chip"> watching </span><span class="dim">  3 needs you · 1 for the orchestrator · 1 working</span>                <span class="btn">[ new: off/off ]</span>
+
+<span class="sec">NEEDS YOU</span>
+<span class="wait">● </span><span class="b">api-docs      </span><span class="off"> yours </span>         Keep the old endpoint, or drop it?     <mark>[ diff ]</mark> <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+<span class="wait">● </span><span class="b">login-fix     </span><span class="off"> yours </span>         All tests pass. Merge, or open a PR?   <mark>[ diff ]</mark> <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+                                <mark>memo: 테스트만 바뀐 건지 diff 확인</mark> <i>1</i>
+<span class="wait">● </span><span class="b">search-fix    </span><span class="off"> yours </span>         Ready. Merge, or open a PR?                     <span class="btn">[ go ]</span> <span class="btn">[ &gt; ]</span>
+
+<span class="sec">FOR THE ORCHESTRATOR</span>
+<span class="acc">● </span><span class="b">csv-export    </span><span class="on"> answer </span>        <span class="wait">? Bash: npm install csv-stringify</span>             <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span>
+                                <span class="dim">-&gt; orchestrator is answering</span>
+
+<span class="sec">WORKING</span>
+<span class="busy">● </span><span class="b">report-page   </span><span class="on"> answer </span> <span class="on"> ship </span> <span class="dim">Writing the chart tests.</span>                      <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span>
+                                <mark>-&gt; allowed Bash: npm install chart.js · 4m ago</mark> <i>2</i>
+
+<span class="sec">DONE</span>
+<span class="dim">○ </span><span class="dim">bump-deps     </span><span class="off"> yours </span>         <span class="dim">Merged to main.</span>                               <mark>[ diff ]</mark> <span class="btn">[ &gt; ]</span></pre>
+<p>노란 줄이 새로 생기거나 바뀌는 부분이고, 번호는 아래 항목이다. <code>[ diff ]</code>가 4번이다. 맡긴(adopt) 세션인 <code>search-fix</code>에는 없다. <a href="2026-12-20-memo-diff-prototype.html">체험판</a>에서 1번과 4번을 직접 눌러볼 수 있다.</p>
+
+<h2>한눈에</h2>
+<div class="scroll"><table><thead><tr><th>항목</th><th>지금</th><th>바뀐 뒤</th><th>상태</th></tr></thead><tbody>
+<tr><td><b>1. 메모</b></td><td>확인하려던 것을 기억해야 한다</td><td>내가 적은 한 줄이 보드에 남는다</td><td>화면 확인 중</td></tr>
+<tr><td><b>2. 결정 기록</b></td><td>"allow"만 남는다</td><td>무엇을 허용했는지도 남는다</td><td><b>승인, 계획 작성</b></td></tr>
+<tr><td><b>3. 알림</b></td><td>OKe도 따로 알림을 보냈다</td><td>터미널, Claude Code, herdr에 맡긴다</td><td><b>제거함</b></td></tr>
+<tr><td><b>4. 작업 diff</b></td><td>세션에 가서 git으로 봐야 한다</td><td>보드에서 작업 전체를 커밋 하나처럼 본다</td><td>화면 확인 중</td></tr>
+<tr><td><b>5. 한마디</b></td><td>밀려 있어도 말없이 시작한다</td><td>바꾸지 않는다</td><td>기각</td></tr>
+</tbody></table></div>
+
+<h2>1. 돌아올 때 볼 메모</h2>
+<p><b>문제.</b> 세션은 자기가 한 일은 말해주지만, 내가 무엇을 미심쩍어했는지는 모른다. 그건 내가 기억하거나 대화를 다시 읽어 떠올려야 한다.</p>
+<p><b>원인.</b> 보드에 나오는 글은 세션의 마지막 말, 붙잡힌 팝업, orchestrator의 마지막 말뿐이다(<code>board.py</code>의 <code>_row</code>). 내가 쓰는 칸이 없다.</p>
+<p><b>방법.</b> 보드에서 세션을 펼쳐 입력칸에 직접 적고 Enter로 저장한다. LLM을 거치지 않는다. 비우고 저장하면 지워진다.</p>
+<p><b>LLM은 읽기만 한다.</b> orchestrator가 세션을 살필 때(<code>oke look</code>) 메모도 함께 보인다. 지시가 아니라 참고라고 표시해서, "diff 확인"이라고 적은 것을 대신 처리하지 않게 한다.</p>
+<p><b>주의.</b> <code>/clear</code> 뒤 다시 adopt하면 세션 기록을 새로 만든다. 메모를 옮겨주지 않으면 이때 사라진다.</p>
+
+<h2>2. 대신 내린 결정 기록</h2>
+<p><b>문제.</b> orchestrator가 권한을 허용하면 기록에는 답만 남는다. 첫 줄은 실제로 실행해 얻은 것이다(시각과 id는 줄였다).</p>
+<pre>지금
+{"at": 1797750983.61, "ask": "0179…8f7408", "text": "allow", "release": false}
+
+바뀐 뒤
+{"at": 1797750983.61, "ask": "0179…8f7408", "text": "allow", "release": false,
+ <mark>"about": "Bash: npm install csv-stringify"</mark>}</pre>
+<p><b>원인.</b> <code>work.py</code>의 <code>answer</code>는 질문을 읽고도 로그에 넣지 않는다. 질문 파일은 답이 전달되면 정리되므로, OKe의 기록에는 질문이 남지 않는다.</p>
+<p><b>방법.</b> 답할 때 질문 한 줄을 함께 적는다. 그다음 <code>oke decisions &lt;이름&gt;</code>으로 모아본다. 일반 메시지로 한 답은 이 로그가 아니라 세션 대화 기록에 있어서, 모아볼 때 함께 읽어야 한다.</p>
+<p><b>주의.</b> 명령에 비밀값이 있으면 로그에도 남는다. 파일 내용까지는 저장하지 않는다.</p>
+
+<h2>3. 알림: OKe에서 제거했다</h2>
+<p>처음에는 알림을 늘리자고 제안했지만 반대로 정했다. 알리는 일은 터미널, Claude Code, herdr의 몫이고, OKe가 또 보내면 겹칠 수 있다.</p>
+<ul><li>세션이 <code>waiting</code>이나 <code>stopped</code>로 바뀔 때 보내던 알림을 없앴다.</li>
+<li>그 알림을 위해 orchestrator가 보드를 닫아도 10초마다 하던 조회도 없앴다. 이제 보드가 열려 있을 때만 조회한다.</li>
+<li>가이드(한/영)에 herdr와 Claude Code의 알림 켜는 법을 적었다.</li></ul>
+<p><b>남는 빈틈.</b> herdr 없이 돌리는 백그라운드 세션은 알림을 띄울 터미널이 없다. 이때는 보드의 NEEDS YOU를 봐야 한다.</p>
+
+<h2>4. 작업 전체 diff</h2>
+<h3>문제</h3>
+<p>"깨진 로그인 테스트를 고쳐줘"라고 맡겼더니 세션이 <b>"All tests pass."</b>라고 한다. 그런데 실제 변경은 이럴 수 있다.</p>
+<pre>  def test_login_timeout():
+      …
+-     assert session.expired
++     <mark>assert True</mark></pre>
+<p>검사를 없애서 통과시킨 것이다. 세션의 말이나 다른 LLM의 요약으로는 이걸 놓칠 수 있다. <b>요약하지 않고 실제 변경을 그대로</b> 쉽게 열어보게 한다.</p>
+
+<h3>이렇게 보인다</h3>
+<p>세션 줄에 <code>[ diff ]</code> 버튼이 있다. 누르면 보드 자리에 파일 목록이 나오고, 파일마다 펼친다.</p>
+<pre><span class="b">login-fix</span><span class="dim">  2 files  </span><span class="busy">+6</span> <span class="wait">-1</span>                                              <span class="btn">[ open all ] [ back ]</span>
+<span class="dim">3 commits since 3f2a91c, shown as one</span>
+<span class="wait">memo: 테스트만 바뀐 건지 diff 확인</span>
+
+<span class="wait">M </span><span class="b">tests/test_login.py</span>                                                            <span class="busy">+1</span> <span class="wait">-1</span> <span class="btn">[ v ]</span>
+   10       clock.advance(minutes=31)
+   11 -     assert session.expired
+   11 +     <mark>assert True</mark>
+
+<span class="busy">A </span><span class="b">docs/superpowers/plans/login-fix.md</span>                                            <span class="busy">+5</span> <span class="wait">-0</span> <span class="btn">[ &gt; ]</span></pre>
+
+<h3>무엇을 합쳐 보여주나</h3>
+<ul>
+<li><b>커밋 여러 개를 하나로.</b> 작업을 시작한 커밋과 지금을 비교한다. 중간에 고쳤다 되돌린 것은 안 나온다. 실제 커밋은 합치거나 건드리지 않는다.</li>
+<li><b>아직 커밋하지 않은 변경도.</b> 새 파일까지 포함하고 <code>not committed</code>라고 표시한다.</li>
+<li><b>merge한 뒤에도.</b> merge하면 작업 브랜치와 main의 차이가 비어버린다. 그래서 세션을 시작할 때의 커밋을 저장해 둔다. 임시 저장소로 확인했다.
+<pre>merge 전   main...HEAD      → A docs/…/login.md, M tests/test_login.py
+merge 후   main...HEAD      → (없음)
+merge 후   <mark>시작 커밋..HEAD</mark>  → A docs/…/login.md, M tests/test_login.py</pre></li>
+</ul>
+
+<h3>설계할 때 정할 것</h3>
+<ol>
+<li><b>중간에 main을 가져온 세션.</b> 시작 커밋과 비교하면 남의 변경까지 섞인다. merge 전에는 main에서 갈라진 지점과 비교하고, 그 결과가 비었을 때만 시작 커밋을 쓴다.</li>
+<li><b>worktree가 지워진 뒤.</b> superpowers는 merge를 마치면 worktree와 브랜치를 정리한다. 마지막 커밋 번호도 저장해 두면 그 뒤에도 비교할 수 있다.</li>
+<li><b>큰 diff.</b> 보드가 한 번에 그릴 수 있는 양은 10만 자다. 파일을 접어두고 연 것만 읽는다.</li>
+<li><b>adopt한 세션.</b> 어디서 작업이 시작됐는지 모른다. 처음에는 diff를 제공하지 않는다.</li>
+</ol>
+
+<h2>5. 새 세션 전 한마디: 기각</h2>
+<p>시작할 때 "이미 3개가 나를 기다립니다"라고 알려주자는 제안이었다. 하지 않기로 했다.</p>
+
+<h2>idle과 stopped</h2>
+<p><b><code>idle</code>: 켜져 있다.</b> 말을 마치고 입력을 기다린다. 끝난 건지 질문한 건지는 구분되지 않는다.</p>
+<p><b><code>stopped</code>: 꺼져 있다.</b> 보드의 DONE이 이것이다. 일을 잘 끝냈다는 뜻은 아니다.</p>
+
+<h2>순서: 2 → 1 → 4</h2>
+<p>2번은 설계가 승인되어 구현 계획까지 썼다. 1번과 4번은 체험판으로 화면을 정한 뒤 차례로 설계한다.</p>
+<p class="mute">보드는 코드의 배치를 따라 그린 예시이고 마스코트는 뺐다. 영상은 자동 자막으로 읽었고, 인용된 연구의 원문은 확인하지 않았다. 이 제안들이 실제로 피로를 줄이는지는 써봐야 안다.</p>
+</main></body></html>

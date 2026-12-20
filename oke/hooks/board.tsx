@@ -1,8 +1,9 @@
-// OKe board mod: the /oke:board pane (`oke board --json`, every 10 s while the pane is open, or always in the
-// orchestrator's session). Sessions are grouped by whose turn it is (needs you, for the orchestrator, working,
+// OKe board mod: the /oke:board pane (`oke board --json`, every 10 s while the pane is open).
+// Sessions are grouped by whose turn it is (needs you, for the orchestrator, working,
 // done); each is one line (its switches, its last line or held popup, a button) and one more for the
 // orchestrator's last word to it; opened, a row shows its whole message and its buttons. `theme` in config.json
-// colors it (hooks/theme.ts). A session turning waiting or stopped raises one notification. The mod also gives the
+// colors it (hooks/theme.ts). It raises no notification: the terminal, Claude Code and herdr
+// have their own. The mod also gives the
 // orchestrator's session the name the CLI says (`oke where --json`) while work.json registers it, and gives the
 // name up once another session took over. Above the prompt of the orchestrator and of every work session it draws
 // the band (`oke band --json`): a small sprite and one line saying whether the orchestrator watches; an adopted
@@ -10,33 +11,36 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BandInfo, BoardHeader, BoardRow } from '../types'
+import type { BandInfo, BoardHeader, BoardRow, DiffView } from '../types'
 import { BAND_BG, bandLine, type BandSize, cellsOf, framesOf } from './band'
 import { hexOf, type Theme, themeOf } from './theme'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
-const NOTIFY_STATES = ['waiting', 'stopped']  // the person may be needed, or it ended
 
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', watching: false, defaults: { answer: false, ship: false }, theme: 'default',
-            mascot: 'cat' }, rows: [] }
-const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-3' })
-// each session's state at the last look, so a change into waiting or stopped notifies once
-const seen = atom({ plugin: 'oke', key: 'seen' } as const, {} as Record<string, string>, { shape: 'seen-1' })
+            mascot: 'cat', diff_tool: 'board' }, rows: [] }
+const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-4' })
 // whether this session took the orchestrator's name
 const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
 // the row shown open, and whether the switches of new sessions show
 const opened = atom({ plugin: 'oke', key: 'opened' } as const, null as string | null, { shape: 'opened-1' })
 const showDefaults = atom({ plugin: 'oke', key: 'showDefaults' } as const, false, { shape: 'show-defaults-1' })
+// the diff shown in the board's place
+const diffView = atom({ plugin: 'oke', key: 'diff' } as const, null as DiffView | null, { shape: 'diff-1' })
+// how often a memo was sent: Enter empties the field, and Claude Code fills it again only when it is drawn with
+// another value than before, so each time it is drawn as a new field
+const memoSaves = atom({ plugin: 'oke', key: 'memoSaves' } as const, 0, { shape: 'memo-saves-1' })
 // this session's band at the last ask
 const band = atom({ plugin: 'oke', key: 'band' } as const, null as BandInfo | null, { shape: 'band-1' })
 // the name this session took as an adopted work session
 const workName = atom({ plugin: 'oke', key: 'workName' } as const, null as string | null, { shape: 'work-name-1' })
 
+// what is typed in a row's memo field and not saved yet: the board is drawn again every look, and must not take it back
+const drafts = new Map<string, string>()
 let shown = false  // the pane is open
 let looking: Promise<void> | null = null
-let looked = false  // a look went through: a name new after it is a session that joined
 let python: string | null = null
 let sessionId: string | null = null
 // what `oke where --json` says, asked once: where work.json is, the name work sessions know the orchestrator by,
@@ -59,6 +63,9 @@ let frame = 0
 let colorless = false  // the terminal shows no color (command.run's presentation says): the board draws plain
 
 const MAX_WIDTH = 100  // the board's content, in columns
+const DRAW_MAX = 100_000  // characters of `Code` one drawing takes (Claude Code's limit; bin/diff.py's PATCH_LIMIT)
+const FILES_MAX = 300  // files listed of a diff: Claude Code refuses a drawing of more than 20000 parts
+const TOAST_MS = 8000
 const GROUPS = [['needs_you', 'NEEDS YOU'], ['orchestrator', 'FOR THE ORCHESTRATOR'], ['working', 'WORKING'],
                 ['done', 'DONE']] as const
 const COUNTED: Record<string, string> = { needs_you: 'needs you', orchestrator: 'for the orchestrator', working: 'working' }
@@ -84,13 +91,14 @@ async function findPython($: any): Promise<string | null> {
   return null
 }
 
-/** Run `oke.py <args>`: its exit code, stdout and stderr. */
-async function okeRun($: any, args: string[]): Promise<{ ok: boolean, stdout: string, err: string }> {
+/** Run `oke.py <args>`, `stdin` on its standard input: its exit code, stdout and stderr. */
+async function okeRun($: any, args: string[], stdin?: string): Promise<{ ok: boolean, stdout: string, err: string }> {
   const py = await findPython($)
   if (!py) return { ok: false, stdout: '', err: 'no python' }
   try {
-    const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args], { timeoutMs: 120_000 })
-    return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim() }
+    const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args],
+      { timeoutMs: 120_000, ...(stdin === undefined ? {} : { stdin }) })
+    return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim().replace(/^oke: /, '') }
   } catch (e) {
     return { ok: false, stdout: '', err: String(e) }
   }
@@ -187,41 +195,13 @@ async function askBand($: any): Promise<void> {
   }
 }
 
-async function notify($: any, name: string, text: string): Promise<void> {
-  try {
-    await $.ui.notify(`${name}: ${text}`, { title: 'OKe', key: `oke-${name}` })
-  } catch {
-    // no channel, or the person turned notifications off
-  }
-}
-
-/** One look: `oke board --json` into the atom, and a notification for each session that just turned waiting or
- * stopped. */
+/** One look: `oke board --json` into the atom. */
 async function look($: any): Promise<void> {
   if (looking) return looking
   looking = (async () => {
     const r = await okeRun($, ['board', '--json'])
     const b = lastJson(r.stdout)
-    if (!r.ok || !b || !Array.isArray(b.rows)) return
-    await update($, work, () => b)
-    const before = await read($, seen)
-    const first = !looked && Object.keys(before).length === 0
-    looked = true
-    const now: Record<string, string> = {}
-    for (const row of b.rows as BoardRow[]) {
-      const was = before[row.name]
-      // OKe could not tell what runs: no change, so the state before it still counts
-      const unknown = row.state === 'unknown'
-      const kept = unknown ? was : row.state
-      if (kept !== undefined) now[row.name] = kept
-      // the very first look only learns what is there; after it, a session new to the board counts as a change too
-      const changed = !unknown && (was !== undefined ? was !== row.state : !first)
-      if (changed && NOTIFY_STATES.includes(row.state)) {
-        const what = row.waiting_for ? ` (${row.waiting_for})` : ''
-        await notify($, row.name, `${row.state}${what}${row.line ? ` — ${row.line}` : ''}`)
-      }
-    }
-    await update($, seen, () => now)
+    if (r.ok && b && Array.isArray(b.rows)) await update($, work, () => b)
   })()
   try {
     await looking
@@ -230,19 +210,63 @@ async function look($: any): Promise<void> {
   }
 }
 
+/** A look that starts now, so that it sees what was just written: one under way may have read before that. */
+async function lookAfter($: any): Promise<void> {
+  await looking?.catch(() => {})
+  await look($)
+}
+
 /** Run an oke command from a button, then look again; a failure goes to a toast. */
 async function act($: any, args: string[]): Promise<string> {
   const r = await okeRun($, args)
-  if (!r.ok) $.ui.toast(`OKe: ${r.err || `oke ${args[0]} failed`}`, { timeoutMs: 8000 })
-  await look($)
+  if (!r.ok) $.ui.toast(`OKe: ${r.err || `oke ${args[0]} failed`}`, { timeoutMs: TOAST_MS })
+  await lookAfter($)
   return r.stdout.trim()
+}
+
+/** Save the memo on session `name` as typed; one that could not be saved stays in its field. */
+async function saveMemo($: any, name: string, text: string): Promise<void> {
+  drafts.set(name, text)
+  const r = await okeRun($, ['memo', name, '--file', '-'], text)
+  if (!r.ok) $.ui.toast(`OKe: ${r.err || 'the memo was not saved'}`, { timeoutMs: TOAST_MS })
+  else if (drafts.get(name) === text) drafts.delete(name)  // typed on meanwhile: that stays
+  await lookAfter($)
+  await update($, memoSaves, n => n + 1)
+}
+
+/** Show what session `name` changed: in the program config.json names, else (or when that does not start) here. */
+async function openDiff($: any, name: string): Promise<void> {
+  if ((await read($, work)).header.diff_tool !== 'board') {
+    const r = await okeRun($, ['diff', name, '--open'])
+    if (r.ok) return
+    $.ui.toast(`OKe: ${r.err || 'the diff tool did not start'}`, { timeoutMs: TOAST_MS })
+  }
+  await update($, diffView, () => ({ name, summary: null, error: null, open: {} }))
+  const r = await okeRun($, ['diff', name, '--json'])
+  const summary = r.ok ? lastJson(r.stdout) : null
+  const error = Array.isArray(summary?.files) ? null : r.err || 'the diff could not be read'
+  await update($, diffView, v => (v?.name === name ? { ...v, summary: error ? null : summary, error } : v))
+}
+
+/** Open files of the diff shown: `path`, or all of them. */
+async function openFiles($: any, view: DiffView, path?: string): Promise<void> {
+  const s = view.summary!
+  const r = await okeRun($, ['diff', view.name, '--patch', '--json', '--from', s.base, '--to', s.to,
+                             ...(path === undefined ? [] : [`--file=${path}`])])
+  const got = r.ok ? lastJson(r.stdout) : null
+  if (!Array.isArray(got)) {
+    $.ui.toast(`OKe: ${r.err || 'the diff could not be read'}`, { timeoutMs: TOAST_MS })
+    return
+  }
+  const open = Object.fromEntries(got.map((p: any) => [p.path, p]))
+  await update($, diffView, v => (v?.name === view.name && v.summary?.to === s.to ? { ...v, open: { ...v.open, ...open } } : v))
 }
 
 const onOff = (on: boolean) => (on ? 'on' : 'off')
 
 export const register: Register = on => {
   // as a session starts: learn its id; every 10 s ask for the band, keep the orchestrator's name right and look
-  // (while the pane is open, or always in the orchestrator's session)
+  // (while the pane is open)
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     sessionId = await $.session.id()
@@ -251,7 +275,7 @@ export const register: Register = on => {
       void askBand($)  // never wait here either: the naming and the looks go on as before
       const orchestrator = await isOrchestrator($)
       if (orchestrator !== null) void nameSession($, orchestrator)  // never wait here: the looks go on meanwhile
-      if (shown || orchestrator || (orchestrator === null && await read($, named))) await look($)
+      if (shown) await look($)
     })
     // the sprite bobs every 400 ms while a turn runs, at half speed while not
     $.clock.every(400, () => {
@@ -279,6 +303,9 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
+    const mine = e.agentId ? null : await read($, band)
+    // where its work stands, for a diff after its merge; never wait here: the turn is over
+    if (mine?.role === 'work' && mine.name && !mine.adopted) void okeRun($, ['diff', mine.name, '--note'])
     if (adopting && !e.agentId) {
       adopting = false
       void askBand($)
@@ -315,6 +342,7 @@ export const register: Register = on => {
   // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
   on('command.run', { command: 'oke:board' }, async ($, e: any) => {
     shown = true
+    await update($, diffView, () => null)
     colorless = e?.presentation?.isColorless === true
     await look($)
     const theme = themeOf((await read($, work)).header.theme, (await read($, work)).header.mascot, colorless)
@@ -328,10 +356,11 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Raster } = $.ui.resolve(e) as any
+    const { Box, Text, Button, Input, Code, Raster } = $.ui.resolve(e) as any
     shown = true  // drawn, so open: also after a reload cleared the flag
     const { header, rows } = await read($, work)
     const open = await read($, opened)
+    const saves = await read($, memoSaves)
     const T: Theme = themeOf(header.theme, header.mascot, colorless)
     const now = await $.clock.now()
     // no wider than MAX_WIDTH: on a wide pane the buttons stay beside the text, not at the far edge
@@ -344,6 +373,65 @@ export const register: Register = on => {
           bold={lit}>{` ${label} `}</Text>
     const ink = (color: string | undefined, text: string, more: Record<string, any> = {}) =>
       <Text color={T.inverse ? undefined : color} {...more}>{text}</Text>
+
+    const view = await read($, diffView)
+    if (view) {
+      const files = view.summary?.files ?? []
+      const sum = (k: 'added' | 'removed') => files.reduce((n, f) => n + (f[k] ?? 0), 0)
+      const memo = rows.find(r => r.name === view.name)?.memo
+      const allOpen = files.length > 0 && files.every(f => view.open[f.path])
+      let room = DRAW_MAX
+      const drawFile = (f: (typeof files)[number]) => {
+        const p = view.open[f.path]
+        const fits = !p || p.patch.length <= room
+        if (p && fits) room -= p.patch.length
+        return (
+          <Box key={`diff-${f.path}`} flexDirection="column">
+            <Box flexDirection="row">
+              <Box width={2}>{ink(f.status === 'A' ? T.busy : f.status === 'D' ? T.stop : T.wait, f.status)}</Box>
+              <Box flexGrow={1}>
+                {ink(T.ink, `${f.old ? `${f.old} -> ` : ''}${f.path}${f.committed ? '' : '  (not committed)'}`, { wrap: 'truncate-middle' })}
+              </Box>
+              <Box marginLeft={1}>{ink(T.dim, f.added === null ? 'binary' : `+${f.added} -${f.removed}`, { dimColor: T.inverse })}</Box>
+              <Box marginLeft={1}>
+                <Button key={`file-${f.path}`} label={p ? 'v' : '>'} onPress={() => void (p
+                  ? update($, diffView, v => v && { ...v, open: Object.fromEntries(Object.entries(v.open).filter(([k]) => k !== f.path)) })
+                  : openFiles($, view, f.path))} />
+              </Box>
+            </Box>
+            {p && !fits ? ink(T.wait, '  too much to draw at once: close a file above') : ''}
+            {p && fits && p.patch ? <Code source={p.patch} format="diff" path={f.path} /> : ''}
+            {p && !p.patch && !p.cut ? ink(T.dim, '  nothing to show as lines', { dimColor: T.inverse }) : ''}
+            {p && fits && p.cut ? ink(T.wait, '  more lines left out: too long to draw here') : ''}
+          </Box>
+        )
+      }
+      return (
+        <Box flexDirection="column" paddingX={1} width={width + 2}>
+          <Box flexDirection="row">
+            <Box flexGrow={1}>
+              {ink(T.ink, view.summary ? `${view.name}: ${files.length} file${files.length === 1 ? '' : 's'} +${sum('added')} -${sum('removed')}`
+                : view.name, { bold: true, wrap: 'truncate-end' })}
+            </Box>
+            {files.length ? (
+              <Button key="diff-all" label={allOpen ? 'close all' : 'open all'} onPress={() => void (allOpen
+                ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))} />
+            ) : ''}
+            <Box marginLeft={1}><Button key="diff-back" label="back" onPress={() => void update($, diffView, () => null)} /></Box>
+          </Box>
+          {view.summary ? ink(T.dim, `everything since ${view.summary.base.slice(0, 8)}, as one commit`, { dimColor: T.inverse }) : ''}
+          {memo ? ink(T.wait, `memo: ${memo}`, { wrap: 'wrap' }) : ''}
+          <Box flexDirection="column" marginTop={1}>
+            {view.error ? ink(T.wait, view.error, { wrap: 'wrap' }) : ''}
+            {!view.error && !view.summary ? ink(T.dim, 'reading...', { dimColor: T.inverse }) : ''}
+            {view.summary && !files.length ? ink(T.dim, 'nothing changed', { dimColor: T.inverse }) : ''}
+            {files.slice(0, FILES_MAX).map(drawFile)}
+            {files.length > FILES_MAX ? ink(T.wait, `and ${files.length - FILES_MAX} more: oke diff ${view.name}`) : ''}
+            {(view.summary?.notices ?? []).map((n, i) => <Box key={`notice-${i}`}>{ink(T.wait, n, { wrap: 'wrap' })}</Box>)}
+          </Box>
+        </Box>
+      )
+    }
 
     // the header: the mascot, the orchestrator, how many sessions are where, the switches of new sessions
     const d = header.defaults
@@ -398,7 +486,7 @@ export const register: Register = on => {
       <Button key={`go-${row.name}`} label={label} onPress={async () => {
         // herdr focuses its tab; a background session answers how to attach to it
         const hint = await act($, ['attach', row.name])
-        if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: 8000 })
+        if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: TOAST_MS })
       }} />
     )
     const DOT: Record<string, [string, string | undefined]> = { needs_you: ['!', T.wait], orchestrator: ['~', T.accent],
@@ -425,6 +513,9 @@ export const register: Register = on => {
                 ? ink(T.wait, `? ${row.held}`, { wrap: 'truncate-end', bold: T.inverse })
                 : ink(row.group === 'needs_you' ? T.ink : T.dim, row.line || row.state, { wrap: 'truncate-end' })}
             </Box>
+            {row.diff ? (
+              <Box marginLeft={1}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
+            ) : ''}
             {row.group === 'needs_you' && !isOpen ? <Box marginLeft={1}>{go(row, 'go')}</Box> : ''}
             <Box marginLeft={1}>
               <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
@@ -434,6 +525,9 @@ export const register: Register = on => {
           {below && !isOpen ? (
             <Box paddingLeft={32}>{ink(T.dim, `-> ${below}`, { wrap: 'truncate-end', dimColor: T.inverse })}</Box>
           ) : ''}
+          {row.memo && !isOpen ? (
+            <Box paddingLeft={32}>{ink(T.wait, `memo: ${row.memo}`, { wrap: 'wrap', maxLines: 2 })}</Box>
+          ) : ''}
           {isOpen ? (
             <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
               {row.state === 'waiting' && row.waiting_for
@@ -441,6 +535,12 @@ export const register: Register = on => {
               {row.message ? ink(T.ink, row.message, { wrap: 'wrap' }) : ''}
               {row.held ? ink(T.wait, `held: ${row.held}`, { wrap: 'truncate-end' }) : ''}
               {said ? ink(T.accent, said, { wrap: 'truncate-end' }) : ''}
+              <Box marginTop={1}>
+                <Input key={`memo-${row.name}-${saves}`} label="memo" placeholder="a note to yourself" rows={3} submitLabel="save"
+                  value={drafts.get(row.name) ?? row.memo ?? ''}
+                  onInput={(text: string) => void drafts.set(row.name, text)}
+                  onSubmit={(text: string) => void saveMemo($, row.name, text)} />
+              </Box>
               <Box flexDirection="row" marginTop={1}>
                 <Button key={`answer-${row.name}`} label={`auto-answer ${onOff(row.answer)}`}
                   onPress={() => void act($, ['switch', row.name, 'answer', onOff(!row.answer)])} />

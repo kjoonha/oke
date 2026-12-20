@@ -19,7 +19,7 @@ FORMER_SWITCHES = {"before": "answer", "after": "ship"}  # their names until 1.x
 ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
 FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up
 RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "answer", "ship",
-                 "started")
+                 "started", "memo", "start_commit", "span")
 
 
 class WorkError(Exception):
@@ -101,6 +101,25 @@ def set_switch(name, which, on):
         else:
             get_session(data, name)[which] = on
         save_work(data)
+
+
+MEMO_MAX = 4000  # characters
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")  # every control character but tab and newline
+
+
+def set_memo(name, text):
+    """Keep the person's own memo on session `name`, its lines as typed; a blank one deletes it."""
+    memo = CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n")).rstrip()
+    if len(memo) > MEMO_MAX:
+        raise WorkError("a memo is at most %d characters, this one has %d: it was not saved" % (MEMO_MAX, len(memo)))
+    with core.locked("work"):
+        data = load_work()
+        get_session(data, name)["memo"] = memo or None
+        save_work(data)
+
+
+def memo_of(record):
+    return record.get("memo") if isinstance(record.get("memo"), str) else None
 
 
 def switch_of(data, name, which):
@@ -212,6 +231,39 @@ def log_event(name, entry):
             f.write(line)
 
 
+def log_entries(name):
+    """log.jsonl's entries in the order written, each with a time; a broken line is skipped. [] when there is none."""
+    out = []
+    for line in core.read_text(os.path.join(session_dir(name), "log.jsonl")).split("\n"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and isinstance(e.get("at"), (int, float)):
+            out.append(e)
+    return out
+
+
+def log_answer(name, ask, text, release):
+    """Log the answer `text` to held ask `ask` (its dict), or that it was left to the person (`release`)."""
+    import held
+    log_event(name, {"at": _now(), "ask": ask.get("id"), "kind": ask.get("kind"), "about": held.about(ask),
+                     "text": text, "release": release})
+
+
+def answer_text(entry):
+    """The answer of a log entry as a person reads it: the values alone of several questions answered at once."""
+    text = entry.get("text") or u""
+    if entry.get("kind") == "question":
+        try:
+            values = json.loads(text)
+        except ValueError:
+            return text
+        if isinstance(values, dict):
+            return u", ".join(str(x) for v in values.values() for x in (v if isinstance(v, list) else [v]))
+    return text
+
+
 def _question_answer(ask, text, as_json):
     questions = (ask.get("payload") or {}).get("questions")
     texts = [q.get("question") for q in questions if isinstance(q, dict)] if isinstance(questions, list) else []
@@ -239,9 +291,13 @@ def _question_answer(ask, text, as_json):
     return {"answers": {texts[0]: text}}
 
 
+def permission_word(text):
+    """allow or deny, of a permission's answer ("deny: use npm")."""
+    return text.partition(":")[0].strip().lower()
+
+
 def _permission_answer(text):
-    word, sep, message = text.partition(":")
-    word = word.strip().lower()
+    word, message = permission_word(text), text.partition(":")[2]
     if word not in ("allow", "deny"):
         raise WorkError("a permission answer is allow or deny[: message]")
     out = {"behavior": word}
@@ -276,13 +332,13 @@ def answer(name, ask, text, as_json=False):
         payload = _question_answer(found, text, as_json)
     if not held.answer_ask(name, ask, payload):
         raise closed_ask(name, ask)
-    log_event(name, {"at": _now(), "ask": ask, "text": text, "release": False})
+    log_answer(name, found, text, False)
 
 
 def release(name, ask):
     """Let held ask `ask` go: the session's own popup or dialog shows to the person at once."""
     import held
-    _open_ask(name, ask)
+    found = _open_ask(name, ask)
     if not held.answer_ask(name, ask, {"release": True}):
         raise closed_ask(name, ask)
-    log_event(name, {"at": _now(), "ask": ask, "text": "", "release": True})
+    log_answer(name, found, "", True)
