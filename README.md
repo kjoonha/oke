@@ -89,6 +89,29 @@ Halfway through something in a session you opened yourself? Type `/oke:adopt <na
 
 Set `"band_mascot": "rocket"` in `~/.oke/config.json`. It moves faster while the session works.
 
+## ⚙️ Configuration
+
+Settings live in one file, `~/.oke/config.json`. Create it if it is not there, and put in only what you want to change; the rest keeps its default.
+
+```json
+{
+  "band_mascot": "rocket",
+  "theme": "light",
+  "diff_tool": "git gui"
+}
+```
+
+| Key | Default | What it sets |
+|---|---|---|
+| `ask_wait_seconds` | `300` | how long a popup waits for the orchestrator before you see it (seconds, 300 at most) |
+| `permission_mode` | `null` | the permission mode work sessions start in; `null` follows your Claude Code settings |
+| `band_size` | `"medium"` | the band's size: `small`, `medium`, `large`, `off` |
+| `band_mascot` | `"cat"` | the band's mascot |
+| `theme` | `"default"` | the colors of the board and the band: `default`, `claude`, `mascot`, `plain`, `light` |
+| `diff_tool` | `"board"` | where **diff** opens: `board`, `gitk`, `git gui`, or a command of your own |
+
+[Configuration](docs/guide.md#configuration) in the guide has the details.
+
 ## 📖 Learn more
 
 | | |
