@@ -819,3 +819,92 @@ test('a mascot keeps its own colors, and an unknown one takes the cat\'s', () =>
   expect(cellsOf(['cc', 'cc'], 'dragon')).toBe(cellsOf(['cc', 'cc'], 'cat'))
   expect(cellsOf(['cc', 'cc'], 'heart')).not.toBe(cellsOf(['cc', 'cc'], 'star'))
 })
+
+/** The fewest columns a drawn tree takes on the terminal, as nothing in it may shrink: a fixed `width`; a Button's
+ * `[ label ]`; a Text that neither wraps nor truncates, whole; a row its children side by side (one at a time when it
+ * wraps), a column its widest. */
+function least(el: any): number {
+  if (!el || typeof el !== 'object') return typeof el === 'string' ? [...el].length : 0
+  const p = el.props ?? {}
+  const kids: any[] = (el.children ?? []).filter((k: any) => k !== '' && k != null)
+  const side = (a?: number, b?: number, ab?: number) => (a ?? ab ?? p.padding ?? 0) + (b ?? ab ?? p.padding ?? 0)
+  const pad = side(p.paddingLeft, p.paddingRight, p.paddingX)
+  const margin = (k: any) => {
+    const q = k?.props ?? {}
+    return (q.marginLeft ?? q.marginX ?? q.margin ?? 0) + (q.marginRight ?? q.marginX ?? q.margin ?? 0)
+  }
+  switch (el.type) {
+    case 'Button': return [...String(p.label)].length + 4
+    case 'Raster': return p.columns ?? 0
+    case 'Text': return p.wrap && p.wrap !== 'nowrap' ? 0 : kids.reduce((n, k) => n + least(k), 0)
+    case 'Box': {
+      if (typeof p.width === 'number') return p.width
+      const each = kids.map(k => least(k) + margin(k))
+      const inner = p.flexDirection === 'column' || p.flexWrap === 'wrap'
+        ? Math.max(0, ...each) : each.reduce((n, w) => n + w, 0)
+      return inner + pad
+    }
+    default: return 0  // Code, Input: they take the width they are given
+  }
+}
+
+/** Each Box in the tree whose children need more than the Box is given: `width`, or what its parent leaves. */
+function overflows(el: any, room: number, path = 'root'): string[] {
+  if (!el || typeof el !== 'object' || el.type !== 'Box') return []
+  const p = el.props ?? {}
+  const given = typeof p.width === 'number' ? Math.min(p.width, room) : room
+  const pad = (p.paddingLeft ?? p.paddingX ?? p.padding ?? 0) + (p.paddingRight ?? p.paddingX ?? p.padding ?? 0)
+  const kids: any[] = (el.children ?? []).filter((k: any) => k && typeof k === 'object')
+  const inside = given - pad
+  const out: string[] = []
+  const needs = typeof p.width === 'number'
+    ? least({ ...el, props: { ...p, width: undefined } }) : least(el)
+  if (needs > given) out.push(`${path} (${p.key ?? kids.map(k => k.props?.key ?? k.props?.label ?? k.type).join(',')}): needs ${needs}, has ${given}`)
+  for (const [i, k] of kids.entries()) {
+    const q = k.props ?? {}
+    const m = (q.marginLeft ?? q.marginX ?? q.margin ?? 0) + (q.marginRight ?? q.marginX ?? q.margin ?? 0)
+    out.push(...overflows(k, inside - m, `${path}/${q.key ?? i}`))
+  }
+  return out
+}
+
+test('a narrow pane: nothing on the board needs more columns than the pane has', async ($, on) => {
+  const runs: Run[] = []
+  diffNow = { summary: { base: 'b1', head: 'h1', to: 't1', files: FILES } }
+  boardNow = { header: head({ orchestrator: 'unknown', defaults: { answer: true, ship: true } }), rows: [
+    row('a-long-session-name', 'idle', { line: 'Merge, PR or leave it?', diff: true, answer: true, ship: true,
+                                         orchestrator_said: 'Approved.', said_at: 0, memo: 'check the tests' }),
+    row('beta', 'waiting', { group: 'orchestrator', held: 'Bash: npm install x', answer: true }),
+  ] }
+  await opened($, on, runs)
+  for (const cols of [40, 60]) {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: cols } })
+    const check = async (what: string) =>
+      expect({ what, cols, over: overflows(await ui.drawn(), cols) }).toEqual({ what, cols, over: [] })
+    await check('rows')
+    await ui.press({ key: 'defaults' })
+    await check('the new-session switches')
+    await ui.press({ key: 'open-a-long-session-name' })
+    await check('an open row')
+    await ui.press({ key: 'diff-a-long-session-name' })
+    await check('a diff')
+    await ui.press({ key: 'diff-back' })
+    await ui.press({ key: 'defaults' })
+    await ui.unmount()
+  }
+  boardNow = { header: head(), rows: [] }
+  await $.command.run({ command: 'oke:board' } as any)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 40 } })
+  expect(overflows(await ui.drawn(), 40)).toEqual([])
+  await ui.unmount()
+})
+
+test('a pane of 100 columns: every row of the wide board fits as it is', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [row('alpha', 'idle', { line: 'Merge?', diff: true, answer: true, ship: true })] }
+  await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 102 } })
+  expect(overflows(await ui.drawn(), 102)).toEqual([])
+  expect(await ui.findAll({ type: 'Box' })).toContainEqual(expect.objectContaining({ props: expect.objectContaining({ width: 14 }) }))
+  await ui.unmount()
+})

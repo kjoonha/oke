@@ -63,6 +63,10 @@ let frame = 0
 let colorless = false  // the terminal shows no color (command.run's presentation says): the board draws plain
 
 const MAX_WIDTH = 100  // the board's content, in columns
+// narrower than this, a session takes two lines: its name and buttons, then its switches and line. One line needs
+// 32 columns before its text (mark, name, switches) and up to 22 after (diff, go, open): a pane docked beside the
+// transcript gets at most 45% of the terminal, so under ~140 columns it is narrower than that
+const NARROW = 64
 const DRAW_MAX = 100_000  // characters of `Code` one drawing takes (Claude Code's limit; bin/diff.py's PATCH_LIMIT)
 const FILES_MAX = 300  // files listed of a diff: Claude Code refuses a drawing of more than 20000 parts
 const TOAST_MS = 8000
@@ -366,6 +370,7 @@ export const register: Register = on => {
     // no wider than MAX_WIDTH: on a wide pane the buttons stay beside the text, not at the far edge
     const cols = Number((e.props as any)?.bodyColumns) || MAX_WIDTH + 2
     const width = Math.min(cols - 2, MAX_WIDTH)
+    const narrow = width < NARROW
     // a cell of color: a switch that is on, the orchestrator's state; plain: inverse
     const chip = (key: string, label: string, lit: boolean, bg?: string) => T.inverse
       ? <Text key={key} inverse={lit} bold={lit} dimColor={!lit}>{lit ? ` ${label} ` : `(${label})`}</Text>
@@ -448,7 +453,7 @@ export const register: Register = on => {
     const top = (
       <Box flexDirection="row">
         {mascot}
-        <Box flexDirection="row" flexGrow={1}>
+        <Box flexDirection="row" flexGrow={1} flexWrap="wrap">
           {chip('orch', orch, watching, watching ? T.busy : header.orchestrator === 'none' ? T.stop : T.wait)}
           <Box flexGrow={1}>{ink(T.dim, counts ? `  ${counts}` : '', { dimColor: T.inverse, wrap: 'truncate-end' })}</Box>
           <Button key="defaults" label={`new: ${onOff(d.answer)}/${onOff(d.ship)}`}
@@ -457,7 +462,7 @@ export const register: Register = on => {
       </Box>
     )
     const defaults = showing ? (
-      <Box flexDirection="row" marginTop={1}>
+      <Box flexDirection="row" marginTop={1} flexWrap="wrap">
         {ink(T.dim, 'new sessions start with:  ', { dimColor: T.inverse })}
         <Button key="default-answer" label={`auto-answer: ${onOff(d.answer)}`}
           onPress={() => void act($, ['switch', '--default', 'answer', onOff(!d.answer)])} />
@@ -472,11 +477,11 @@ export const register: Register = on => {
           {top}{defaults}
           <Box marginTop={1} flexDirection="column">
             {ink(T.dim, 'No work sessions yet.', { dimColor: T.inverse })}
-            <Box flexDirection="row">
+            <Text wrap="wrap">
               {ink(T.dim, 'Tell the orchestrator a job, or type ', { dimColor: T.inverse })}
               {ink(T.accent, '/oke:adopt <name>', { bold: T.inverse })}
               {ink(T.dim, ' in a session.', { dimColor: T.inverse })}
-            </Box>
+            </Text>
           </Box>
         </Box>
       )
@@ -502,31 +507,50 @@ export const register: Register = on => {
         ? `orchestrator: ${row.orchestrator_said}${row.said_at !== null ? ` · ${ago(row.said_at, now)} ago` : ''}` : ''
       const below = row.held && row.group === 'orchestrator' ? 'orchestrator is answering' : said
       const done = row.group === 'done'
+      const dot = <Box width={2}>{T.inverse ? <Text bold>{mark}</Text> : <Text color={markInk}>{done ? '○' : '●'}</Text>}</Box>
+      const name = ink(done ? T.dim : T.ink, row.name, { bold: !done, wrap: 'truncate-end' })
+      const line = row.held
+        ? ink(T.wait, `? ${row.held}`, { wrap: 'truncate-end', bold: T.inverse })
+        : ink(row.group === 'needs_you' ? T.ink : T.dim, row.line || row.state, { wrap: 'truncate-end' })
+      const buttons = [
+        row.diff ? (
+          <Box key="diff" marginLeft={1}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
+        ) : '',
+        row.group === 'needs_you' && !isOpen ? <Box key="go" marginLeft={1}>{go(row, 'go')}</Box> : '',
+        <Box key="open" marginLeft={1}>
+          <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
+            onPress={() => void update($, opened, o => (o === row.name ? null : row.name))} />
+        </Box>,
+      ]
+      const indent = narrow ? 2 : 32  // under the line's text
       return (
         <Box key={`row-${row.name}`} flexDirection="column">
-          <Box flexDirection="row">
-            <Box width={2}>{T.inverse ? <Text bold>{mark}</Text> : <Text color={markInk}>{done ? '○' : '●'}</Text>}</Box>
-            <Box width={14}>{ink(done ? T.dim : T.ink, row.name, { bold: !done, wrap: 'truncate-end' })}</Box>
-            <Box width={16} flexDirection="row">{switches}</Box>
-            <Box flexGrow={1}>
-              {row.held
-                ? ink(T.wait, `? ${row.held}`, { wrap: 'truncate-end', bold: T.inverse })
-                : ink(row.group === 'needs_you' ? T.ink : T.dim, row.line || row.state, { wrap: 'truncate-end' })}
+          {narrow ? (
+            <Box flexDirection="column">
+              <Box flexDirection="row">
+                {dot}
+                <Box flexGrow={1}>{name}</Box>
+                {buttons}
+              </Box>
+              <Box flexDirection="row" paddingLeft={2}>
+                <Box flexDirection="row" marginRight={1}>{switches}</Box>
+                <Box flexGrow={1}>{line}</Box>
+              </Box>
             </Box>
-            {row.diff ? (
-              <Box marginLeft={1}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
-            ) : ''}
-            {row.group === 'needs_you' && !isOpen ? <Box marginLeft={1}>{go(row, 'go')}</Box> : ''}
-            <Box marginLeft={1}>
-              <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
-                onPress={() => void update($, opened, o => (o === row.name ? null : row.name))} />
+          ) : (
+            <Box flexDirection="row">
+              {dot}
+              <Box width={14}>{name}</Box>
+              <Box width={16} flexDirection="row">{switches}</Box>
+              <Box flexGrow={1}>{line}</Box>
+              {buttons}
             </Box>
-          </Box>
+          )}
           {below && !isOpen ? (
-            <Box paddingLeft={32}>{ink(T.dim, `-> ${below}`, { wrap: 'truncate-end', dimColor: T.inverse })}</Box>
+            <Box paddingLeft={indent}>{ink(T.dim, `-> ${below}`, { wrap: 'truncate-end', dimColor: T.inverse })}</Box>
           ) : ''}
           {row.memo && !isOpen ? (
-            <Box paddingLeft={32}>{ink(T.wait, `memo: ${row.memo}`, { wrap: 'wrap', maxLines: 2 })}</Box>
+            <Box paddingLeft={indent}>{ink(T.wait, `memo: ${row.memo}`, { wrap: 'wrap', maxLines: 2 })}</Box>
           ) : ''}
           {isOpen ? (
             <Box flexDirection="column" paddingLeft={2} marginBottom={1}>
@@ -541,7 +565,7 @@ export const register: Register = on => {
                   onInput={(text: string) => void drafts.set(row.name, text)}
                   onSubmit={(text: string) => void saveMemo($, row.name, text)} />
               </Box>
-              <Box flexDirection="row" marginTop={1}>
+              <Box flexDirection="row" marginTop={1} flexWrap="wrap">
                 <Button key={`answer-${row.name}`} label={`auto-answer ${onOff(row.answer)}`}
                   onPress={() => void act($, ['switch', row.name, 'answer', onOff(!row.answer)])} />
                 <Text> </Text>
