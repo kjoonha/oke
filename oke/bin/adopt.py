@@ -89,7 +89,9 @@ def adopt(name, note=None, env=None, cwd=None):
             raise work.WorkError(_taken(name) + " (it changed meanwhile)")
         fields = dict(adopted=True, session=sid, agent=name, request=note or "(adopted)", path=boundary,
                       cwd=boundary, repo=top, worktree=None, runtime="herdr" if herdr else "interactive",
-                      started=time.strftime("%Y-%m-%dT%H:%M:%S"))
+                      started=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                      # where its diff begins: what it committed before is not known to be its work
+                      start_commit=launch.start_commit(top, None) if top else None)
         if herdr:
             fields["pane"] = pane
         record = work.new_record(data, **fields)
@@ -97,6 +99,8 @@ def adopt(name, note=None, env=None, cwd=None):
             for which in work.SWITCHES:
                 if isinstance(seen.get(which), bool):
                     record[which] = seen[which]
+            if seen.get("start_commit") and seen.get("repo") == top:
+                record["start_commit"] = seen["start_commit"]  # its diff still begins where it was first adopted
         if isinstance(seen, dict):
             record["memo"] = work.memo_of(seen)  # the person's own note on this name: also after a /clear (a new id)
         data["sessions"][name] = record

@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import unittest
 
 import adopt
@@ -52,6 +53,8 @@ class AdoptTest(WorkBase):
         self.assertTrue(r["adopted"])
         self.assertEqual((r["session"], r["agent"], r["request"]), ("sid-a", "a", "merge it"))
         self.assertEqual((r["path"], r["cwd"], r["repo"], r["worktree"]), (top, top, top, None))
+        # where its diff begins: the commit it was adopted on
+        self.assertEqual(r["start_commit"], subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo).decode().strip())
         self.assertEqual(r["runtime"], "interactive")
         self.assertFalse(r.get("pane"))
         self.assertTrue(r["started"])
@@ -65,6 +68,7 @@ class AdoptTest(WorkBase):
         self.assertEqual(got["boundary"], os.path.abspath(folder))
         r = self.record()
         self.assertEqual((r["request"], r["repo"], r["path"]), ("(adopted)", None, os.path.abspath(folder)))
+        self.assertFalse(r.get("start_commit"))
 
     def test_herdr_pane(self):
         got = self.adopt(env=dict(self.env, HERDR_ENV="1", HERDR_PANE_ID="p1"))
@@ -120,11 +124,15 @@ class AdoptTest(WorkBase):
 
     def test_again_under_the_same_name_keeps_switches(self):
         self.adopt("a", "one")
+        began = self.record()["start_commit"]
+        self.assertTrue(began)
         work.set_switch("a", "answer", True)
+        self.git(self.repo, "commit", "-q", "--allow-empty", "-m", "its work")
         got = self.adopt("a", "two")
         self.assertFalse(got["replaced"])
         r = self.record()
         self.assertEqual((r["request"], r["answer"]), ("two", True))
+        self.assertEqual(r["start_commit"], began)  # its diff still begins where it was first adopted
         self.assertIn("two", self.request_md())
 
     def test_replaces_a_stopped_adopted_record(self):

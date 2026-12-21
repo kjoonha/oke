@@ -52,16 +52,16 @@ def _worktree(record):
 
 
 def available(record):
-    """Whether the session has a diff: OKe started it, in a git repository."""
-    return bool(not record.get("adopted") and record.get("repo")
-                and (record.get("start_commit") or _worktree(record).get("base_branch")))
+    """Whether the session has a diff: it is in a git repository, and OKe knows where its work began (where OKe
+    started it, or the commit it was adopted on)."""
+    return bool(record.get("repo") and (record.get("start_commit") or _worktree(record).get("base_branch")))
 
 
 def _record(name):
     record = work.get_session(work.load_work(), name)
     if not available(record):
-        raise work.WorkError("%s has no diff: OKe does not know where its work began (it was adopted, or it is not in "
-                             "a git repository)" % name)
+        raise work.WorkError("%s has no diff: OKe does not know where its work began (it is not in a git repository, "
+                             "or it was adopted before OKe noted that: /oke:adopt it again)" % name)
     return record
 
 

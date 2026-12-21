@@ -6,6 +6,7 @@ import sys
 import time
 import unittest
 
+import adopt
 import board
 import config
 import core
@@ -233,6 +234,17 @@ class TestSummary(DiffBase):
         self.assertEqual((got["kept.txt"]["status"], got["kept.txt"]["old"]), ("R", "gone.txt"))
         self.assertEqual((got["x.bin"]["added"], got["x.bin"]["removed"]), (None, None))
 
+    def test_adopted_from_the_commit_it_was_adopted_on(self):
+        """What came before the adoption is not its work, unless it is not committed yet."""
+        self.put(self.repo, "before.txt", "x\n")
+        self.commit(self.repo, "before")
+        self.put(self.repo, "a.txt", "one\nedited before\n")
+        os.environ.setdefault("CLAUDE_CONFIG_DIR", self.path("conf"))
+        adopt.adopt("gamma", None, {"CLAUDE_CODE_SESSION_ID": "sid-g"}, self.repo)
+        self.put(self.repo, "c.txt", "c\n")
+        self.commit(self.repo, "after")
+        self.assertEqual(sorted(f["path"] for f in diff.summary("gamma")["files"]), ["a.txt", "c.txt"])
+
     def test_in_the_folder_itself(self):
         self.session("beta", path=self.repo, repo=self.repo, cwd=self.repo, start_commit=self.start)
         self.put(self.repo, "b.txt", "b\n")
@@ -240,9 +252,11 @@ class TestSummary(DiffBase):
         self.assertEqual([f["path"] for f in diff.summary("beta")["files"]], ["b.txt"])
 
     def test_who_has_one(self):
+        # adopted before OKe noted where an adopted session began: nothing to start a diff from
         self.session("gamma", adopted=True, repo=self.repo, cwd=self.repo)
+        self.session("delta", adopted=True, repo=self.repo, cwd=self.repo, start_commit=self.start)
         rows = dict((r["name"], r["diff"]) for r in board.rows())
-        self.assertEqual(rows, {"alpha": True, "gamma": False})
+        self.assertEqual(rows, {"alpha": True, "gamma": False, "delta": True})
         with self.assertRaises(work.WorkError) as c:
             diff.summary("gamma")
         self.assertIn("where its work began", str(c.exception))
