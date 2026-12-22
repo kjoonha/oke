@@ -218,9 +218,9 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 
 | Symptom | Check | Fix |
 |---|---|---|
-| `/oke:board` prints text and opens no pane, so there are no buttons | The text comes from the command alone: the board's mod is not loaded. Look at `claude --version` | Use Claude Code 2.1.348 or later (see [Install](#install)). Until then, tell the orchestrator what you would have pressed |
-| The pane says `no orchestrator` and `No work sessions yet` although sessions run | Whether `python3` or `python` runs in a terminal | Install Python 3.8 or later |
-| A session has no **diff** | It appears only for a session in a git repository whose starting point OKe knows | A folder outside git has no diff. For an adopted session in a repository, type `/oke:adopt <name>` in it again |
+| `/oke:board` prints text and opens no pane, so there are no buttons | The text comes from the command alone: the board's mod is not loaded. Look at `claude --version` | Use Claude Code 2.1.348 or later (see [Install](#install)) |
+| The pane says `no orchestrator` and `No work sessions yet` although sessions run | `python3 --version` or `python --version` in a terminal | Install Python 3.8 or later |
+| A session has no **diff** | It appears only for a session in a git repository whose starting point OKe knows | A folder outside git has no diff, nor has a session adopted before the repository's first commit. For another adopted session in a repository, type `/oke:adopt <name>` in it again |
 | A session has no **go** | **go** shows only on a closed row under **NEEDS YOU** | Open the row with **>** and press **go to session** |
 | No **auto-answer** or **auto-ship** button | They are inside an opened row; only one row is open at a time | Press **>** on the session |
 
@@ -231,22 +231,24 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 | Symptom | Check | Fix |
 |---|---|---|
 | `<name> has no diff: OKe does not know where its work began` | The folder is not in a git repository, or the session was adopted before OKe noted its starting point | In a repository, type `/oke:adopt <name>` in the session again. It then shows what changed from that commit on |
-| `nothing changed`, or a file is not listed | Files git ignores are left out. An adopted session shows nothing it committed before it was adopted | For those, use `git log` and `git status` in the session's folder |
-| `its worktree is gone, and OKe noted no commit of it before` | The worktree and branch were removed before OKe noted a commit | OKe cannot rebuild it. Find the commits in git's history of the base branch |
+| `nothing changed`, or a file is not listed | Files git ignores are left out. An adopted session shows nothing it committed before it was adopted | In the session's folder, `git status --ignored` shows ignored files and `git log` the earlier commits |
+| `its worktree is gone, and OKe noted no commit of it before` | The worktree and branch were removed before OKe noted a commit | OKe cannot rebuild it. If the work was merged, find it in git's history of the base branch |
 | `git cannot read its folder`, `neither the base branch nor the start commit ...`, or `git no longer has the commits ...` | Whether the folder is still there, and whether the branch or commits were deleted or rewritten | Restore the folder or the branch. Without the commits there is no diff |
 | A message about `diff_tool`'s program, then the diff on the board | The message says why: it did not start, it ended at once, or there is no screen to show a window on | Fix `diff_tool`, or set it to `board` (see [Configuration](#configuration)) |
-| `too much to draw at once`, `more lines left out`, or `and N more` | The diff is larger than the pane draws | Close the other files, or read it in git or with a [`diff_tool`](#configuration) |
+| `too much to draw at once` | The open files are more than the pane draws | Close a file above |
+| `more lines left out` | The file was cut when it was read; **open all** shares one limit among the files | Close it and open it alone. A file too long by itself stays cut: read it in git or with a [`diff_tool`](#configuration) |
+| `and N more` | The pane lists 300 files at most | `oke diff <name>` lists them all |
 
 ### The orchestrator's messages do not arrive
 
 | Symptom | Check | Fix |
 |---|---|---|
 | The orchestrator sends a session nothing | Its row says **yours**, or its band `☾ yours`: both switches are off | Turn **auto-answer** or **auto-ship** on |
-| The band says `✗ no orchestrator watching` or `✗ not watching` | `/clear` in the orchestrator ends its role, another session may have taken it, or the watch stopped | Run `/oke:orchestrate` again in the session you want as orchestrator |
-| Messages to an adopted session wait for your approval, or expire | `crossSessionInbound` in your user settings, the project's `.claude/settings.json` and `settings.local.json`, and any managed settings | Set `"accept"` in your user settings, and remove a `hold` or `refuse` from the project's files (see [Handing over a running session](#handing-over-a-running-session)) |
-| An adopted session stopped getting them after `/clear` | `/clear` ends the adoption | Type `/oke:adopt <name>` in it again |
-| The session is under **DONE** | It is not running | Open or resume it, or ask the orchestrator to start the work again |
-| A popup showed to you instead of being answered | A popup is held for at most `ask_wait_seconds`, only while a switch is on and the watch runs. Some are [always yours](#switches-who-answers-a-session) | Answer it in the session. `oke decisions <name>` shows what was left to you |
+| The band says `✗ no orchestrator watching` or `✗ not watching` | `/clear` in the orchestrator ends its role, or the watch stopped | Run `/oke:orchestrate` again in the session you want as orchestrator |
+| Messages to an adopted session wait for your approval, or expire | `crossSessionInbound` in your user settings, the project's `.claude/settings.json` and `settings.local.json`, and any managed settings | Set `"accept"` in your user settings, and remove a `hold` or `refuse` from the project's files (see [Handing over a running session](#handing-over-a-running-session)). A managed setting is your administrator's to change |
+| After `/clear`, an adopted session's popups are no longer held and its band is gone | `/clear` ends the adoption | Type `/oke:adopt <name>` in it again |
+| The session is under **DONE** | It is not running | Open or resume it. To start the work anew, use another name, or run `oke release <name>` first (this deletes its memo) |
+| A popup showed to you instead of being answered | A popup is held for at most `ask_wait_seconds`, only while a switch is on and the watch runs. Some are [always yours](#switches-who-answers-a-session) | Answer it in the session. `oke decisions <name>` lists only the ones the orchestrator itself handed back |
 | The orchestrator cannot answer any popup | Whether its Bash runs sandboxed without write access to `~/.oke` | Let it write to `~/.oke` |
 
 ## Privacy and cost
