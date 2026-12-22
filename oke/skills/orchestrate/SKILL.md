@@ -35,7 +35,13 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
    - A plain question or a step to take: SendMessage to the session's name, with `notify_when_idle: true`. Write it as the user's answer or instruction.
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
    - Not yours to answer (an always-human item, a popup of a phase whose switch is off: popups are held whatever the phase, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
-   - A report, or nothing asked: do nothing.
+   - Nothing asked (a report, or it just stopped): compare what it says it did with the user's request and the plan they approved.
+     - It waits for something of its own (a background command, a subagent, CI): do nothing; it goes on by itself.
+     - Work they asked for is clearly left, and **answer** is on: SendMessage it to go on, naming what is left. Only what the
+       request or the plan says: never add work. If it stops again and got no further, ask it once what stops it; still no further,
+       tell the user in one line. While it gets further, keep it going.
+     - The work is done: do nothing. With **ship** on and the handoff not made, tell it to make it, as the user would.
+     - You cannot tell what the user wanted, or whether it is done: send the session nothing, and tell the user so in one line.
 
 ## Always the user's
 
