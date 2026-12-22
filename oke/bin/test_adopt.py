@@ -142,6 +142,13 @@ class AdoptTest(WorkBase):
         r = self.record()
         self.assertEqual((r["session"], r["request"], r["adopted"]), ("sid-a", "new", True))
 
+    def test_adopting_a_name_again_keeps_the_earlier_session_id(self):
+        self.put("a", adopted=True, session="sid-old", request="old")
+        self.adopt("a", "new")
+        self.assertEqual(work.released_sessions("a"), ["sid-old"])
+        self.adopt("a", "newer")  # the same session again: nothing to keep
+        self.assertEqual(work.released_sessions("a"), ["sid-old"])
+
     def test_refuses_a_running_adopted_record(self):
         self.put("a", adopted=True, session="sid-old", request="old")
         self.fake_agents([row("a", "sid-old")])

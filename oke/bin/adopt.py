@@ -126,6 +126,8 @@ def adopt(name, note=None, env=None, cwd=None):
         work.save_work(data)
         os.makedirs(work.session_dir(name), exist_ok=True)
         files.write_text_atomic(os.path.join(work.session_dir(name), "request.md"), text)
+    if isinstance(seen, dict) and seen.get("session") != sid:
+        work.log_release(name, [seen.get("session")])  # the replaced session's decisions stay listed
     return {"name": name, "boundary": boundary, "inbound": inbound(cwd),
             "replaced": replaced}
 

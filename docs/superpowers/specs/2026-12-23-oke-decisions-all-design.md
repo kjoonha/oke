@@ -22,6 +22,8 @@ After a night of auto-answer the person wants to read, in one go, everything the
 **Release keeps the session ids.** `oke release` appends `{"at", "session"}` to `work/<name>/released.jsonl`, one line
 for each id it knows: the record's and, while the session runs, its row's (a `/clear` gave it a new one).
 
+**Adopting a name again** with another session keeps the replaced one's id the same way.
+
 **The sessions of a name** are the record's (as now) and every id in `released.jsonl`. Messages are read from each id's
 transcript; an id seen twice (released, then adopted again) is read once. `oke decisions <name>` works for a released
 name too; a name with neither a record nor a folder with a log or a release is an unknown session.

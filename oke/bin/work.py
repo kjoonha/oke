@@ -253,14 +253,23 @@ def log_release(name, ids):
     lines = u"".join(json.dumps({"at": at, "session": i}) + u"\n" for i in dict.fromkeys(ids) if i)
     with core.locked("work"):
         os.makedirs(session_dir(name), exist_ok=True)
-        with io.open(os.path.join(session_dir(name), "released.jsonl"), "a", encoding="utf-8") as f:
-            f.write(lines)
+        with io.open(os.path.join(session_dir(name), "released.jsonl"), "a+b") as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # a line cut short, or edited by hand: ours starts on its own
+                    lines = u"\n" + lines
+            f.write(lines.encode("utf-8"))
 
 
 def released_sessions(name):
     """The session ids kept by each release of `name`, oldest first, each once; a broken line is skipped."""
     out = []
-    for line in core.read_text(os.path.join(session_dir(name), "released.jsonl")).split("\n"):
+    try:
+        with io.open(os.path.join(session_dir(name), "released.jsonl"), encoding="utf-8-sig", errors="replace") as f:
+            kept = f.read().split("\n")
+    except OSError:
+        return out
+    for line in kept:
         try:
             sid = json.loads(line)["session"]
         except (ValueError, KeyError, TypeError):

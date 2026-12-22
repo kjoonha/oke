@@ -74,6 +74,13 @@ class TestDecisions(BoardBase):
         work.log_release("alpha", ["s-2"])
         self.assertEqual(work.released_sessions("alpha"), ["s-1", "s-2"])
 
+    def test_damage_in_the_released_ids_costs_only_its_line(self):
+        work.log_release("alpha", ["s-1"])
+        with io.open(os.path.join(work.session_dir("alpha"), "released.jsonl"), "ab") as f:
+            f.write(b'\xc7\xd1 a note\n{"at": 2.0, "sess')  # not UTF-8, then a line cut short
+        work.log_release("alpha", ["s-2"])
+        self.assertEqual(work.released_sessions("alpha"), ["s-1", "s-2"])
+
     def test_the_names_with_a_history(self):
         self.session("registered", None)
         self.log(at=1.0, text="allow")
