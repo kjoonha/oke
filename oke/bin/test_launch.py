@@ -617,6 +617,35 @@ class TestStart(LaunchBase):
             launch.start("a", "r", path=sub)
         self.assertIn("the branch oke/a, which is already there, does not have it", str(cm.exception))
 
+    def fail_bg_start(self):
+        """The real bg runtime, whose session does not start (an untrusted folder)."""
+        launch.choose_runtime = self._choose
+
+        def boom(*a, **k):
+            raise OSError("not trusted")
+        orig = launch.runtime_bg.BgRuntime.start
+        launch.runtime_bg.BgRuntime.start = boom
+        self.addCleanup(setattr, launch.runtime_bg.BgRuntime, "start", orig)
+
+    def test_a_failed_bg_start_leaves_no_folder_it_made(self):
+        self.fail_bg_start()
+        repo = self.git_repo("r")
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertEqual(os.listdir(repo), [".git"])
+
+    def test_a_failed_bg_start_keeps_the_folders_that_were_there(self):
+        self.fail_bg_start()
+        repo = self.git_repo("r")
+        os.makedirs(os.path.join(repo, ".claude"))
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertEqual(os.listdir(os.path.join(repo, ".claude")), [])
+        os.makedirs(os.path.join(repo, ".claude", "worktrees"))
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertEqual(os.listdir(os.path.join(repo, ".claude", "worktrees")), [])
+
     def test_start_refuses_taken_name(self):
         repo = self.git_repo("r")
         launch.start("a", "r", path=repo)

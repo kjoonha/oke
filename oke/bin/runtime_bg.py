@@ -98,6 +98,15 @@ def trusted_by_claude(folder):
         here = up
 
 
+def remove_empty(folders):
+    """Remove each of `folders` that is empty, in order (the deepest first); one that is not stays."""
+    for folder in folders:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+
+
 def as_agent(a):
     """One `claude agents --json` row in herdr's agent shape."""
     return {"name": a.get("name"), "pane_id": a.get("id"),
@@ -211,7 +220,14 @@ class BgRuntime(object):
         """A worktree inside the repository: a folder in a trusted folder is trusted,
         so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD)."""
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
-        git_worktree_add(repo, path, branch, start)  # one way to make a worktree, herdr's too
+        # git makes the folders above the worktree too: the ones that were not there go again with a failed start
+        parents = os.path.dirname(path), os.path.dirname(os.path.dirname(path))
+        made_dirs = [d for d in parents if not os.path.isdir(d)]
+        try:
+            git_worktree_add(repo, path, branch, start)  # one way to make a worktree, herdr's too
+        except HerdrError:
+            remove_empty(made_dirs)
+            raise
         # main's `git status` must not list the worktree: it is not the user's change
         code, exclude, err = git("-C", repo, "rev-parse", "--git-path", "info/exclude")
         if code != 0:
@@ -228,7 +244,7 @@ class BgRuntime(object):
                 os.makedirs(os.path.dirname(exclude))
             with io.open(exclude, "a", encoding="utf-8", newline="\n") as f:
                 f.write(u"\n%s\n" % line)
-        return {"id": path, "path": path, "place": path}
+        return {"id": path, "path": path, "place": path, "made_dirs": made_dirs}
 
     def worktree_places(self, repo, path, own=()):
         return []  # no tabs or workspaces: the folder is all there is

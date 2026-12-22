@@ -241,6 +241,17 @@ class TestBgRuntime(BgBase):
         self.assertEqual((seen.get("LC_ALL"), seen.get("LANGUAGE")), ("C", "C"))
         self.assertIn("PATH", seen)
 
+    def test_a_failed_worktree_add_leaves_no_folder(self):
+        def fail(repo, path, branch, start=None):
+            os.makedirs(os.path.dirname(path))  # git makes these first and leaves them when the checkout fails
+            raise runtime_herdr.HerdrError("worktree_failed", "checkout failed")
+        real = runtime_bg.git_worktree_add
+        runtime_bg.git_worktree_add = fail
+        self.addCleanup(setattr, runtime_bg, "git_worktree_add", real)
+        with self.assertRaises(runtime_herdr.HerdrError):
+            self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, ".claude")))
+
     def test_worktree_inside_the_repo(self):
         wt = self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")
         self.assertEqual(wt["path"], os.path.join(self.repo, ".claude", "worktrees", "oke-fix-a"))
