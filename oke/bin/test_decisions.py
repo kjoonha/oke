@@ -1,8 +1,11 @@
 import io
 import json
 import os
+import time
 import unittest
 
+import adopt
+import core
 import decisions
 import work
 from test_board import BoardBase
@@ -88,6 +91,99 @@ class TestDecisions(BoardBase):
         self.assertEqual(json.loads(self.out), [])
         self.assertEqual(self.cli("decisions", "nobody"), 1)
         self.assertIn("unknown session", self.err)
+
+
+def clock(year, month, day, hour=0, minute=0):
+    return time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
+
+
+class TestAllSessions(BoardBase):
+    T = 1797386400.0  # 2026-12-16T02:00:00Z
+
+    def log(self, name, after, about):
+        work.log_event(name, {"at": self.T + after, "kind": "permission", "about": about, "text": "allow"})
+
+    def two(self):
+        self.session("alpha", entries=[peer("oke-orchestrator", "From alpha.", "2026-12-16T02:05:00.000Z")])
+        self.session("beta-longer", entries=[peer("oke-orchestrator", "From beta.", "2026-12-16T02:03:00.000Z")])
+        self.log("alpha", 60, "a1")
+        self.log("beta-longer", 600, "b1")
+
+    def seen(self, found):
+        return [(e["name"], e["about"] or e["text"]) for e in found]
+
+    ALL = [("alpha", "a1"), ("beta-longer", "From beta."), ("alpha", "From alpha."), ("beta-longer", "b1")]
+
+    def test_every_session_in_order_of_time(self):
+        self.two()
+        found = decisions.all_entries()
+        self.assertEqual(self.seen(found), self.ALL)
+        lines = decisions.text(found).splitlines()
+        self.assertEqual(lines[0][13:], "alpha        permission  a1 -> allow")
+        self.assertEqual(lines[1][13:], "beta-longer  message     (not recorded) -> From beta.")
+
+    def test_a_released_session_is_listed_in_full(self):
+        self.two()
+        adopt.release_session("alpha")
+        self.assertEqual(self.seen(decisions.all_entries()), self.ALL)
+        self.assertEqual([e["about"] or e["text"] for e in decisions.entries("alpha")], ["a1", "From alpha."])
+
+    def test_a_released_name_started_again_shows_both(self):
+        self.two()
+        adopt.release_session("alpha")
+        self.session("alpha", None)
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["alpha"]["session"] = "s-new"
+            work.save_work(data)
+        self.assertEqual([e["about"] or e["text"] for e in decisions.entries("alpha")], ["a1", "From alpha."])
+
+    def test_one_session_id_under_two_names_is_listed_once_under_the_registered_one(self):
+        self.two()
+        adopt.release_session("alpha")
+        self.session("zeta", None)
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["zeta"]["session"] = "s-alpha"  # adopted again under another name
+            work.save_work(data)
+        self.assertEqual([n for n, t in self.seen(decisions.all_entries()) if t == "From alpha."], ["zeta"])
+
+    def test_since(self):
+        self.two()
+        self.assertEqual(self.seen(decisions.all_entries(since=self.T + 300)), self.ALL[2:])
+        self.assertEqual([e["about"] or e["text"] for e in decisions.entries("alpha", since=self.T + 61)],
+                         ["From alpha."])
+
+    def test_the_forms_of_since(self):
+        now = clock(2026, 12, 23, 7, 30)
+        for word, want in (("8h", now - 8 * 3600), ("30m", now - 1800),
+                           ("23:00", clock(2026, 12, 22, 23)), ("06:00", clock(2026, 12, 23, 6)),
+                           ("07:30", now), ("12-22", clock(2026, 12, 22)),
+                           ("12-22 23:00", clock(2026, 12, 22, 23)), ("12-24", clock(2025, 12, 24)),
+                           ("2026-12-22", clock(2026, 12, 22)), ("2026-12-22 23:00", clock(2026, 12, 22, 23))):
+            self.assertEqual(decisions.since(word, now), want, word)
+
+    def test_a_since_that_is_none_of_the_forms(self):
+        for word in ("25:00", "13-40", "8", "", "yesterday", "-3h", "9999999999h", "2026-02-30"):
+            with self.assertRaises(work.WorkError, msg=word) as cm:
+                decisions.since(word)
+            self.assertIn("--since takes", str(cm.exception))
+
+    def test_cli_of_every_session(self):
+        self.assertEqual(self.cli("decisions"), 0, self.err)
+        self.assertEqual(self.out.strip(), "no decisions yet")
+        self.two()
+        self.assertEqual(self.cli("decisions", "--json"), 0, self.err)
+        self.assertEqual(self.seen(json.loads(self.out)), self.ALL)
+        cut = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.T + 300))
+        self.assertEqual(self.cli("decisions", "--since", cut), 0, self.err)
+        self.assertEqual(len(self.out.splitlines()), 2)
+        self.assertEqual(self.cli("decisions", "alpha", "--since", cut), 0, self.err)
+        self.assertEqual(len(self.out.splitlines()), 1)
+        self.assertEqual(self.cli("decisions", "--since", "2030-01-01"), 0, self.err)
+        self.assertEqual(self.out.strip(), "no decisions since 01-01 00:00")
+        self.assertEqual(self.cli("decisions", "--since", "soon"), 1)
+        self.assertIn("--since takes", self.err)
 
 
 if __name__ == "__main__":

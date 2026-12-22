@@ -92,7 +92,8 @@ def build_parser():
     mm.add_argument("--file", metavar="FILE", help="write it from a file (- reads stdin); an empty one deletes it")
     mm.set_defaults(func=cmd_memo)
     dc = sub.add_parser("decisions", help="what the orchestrator answered a work session, and to what")
-    dc.add_argument("name")
+    dc.add_argument("name", nargs="?", help="without it: every session, released ones included")
+    dc.add_argument("--since", metavar="WHEN", help="8h, 30m, 23:00, 12-22 or 2026-12-22, a date also with a time")
     dc.add_argument("--json", action="store_true")
     dc.set_defaults(func=cmd_decisions)
     wh = sub.add_parser("where", help="where OKe keeps its files")
@@ -181,8 +182,9 @@ def cmd_memo(args):
 
 
 def cmd_decisions(args):
-    found = decisions.entries(args.name)
-    say(json.dumps(found, ensure_ascii=False) if args.json else decisions.text(found))
+    cut = None if args.since is None else decisions.since(args.since)
+    found = decisions.all_entries(cut) if args.name is None else decisions.entries(args.name, cut)
+    say(json.dumps(found, ensure_ascii=False) if args.json else decisions.text(found, cut))
     return 0
 
 
