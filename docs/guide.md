@@ -129,6 +129,16 @@ How it works: a session with a switch on holds its popup or permission dialog fo
 
 The messages are read from the session's current transcript: ones from before a `/clear` are not listed, answers to popups are. `--json` gives the whole answers.
 
+`oke decisions` with no name lists every session's decisions, released ones included, oldest first, each line with its session's name. `--since` shows only from that time on, with a name too. After a night:
+
+```
+oke decisions --since 8h                the last 8 hours (30m: minutes)
+oke decisions --since 23:00             since the latest 23:00 that has passed
+oke decisions --since "12-22 23:00"     since then (12-22 or 2026-12-22 alone: from midnight)
+```
+
+A session released before this existed shows only its popup answers.
+
 ## The board
 
 `/oke:board` opens a pane that groups the work sessions by whose turn it is:
