@@ -64,9 +64,21 @@ def claude_json_path():
     return os.path.join(conf, ".claude.json") if conf else os.path.join(os.path.expanduser("~"), ".claude.json")
 
 
+def repository_of(folder):
+    """The nearest folder at or above `folder` with a .git folder (a worktree's .git is a file), or None."""
+    here = os.path.abspath(folder)
+    while not os.path.isdir(os.path.join(here, ".git")):
+        up = os.path.dirname(here)
+        if up == here:
+            return None
+        here = up
+    return here
+
+
 def trusted_by_claude(folder):
-    """Has the user accepted Claude Code's trust dialog for `folder` or a folder above it
-    (the home folder itself does not count)? None when ~/.claude.json cannot be read."""
+    """Has the user accepted Claude Code's trust dialog for `folder` or a folder above it, up to its repository
+    (seen live: trust above a repository does not reach into it; the home folder itself does not count)? None when
+    ~/.claude.json cannot be read."""
     data = read_json(claude_json_path(), None)
     if not isinstance(data, dict):
         return None
@@ -76,12 +88,12 @@ def trusted_by_claude(folder):
         p = os.path.normcase(os.path.abspath(p)).replace("\\", "/")
         return p.rstrip("/") or "/"
     trusted = set(norm(k) for k, v in projects.items() if isinstance(v, dict) and v.get("hasTrustDialogAccepted"))
-    home, here = norm(os.path.expanduser("~")), os.path.abspath(folder)
+    home, here, repo = norm(os.path.expanduser("~")), os.path.abspath(folder), repository_of(folder)
     while True:
         if norm(here) in trusted and norm(here) != home:
             return True
         up = os.path.dirname(here)
-        if up == here:  # a drive or filesystem root
+        if up == here or here == repo:  # a drive or filesystem root, or the repository's
             return False
         here = up
 
@@ -159,11 +171,13 @@ class BgRuntime(object):
             raise HerdrError("agent_not_ready", "%s did not show up in claude agents" % name)
         except HerdrError as e:
             if e.code in ("agent_not_ready", "claude_failed") and trusted_by_claude(place) is False:
-                # the user's own folder (a repository) is theirs to trust: OKe answers no dialog for them
+                # the user's own folder (a repository) is theirs to trust: OKe answers no dialog for them. Named is
+                # the repository: OKe removes the worktree of a failed start, and trust in the one covers the other
+                folder = repository_of(place) or place
                 raise HerdrError(e.code, "%s. Claude Code has not trusted %s yet, and a background session "
                                  "cannot answer its trust dialog. To trust it: in a terminal, `cd \"%s\"`, run "
                                  "`claude`, choose \"Yes, I trust this folder\", then `/exit`; then start it "
-                                 "again" % (e.message, place, place))
+                                 "again" % (e.message.replace(place, folder), folder, folder))
             raise
 
     def attach(self, name):

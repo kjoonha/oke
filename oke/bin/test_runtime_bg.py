@@ -119,6 +119,25 @@ class TestBgRuntime(BgBase):
             self.rt.start("backend", place, [], "go", trusted=lambda: False)
         self.assertNotIn("has not trusted", c.exception.message)
 
+    def test_trust_above_a_repository_does_not_reach_into_it(self):
+        # seen live: the folder above was trusted, and `claude --bg` in the repository's worktree still refused
+        above = os.path.join(self.tmp, "above")
+        repo = os.path.join(above, "shop")
+        tree = os.path.join(repo, ".claude", "worktrees", "oke-tax")
+        os.makedirs(os.path.join(repo, ".git"))
+        os.makedirs(tree)
+        io.open(os.path.join(tree, ".git"), "w").close()  # a worktree's .git is a file
+        self.claude_json({above.replace("\\", "/"): {"hasTrustDialogAccepted": True}})
+        self.assertFalse(runtime_bg.trusted_by_claude(repo))
+        self.assertFalse(runtime_bg.trusted_by_claude(tree))
+        self.fake({"go": [{"stderr": "Workspace not trusted. Run `claude` in %s once" % tree, "exit": 1}]})
+        with self.assertRaises(HerdrError) as c:
+            self.rt.start("tax", tree, [], "go", trusted=lambda: False)
+        self.assertIn('`cd "%s"`' % repo, c.exception.message)
+        self.assertNotIn(tree, c.exception.message)  # OKe removes the worktree of a failed start
+        self.claude_json({repo.replace("\\", "/"): {"hasTrustDialogAccepted": True}})
+        self.assertTrue(runtime_bg.trusted_by_claude(tree))
+
     def test_bypass_becomes_dont_ask(self):
         argv = runtime_bg.without_bypass(["--tools", "Bash,Edit", "--permission-mode", "bypassPermissions"])
         self.assertEqual(argv, ["--tools", "Bash,Edit", "--permission-mode", "dontAsk"])
