@@ -5,7 +5,6 @@ the herdr or the background runtime and writes its record into `work.json`.
 """
 import json
 import os
-import shutil
 import time
 import uuid
 
@@ -216,7 +215,12 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                     data["sessions"].pop(name)
                     work.save_work(data)
             if mine:  # another start's record: its folder is its own
-                shutil.rmtree(work.session_dir(name), ignore_errors=True)
+                sdir = work.session_dir(name)
+                for left in ("settings.json", "request.md"):
+                    if os.path.exists(os.path.join(sdir, left)):
+                        os.remove(os.path.join(sdir, left))
+                if os.path.isdir(sdir) and not os.listdir(sdir):
+                    os.rmdir(sdir)  # not empty: the log of an earlier session of this name, which stays
         except Exception:
             pass
 

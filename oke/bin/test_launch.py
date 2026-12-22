@@ -399,6 +399,19 @@ class TestStart(LaunchBase):
         self.assertEqual(len(removes), 1)
         self.assertFalse(os.path.exists(os.path.join(repo, ".claude", "worktrees", "oke-a")))
 
+    def test_a_failed_start_keeps_what_an_earlier_session_of_the_name_left(self):
+        # a released session's folder holds what the orchestrator decided for it
+        log = os.path.join(work.session_dir("a"), "log.jsonl")
+        os.makedirs(work.session_dir("a"))
+        open(log, "w").close()
+
+        def boom(*a, **k):
+            raise OSError("not ready")
+        self.rt.start = boom
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=self.git_repo("r"))
+        self.assertEqual(os.listdir(work.session_dir("a")), ["log.jsonl"])
+
     def test_failed_start_keeps_a_branch_it_did_not_make(self):
         repo = self.git_repo("r")
         self.git(repo, "branch", "oke/a")
