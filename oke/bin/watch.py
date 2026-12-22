@@ -295,6 +295,8 @@ def look(name):
         row, shown = None, u"unknown"
     switches = u", ".join(u"%s %s" % (w, "on" if work.switch_of(data, name, w) else "off") for w in work.SWITCHES)
     lines = [u"%s: %s   %s" % (name, shown, switches)]
+    if record.get("runtime") == "bg" and status_of(row) is not None:  # no tab of its own: the way in, for the user
+        lines.append(u"open it in a terminal: claude attach %s" % (record.get("agent") or name))
     for a in held.pending_asks(name):
         payload = a.get("payload") if isinstance(a.get("payload"), dict) else {}
         lines.append(u"held %s %s:" % (a.get("kind"), a.get("id")))

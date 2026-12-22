@@ -32,7 +32,7 @@ class WatchBase(WorkBase):
         with core.locked("work"):
             data = work.load_work()
             data["sessions"][name] = work.new_record(data, agent=name, session="s-" + name, answer=answer,
-                                                     ship=ship, runtime="bg", **fields)
+                                                     ship=ship, **dict({"runtime": "bg"}, **fields))
             data["orchestrator"] = {"session": "s-o"}
             work.save_work(data)
 
@@ -305,6 +305,7 @@ class TestLook(WatchBase):
         self.assertEqual(self.cli("look", "a"), 0, self.err)
         self.assertEqual(self.out, u"\n".join([
             u"a: waiting (permission prompt)   answer on, ship on",
+            u"open it in a terminal: claude attach a",
             u"held question %s:" % ask,
             u"  Q: How should I finish?",
             u"    - Merge locally: into dev",
@@ -316,6 +317,15 @@ class TestLook(WatchBase):
             u"",
             u"Do you approve this design?",
         ]) + u"\n")
+
+    def test_look_says_how_to_open_a_background_session(self):
+        # it has no tab: a user told to answer it there must be told the way in
+        for runtime, on, want in (("bg", True, True), ("bg", False, False), ("herdr", True, False),
+                                    ("interactive", True, False)):
+            self.session("a", runtime=runtime)
+            self.fake_agents([live("a", "s-a", "waiting", "input needed")] if on else [])
+            self.assertEqual(self.cli("look", "a"), 0, self.err)
+            self.assertEqual("open it in a terminal: claude attach a\n" in self.out, want, (runtime, on))
 
     def test_look_at_a_stopped_session_reads_its_recorded_transcript(self):
         self.session("a")

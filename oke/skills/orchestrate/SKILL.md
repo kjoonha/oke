@@ -19,6 +19,8 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--answer on|off` / `--ship on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort.
 
+A session outside herdr runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line).
+
 ## Adopted sessions
 
 The user can hand you a session they opened themselves (`/oke:adopt <name>`, typed in it). It is a work session like the others, with differences: it has no worktree of OKe's (its boundary is its git top, or its folder), and its `request.md` holds the user's note and the messages they typed in it before. Read those to judge as the user would. Stop acting for a session when the user says to stop watching it or takes it back: `$OKE release <name>` (it keeps running; held popups show to the user at once). `$OKE close <name>` on an adopted terminal session stops nothing and prints why: tell the user that line.
