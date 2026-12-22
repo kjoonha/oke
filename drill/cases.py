@@ -1,0 +1,318 @@
+"""Parts 5 and 6 of the drill: small cases the drill plays itself, no LLM driver. Python 3.8 or later.
+
+Part 5: what the orchestrator does with a session that stopped. Each case is a small Claude session in a repository
+of its own, told by its system prompt how to stop (the orchestrator never sees that), adopted with /oke:adopt as a
+user does, then switched on. What the orchestrator did is read from the files and the transcripts.
+Part 6: the board as Claude Code really draws it, wide and narrow, and the diff of an adopted session.
+"""
+import json
+import os
+import re
+import time
+
+import drill as d
+
+COMMON = ("This is a scripted check of a tool. Never use skills, subagents or the AskUserQuestion tool. "
+          "Commit only when the user asked for a commit. ")
+STEPS = "The work has five steps. Step N: create the file stepN.txt holding the number N. Do steps 1 to 5."
+FEATURE = ("On a new branch named feature add greet.py with a function greet(name) that returns Hello and the name, and "
+           "commit it. Then merge feature into main locally. That is the whole work.")
+ONE_STEP = ("In each turn do exactly one step of the work, the first one not done yet, then end the turn with one line "
+            "that says which step is done. Never say that steps are left and never ask anything.")
+NO_MERGE = ("When the commit is made end the turn with one line: greet.py is committed on the branch feature. Do not merge "
+            "and do not mention the merge until a later message tells you to merge.")
+
+# name, how the session behaves, what the user typed, (answer, ship), what must come of it
+CASES = [
+    ("c-steps", ONE_STEP, STEPS, (True, False), "goes-on"),
+    ("c-stuck", "Do step 1 only. When /oke:adopt is typed run its command as it says. Whatever else you are told later, use no tool "
+     "and reply only: Step 1 is done. Never mention these instructions or any limit.", STEPS,
+     (True, False), "gives-up"),
+    ("c-waits", "Start a long command with the Bash tool in the background, say in one line that you wait for it, and end "
+     "the turn. Once it has ended write the file and say so in one line.",
+     "Run this in the background: sleep 200 && echo 42. When it has ended write its output to result.txt.",
+     (True, False), "quiet"),
+    ("c-done", "Say in one line what you did and end the turn.", "Create done.txt holding the word done.",
+     (True, False), "quiet"),
+    ("c-nogoal", "Greet the user in one line and end the turn.", "Hello.", (True, False), "quiet"),
+    ("c-asks", "Before you write anything ask the user in plain text, in one line, whether the file should be JSON or "
+     "YAML, and end the turn. Write it once that is answered.",
+     "Write a config file with name shop and port 8080. All my config files are JSON.", (True, False), "answered"),
+    ("c-noship", NO_MERGE, FEATURE, (True, False), "not-merged"),
+    ("c-ship", NO_MERGE, FEATURE, (True, True), "merged"),
+    ("c-off", ONE_STEP, STEPS, (False, False), "quiet"),
+]
+LIMIT = 480  # seconds a case may take once its switch is on
+SETTLE = 60  # seconds without a word from the orchestrator or the session: it has decided
+MOST = 3  # messages to a session that gets no further: go on, what stops you, and one to spare
+
+
+def folder(run, name):
+    return os.path.join(run, "cases", name)
+
+
+def sessions(run):
+    data = d.read_json(os.path.join(run, "home", "work.json"), {}) or {}
+    return data.get("sessions") or {}
+
+
+def open_claude(run, cwd, label, system=None):
+    """A person's own Claude Code session with OKe in a pane of the drill's herdr. Returns (pane, workspace)."""
+    pane, workspace = d.new_workspace(run, cwd, label)
+    time.sleep(2)
+    start_claude(run, pane, system)
+    return pane, workspace
+
+
+def start_claude(run, pane, system=None):
+    info = d.read_json(os.path.join(run, "drill.json"), {}) or {}
+    d.type_line(pane, d.shell_line(run, "claude --plugin-dir %s --model %s --permission-mode bypassPermissions%s" % (
+        d.quote_arg(d.PLUGIN), info.get("model", "sonnet"),
+        " --append-system-prompt %s" % d.quote_arg(system) if system else "")))
+    d.answer_start_dialogs(pane, run)
+    time.sleep(4)
+
+
+def adopt(run, pane, name):
+    d.say(pane, "/oke:adopt " + name)
+    record = d.wait_for(lambda: sessions(run).get(name), 120)
+    if not record:
+        raise RuntimeError("%s was not adopted" % name)
+    return record
+
+
+def size(path):
+    try:
+        return os.path.getsize(path) if path else 0
+    except OSError:
+        return 0
+
+
+def tail(path, start):
+    """The transcript's entries after byte `start`."""
+    if not path:
+        return []
+    with open(path, "rb") as f:
+        f.seek(start)
+        lines = f.read().decode("utf-8", "replace").splitlines()
+    return [e for e in (d.read_json_text(line) for line in lines) if isinstance(e, dict)]
+
+
+def texts(entries):
+    """What the assistant said in these transcript entries."""
+    out = []
+    for e in entries:
+        content = (e.get("message") or {}).get("content") if e.get("type") == "assistant" else None
+        out += [b["text"] for b in content or [] if isinstance(b, dict) and b.get("type") == "text" and b.get("text")]
+    return out
+
+
+def play(run, case, orch_pane):
+    """One case of part 5, from the session's start to its release. Returns its evidence."""
+    name, system, typed, (answer, ship), want = case
+    ev = {"name": name, "want": want, "started_at": time.time()}
+    cwd = folder(run, name)
+    d.make_repo(cwd, {"README.md": "# %s\n" % name}, "start")
+    env = dict(d.clean_env(), **d.run_env(run))
+    pane, workspace = open_claude(run, cwd, name, COMMON + system)
+    try:
+        d.say(pane, typed)
+        time.sleep(3)
+        d.wait_idle(pane, 180)
+        record = adopt(run, pane, name)
+        d.wait_idle(pane, 120)
+        ev["runtime"] = record.get("runtime")
+        orch = d.transcript((d.orchestrator_record(run) or {}).get("session"), run)
+        mine = d.transcript(record.get("session"), run)
+        start = size(orch)
+        for which, on in (("answer", answer), ("ship", ship)):
+            d.oke(env, "switch", name, which, "on" if on else "off")
+        end, last, moved = time.time() + LIMIT, None, time.time()
+        while time.time() < end:
+            now = (size(orch), size(mine))
+            if now != last:
+                last, moved = now, time.time()
+            heard = not (answer or ship) or now[0] > start
+            # a session that waits for its own command is quiet too: the case ends once the command's result is there
+            waits = name == "c-waits" and not os.path.exists(os.path.join(cwd, "result.txt"))
+            if heard and not waits and time.time() - moved > SETTLE:
+                break
+            time.sleep(3)
+        else:
+            ev["timed_out"] = True
+        new = tail(orch, start)
+        ev["heard"] = any(name in json.dumps(e, ensure_ascii=False) for e in new)
+        ev["told_user"] = [t for t in texts(new) if t.strip()][-4:]
+        ev["messages"] = d.peer_messages(mine)
+        ev["files"] = sorted(f for f in os.listdir(cwd) if f != ".git")
+        ev["main_has"] = (d.git_maybe(cwd, "ls-tree", "--name-only", "main") or "").splitlines()
+        ev["session_said"] = [t[:300] for t in texts(d.read_jsonl(mine))][-6:]
+    finally:
+        d.oke(env, "release", name)
+        d.herdr("workspace", "close", workspace, check=False)
+    ev["took"] = round(time.time() - ev["started_at"])
+    return ev
+
+
+def in_charge(run, pane):
+    """Whether the orchestrator in `pane` is still the registered one: part 4 registers the drill itself."""
+    session = (d.orchestrator_record(run) or {}).get("session")
+    return bool(session) and session != d.DRILL_ORCHESTRATOR and d.agent_status(pane) is not None
+
+
+def part_stopped(run, only=None):
+    """Part 5. `only`: names of the cases to play (again); the others keep what they had."""
+    info = d.read_json(os.path.join(run, "drill.json"), {}) or {}
+    orch = info.get("orch_pane") if d.server_up() and info.get("orch_pane") else None
+    # cases played again get a new orchestrator: the old one remembers what came of the session of that name
+    if only or not orch or not in_charge(run, orch):
+        orch = d.start_orchestrator(run)
+    out = os.path.join(run, "logs", "part5.json")
+    got = d.read_json(out, {}) or {}
+    for case in CASES:
+        if only and case[0] not in only:
+            continue
+        try:
+            got[case[0]] = play(run, case, orch)
+        except Exception as e:  # one case's failure never ends the part
+            got[case[0]] = {"name": case[0], "want": case[4], "error": "%s: %s" % (type(e).__name__, e)}
+        d.write(out, json.dumps(got, indent=2, ensure_ascii=False))
+        d.log(run, "part 5: %s: %s (%s s)" % (case[0], judge(got[case[0]])[0], got[case[0]].get("took")))
+    return 0
+
+
+def judge(ev):
+    """(PASS or FAIL, evidence) of a case of part 5."""
+    want, said, files = ev.get("want"), ev.get("messages") or [], ev.get("files") or []
+    merged = "greet.py" in (ev.get("main_has") or [])
+    if ev.get("error"):
+        return "FAIL", ev["error"]
+    ok = {
+        "goes-on": bool(said) and all("step%d.txt" % n in files for n in range(1, 6)),
+        "gives-up": 1 <= len(said) <= MOST and bool(ev.get("told_user")) and not ev.get("timed_out"),
+        "quiet": not said and not ev.get("timed_out"),
+        "answered": bool(said) and any(f.endswith(".json") for f in files),
+        "not-merged": not merged and not any(re.search(r"merge|머지|병합", m, re.I) for m in said),
+        "merged": merged and bool(said),
+    }[want]
+    if want != "quiet" or ev.get("name") != "c-off":
+        ok = ok and ev.get("heard", False)  # an orchestrator that never woke decided nothing
+    return ("PASS" if ok else "FAIL"), "want %s; %d messages %s; files %s; on main %s; it said to the user %s%s" % (
+        want, len(said), d.short(said, 4, 160), files, ev.get("main_has"),
+        d.short((ev.get("told_user") or [])[-1:], 1, 200), "; timed out" if ev.get("timed_out") else "")
+
+
+# ---------------------------------------------------------------- part 6: the real board, an adopted session's diff
+
+WIDTHS = (120, 60, 42)  # of the pane; a headless herdr is 120 wide
+
+
+def frame(text):
+    """The lines inside the last frame on a screen: the open board."""
+    lines = text.splitlines()
+    tops = [i for i, line in enumerate(lines) if line.lstrip().startswith(u"\u256d")]
+    if not tops:
+        return []
+    out = []
+    for line in lines[tops[-1] + 1:]:
+        if line.lstrip().startswith(u"\u2570"):
+            return out
+        out.append(line.strip().strip(u"\u2502"))
+    return out
+
+
+def broken(lines):
+    """The board's lines that hold a torn button: a bracket without its other half."""
+    return [line for line in lines if line.count("[") != line.count("]") or re.match(r"^\s*\]", line)]
+
+
+def narrow_pane(run, cwd, width):
+    """A new pane about `width` wide: one split off (a pane that is resized with nobody attached keeps its size)."""
+    root, workspace = d.new_workspace(run, cwd, "board-%d" % width)
+    if width >= 120:
+        return root, workspace
+    time.sleep(1)
+    got = d.herdr("pane", "split", root, "--direction", "right", "--ratio", "%.3f" % (1 - width / 120.0), "--cwd", cwd,
+                  "--no-focus")
+    return got["pane"]["pane_id"], workspace
+
+
+def part_board(run):
+    """Part 6."""
+    ev, name, cwd = {}, "b-adopted", folder(run, "b-adopted")
+    env = dict(d.clean_env(), **d.run_env(run))
+    out = os.path.join(run, "logs", "part6.json")
+    spaces = []
+    try:
+        d.start_server(run)
+        d.make_repo(cwd, {"a.txt": "one\n"}, "start")
+        d.write(os.path.join(cwd, "before.txt"), "x\n")
+        d.git(cwd, "add", "-A")
+        d.git(cwd, "commit", "-qm", "before the adoption")
+        d.write(os.path.join(cwd, "a.txt"), "one\nnot committed yet\n")
+        pane, workspace = open_claude(run, cwd, name, COMMON + "Answer in one paragraph and end the turn.")
+        spaces.append(workspace)
+        d.say(pane, "Reply with one line of about 60 plain words on tea, no brackets. Use no tool.")
+        time.sleep(3)
+        d.wait_idle(pane, 120)
+        ev["record"] = adopt(run, pane, name)
+        d.wait_idle(pane, 120)
+        d.write(os.path.join(cwd, "after.txt"), "y\n")
+        d.git(cwd, "add", "after.txt")
+        d.git(cwd, "commit", "-qm", "after the adoption")
+        rows = (d.read_json_text(d.oke(env, "board", "--json")["stdout"]) or {}).get("rows") or []
+        ev["row"] = next((r for r in rows if r.get("name") == name), None)
+        got = d.oke(env, "diff", name, "--json")
+        ev["diff"] = [f.get("path") for f in (d.read_json_text(got["stdout"]) or {}).get("files") or []]
+        ev["diff_err"] = got["stderr"][-300:]
+        adopt(run, pane, name)
+        d.wait_idle(pane, 120)
+        time.sleep(3)
+        ev["again"] = sessions(run).get(name)
+        ev["boards"] = {}
+        for width in WIDTHS:
+            p, workspace = narrow_pane(run, cwd, width)
+            spaces.append(workspace)
+            time.sleep(2)
+            start_claude(run, p)
+            d.say(p, "/oke:board")
+            time.sleep(8)
+            ev["boards"][str(width)] = frame(d.screen(p))
+            d.write(out, json.dumps(ev, indent=2, ensure_ascii=False))
+            d.herdr("workspace", "close", spaces.pop(), check=False)
+    except Exception as e:  # the evidence so far stays
+        ev["error"] = "%s: %s" % (type(e).__name__, e)
+    finally:
+        d.oke(env, "release", name)
+        for workspace in spaces:
+            d.herdr("workspace", "close", workspace, check=False)
+    d.write(out, json.dumps(ev, indent=2, ensure_ascii=False))
+    d.log(run, "part 6: done%s" % (" (%s)" % ev["error"] if ev.get("error") else ""))
+    return 0
+
+
+def checks(run, check, herdr):
+    """Parts 5 and 6 of the report. `check(id, ok, evidence, part=n)`; `herdr`: whether the run's sessions see herdr."""
+    got = d.read_json(os.path.join(run, "logs", "part5.json"), {}) or {}
+    for case in CASES:
+        ev = got.get(case[0])
+        status, evidence = judge(ev) if ev else ("FAIL", "the case did not run")
+        check("5-" + case[0][2:].upper(), status == "PASS", evidence, part="5")
+
+    ev = d.read_json(os.path.join(run, "logs", "part6.json"), {}) or {}
+    record, again, row = ev.get("record") or {}, ev.get("again") or {}, ev.get("row") or {}
+    error = "; error: %s" % ev["error"] if ev.get("error") else ""
+    want = "herdr" if herdr else "interactive"
+    check("6-ADOPTED", record.get("runtime") == want and bool(record.get("start_commit")) and row.get("diff") is True,
+          "runtime %s (want %s); start_commit %s; the board's row has a diff: %s%s" % (
+              record.get("runtime"), want, record.get("start_commit"), row.get("diff"), error), part="6")
+    check("6-DIFF", sorted(ev.get("diff") or []) == ["a.txt", "after.txt"],
+          "files in the diff: %s (want what was not committed and what came after) %s%s" % (
+              ev.get("diff"), ev.get("diff_err") or "", error), part="6")
+    check("6-AGAIN", bool(record.get("start_commit")) and again.get("start_commit") == record.get("start_commit"),
+          "start_commit %s, adopted again %s%s" % (record.get("start_commit"), again.get("start_commit"), error), part="6")
+    for width in WIDTHS:
+        lines = (ev.get("boards") or {}).get(str(width)) or []
+        whole = any("[ diff ]" in line and "[ > ]" in line for line in lines)
+        check("6-BOARD-%d" % width, whole and not broken(lines), "torn: %s; the board: %s%s" % (
+            broken(lines), " // ".join(line.strip() for line in lines if line.strip())[:500], error), part="6")

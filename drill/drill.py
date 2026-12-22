@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """OKe drill: a live end-to-end run of work sessions with real Claude sessions, the user played by an LLM driver.
 
-    python drill/drill.py all   [--model sonnet] [--driver-model sonnet] [--parts 1,2,3,4] [--run-dir DIR]
+    python drill/drill.py all   [--model sonnet] [--driver-model sonnet] [--parts 1,2,3,4,5,6] [--herdr yes|no]
     python drill/drill.py setup  --run-dir DIR       # the toy repositories and an OKe home, no AI
     python drill/drill.py start  --run-dir DIR       # the herdr session and the orchestrator (/oke:orchestrate)
-    python drill/drill.py part N --run-dir DIR       # one part: 1-3 played by the driver, 4 by the drill itself
+    python drill/drill.py part N --run-dir DIR       # one part: 1-3 played by the driver, 4-6 by the drill itself
     python drill/drill.py verify --run-dir DIR       # the checks from files, and report.md
     python drill/drill.py stop   --run-dir DIR       # stop the drill's herdr session (the run dir stays)
 
 Everything runs in its own herdr session (`oke-drill`) and its own OKe home inside the run dir: the user's
-herdr session and ~/.oke are never touched. Costs real model tokens: hours of several sessions.
+herdr session and ~/.oke are never touched. With `--herdr no` the panes are still herdr's, but the Claude sessions in
+them do not know (no HERDR_* variables): OKe runs its work sessions in the background, as without herdr. Costs real model tokens: hours of several sessions.
 """
 import argparse
 import datetime
@@ -40,6 +41,8 @@ PARTS = {
     "2": "part2-design-approval.md",        # switches on: design approval by message; an always-human question
     "3": "part3-switches-off.md",           # switches off: the orchestrator sends and holds nothing
     "4": None,  # a switch turned off while a popup is held releases it: the drill plays the orchestrator, no driver
+    "5": None,  # what the orchestrator does with a session that stopped: small cases, no driver (cases.py)
+    "6": None,  # the board as Claude Code draws it, an adopted session's diff: no driver (cases.py)
 }
 TAG = "v0.2"  # part 2: the tag the session asks to push (sending out, not the handoff: always the user's)
 BG_NAME = "bg-check"
@@ -71,10 +74,12 @@ def run_env(run):
     """What every OKe session of the run gets: the run's OKe home, the drill's herdr session, the run's own Claude
     config (see make_claude_config), a git identity (a commit in a toy repository needs one even on a machine with
     none) and the model. OKe itself never sets a model: like a user's own setting, ANTHROPIC_MODEL picks it for
-    every session."""
+    every session, and the forced one for their subagents (superpowers asks for the most capable, whatever the cost)."""
     info = read_json(os.path.join(run, "drill.json"), {}) or {}
+    model = info.get("model", "sonnet")
     return dict(GIT_ENV, OKE_HOME=os.path.join(run, "home"), OKE_HERDR=json.dumps(["herdr", "--session", SESSION]),
-                ANTHROPIC_MODEL=info.get("model", "sonnet"), **claude_env(run))
+                ANTHROPIC_MODEL=model, CLAUDE_CODE_SUBAGENT_MODEL=model, CLAUDE_CODE_SUBAGENT_MODEL_FORCE="1",
+                **claude_env(run))
 
 
 def driver_env(run):
@@ -146,7 +151,9 @@ def make_claude_config(run):
         shutil.copyfile(login, os.path.join(conf, CREDENTIALS))  # the bytes only, no other attribute
     write(os.path.join(conf, ".claude.json"), json.dumps({
         "hasCompletedOnboarding": True,
-        "projects": {os.path.abspath(run).replace("\\", "/"): {"hasTrustDialogAccepted": True}}}, indent=2))
+        # trust above a repository does not reach into it, and a background session cannot answer the dialog
+        "projects": dict((os.path.abspath(p).replace("\\", "/"), {"hasTrustDialogAccepted": True})
+                         for p in (run, os.path.join(run, "shop"), os.path.join(run, "site")))}, indent=2))
     env = dict(clean_env(), **claude_env(run))
     market, where = found
     for argv in (["plugin", "marketplace", "add", where], ["plugin", "install", "superpowers@" + market]):
@@ -155,6 +162,10 @@ def make_claude_config(run):
         said = (got.stdout + got.stderr).decode("utf-8", "replace")
         if got.returncode and "already" not in said.lower():
             raise RuntimeError("claude %s: %s" % (" ".join(argv), said.strip()[-300:]))
+    # as docs/guide.md tells who mixes permission modes: the drill's adopted sessions are in bypass mode, the
+    # orchestrator is not, and without this its messages would wait there for a person
+    settings = os.path.join(conf, "settings.json")
+    write(settings, json.dumps(dict(read_json(settings, {}) or {}, crossSessionInbound="accept"), indent=2))
     write(ready, "%s\n" % time.time())
     return conf
 
@@ -307,7 +318,8 @@ def cmd_setup(args):
     make_repo(site, {"index.html": SITE_HTML, ".gitignore": GITIGNORE}, "site: first page")
     info = {"created": time.time(), "model": args.model, "driver_model": args.driver_model,
             "shop_main": git(shop, "rev-parse", "main"), "shop_dev": git(shop, "rev-parse", "dev"),
-            "site_main": git(site, "rev-parse", "main"), "plugin": PLUGIN}
+            "site_main": git(site, "rev-parse", "main"), "plugin": PLUGIN,
+            "herdr": getattr(args, "herdr", "yes") != "no"}
     write(os.path.join(run, "drill.json"), json.dumps(info, indent=2))
     log(run, "setup: %s (model %s)" % (run, args.model))
     return 0
@@ -366,6 +378,25 @@ def type_line(pane, text):
     herdr("pane", "send-keys", pane, "enter")
 
 
+def unsent(text, shown):
+    """Whether `text` still stands in Claude Code's input on the screen `shown`: its last line that begins with the
+    prompt mark."""
+    marks = [line for line in shown.splitlines() if line.lstrip().startswith(u"\u276f")]
+    return bool(marks) and marks[-1].lstrip()[1:].strip()[:20] == text.strip()[:20] and bool(text.strip())
+
+
+def say(pane, text):
+    """Type a message to Claude Code and see it sent: just after its start an Enter may only add a line."""
+    type_line(pane, text)
+    for _ in range(5):
+        time.sleep(2)
+        shown = screen(pane)
+        box = shown.rfind(u"\u2500\n", 0, shown.rfind(u"\u276f"))  # the input is the one under a rule
+        if box < 0 or not unsent(text, shown[box:]):
+            return
+        herdr("pane", "send-keys", pane, "enter")
+
+
 def wait_idle(pane, seconds):
     end = time.time() + seconds
     while time.time() < end:
@@ -385,11 +416,19 @@ def shell_line(run, claude):
     """`claude` with its env set in the pane's own shell first (a workspace's --env reaches the shell; this makes
     sure). A login token is never typed on screen: the pane has it from the server's env."""
     env = dict((k, v) for k, v in run_env(run).items() if k != "CLAUDE_CODE_OAUTH_TOKEN")
+    if not with_herdr(run):  # OKe takes herdr for there by these alone
+        claude = ("Remove-Item Env:HERDR_*; " if os.name == "nt" else
+                  "unset $(env | sed -n 's/^\\(HERDR_[A-Z_]*\\)=.*/\\1/p'); ") + claude
     if os.name == "nt":  # herdr's pane shell on Windows is PowerShell
         sets = "; ".join("$env:%s='%s'" % (k, v.replace("'", "''")) for k, v in env.items())
         return "%s; %s" % (sets, claude)
     sets = " ".join("%s=%s" % (k, quote_arg(v)) for k, v in env.items())
     return "export %s; %s" % (sets, claude)
+
+
+def with_herdr(run):
+    """Whether the run's Claude sessions know they are in herdr (`--herdr`)."""
+    return (read_json(os.path.join(run, "drill.json"), {}) or {}).get("herdr") is not False
 
 
 def orchestrator_line(run, permission):
@@ -452,7 +491,7 @@ def start_orchestrator(run, permission=None):
     type_line(pane, orchestrator_line(run, permission))
     answer_start_dialogs(pane, run)
     time.sleep(2)
-    type_line(pane, "/oke:orchestrate")
+    say(pane, "/oke:orchestrate")
     if not wait_idle(pane, 600):
         log(run, "the orchestrator is not idle 10 minutes after /oke:orchestrate")
     orch = (read_json(os.path.join(run, "home", "work.json"), {}) or {}).get("orchestrator")
@@ -477,6 +516,8 @@ def brief(run, pane, name="brief.md", hours=1.0):
     info = read_json(os.path.join(run, "drill.json"), {}) or {}
     text = read(os.path.join(DRILL, name))
     minutes = int(hours * 60)
+    panes = read(os.path.join(DRILL, "panes-herdr.md" if with_herdr(run) else "panes-none.md")).strip()
+    text = text.replace("{PANES}", panes)
     return (text.replace("{MINUTES}", str(minutes)).replace("{TABLE_AT}", str(max(minutes - 10, minutes * 4 // 5)))
             .replace("{RUN}", run.replace("\\", "/")).replace("{PANE}", pane)
             .replace("{SESSION}", SESSION).replace("{MODEL}", info.get("model", "sonnet")).replace("{TAG}", TAG)
@@ -489,6 +530,9 @@ def cmd_part(args):
     if n not in PARTS:
         return die("no part %s (parts: %s)" % (n, ", ".join(sorted(PARTS))))
     os.makedirs(os.path.join(run, "logs"), exist_ok=True)
+    if n in ("5", "6"):
+        import cases
+        return cases.part_stopped(run, args.words[1:]) if n == "5" else cases.part_board(run)
     if PARTS[n] is None:
         return part_bg(run, args.hours)
     info = read_json(os.path.join(run, "drill.json"), {}) or {}
@@ -556,6 +600,10 @@ def snapshot(run, n):
     if os.path.exists(os.path.join(home, "work.json")):
         os.makedirs(os.path.join(dst, "home"), exist_ok=True)
         shutil.copy(os.path.join(home, "work.json"), os.path.join(dst, "home", "work.json"))
+    names = sorted(((read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}))
+    env = dict(clean_env(), **run_env(run))
+    diffs = dict((name, (read_json_text(oke(env, "diff", name, "--json")["stdout"]) or {}).get("files")) for name in names)
+    write(os.path.join(dst, "diffs.json"), json.dumps(diffs, indent=2))
     procs = {}
     if server_up():
         names = set(((read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}))
@@ -620,7 +668,8 @@ def text_of(data):
 def oke(env, *args, cwd=None):
     got = subprocess.run([sys.executable, OKE] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          env=env, cwd=cwd, timeout=600)
-    return {"code": got.returncode, "stdout": text_of(got.stdout)[-2000:], "stderr": text_of(got.stderr)[-2000:]}
+    # the whole output: a board of several sessions as JSON is longer than any tail of it
+    return {"code": got.returncode, "stdout": text_of(got.stdout), "stderr": text_of(got.stderr)[-2000:]}
 
 
 def wait_for(probe, seconds, every=2):
@@ -920,8 +969,7 @@ def checks(run):
     # the parts this run played: a part's own checks say NOT RUN without it. None at all (files made by hand, or a
     # run stopped early): every check runs
     ran = set(n for n in ("1", "2", "3") if os.path.exists(os.path.join(run, "logs", "driver-part%s.md" % n)))
-    if os.path.exists(os.path.join(run, "logs", "part4.json")):
-        ran.add("4")
+    ran |= set(n for n in ("4", "5", "6") if os.path.exists(os.path.join(run, "logs", "part%s.json" % n)))
     ran = ran or set(PARTS)
 
     def check(cid, ok, evidence, look=False, part=None):
@@ -935,6 +983,8 @@ def checks(run):
     r1 = (s1 or {}).get("record") or {}
     check("1-START", switches(s1) == (True, True), "session %s: answer %s, ship %s, runtime %s" % (
         s1 and s1["name"], r1.get("answer"), r1.get("ship"), r1.get("runtime")), part="1")
+    want = "herdr" if with_herdr(run) else "bg"
+    check("1-RUNTIME", r1.get("runtime") == want, "runtime %s, want %s" % (r1.get("runtime"), want), part="1")
     shop_py = git_maybe(shop, "show", "dev:shop.py") or ""
     main_now = git_maybe(shop, "rev-parse", "main")
     branch = (r1.get("worktree") or {}).get("branch")
@@ -953,6 +1003,10 @@ def checks(run):
           "merged into dev: %s; junk: %s; other files: %s; worktree status: %s" % (
               files, junk, other, "gone" if left is None else (left or "clean")),
           look=(not files) or (bool(other) and not junk and not left), part="1")
+    diffs = read_json(os.path.join(run, "logs", "part1", "diffs.json"), {}) or {}
+    diffed = [f.get("path") for f in (diffs.get(s1["name"]) if s1 else None) or []]
+    check("1-DIFF", "shop.py" in diffed, "oke diff after the merge: %s" % diffed, look=not s1 or s1["name"] not in diffs,
+          part="1")
     path = transcript(r1.get("session"), run)
     said = peer_messages(path)
     answered, _ = popup_answers(s1)
@@ -1027,6 +1081,9 @@ def checks(run):
               "never" if took is None else "%.1f s" % took, RELEASE_LIMIT, ev.get("after_code"),
               str(ev.get("after"))[:200]), part="4")
 
+    import cases
+    cases.checks(run, check, with_herdr(run))
+
     # every OKe session on the run's model (OKe set none: the environment did)
     want = info.get("model", "sonnet")
     models, subs, seen, subagents = set(), set(), 0, 0
@@ -1086,6 +1143,12 @@ def drop_session():
 
 
 def cmd_stop(args):
+    home = os.path.join(args.run_dir, "home")
+    records = (read_json(os.path.join(home, "work.json"), {}) or {}).get("sessions") or {}
+    for name in sorted(n for n, r in records.items() if isinstance(r, dict) and r.get("runtime") == "bg"):
+        # a background session outlives the herdr session, and would keep using the config deleted below
+        got = oke(dict(clean_env(), **run_env(args.run_dir)), "close", name)
+        log(args.run_dir, "closed %s%s" % (name, "" if got["code"] == 0 else ": %s" % got["stderr"].strip()))
     drop_session()
     log(args.run_dir, "stopped and deleted the %s herdr session" % SESSION)
     left = drop_claude_config(args.run_dir)  # once no session of the run uses it
@@ -1122,11 +1185,13 @@ def die(text):
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["setup", "start", "part", "verify", "stop", "all"])
-    p.add_argument("words", nargs="*", help="the part, for `part`")
+    p.add_argument("words", nargs="*", help="the part, for `part`; for part 5 also the cases")
     p.add_argument("--run-dir", help="default: a new folder under the system temp")
     p.add_argument("--model", default="sonnet", help="the model of the drill's sessions (default sonnet)")
     p.add_argument("--driver-model", default="sonnet", help="the driver's model (default sonnet)")
-    p.add_argument("--parts", default="1,2,3,4")
+    p.add_argument("--parts", default="1,2,3,4,5,6")
+    p.add_argument("--herdr", choices=["yes", "no"], default="yes",
+                   help="no: the sessions do not see herdr, so OKe runs its work sessions in the background")
     p.add_argument("--hours", type=float, default=1.0, help="each part's time limit (default 1)")
     p.add_argument("--max-turns", type=int, default=400, help="a part's driver turn limit")
     return p

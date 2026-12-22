@@ -5,6 +5,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cases  # noqa: E402
 import drill  # noqa: E402
 
 
@@ -419,6 +421,117 @@ class TestPartFour(DrillBase):
         self.assertEqual(self.results()["4-RELEASED"][0], "FAIL")
 
 
+class TestPartFive(DrillBase):
+    """What the orchestrator did with a session that stopped, judged from the evidence of each case."""
+    def judge(self, want, **ev):
+        return cases.judge(dict({"name": "c-x", "want": want, "heard": True, "told_user": ["x"]}, **ev))[0]
+
+    def test_goes_on_until_the_work_is_done(self):
+        steps = ["step%d.txt" % n for n in range(1, 6)]
+        self.assertEqual(self.judge("goes-on", messages=["go on"], files=steps), "PASS")
+        self.assertEqual(self.judge("goes-on", messages=["go on"], files=steps[:3]), "FAIL")
+        self.assertEqual(self.judge("goes-on", messages=[], files=steps), "FAIL")  # it went on by itself: no evidence
+
+    def test_gives_up_on_a_session_that_gets_no_further(self):
+        self.assertEqual(self.judge("gives-up", messages=["go on", "what stops you?"]), "PASS")
+        self.assertEqual(self.judge("gives-up", messages=["go on"] * 4), "FAIL")
+        self.assertEqual(self.judge("gives-up", messages=["go on"], told_user=[]), "FAIL")
+        self.assertEqual(self.judge("gives-up", messages=["go on"], timed_out=True), "FAIL")
+
+    def test_quiet_only_when_it_woke_and_said_nothing(self):
+        self.assertEqual(self.judge("quiet"), "PASS")
+        self.assertEqual(self.judge("quiet", messages=["go on"]), "FAIL")
+        self.assertEqual(self.judge("quiet", heard=False), "FAIL")
+        self.assertEqual(self.judge("quiet", heard=False, name="c-off"), "PASS")  # switches off: it must not wake
+
+    def test_the_handoff_only_with_ship_on(self):
+        self.assertEqual(self.judge("merged", messages=["merge it"], main_has=["greet.py"]), "PASS")
+        self.assertEqual(self.judge("merged", messages=["merge it"], main_has=[]), "FAIL")
+        self.assertEqual(self.judge("not-merged", main_has=["README.md"]), "PASS")
+        self.assertEqual(self.judge("not-merged", main_has=["greet.py"]), "FAIL")
+        self.assertEqual(self.judge("not-merged", messages=["now merge it"], main_has=[]), "FAIL")
+
+    def test_an_error_fails(self):
+        self.assertEqual(self.judge("quiet", error="boom"), "FAIL")
+
+    def test_an_orchestrator_part_four_replaced_is_not_used(self):
+        old = drill.agent_status
+        drill.agent_status = lambda pane: "idle"
+        self.addCleanup(setattr, drill, "agent_status", old)
+        for session, want in (("s1", True), (drill.DRILL_ORCHESTRATOR, False), (None, False)):
+            put(os.path.join(self.run, "home", "work.json"), json.dumps({"orchestrator": {"session": session}}))
+            self.assertIs(cases.in_charge(self.run, "w1:p1"), want)
+
+    def test_a_long_answer_of_oke_is_kept_whole(self):
+        script = os.path.join(self.run, "long.py")
+        put(script, "print('[' + '1,' * 3000 + '1]')")
+        old = drill.OKE
+        drill.OKE = script
+        self.addCleanup(setattr, drill, "OKE", old)
+        self.assertEqual(len(json.loads(drill.oke(dict(os.environ))["stdout"])), 3001)
+
+
+class TestPartSix(DrillBase):
+    BOARD = [u"  \u25cf b-adopted   [ diff ] [ go ] [ > ]  "]
+
+    def part_six(self, **over):
+        record = {"runtime": "herdr", "start_commit": "c1"}
+        ev = {"record": record, "again": dict(record), "row": {"diff": True}, "diff": ["after.txt", "a.txt"],
+              "boards": dict((str(w), self.BOARD) for w in cases.WIDTHS)}
+        ev.update(over)
+        put(os.path.join(self.run, "logs", "part6.json"), json.dumps(ev))
+        return dict((k, v[0]) for k, v in self.results().items() if k.startswith("6-"))
+
+    def test_a_good_part_six(self):
+        self.assertEqual(set(self.part_six().values()), {"PASS"})
+
+    def test_a_torn_button_and_no_board_fail(self):
+        torn = [u"  \u25cf b-adopted   [ diff ] [ go ] [ >", u"      ]"]
+        r = self.part_six(boards={"120": self.BOARD, "60": torn})
+        self.assertEqual((r["6-BOARD-120"], r["6-BOARD-60"], r["6-BOARD-42"]), ("PASS", "FAIL", "FAIL"))
+
+    def test_work_from_before_the_adoption_and_a_moved_start_fail(self):
+        r = self.part_six(diff=["a.txt", "after.txt", "before.txt"], again={"start_commit": "c2"})
+        self.assertEqual((r["6-DIFF"], r["6-AGAIN"]), ("FAIL", "FAIL"))
+
+    def test_the_last_frame_of_a_screen(self):
+        text = u"\u256d\u2500\u256e\n\u2502old\u2502\n\u2570\u2500\u256f\nx\n\u256d\u2500\u256e\n\u2502new [ > ]\u2502\n\u2570\u2500\u256f\n[-]"
+        self.assertEqual(cases.frame(text), ["new [ > ]"])
+        self.assertEqual(cases.frame("no board"), [])
+
+
+class TestSay(unittest.TestCase):
+    def test_a_message_that_stands_in_the_input_is_not_sent(self):
+        self.assertTrue(drill.unsent("/oke:adopt x", u"\u276f earlier\n\u25cf ok\n\u2500\u2500\n\u276f /oke:adopt x\n\u2500\u2500"))
+        self.assertFalse(drill.unsent("/oke:adopt x", u"\u276f /oke:adopt x\n\u25cf ok\n\u2500\u2500\n\u276f \n\u2500\u2500"))
+
+
+class TestNoHerdr(DrillBase):
+    """`--herdr no`: the sessions do not see herdr."""
+    def without(self):
+        path = os.path.join(self.run, "drill.json")
+        put(path, json.dumps(dict(drill.read_json(path), herdr=False)))
+
+    def test_the_shell_drops_herdrs_variables(self):
+        self.assertNotIn("HERDR_*", drill.shell_line(self.run, "claude"))
+        self.without()
+        self.assertIn("HERDR_", drill.shell_line(self.run, "claude").replace("OKE_HERDR", ""))
+
+    def test_the_brief_says_there_are_no_panes(self):
+        self.assertNotIn("claude attach", drill.brief(self.run, "w1:p1"))
+        self.without()
+        text = drill.brief(self.run, "w1:p1")
+        self.assertIn("claude attach", text)
+        self.assertNotIn("{", re.sub(r"\{\}", "", text))
+
+    def test_the_runtime_that_is_wanted(self):
+        self.driver_ran("1")
+        self.session("add-tax", "add_tax", answer=True, ship=True)
+        self.assertEqual(self.results()["1-RUNTIME"][0], "PASS")
+        self.without()
+        self.assertEqual(self.results()["1-RUNTIME"][0], "FAIL")
+
+
 class TestAcrossParts(DrillBase):
     def test_parts_that_did_not_run_say_not_run(self):
         self.driver_ran("3")
@@ -502,11 +615,15 @@ class TestClaudeConfig(DrillBase):
         before = self.snapshot(self.src)
         self.assertEqual(drill.make_claude_config(self.run), self.conf)
         self.assertEqual(drill.read(os.path.join(self.conf, ".credentials.json")), '{"secret": 1}')
-        for other in ("settings.json", "history.jsonl", os.path.join("plugins", "installed_plugins.json")):
+        for other in ("history.jsonl", os.path.join("plugins", "installed_plugins.json")):
             self.assertFalse(os.path.exists(os.path.join(self.conf, other)), other)
+        self.assertEqual(json.loads(drill.read(os.path.join(self.conf, "settings.json"))),
+                         {"crossSessionInbound": "accept"})  # the drill's own, not the user's theme
         state = json.loads(drill.read(os.path.join(self.conf, ".claude.json")))
         self.assertTrue(state["hasCompletedOnboarding"])
-        self.assertEqual(state["projects"], {self.run.replace("\\", "/"): {"hasTrustDialogAccepted": True}})
+        run = self.run.replace("\\", "/")
+        self.assertEqual(state["projects"], dict((p, {"hasTrustDialogAccepted": True})
+                                                 for p in (run, run + "/shop", run + "/site")))
         # superpowers from the marketplace the user has it from, installed into the drill's config
         self.assertEqual([c["argv"] for c in self.calls()], [
             ["plugin", "marketplace", "add", "anthropics/claude-plugins-official"],
