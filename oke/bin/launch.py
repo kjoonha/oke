@@ -216,7 +216,14 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                     data["sessions"].pop(name)
                     work.save_work(data)
             if mine:  # another start's record: its folder is its own
-                shutil.rmtree(work.session_dir(name), ignore_errors=True)
+                if work.has_history(name):  # an earlier session of the name: only this start's files go
+                    for f in ("settings.json", "request.md"):
+                        try:
+                            os.remove(os.path.join(work.session_dir(name), f))
+                        except OSError:
+                            pass
+                else:
+                    shutil.rmtree(work.session_dir(name), ignore_errors=True)
         except Exception:
             pass
 

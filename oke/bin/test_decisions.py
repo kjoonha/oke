@@ -64,6 +64,22 @@ class TestDecisions(BoardBase):
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
         self.assertEqual([e["text"] for e in decisions.entries("alpha")], ["Go."])
 
+    def test_a_broken_line_of_the_released_ids_is_skipped(self):
+        work.log_release("alpha", ["s-1", None, "s-1"])
+        with io.open(os.path.join(work.session_dir("alpha"), "released.jsonl"), "a", encoding="utf-8") as f:
+            f.write(u'{"at": 2.0, "sess\n[]\n{"session": 5}\n')
+        work.log_release("alpha", ["s-2"])
+        self.assertEqual(work.released_sessions("alpha"), ["s-1", "s-2"])
+
+    def test_the_names_with_a_history(self):
+        self.session("registered", None)
+        self.log(at=1.0, text="allow")
+        work.log_release("gone", ["s-1"])
+        os.makedirs(work.session_dir("only-a-request"))
+        with io.open(os.path.join(self.home, "work", "stray"), "w") as f:
+            f.write(u"x")
+        self.assertEqual(work.history_names(), ["alpha", "gone", "registered"])
+
     def test_cli(self):
         self.session(entries=[])
         self.assertEqual(self.cli("decisions", "alpha"), 0, self.err)

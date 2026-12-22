@@ -135,7 +135,13 @@ def release_session(name):
     many popups it released."""
     import diff
     import held
-    work.get_session(work.load_work(), name)
+    import watch
+    record = work.get_session(work.load_work(), name)
+    try:
+        row = watch.row_of(record, watch.agent_rows())
+    except work.LookError:
+        row = None  # what runs is unknown: the record's own session id
+    work.log_release(name, [record.get("session"), watch.session_id(record, row)])
     diff.clear_copies(name)
     released = 0
     for ask in held.pending_asks(name):

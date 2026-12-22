@@ -243,6 +243,20 @@ class AdoptTest(WorkBase):
         self.assertNotIn("a", work.load_work()["sessions"])
         self.assertTrue(os.path.isfile(os.path.join(work.session_dir("a"), "request.md")))
 
+    def test_release_keeps_the_session_ids(self):
+        self.adopt("a", "x")
+        sid = work.load_work()["sessions"]["a"]["session"]
+        self.fake_agents([row("a", "sid-after-clear", state=None, kind="interactive", status="idle")])
+        adopt.release_session("a")
+        self.assertEqual(work.released_sessions("a"), [sid, "sid-after-clear"])
+
+    def test_release_keeps_the_id_when_the_sessions_cannot_be_listed(self):
+        self.adopt("a", "x")
+        sid = work.load_work()["sessions"]["a"]["session"]
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+        adopt.release_session("a")
+        self.assertEqual(work.released_sessions("a"), [sid])
+
     def test_release_lets_held_popups_go(self):
         import held
         self.adopt("a", "x")

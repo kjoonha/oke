@@ -30,6 +30,9 @@ class LookError(WorkError):
     """The live sessions could not be listed (herdr or `claude agents` failed): whether one runs is unknown."""
 
 
+HISTORY_FILES = ("log.jsonl", "released.jsonl")  # in a session's folder: what `oke decisions` reads after it is gone
+
+
 def work_path():
     return os.path.join(core.oke_home(), "work.json")
 
@@ -242,6 +245,43 @@ def log_entries(name):
         if isinstance(e, dict) and isinstance(e.get("at"), (int, float)):
             out.append(e)
     return out
+
+
+def log_release(name, ids):
+    """Keep the session ids of a session being released: its record, which names them, is about to be deleted."""
+    at = _now()
+    lines = u"".join(json.dumps({"at": at, "session": i}) + u"\n" for i in dict.fromkeys(ids) if i)
+    with core.locked("work"):
+        os.makedirs(session_dir(name), exist_ok=True)
+        with io.open(os.path.join(session_dir(name), "released.jsonl"), "a", encoding="utf-8") as f:
+            f.write(lines)
+
+
+def released_sessions(name):
+    """The session ids kept by each release of `name`, oldest first, each once; a broken line is skipped."""
+    out = []
+    for line in core.read_text(os.path.join(session_dir(name), "released.jsonl")).split("\n"):
+        try:
+            sid = json.loads(line)["session"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if isinstance(sid, str) and sid not in out:
+            out.append(sid)
+    return out
+
+
+def has_history(name):
+    """Whether `name` is a session name whose folder holds a log or a release."""
+    return bool(NAME.match(name)) and any(os.path.isfile(os.path.join(session_dir(name), f)) for f in HISTORY_FILES)
+
+
+def history_names():
+    """Every work session's name, released ones included, sorted."""
+    try:
+        folders = os.listdir(os.path.join(core.oke_home(), "work"))
+    except OSError:
+        folders = []
+    return sorted(set(load_work()["sessions"]).union(n for n in folders if has_history(n)))
 
 
 def log_answer(name, ask, text, release):
