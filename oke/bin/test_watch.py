@@ -45,6 +45,20 @@ class TestPoll(WatchBase):
     def setUp(self):
         super(TestPoll, self).setUp()
         self.seen = {}
+        self.addCleanup(setattr, watch, "OUTAGE", watch.OUTAGE)
+
+    def test_a_short_failure_is_no_news(self):
+        # seen live: Claude Code's own updates took `claude` away for a minute or two, again and again
+        self.session("a")
+        for _ in range(3):
+            self.assertEqual(watch.poll(self.seen, error="gone"), [])
+        self.seen = json.loads(json.dumps(self.seen))  # as the watch keeps it over a restart
+        watch.OUTAGE = 0
+        self.assertEqual(watch.poll(self.seen, error="gone"), ["watch: gone"])
+        self.assertEqual(watch.poll(self.seen, error="gone"), [])
+        watch.OUTAGE = 60
+        self.poll([])  # it works again: the next failure is counted from its own start
+        self.assertEqual(watch.poll(self.seen, error="gone"), [])
 
     def test_one_line_per_change(self):
         self.session("a")
@@ -90,6 +104,7 @@ class TestPoll(WatchBase):
         self.assertEqual(self.poll([]), [])
 
     def test_a_failed_look_is_one_line(self):
+        watch.OUTAGE = 0
         self.session("a")
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
         first = watch.poll(self.seen)
@@ -98,6 +113,7 @@ class TestPoll(WatchBase):
         self.assertEqual(watch.poll(self.seen), [])
 
     def test_a_failed_look_makes_no_old_news_new(self):
+        watch.OUTAGE = 0
         # seen live: Claude Code updated itself, `claude` was gone for a minute, and then every finished session was
         # announced again
         self.session("a")
@@ -111,7 +127,7 @@ class TestPoll(WatchBase):
     def test_a_failed_look_still_shows_held_popups(self):
         self.session("a")
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
-        self.assertEqual(len(watch.poll(self.seen)), 1)
+        self.assertEqual(watch.poll(self.seen), [])
         ask = held.open_ask("a", "question", {"questions": []})
         self.assertEqual(watch.poll(self.seen), ["a: unknown, held question %s" % ask])
         self.assertEqual(watch.poll(self.seen), [])

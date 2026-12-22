@@ -67,7 +67,8 @@ INTERVAL = 3.0  # seconds between looks
 # A watch whose loop has not come round for this long is stuck, and stops beating: the longest a look can take
 # (`claude agents` is killed at its timeout) and a pause, with room to spare.
 PROGRESS = runtime_bg.CLAUDE_TIMEOUT + 4 * INTERVAL
-_ERROR = "\0error"  # the key in `seen` of a failed look
+OUTAGE = 180.0  # seconds the looks must have failed before that is news: a Claude Code update takes `claude` away a while
+_ERROR = "\0error"  # the key in `seen` of failed looks: {"since": when they began, "said": whether it was announced}
 
 
 def agent_rows():
@@ -115,9 +116,12 @@ def poll(seen, data=None, rows=None, error=None):
         except work.LookError as e:
             error = e
     if rows is None:
-        if not seen.get(_ERROR):
+        failing = seen.get(_ERROR)
+        if not isinstance(failing, dict):
+            failing = seen[_ERROR] = {"since": time.time(), "said": False}
+        if not failing["said"] and time.time() - failing["since"] >= OUTAGE:
             lines.append(u"watch: %s" % error)
-        seen[_ERROR] = True
+            failing["said"] = True
     if rows is not None:
         seen.pop(_ERROR, None)
     watched = [n for n in sorted(data["sessions"]) if work.any_switch(data, n)]
