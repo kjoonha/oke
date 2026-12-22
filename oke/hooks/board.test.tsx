@@ -868,6 +868,25 @@ function overflows(el: any, room: number, path = 'root'): string[] {
   return out
 }
 
+/** What a long text beside it would squeeze: the terminal shrinks every part of a row that is too full, not the text
+ * alone, and a Button one column short drops its `]` to the next line. So beside a text that truncates each part says
+ * `flexShrink={0}`; in a row that wraps the text itself takes no room of its own (`width={0}`). */
+function squeezed(el: any, path = 'root'): string[] {
+  if (!el || typeof el !== 'object') return []
+  const p = el.props ?? {}
+  const kids: any[] = (el.children ?? []).filter((k: any) => k && typeof k === 'object')
+  const gives = (k: any): boolean => k.type === 'Text' ? String(k.props?.wrap ?? '').startsWith('truncate')
+    : k.type === 'Box' && k.props?.flexShrink !== 0 && typeof k.props?.width !== 'number' && (k.children ?? []).some(gives)
+  const out: string[] = []
+  if (el.type === 'Box' && p.flexDirection === 'row' && kids.some(gives)) {
+    for (const [i, k] of kids.entries()) {
+      const bad = p.flexWrap === 'wrap' ? gives(k) : !gives(k) && k.props?.flexShrink !== 0
+      if (bad) out.push(`${path}/${k.props?.key ?? i} (${k.type})`)
+    }
+  }
+  return [...out, ...kids.flatMap((k, i) => squeezed(k, `${path}/${k.props?.key ?? i}`))]
+}
+
 test('a narrow pane: nothing on the board needs more columns than the pane has', async ($, on) => {
   const runs: Run[] = []
   diffNow = { summary: { base: 'b1', head: 'h1', to: 't1', files: FILES } }
@@ -877,10 +896,11 @@ test('a narrow pane: nothing on the board needs more columns than the pane has',
     row('beta', 'waiting', { group: 'orchestrator', held: 'Bash: npm install x', answer: true }),
   ] }
   await opened($, on, runs)
-  for (const cols of [40, 60]) {
+  for (const cols of [40, 60, 102]) {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: cols } })
     const check = async (what: string) =>
-      expect({ what, cols, over: overflows(await ui.drawn(), cols) }).toEqual({ what, cols, over: [] })
+      expect({ what, cols, over: overflows(await ui.drawn(), cols), squeezed: squeezed(await ui.drawn()) })
+        .toEqual({ what, cols, over: [], squeezed: [] })
     await check('rows')
     await ui.press({ key: 'defaults' })
     await check('the new-session switches')

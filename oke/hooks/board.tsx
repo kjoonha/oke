@@ -393,12 +393,12 @@ export const register: Register = on => {
         return (
           <Box key={`diff-${f.path}`} flexDirection="column">
             <Box flexDirection="row">
-              <Box width={2}>{ink(f.status === 'A' ? T.busy : f.status === 'D' ? T.stop : T.wait, f.status)}</Box>
+              <Box width={2} flexShrink={0}>{ink(f.status === 'A' ? T.busy : f.status === 'D' ? T.stop : T.wait, f.status)}</Box>
               <Box flexGrow={1}>
                 {ink(T.ink, `${f.old ? `${f.old} -> ` : ''}${f.path}${f.committed ? '' : '  (not committed)'}`, { wrap: 'truncate-middle' })}
               </Box>
-              <Box marginLeft={1}>{ink(T.dim, f.added === null ? 'binary' : `+${f.added} -${f.removed}`, { dimColor: T.inverse })}</Box>
-              <Box marginLeft={1}>
+              <Box marginLeft={1} flexShrink={0}>{ink(T.dim, f.added === null ? 'binary' : `+${f.added} -${f.removed}`, { dimColor: T.inverse })}</Box>
+              <Box marginLeft={1} flexShrink={0}>
                 <Button key={`file-${f.path}`} label={p ? 'v' : '>'} onPress={() => void (p
                   ? update($, diffView, v => v && { ...v, open: Object.fromEntries(Object.entries(v.open).filter(([k]) => k !== f.path)) })
                   : openFiles($, view, f.path))} />
@@ -419,10 +419,12 @@ export const register: Register = on => {
                 : view.name, { bold: true, wrap: 'truncate-end' })}
             </Box>
             {files.length ? (
-              <Button key="diff-all" label={allOpen ? 'close all' : 'open all'} onPress={() => void (allOpen
-                ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))} />
+              <Box marginLeft={1} flexShrink={0}>
+                <Button key="diff-all" label={allOpen ? 'close all' : 'open all'} onPress={() => void (allOpen
+                  ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))} />
+              </Box>
             ) : ''}
-            <Box marginLeft={1}><Button key="diff-back" label="back" onPress={() => void update($, diffView, () => null)} /></Box>
+            <Box marginLeft={1} flexShrink={0}><Button key="diff-back" label="back" onPress={() => void update($, diffView, () => null)} /></Box>
           </Box>
           {view.summary ? ink(T.dim, `everything since ${view.summary.base.slice(0, 8)}, as one commit`, { dimColor: T.inverse }) : ''}
           {memo ? ink(T.wait, `memo: ${memo}`, { wrap: 'wrap' }) : ''}
@@ -448,14 +450,14 @@ export const register: Register = on => {
     const showing = await read($, showDefaults)
     const sprite = framesOf(header.mascot, 'small')[0]!
     const mascot = T.mascot && e.surface === 'terminal' && Raster
-      ? <Box marginRight={1}><Raster key="oke-board-mascot" columns={sprite[0]!.length} rows={sprite.length / 2}
+      ? <Box marginRight={1} flexShrink={0}><Raster key="oke-board-mascot" columns={sprite[0]!.length} rows={sprite.length / 2}
           cells={cellsOf(sprite, header.mascot, hexOf(T.bg, BAND_BG))} /></Box> : ''
     const top = (
       <Box flexDirection="row">
         {mascot}
         <Box flexDirection="row" flexGrow={1} flexWrap="wrap">
           {chip('orch', orch, watching, watching ? T.busy : header.orchestrator === 'none' ? T.stop : T.wait)}
-          <Box flexGrow={1}>{ink(T.dim, counts ? `  ${counts}` : '', { dimColor: T.inverse, wrap: 'truncate-end' })}</Box>
+          <Box flexGrow={1} width={0}>{ink(T.dim, counts ? `  ${counts}` : '', { dimColor: T.inverse, wrap: 'truncate-end' })}</Box>
           <Button key="defaults" label={`new: ${onOff(d.answer)}/${onOff(d.ship)}`}
             onPress={() => void update($, showDefaults, v => !v)} />
         </Box>
@@ -507,17 +509,19 @@ export const register: Register = on => {
         ? `orchestrator: ${row.orchestrator_said}${row.said_at !== null ? ` · ${ago(row.said_at, now)} ago` : ''}` : ''
       const below = row.held && row.group === 'orchestrator' ? 'orchestrator is answering' : said
       const done = row.group === 'done'
-      const dot = <Box width={2}>{T.inverse ? <Text bold>{mark}</Text> : <Text color={markInk}>{done ? '○' : '●'}</Text>}</Box>
+      // the terminal shrinks every part of a row that is too full, not the text alone: a Button one column short
+      // drops its `]` to the next line. So all but the text say flexShrink={0}
+      const dot = <Box width={2} flexShrink={0}>{T.inverse ? <Text bold>{mark}</Text> : <Text color={markInk}>{done ? '○' : '●'}</Text>}</Box>
       const name = ink(done ? T.dim : T.ink, row.name, { bold: !done, wrap: 'truncate-end' })
       const line = row.held
         ? ink(T.wait, `? ${row.held}`, { wrap: 'truncate-end', bold: T.inverse })
         : ink(row.group === 'needs_you' ? T.ink : T.dim, row.line || row.state, { wrap: 'truncate-end' })
       const buttons = [
         row.diff ? (
-          <Box key="diff" marginLeft={1}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
+          <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
         ) : '',
-        row.group === 'needs_you' && !isOpen ? <Box key="go" marginLeft={1}>{go(row, 'go')}</Box> : '',
-        <Box key="open" marginLeft={1}>
+        row.group === 'needs_you' && !isOpen ? <Box key="go" marginLeft={1} flexShrink={0}>{go(row, 'go')}</Box> : '',
+        <Box key="open" marginLeft={1} flexShrink={0}>
           <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
             onPress={() => void update($, opened, o => (o === row.name ? null : row.name))} />
         </Box>,
@@ -533,15 +537,15 @@ export const register: Register = on => {
                 {buttons}
               </Box>
               <Box flexDirection="row" paddingLeft={2}>
-                <Box flexDirection="row" marginRight={1}>{switches}</Box>
+                <Box flexDirection="row" marginRight={1} flexShrink={0}>{switches}</Box>
                 <Box flexGrow={1}>{line}</Box>
               </Box>
             </Box>
           ) : (
             <Box flexDirection="row">
               {dot}
-              <Box width={14}>{name}</Box>
-              <Box width={16} flexDirection="row">{switches}</Box>
+              <Box width={14} flexShrink={0}>{name}</Box>
+              <Box width={16} flexShrink={0} flexDirection="row">{switches}</Box>
               <Box flexGrow={1}>{line}</Box>
               {buttons}
             </Box>
