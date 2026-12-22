@@ -619,7 +619,8 @@ class TestClaudeConfig(DrillBase):
             self.assertFalse(os.path.exists(os.path.join(self.conf, other)), other)
         self.assertEqual(json.loads(drill.read(os.path.join(self.conf, "settings.json"))),
                          {"crossSessionInbound": "accept",  # the drill's own, not the user's theme
-                          "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}})
+                          "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+                                  "DISABLE_AUTOUPDATER": "1"}})
         state = json.loads(drill.read(os.path.join(self.conf, ".claude.json")))
         self.assertTrue(state["hasCompletedOnboarding"])
         run = self.run.replace("\\", "/")

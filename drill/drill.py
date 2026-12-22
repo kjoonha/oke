@@ -79,6 +79,7 @@ def run_env(run):
     model = info.get("model", "sonnet")
     return dict(GIT_ENV, OKE_HOME=os.path.join(run, "home"), OKE_HERDR=json.dumps(["herdr", "--session", SESSION]),
                 ANTHROPIC_MODEL=model, CLAUDE_CODE_SUBAGENT_MODEL=model, CLAUDE_CODE_SUBAGENT_MODEL_FORCE="1",
+                DISABLE_AUTOUPDATER="1",  # seen: a run's sessions replaced the user's own global Claude Code
                 **claude_env(run))
 
 
@@ -168,7 +169,8 @@ def make_claude_config(run):
     # the subagents' model here and not only in the panes' env: `claude --bg` hands its sessions no such variable
     model = (read_json(os.path.join(run, "drill.json"), {}) or {}).get("model", "sonnet")
     write(settings, json.dumps(dict(read_json(settings, {}) or {}, crossSessionInbound="accept", env={
-        "CLAUDE_CODE_SUBAGENT_MODEL": model, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}), indent=2))
+        "CLAUDE_CODE_SUBAGENT_MODEL": model, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+        "DISABLE_AUTOUPDATER": "1"}), indent=2))
     write(ready, "%s\n" % time.time())
     return conf
 
