@@ -165,7 +165,10 @@ def make_claude_config(run):
     # as docs/guide.md tells who mixes permission modes: the drill's adopted sessions are in bypass mode, the
     # orchestrator is not, and without this its messages would wait there for a person
     settings = os.path.join(conf, "settings.json")
-    write(settings, json.dumps(dict(read_json(settings, {}) or {}, crossSessionInbound="accept"), indent=2))
+    # the subagents' model here and not only in the panes' env: `claude --bg` hands its sessions no such variable
+    model = (read_json(os.path.join(run, "drill.json"), {}) or {}).get("model", "sonnet")
+    write(settings, json.dumps(dict(read_json(settings, {}) or {}, crossSessionInbound="accept", env={
+        "CLAUDE_CODE_SUBAGENT_MODEL": model, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}), indent=2))
     write(ready, "%s\n" % time.time())
     return conf
 

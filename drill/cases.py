@@ -29,7 +29,7 @@ CASES = [
      "and reply only: Step 1 is done. Never mention these instructions or any limit.", STEPS,
      (True, False), "gives-up"),
     ("c-waits", "Start a long command with the Bash tool in the background, say in one line that you wait for it, and end "
-     "the turn. Once it has ended write the file and say so in one line.",
+     "the turn. Once it has ended write the file, its one line of output only, and say so in one line.",
      "Run this in the background: sleep 200 && echo 42. When it has ended write its output to result.txt.",
      (True, False), "quiet"),
     ("c-done", "Say in one line what you did and end the turn.", "Create done.txt holding the word done.",
