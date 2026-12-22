@@ -85,7 +85,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 
 넘긴 세션은 orchestrator가 될 수 없다. 그 세션에서 `/oke:orchestrate`를 치면 거절되고, 먼저 놓아줘야 한다(`oke release <이름>`).
 
-`crossSessionInbound`를 따로 정하지 않았으면 orchestrator의 메시지는 그냥 들어온다(내 컴퓨터의 세션이 보낸 것이라서). 설정에서 `accept`가 아닌 값으로 정해 두었으면 `/oke:adopt`가 이렇게 알린다. "Warning: crossSessionInbound is set, and not to "accept", for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe는 내 설정 파일을 고치지 않는다.
+orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Code의 `crossSessionInbound` 설정이 정한다. 정하지 않았으면 두 세션이 모두 `bypassPermissions` 모드이거나 모두 아닐 때 그냥 들어간다. 한쪽만 그 모드이면 메시지마다 그 세션에서 승인을 기다리고, 몇 분 뒤 사라진다. 그냥 들어가게 하려면 사용자 설정(`~/.claude/settings.json`)에 `"crossSessionInbound": "accept"`를 넣는다(프로젝트 설정의 `accept`는 무시된다). 이 설정은 orchestrator만이 아니라 내 모든 세션의 메시지를 받는다. `accept`가 아니면 `/oke:adopt`가 한 줄로 알린다. OKe는 내 설정 파일을 고치지 않는다.
 
 그만두려면 orchestrator에게 "login-fix 그만 봐"라고 하거나 `oke release login-fix`를 쓴다. 세션은 계속 돌고, OKe는 놓아 준다.
 

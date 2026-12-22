@@ -85,7 +85,7 @@ The first word is the name; the rest is an optional note for the orchestrator. T
 
 An adopted session cannot become the orchestrator: `/oke:orchestrate` in it is refused until you release it (`oke release <name>`).
 
-Left unset, `crossSessionInbound` lets the orchestrator's messages through (they come from a session on your own computer). When your settings set it to something other than `accept`, `/oke:adopt` prints: "Warning: crossSessionInbound is set, and not to "accept", for this session, so the orchestrator's messages may wait for you to approve them. Set it to "accept" in your settings to let them through." OKe never edits your settings.
+Whether the orchestrator's messages reach an adopted session goes by Claude Code's `crossSessionInbound`. Left unset, they do when both sessions run in `bypassPermissions` mode or neither does; when only one does, each message waits in the session for you to approve it, and expires after a few minutes. To let them through, set `"crossSessionInbound": "accept"` in your user settings (`~/.claude/settings.json`; a project's own `accept` is ignored). It lets in every session of yours, not only the orchestrator. `/oke:adopt` prints a line about it unless it is `accept`. OKe never edits your settings.
 
 To stop, tell the orchestrator "stop watching login-fix" (or run `oke release login-fix`). The session keeps running and OKe lets it go.
 

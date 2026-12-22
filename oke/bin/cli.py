@@ -312,8 +312,8 @@ def cmd_adopt(args):
         say(json.dumps(got, ensure_ascii=False))
         return 0
     say("adopted %s (boundary: %s)" % (got["name"], got["boundary"]))
-    if got["inbound"] not in (None, "accept"):  # unset: local sessions' messages land
-        say(adopt.INBOUND_LINE)
+    if got["inbound"] != "accept":
+        say(adopt.UNSET_LINE if got["inbound"] is None else adopt.INBOUND_LINE)
     return 0
 
 

@@ -13,7 +13,11 @@ import transcript
 import work
 
 INBOUND_LINE = ("Warning: crossSessionInbound is set, and not to \"accept\", for this session, so the orchestrator's messages may "
-                "wait for you to approve them. Set it to \"accept\" in your settings to let them through.")
+                "wait for you to approve them. Set it to \"accept\" in your user settings to let them through.")
+# unset, Claude Code goes by the two sessions' permission modes: both in bypass mode or neither, a message lands
+UNSET_LINE = ("Note: if one of this session and the orchestrator runs in bypassPermissions mode and the other does not, the "
+              "orchestrator's messages wait here for you to approve them. To let them through, set \"crossSessionInbound\": "
+              "\"accept\" in your user settings.")
 NOTE_HEADING = u"(OKe) What I said when I handed this session over:"
 TYPED_HEADING = u"(OKe) What I typed in this session before handing it over, oldest first:"
 
@@ -56,6 +60,21 @@ def _runs_elsewhere(record, sid):
     under the name the record gave it, with the new id `sid`: that one is not the record's any more."""
     return any(work.same_agent(record, a) and launch.runtime_herdr.session_of(a) != sid
                for a in work.live_sessions())
+
+
+STRICT = ("accept", "hold", "refuse")  # crossSessionInbound's values, each stricter than the one before
+
+
+def inbound(cwd):
+    """The crossSessionInbound that holds for a session in `cwd`, or None when nothing sets it: the managed settings'
+    or the user's; a project's own files only make it stricter (Claude Code ignores an "accept" there)."""
+    managed, local, project, user = launch.settings_layers(cwd)
+    rank = lambda v: STRICT.index(v) if v in STRICT else 1  # an unknown value: not known to let anything through
+    got = managed.get("crossSessionInbound", user.get("crossSessionInbound"))
+    for value in (local.get("crossSessionInbound"), project.get("crossSessionInbound")):
+        if value is not None and rank(value) > (rank(got) if got is not None else 0):
+            got = value
+    return got
 
 
 def adopt(name, note=None, env=None, cwd=None):
@@ -107,7 +126,7 @@ def adopt(name, note=None, env=None, cwd=None):
         work.save_work(data)
         os.makedirs(work.session_dir(name), exist_ok=True)
         files.write_text_atomic(os.path.join(work.session_dir(name), "request.md"), text)
-    return {"name": name, "boundary": boundary, "inbound": launch.setting("crossSessionInbound", cwd),
+    return {"name": name, "boundary": boundary, "inbound": inbound(cwd),
             "replaced": replaced}
 
 

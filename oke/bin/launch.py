@@ -32,11 +32,6 @@ def settings_layers(cwd=None):
     return layers
 
 
-def setting(key, cwd=None):
-    """The effective value of settings key `key`: the first layer of settings_layers that has it, else None."""
-    return next((layer[key] for layer in settings_layers(cwd) if key in layer), None)
-
-
 def installed(name, cwd=None):
     """Claude Code's record of the installed plugins called `name`: [(key, install folder, enabled)], one per
     install, from installed_plugins.json. Whether a plugin is enabled follows Claude Code's precedence of

@@ -183,8 +183,17 @@ class AdoptTest(WorkBase):
         self.assertEqual(self.adopt("a")["inbound"], "accept")
         os.makedirs(os.path.join(self.repo, ".claude"))
         core.write_json_atomic(os.path.join(self.repo, ".claude", "settings.local.json"),
-                               {"crossSessionInbound": "ask"})
-        self.assertEqual(self.adopt("a")["inbound"], "ask")
+                               {"crossSessionInbound": "hold"})
+        self.assertEqual(self.adopt("a")["inbound"], "hold")
+
+    def test_a_projects_own_accept_does_not_count(self):
+        os.makedirs(os.path.join(self.repo, ".claude"))
+        mine = os.path.join(self.repo, ".claude", "settings.json")
+        core.write_json_atomic(mine, {"crossSessionInbound": "accept"})
+        self.assertIsNone(self.adopt("a")["inbound"])
+        core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "refuse"})
+        core.write_json_atomic(mine, {"crossSessionInbound": "hold"})
+        self.assertEqual(self.adopt("a")["inbound"], "refuse")
 
     def test_cli_text_and_inbound_line(self):
         os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-a"
@@ -193,11 +202,14 @@ class AdoptTest(WorkBase):
         self.addCleanup(os.chdir, old)
         self.assertEqual(self.cli("adopt", "a", "--note", "x"), 0)
         self.assertIn("adopted a (boundary: ", self.out)
-        self.assertNotIn(adopt.INBOUND_LINE, self.out)  # unset: messages from local sessions land without asking
-        core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "ask"})
+        self.assertNotIn(adopt.INBOUND_LINE, self.out)
+        self.assertIn(adopt.UNSET_LINE, self.out)  # unset: it depends on the two sessions' permission modes
+        core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "hold"})
         self.assertEqual(self.cli("adopt", "a", "--note", "x"), 0)
         self.assertIn(adopt.INBOUND_LINE, self.out)
         core.write_json_atomic(os.path.join(self.conf, "settings.json"), {"crossSessionInbound": "accept"})
+        self.assertEqual(self.cli("adopt", "a"), 0)
+        self.assertNotIn("crossSessionInbound", self.out)
         self.assertEqual(self.cli("adopt", "a", "--json"), 0)
         self.assertNotIn(adopt.INBOUND_LINE, self.out)
         self.assertEqual(json.loads(self.out)["inbound"], "accept")
