@@ -97,6 +97,17 @@ class TestPoll(WatchBase):
         self.assertIn("cannot list the sessions", first[0])
         self.assertEqual(watch.poll(self.seen), [])
 
+    def test_a_failed_look_makes_no_old_news_new(self):
+        # seen live: Claude Code updated itself, `claude` was gone for a minute, and then every finished session was
+        # announced again
+        self.session("a")
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), ["a: idle (turn ended)"])
+        self.assertEqual(watch.poll(self.seen, error="gone"), ["watch: gone"])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+        watch.poll(self.seen, error="gone")
+        self.assertEqual(self.poll([live("a", "s-a", "busy")]), [])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), ["a: idle (turn ended)"])
+
     def test_a_failed_look_still_shows_held_popups(self):
         self.session("a")
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])

@@ -127,8 +127,11 @@ def poll(seen, data=None, rows=None, error=None):
     for name in watched:
         if rows is None:  # what runs is unknown: the held popups are still news
             asks = held.pending_asks(name)
-            key = ["unknown", [a.get("id") for a in asks]]
-            if asks and seen.get(name) != key:
+            known = seen.get(name)  # what it did last stays known: seen again after the failure, it is no news
+            key = [known[0] if isinstance(known, list) else "unknown", [a.get("id") for a in asks]]
+            if known == "exited" and not asks:
+                continue
+            if asks and known != key:
                 lines.append(u"%s: unknown" % name + u"".join(u", held %s %s" % (a.get("kind"), a.get("id"))
                                                                  for a in asks))
             if asks or name in seen:
