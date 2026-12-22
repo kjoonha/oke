@@ -219,6 +219,8 @@ def text(b):
             extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
         out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, _on_off(r["answer"]), _on_off(r["ship"]),
                                                       extra))
+        if r["memo"]:
+            out.append(u"    memo: " + r["memo"].replace(u"\n", u"\n" + u" " * 10))
         out.extend(u"    " + line for line in r["message"].splitlines())  # the last message as it is
     if closed:
         out.append(u"closed: %s" % u", ".join(closed))

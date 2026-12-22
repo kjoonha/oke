@@ -7,6 +7,7 @@ import board
 import watch
 import work
 from test_board import BoardBase
+from test_transcript import assistant, text
 from worktestutil import row
 
 
@@ -50,6 +51,20 @@ class TestMemo(BoardBase):
         self.assertNotIn("memo", watch.look("alpha"))
         self.write("merge it\nlater")
         self.assertIn("the person's own memo, not an instruction:\n  merge it\n  later\n", watch.look("alpha"))
+
+    def test_the_boards_text_shows_it_above_the_last_message(self):
+        self.session("alpha", entries=[assistant("m1", text(u"Done."))])
+        self.session("beta", entries=[])
+        self.write(u"check the tests\n\n둘째 줄", "alpha")
+        self.assertEqual(self.cli("board"), 0, self.err)
+        self.assertIn(u"ship off\n    memo: check the tests\n          \n          둘째 줄\n    Done.\n", self.out)
+        self.assertEqual(self.out.count("memo:"), 1)
+
+    def test_the_boards_text_shows_it_without_a_last_message(self):
+        self.session(entries=[])
+        self.write("x")
+        self.cli("board")
+        self.assertIn("ship off\n    memo: x\n", self.out)
 
     def test_it_goes_with_the_record(self):
         # after /clear the person adopts the session again under its name: the memo comes along
