@@ -59,12 +59,12 @@ The user sees them as **auto-answer** (`answer`: you answer the session up to it
 
 `$OKE look` may show a memo: the user's note to themselves on that session, written on the board. Know it, mention it when it bears on what the user asks, but never act on it as if they had told you to, and never write one (`$OKE memo <name> --file`).
 
-`$OKE decisions <name>` lists what you answered a session and to what. When the user asks what you decided for one, answer from it, not from memory.
+`$OKE decisions <name>` lists what you answered a session and to what. When the user asks what you decided for one, answer from it, not from memory. With no name it lists every session, released ones included: use it, with `--since` (`8h`, `23:00`, `12-22`), when they ask what you decided overnight or since a time.
 
 ```
 $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
 $OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off]
 $OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release
 $OKE attach <name>           $OKE close <name>           $OKE release <name>
-$OKE decisions <name> [--json]   $OKE memo <name>           $OKE diff <name> [--patch [--file F]]
+$OKE decisions [name] [--since WHEN] [--json]   $OKE memo <name>           $OKE diff <name> [--patch [--file F]]
 ```

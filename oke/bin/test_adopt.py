@@ -142,6 +142,13 @@ class AdoptTest(WorkBase):
         r = self.record()
         self.assertEqual((r["session"], r["request"], r["adopted"]), ("sid-a", "new", True))
 
+    def test_adopting_a_name_again_keeps_the_earlier_session_id(self):
+        self.put("a", adopted=True, session="sid-old", request="old")
+        self.adopt("a", "new")
+        self.assertEqual(work.released_sessions("a"), ["sid-old"])
+        self.adopt("a", "newer")  # the same session again: nothing to keep
+        self.assertEqual(work.released_sessions("a"), ["sid-old"])
+
     def test_refuses_a_running_adopted_record(self):
         self.put("a", adopted=True, session="sid-old", request="old")
         self.fake_agents([row("a", "sid-old")])
@@ -242,6 +249,20 @@ class AdoptTest(WorkBase):
         self.assertEqual(adopt.release_session("a"), 0)
         self.assertNotIn("a", work.load_work()["sessions"])
         self.assertTrue(os.path.isfile(os.path.join(work.session_dir("a"), "request.md")))
+
+    def test_release_keeps_the_session_ids(self):
+        self.adopt("a", "x")
+        sid = work.load_work()["sessions"]["a"]["session"]
+        self.fake_agents([row("a", "sid-after-clear", state=None, kind="interactive", status="idle")])
+        adopt.release_session("a")
+        self.assertEqual(work.released_sessions("a"), [sid, "sid-after-clear"])
+
+    def test_release_keeps_the_id_when_the_sessions_cannot_be_listed(self):
+        self.adopt("a", "x")
+        sid = work.load_work()["sessions"]["a"]["session"]
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+        adopt.release_session("a")
+        self.assertEqual(work.released_sessions("a"), [sid])
 
     def test_release_lets_held_popups_go(self):
         import held
