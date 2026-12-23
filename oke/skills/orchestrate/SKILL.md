@@ -34,8 +34,8 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
    The handoff is the end of the work: merge locally, push and open a PR, or keep the branch. A plan's "Execution Handoff"
    (approve the plan, pick how to execute it) is under answer, not the handoff; never tell a session to stop at "the handoff" in words
    it could take for that one.
-   - A plain question or a step to take: SendMessage to the session's name. Write it as the user's answer or instruction. Never set `notify_when_idle`: the watch
-     tells you when the session ends its turn, and a second notice wakes you for nothing.
+   - A plain question or a step to take: SendMessage to the session's name. Write it as the user's answer or instruction. Never ask to be told when it is done,
+     in the message ("tell me when you finish") or with `notify_when_idle`: the watch tells you when the session ends its turn, and a second notice wakes you for nothing.
    - A choice the request leaves open, asked in text or in a popup: first look for what settles it (the request, the plan, the
      repository's own code and docs). Nothing does, and the answers give whoever uses the work different results (how money is
      rounded, what counts as a duplicate, which data is kept): it is not yours to answer, unless the user told you
