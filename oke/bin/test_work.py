@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 import core
 import work
@@ -28,6 +29,27 @@ class TestWork(WorkBase):
         self.assertEqual(saved["defaults"], {"answer": True, "ship": False})
         self.assertEqual({k: saved["sessions"]["a"].get(k) for k in ("answer", "ship", "before", "after")},
                          {"answer": True, "ship": True, "before": None, "after": None})
+
+    def test_a_broken_file_is_refused_and_kept(self):
+        for broken in (b"", b'{"sessions": {"a"', b"\xff\xfe", b"[]", b'{"sessions": []}'):
+            with self.subTest(broken=broken):
+                with open(work.work_path(), "wb") as f:
+                    f.write(broken)
+                with self.assertRaisesRegex(work.WorkError, "work.json"):
+                    work.set_switch(None, "answer", True)
+                with open(work.work_path(), "rb") as f:
+                    self.assertEqual(f.read(), broken)
+
+    def test_a_file_that_cannot_be_opened_is_refused_and_kept(self):
+        self.add("a")
+        with open(work.work_path(), "rb") as f:
+            before = f.read()
+        # what a lock another program holds (antivirus, sync) raises on Windows
+        with mock.patch("files.read_text", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaisesRegex(work.WorkError, "work.json"):
+                work.set_switch(None, "answer", True)
+        with open(work.work_path(), "rb") as f:
+            self.assertEqual(f.read(), before)
 
     def add(self, name):
         with core.locked("work"):

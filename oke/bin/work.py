@@ -10,6 +10,7 @@ import re
 import time
 
 import core
+import files
 import runtime_bg
 import runtime_herdr
 
@@ -49,11 +50,24 @@ def default_work():
     return {"orchestrator": None, "defaults": {"answer": False, "ship": False}, "sessions": {}}
 
 
+def _saved_work():
+    """What work.json holds; {} only when there is no file. WorkError when it is there but cannot be read: taken for
+    empty, the next save would write over every session's record."""
+    try:
+        saved = json.loads(files.read_text(work_path()))
+        if not isinstance(saved, dict) or not isinstance(saved.get("sessions", {}), dict):
+            raise ValueError("not OKe's object of sessions")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8 or not JSON
+        raise WorkError("cannot read %s (%s): it was left as it is. Close what holds it, or repair or move it away, "
+                        "then try again" % (work_path(), e))
+    return saved
+
+
 def load_work():
     data = default_work()
-    saved = core.read_json(work_path(), {})
-    if isinstance(saved, dict):
-        data.update(saved)
+    data.update(_saved_work())
     for record in [data.get("defaults")] + list((data.get("sessions") or {}).values()):
         if isinstance(record, dict):
             for old, new in FORMER_SWITCHES.items():  # a file from before the rename; a new name already there wins
