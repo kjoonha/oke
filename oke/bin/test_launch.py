@@ -402,7 +402,7 @@ class TestStart(LaunchBase):
             "worktree list": ok({"worktrees": []}),
             "worktree open": ok({"workspace": {"workspace_id": "w2"},
                                  "root_pane": {"pane_id": "w2:p1", "tab_id": "w2:t1"}}),
-            "tab rename": ok({}), "tab create": tab, "pane close": ok({})})
+            "tab rename": ok({}), "tab create": tab, "pane close": ok({}), "agent list": ok({"agents": []})})
 
     def herdr_calls(self):
         with open(os.path.join(self.herdr_dir, "calls.log")) as f:
@@ -416,15 +416,67 @@ class TestStart(LaunchBase):
         orig = launch.runtime_herdr.worktree_folder
         launch.runtime_herdr.worktree_folder = lambda repo_, branch: folder
         self.addCleanup(setattr, launch.runtime_herdr, "worktree_folder", orig)
-        made = launch.runtime_herdr.HerdrRuntime().worktree_create(repo, "oke/a", "a",
-                                                                   sub=os.path.join("apps", "web"))
-        self.assertEqual((made["id"], made["place"], made["path"]), ("w2", "w2:p2", folder))
+        rt = launch.runtime_herdr.HerdrRuntime()
+        made = rt.worktree_create(repo, "oke/a", "a", sub=os.path.join("apps", "web"))
+        self.assertEqual((made["id"], made["place"], made["path"]), ("w2", "w2:p1", folder))
+        self.assertTrue(made["top_only"])
+        self.assertEqual(rt.tab_in("w2", "w2:p1", os.path.join(folder, "apps", "web"), "a"), "w2:p2")
         calls = self.herdr_calls()
         tab = [c for c in calls if c[:2] == ["tab", "create"]][0]
         self.assertEqual(tab[tab.index("--cwd") + 1], os.path.join(folder, "apps", "web"))
         self.assertEqual(tab[tab.index("--workspace") + 1], "w2")
         # the shell herdr opened at the top goes, once the session's own tab holds the workspace
         self.assertGreater(calls.index(["pane", "close", "w2:p1"]), calls.index(tab))
+
+    def test_a_failed_subfolder_tab_leaves_nothing_behind(self):
+        repo, sub = self.subfolder_repo()
+        folder = os.path.join(self.path("wts"), "oke-a")
+        orig = launch.runtime_herdr.worktree_folder
+        launch.runtime_herdr.worktree_folder = lambda repo_, branch: folder
+        self.addCleanup(setattr, launch.runtime_herdr, "worktree_folder", orig)
+        launch.choose_runtime = launch.runtime_herdr.HerdrRuntime
+        self.herdr_opens([{"stderr": json.dumps({"error": {"code": "tab_failed", "message": "no"}}), "exit": 1}])
+        pane = {"pane_id": "w2:p1", "tab_id": "w2:t1", "workspace_id": "w2", "cwd": folder}
+        with open(os.path.join(self.herdr_dir, "scenario.json")) as f:
+            scenario = json.load(f)
+        scenario["pane list"] = [{"stdout": json.dumps({"result": {"panes": p}})} for p in ([pane], [])]
+        scenario["workspace close"] = [{"stdout": json.dumps({"result": {}})}]
+        self.fake_herdr(scenario)
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=sub)
+        self.assertIn(["workspace", "close", "w2"], self.herdr_calls())
+        self.assertFalse(os.path.exists(folder))
+        self.assertNotEqual(launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet",
+                                                     "refs/heads/oke/a")[0], 0)
+        self.assertEqual(work.load_work()["sessions"], {})
+
+    def test_herdr_opens_a_tab_in_the_subfolder_of_a_worktree_already_shown(self):
+        self.herdr_opens([{"stdout": json.dumps({"result": {"root_pane": {"pane_id": "w3:p2"},
+                                                            "tab": {"tab_id": "w3:t2"}}})}])
+        folder, root = os.path.join(self.path("wts"), "oke-a"), self.path("r")
+        with open(os.path.join(self.herdr_dir, "scenario.json")) as f:
+            scenario = json.load(f)
+        scenario["workspace list"] = [{"stdout": json.dumps({"result": {"workspaces": [
+            {"workspace_id": "w1", "worktree": {"checkout_path": root}},
+            {"workspace_id": "w3", "worktree": {"checkout_path": folder}}]}})}]
+        self.fake_herdr(scenario)
+        sub = os.path.join(folder, "apps")
+        made = launch.runtime_herdr.HerdrRuntime().open_worktree(root, folder, "a", sub)
+        self.assertEqual((made["id"], made["place"], made.get("top_only")), ("w3:t2", "w3:p2", None))
+        tab = [c for c in self.herdr_calls() if c[:2] == ["tab", "create"]][0]
+        self.assertEqual(tab[tab.index("--cwd") + 1], sub)
+
+    def test_a_leftover_branch_without_the_subfolder_is_named_in_the_refusal(self):
+        repo = self.git_repo("r")
+        self.git(repo, "branch", "oke/a")  # left behind before the folder was committed
+        sub = os.path.join(repo, "web")
+        os.makedirs(sub)
+        open(os.path.join(sub, "f"), "w").close()
+        self.git(repo, "add", "web")
+        self.git(repo, "commit", "-qm", "web")
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "r", path=sub)
+        self.assertIn("the branch oke/a, which is already there, does not have it", str(cm.exception))
 
     def test_start_refuses_taken_name(self):
         repo = self.git_repo("r")

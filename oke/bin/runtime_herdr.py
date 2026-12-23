@@ -535,7 +535,9 @@ class HerdrRuntime(object):
         repository's. A worktree herdr will not open there: a tab in the repository's workspace.
         Returns id (that tab or workspace: what OKe closes with the session), place (its first pane), and spare:
         the shell pane of a repository workspace opened for it, which OKe closes with the session (close_spare).
-        `cwd`: the folder in the worktree the first pane is to be in, when not its top."""
+        `cwd`: the folder in the worktree the first pane is to be in, when not its top. A worktree workspace
+        opened just now has its shell at the top all the same: top_only says so, and the caller moves it (tab_in),
+        once it knows what to undo should that fail."""
         cwd = cwd or path
         workspaces = herdr("workspace", "list").get("workspaces", [])
         fresh = []
@@ -554,19 +556,22 @@ class HerdrRuntime(object):
                 made = herdr_or(None, "worktree", "open", "--workspace", ws, "--path", path, "--label", label,
                                 "--no-focus")
                 if made and not made.get("already_open"):
-                    wid = reply_field(made, "workspace", "workspace_id")
-                    if norm_path(cwd) == want:
-                        return dict({"id": wid, "place": self.first_tab(made, label)}, **spare)
-                    # herdr opens a worktree's workspace at its top only: a tab in `cwd`, then that shell goes
-                    top_pane = reply_field(made, "root_pane", "pane_id")
-                    place = reply_field(herdr("tab", "create", "--workspace", wid, "--cwd", cwd, "--label", label,
-                                              "--no-focus"), "root_pane", "pane_id")
-                    herdr_or(None, "pane", "close", top_pane)
-                    return dict({"id": wid, "place": place}, **spare)
+                    out = dict({"id": reply_field(made, "workspace", "workspace_id"),
+                                "place": self.first_tab(made, label)}, **spare)
+                    if norm_path(cwd) != want:
+                        out["top_only"] = True
+                    return out
                 open_ws = (made or {}).get("workspace", {}).get("workspace_id")
         made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", cwd, "--label", label, "--no-focus")
         return dict({"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")},
                     **spare)
+
+    def tab_in(self, workspace, top_pane, folder, label):
+        """A tab in `folder` of workspace `workspace`, in place of its shell `top_pane`; returns the tab's pane."""
+        made = herdr("tab", "create", "--workspace", workspace, "--cwd", folder, "--label", label, "--no-focus")
+        pane = reply_field(made, "root_pane", "pane_id")
+        herdr_or(None, "pane", "close", top_pane)  # after the new tab: the workspace never stands empty
+        return pane
 
     def close_spare(self, pane, folder):
         """Close `pane`, a repository workspace's first shell (open_worktree's spare), when it is still that:

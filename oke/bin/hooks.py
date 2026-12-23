@@ -61,20 +61,22 @@ def _absolute(path, windows):
     return path.startswith("/")
 
 
-def outside_worktree(tool_name, tool_input, root, windows=None):
-    """Whether a file tool reaches outside `root`. Bash and other tools are the orchestrator's call."""
+def outside_worktree(tool_name, tool_input, root, windows=None, cwd=None):
+    """Whether a file tool reaches outside `root`; a relative path is read from `cwd`, the session's folder (else
+    `root`). Bash and other tools are the orchestrator's call."""
     if windows is None:
         windows = os.name == "nt"
     if not root or not isinstance(tool_input, dict):
         return False
     base = posixpath.normpath(core.normalize_path(root, windows))
+    here = posixpath.normpath(core.normalize_path(cwd, windows)) if cwd else base
     for key in PATH_KEYS.get(tool_name, ()):
         value = tool_input.get(key)
         if not isinstance(value, str) or not value.strip():
             continue
         p = core.normalize_path(value, windows)
         if not _absolute(p, windows):
-            p = base.rstrip("/") + "/" + p
+            p = here.rstrip("/") + "/" + p
         p = posixpath.normpath(p)
         if p != base and not p.startswith(base.rstrip("/") + "/"):
             return True
@@ -163,7 +165,7 @@ def permission_request(hook_input, env):
     tool_input = hook_input.get("tool_input") if isinstance(hook_input.get("tool_input"), dict) else {}
     record = (work.load_work().get("sessions") or {}).get(name) or {}
     wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
-    if outside_worktree(tool, tool_input, wt.get("path") or record.get("cwd")):
+    if outside_worktree(tool, tool_input, wt.get("path") or record.get("cwd"), cwd=record.get("cwd")):
         return None
     answer = _hold(name, "permission", {"tool_name": tool, "tool_input": tool_input}, started)
     behavior = answer.get("behavior") if answer else None

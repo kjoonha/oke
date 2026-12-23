@@ -253,16 +253,20 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             base = current_branch(top)
             branch = "oke/" + name
             sub = subfolder(path)
-            if sub and not worktree_would_have(top, sub, branch, base):
-                raise work.WorkError("%s would not be in the worktree of %s: nothing committed there. Commit it "
-                                     "first, or use --worktree here" % (path, branch))
             had["branch"] = runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet",
                                               "refs/heads/" + branch)[0] == 0
+            if sub and not worktree_would_have(top, sub, branch, base):
+                why = ("the branch %s, which is already there, does not have it. Use another name" % branch
+                       if had["branch"] else "nothing is committed there. Commit it first")
+                raise work.WorkError("%s would not be in the session's worktree: %s, or use --worktree here"
+                                     % (path, why))
             had["checkout"] = runtime_herdr.checkout_of(top, branch) is not None
             made = rt.worktree_create(top, branch, name, start=base, sub=sub)
             wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
                   "base_branch": base, "spare": made.get("spare")}
             cwd = os.path.join(made["path"], sub) if sub else made["path"]
+            if made.get("top_only"):  # only now that wt is set: a failure here is rolled back
+                wt["place"] = rt.tab_in(made["id"], made["place"], cwd, name)
         began = start_commit(cwd, wt and wt["base_branch"]) if top else None
         sdir = work.session_dir(name)
         place_info = {"name": name, "cwd": cwd, "git": bool(top)}
