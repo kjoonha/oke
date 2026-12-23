@@ -430,6 +430,16 @@ def git_worktree_remove(path, main=None):
         raise HerdrError("worktree_failed", err.strip())
 
 
+def at_prompt(screen):
+    """Whether the last line on `screen` is a shell's prompt with nothing typed after it: no command is running there
+    or half typed. A "%" after a digit is a progress line's."""
+    lines = [line.rstrip() for line in screen.splitlines() if line.strip()]
+    if not lines:
+        return False
+    last = lines[-1]
+    return last.endswith((">", "$", "#", u"\u276f")) or (last.endswith("%") and not last[-2:-1].isdigit())
+
+
 def wait_closed(wid):
     """Wait (up to CLOSE_WAIT seconds) until herdr lists no pane of the closed tab or
     workspace `wid`: a close returns before its shells have let go of their folder."""
@@ -573,14 +583,29 @@ class HerdrRuntime(object):
     def close_spare(self, pane, folder):
         """Close `pane`, a repository workspace's first shell (open_worktree's spare), when it is still that:
         open, in `folder`, with no agent in it. A pane the user took over stays."""
+        return self._spare_state(pane, folder) == "spare" and herdr_or(False, "pane", "close", pane) is not False
+
+    def clear_spare(self, pane, folder):
+        """close_spare for a shell left since its session started, which the user may have run something in:
+        "closed", "gone" (no such pane), "busy" (not at an empty prompt), or "kept" (theirs now, or herdr refuses: it
+        does while a worktree workspace of the repository is open)."""
+        state = self._spare_state(pane, folder)
+        if state != "spare":
+            return state
+        if not at_prompt(herdr_text("pane", "read", pane, "--source", "visible")):
+            return "busy"
+        return "closed" if herdr_or(False, "pane", "close", pane) is not False else "kept"
+
+    def _spare_state(self, pane, folder):
+        """"spare" when `pane` is open, in `folder` and has no agent; else "gone" or "kept"."""
         got = herdr_or(False, "pane", "get", pane)
         if got is False:
-            return False  # gone already
+            return "gone"
         got = got.get("pane", {})
         if norm_path(got.get("cwd") or "") != norm_path(folder) or any(
                 a.get("pane_id") == pane for a in list_agents()):
-            return False
-        return herdr_or(False, "pane", "close", pane) is not False
+            return "kept"
+        return "spare"
 
     def worktree_create(self, repo, branch, label, start=None):
         """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch

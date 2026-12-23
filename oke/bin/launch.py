@@ -436,6 +436,48 @@ def attach(name):
         raise work.WorkError("cannot attach %s: %s" % (name, e))
 
 
+def _main_of(repo):
+    return runtime_herdr.main_checkout(repo) or repo
+
+
+def _close_spares(record):
+    """Close the idle shells left of the repository workspaces opened for this repository's sessions: every record's,
+    for herdr refuses one while another of its worktree workspaces is open, so a later close takes it. Returns
+    (whether one was closed, lines to tell the person)."""
+    if record.get("runtime") != "herdr" or not record.get("repo"):
+        return False, []
+    folder = _main_of(record["repo"])
+    spares = {}  # pane -> the names of the records that keep it
+    for name, other in work.load_work()["sessions"].items():
+        tree = other.get("worktree") if isinstance(other, dict) else None
+        if (isinstance(tree, dict) and tree.get("spare") and other.get("runtime") == "herdr" and other.get("repo")
+                and runtime_herdr.norm_path(_main_of(other["repo"])) == runtime_herdr.norm_path(folder)):
+            spares.setdefault(tree["spare"], []).append(name)
+    closed, lines, forget = False, [], []
+    for pane, names in sorted(spares.items()):
+        try:
+            state = runtime_herdr.HerdrRuntime().clear_spare(pane, folder)
+        except (HerdrError, OSError, ValueError, AttributeError) as e:
+            lines.append("could not look at the shell left in %s (pane %s): %s" % (folder, pane, e))
+            continue
+        if state == "busy":
+            lines.append("left the shell in %s (pane %s): it is not at an empty prompt, so a command may be running "
+                         "in it." % (folder, pane))
+        closed = closed or state == "closed"
+        # "gone" asked from outside herdr may be another herdr server's answer: the record keeps it
+        if state == "closed" or state == "gone" and os.environ.get("HERDR_ENV") == "1":
+            forget += [(n, pane) for n in names]
+    if forget:
+        with core.locked("work"):
+            data = work.load_work()
+            for name, pane in forget:
+                tree = (data["sessions"].get(name) or {}).get("worktree")
+                if isinstance(tree, dict) and tree.get("spare") == pane:
+                    tree["spare"] = None
+            work.save_work(data)
+    return closed, lines
+
+
 def close(name):
     """Close the session's place; returns what to tell the person."""
     record = work.get_session(work.load_work(), name)
@@ -444,7 +486,9 @@ def close(name):
     agent = find_live_or_refuse(record, name, "nothing was closed; try again")
     pane = adopted_pane(record, name)  # refuses an adopted record without one, running or not
     if agent is None:
-        return "%s is not running: nothing was closed." % name
+        closed, lines = _close_spares(record)
+        done = "closed the empty shell left in %s." % _main_of(record["repo"]) if closed else "nothing was closed."
+        return "\n".join(["%s is not running: %s" % (name, done)] + lines)
     place = agent.get("pane_id")
     if record.get("runtime") == "herdr":
         place = _herdr_pane(record, name)
@@ -454,4 +498,4 @@ def close(name):
         runtime_named(record.get("runtime")).close(place)
     except HerdrError as e:
         raise work.WorkError("cannot close %s: %s" % (name, e))
-    return "closed %s." % name
+    return "\n".join(["closed %s." % name] + _close_spares(record)[1])

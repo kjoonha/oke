@@ -913,6 +913,116 @@ class TestAttachClose(LaunchBase):
         self.assertEqual(self.pane_closes(), [["pane", "close", "p1"]])
 
 
+class TestCloseSpare(LaunchBase):
+    """The shell of a repository workspace opened for a session (worktree.spare)."""
+
+    def setUp(self):
+        super(TestCloseSpare, self).setUp()
+        self.repo = self.git_repo("r")
+
+    def record(self, name, spare=None, repo=None):
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"][name] = work.new_record(data, agent=name, runtime="herdr", session="s-" + name,
+                                                     repo=repo or self.repo, worktree={"spare": spare})
+            work.save_work(data)
+
+    def herdr(self, running=("a",), screen="PS C:\\r> ", cwd=None, refuse=None):
+        """herdr with the sessions `running` and shell w0:p1 in the repository showing `screen`."""
+        agents = [{"name": n, "pane_id": "p-" + n} for n in running]
+        ok = lambda result: [{"stdout": json.dumps({"result": result})}]
+        closed = ok({})
+        if refuse:
+            closed = [{"stderr": json.dumps({"error": {"code": refuse, "message": "no"}}), "exit": 1}]
+        self.fake_herdr({"agent list": ok({"agents": agents}), "pane close": ok({}), "pane close w0:p1": closed,
+                         "pane get": ok({"pane": {"cwd": cwd or self.repo}}),
+                         "pane read": [{"stdout": screen + "\n\n"}]})
+
+    def spare_closes(self):
+        return self.herdr_calls().count(["pane", "close", "w0:p1"])
+
+    def spare_of(self, name):
+        return work.load_work()["sessions"][name]["worktree"]["spare"]
+
+    def test_at_prompt(self):
+        at = launch.runtime_herdr.at_prompt
+        for screen in (u"PS C:\\r> \n\n", u"hello\nu@h:~$ ", u"\u276f", u"root# ", u"host% "):
+            self.assertTrue(at(screen), screen)
+        for screen in (u"PS C:\\r> npm start", u"Downloading 45%", u"Listening on port 80", u"", u" \n"):
+            self.assertFalse(at(screen), screen)
+
+    def test_close_closes_the_idle_spare_and_forgets_it(self):
+        self.record("a", "w0:p1")
+        self.herdr()
+        self.assertEqual(launch.close("a"), "closed a.")
+        calls = self.herdr_calls()
+        self.assertLess(calls.index(["pane", "close", "p-a"]), calls.index(["pane", "close", "w0:p1"]))
+        self.assertIsNone(self.spare_of("a"))
+
+    def test_close_keeps_a_busy_spare_and_says_so(self):
+        self.record("a", "w0:p1")
+        self.herdr(screen="PS C:\\r> npm start")
+        text = launch.close("a")
+        self.assertTrue(text.startswith("closed a.\n"), text)
+        self.assertIn("w0:p1", text)
+        self.assertIn("command may be running", text)
+        self.assertEqual(self.spare_closes(), 0)
+        self.assertEqual(self.spare_of("a"), "w0:p1")
+
+    def test_a_spare_herdr_refuses_to_close_is_quiet_and_kept(self):
+        self.record("a", "w0:p1")
+        self.herdr(refuse="confirmation_required")
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertEqual(self.spare_closes(), 1)
+        self.assertEqual(self.spare_of("a"), "w0:p1")
+
+    def test_a_spare_the_user_moved_elsewhere_stays(self):
+        self.record("a", "w0:p1")
+        self.herdr(cwd=self.path("elsewhere"))
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertEqual(self.spare_closes(), 0)
+
+    def test_a_later_close_takes_an_earlier_records_spare(self):
+        self.record("first", "w0:p1")
+        self.record("a")
+        self.herdr()
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertEqual(self.spare_closes(), 1)
+        self.assertIsNone(self.spare_of("first"))
+
+    def test_close_never_takes_another_repositorys_spare(self):
+        self.record("other", "w0:p1", repo=self.git_repo("r2"))
+        self.record("a")
+        self.herdr(cwd=self.path("r2"))
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertEqual(self.spare_closes(), 0)
+
+    def test_closing_an_ended_session_still_closes_the_spare(self):
+        self.record("a", "w0:p1")
+        self.herdr(running=())
+        self.assertEqual(launch.close("a"), "a is not running: closed the empty shell left in %s." % self.repo)
+        self.assertEqual(self.spare_closes(), 1)
+
+    def test_a_spare_gone_is_forgotten_only_when_asked_from_inside(self):
+        for inside, left in ((False, "w0:p1"), (True, None)):
+            self.record("a", "w0:p1")
+            self.herdr(running=())
+            self.fake_herdr({"agent list": [{"stdout": json.dumps({"result": {"agents": []}})}], "pane get": [{"stderr": json.dumps({"error": {"code": "pane_not_found",
+                                                                            "message": "no"}}), "exit": 1}]})
+            if not inside:
+                del os.environ["HERDR_ENV"]
+            self.assertEqual(launch.close("a"), "a is not running: nothing was closed.")
+            self.assertEqual(self.spare_of("a"), left)
+
+    def test_close_says_when_herdr_cannot_be_asked_for_the_spare(self):
+        self.record("a", "w0:p1")
+        os.environ["OKE_HERDR"] = json.dumps(["no-such-program-oke"])
+        text = launch.close("a")
+        self.assertTrue(text.startswith("a is not running: nothing was closed.\n"), text)
+        self.assertIn("could not look at the shell", text)
+        self.assertEqual(self.spare_of("a"), "w0:p1")
+
+
 class TestLockHold(LaunchBase):
     def test_the_slow_look_runs_outside_the_work_lock(self):
         held = []
