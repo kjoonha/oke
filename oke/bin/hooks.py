@@ -62,6 +62,12 @@ def _absolute(path, windows):
     return path.startswith("/")
 
 
+def _as_named(path, windows):
+    """`path` for the file system: unlike core.normalize_path it keeps the letters' case (str.lower() does not fold
+    case as the file system does) and, off Windows, a `\\` in a name."""
+    return core.native_path(path.replace("\\", "/"), True) if windows else path
+
+
 def outside_worktree(tool_name, tool_input, root, windows=None, cwd=None):
     """Whether a file tool reaches outside `root`, by the path as written or by where its links (symlinks, junctions)
     land; a relative path is read from `cwd`, the session's folder (else `root`). Bash and other tools are the
@@ -85,8 +91,11 @@ def outside_worktree(tool_name, tool_input, root, windows=None, cwd=None):
         # links can be followed only on the system the paths belong to. Both readings: a tool may drop `..` before
         # it opens the path, while the system follows a link first and then goes up (not on Windows).
         if windows == (os.name == "nt"):
-            real = runtime_herdr.norm_path(root)
-            if not all(runtime_herdr.path_inside(q, real) for q in (p, short)):
+            full = _as_named(value, windows)
+            if not _absolute(core.normalize_path(value, windows), windows):
+                full = _as_named(cwd or root, windows).rstrip("/") + "/" + full
+            real = runtime_herdr.norm_path(_as_named(root, windows))
+            if not all(runtime_herdr.path_inside(q, real) for q in (full, posixpath.normpath(full))):
                 return True
     return False
 

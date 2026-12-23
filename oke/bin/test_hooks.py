@@ -354,6 +354,20 @@ class TestPermission(HookBase):
             self.skipTest("no right to make a file symlink")
         self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "f.txt"}, self.root))
 
+    def test_a_link_whose_name_lower_would_change_is_still_outside(self):
+        other = self.path("elsewhere")
+        os.makedirs(other)
+        name = u"\u212alink"  # KELVIN SIGN: str.lower() gives "k", which names no file on disk
+        self.folder_link(other, os.path.join(self.root, name))
+        self.assertTrue(hooks.outside_worktree("Write", {"file_path": os.path.join(name, "a.txt")}, self.root))
+
+    @unittest.skipIf(os.name == "nt", "a backslash separates folders on Windows")
+    def test_a_link_with_a_backslash_in_its_name_is_still_outside(self):
+        target = self.path("secret.txt")
+        io.open(target, "w").close()
+        os.symlink(target, os.path.join(self.root, "a\\b"))
+        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "a\\b"}, self.root))
+
     def test_links_that_stay_in_the_worktree_stay_inside(self):
         real = os.path.join(self.root, "real")
         os.makedirs(real)
