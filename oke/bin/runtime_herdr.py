@@ -528,13 +528,15 @@ class HerdrRuntime(object):
                 made.append(pane)
         return reply_field(got, "workspace", "workspace_id")
 
-    def open_worktree(self, root, path, label):
+    def open_worktree(self, root, path, label, cwd=None):
         """Show the linked worktree at `path` of the repository at `root` under the repository's workspace:
         a new tab named `label` in the workspace already showing it (the user's, maybe: `worktree open`
         would rename it), else its own worktree workspace named `label`, which herdr shows under the
         repository's. A worktree herdr will not open there: a tab in the repository's workspace.
         Returns id (that tab or workspace: what OKe closes with the session), place (its first pane), and spare:
-        the shell pane of a repository workspace opened for it, which OKe closes with the session (close_spare)."""
+        the shell pane of a repository workspace opened for it, which OKe closes with the session (close_spare).
+        `cwd`: the folder in the worktree the first pane is to be in, when not its top."""
+        cwd = cwd or path
         workspaces = herdr("workspace", "list").get("workspaces", [])
         fresh = []
         ws = self.repo_space(root, workspaces, fresh)
@@ -552,10 +554,17 @@ class HerdrRuntime(object):
                 made = herdr_or(None, "worktree", "open", "--workspace", ws, "--path", path, "--label", label,
                                 "--no-focus")
                 if made and not made.get("already_open"):
-                    return dict({"id": reply_field(made, "workspace", "workspace_id"),
-                                 "place": self.first_tab(made, label)}, **spare)
+                    wid = reply_field(made, "workspace", "workspace_id")
+                    if norm_path(cwd) == want:
+                        return dict({"id": wid, "place": self.first_tab(made, label)}, **spare)
+                    # herdr opens a worktree's workspace at its top only: a tab in `cwd`, then that shell goes
+                    top_pane = reply_field(made, "root_pane", "pane_id")
+                    place = reply_field(herdr("tab", "create", "--workspace", wid, "--cwd", cwd, "--label", label,
+                                              "--no-focus"), "root_pane", "pane_id")
+                    herdr_or(None, "pane", "close", top_pane)
+                    return dict({"id": wid, "place": place}, **spare)
                 open_ws = (made or {}).get("workspace", {}).get("workspace_id")
-        made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", path, "--label", label, "--no-focus")
+        made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", cwd, "--label", label, "--no-focus")
         return dict({"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")},
                     **spare)
 
@@ -571,18 +580,19 @@ class HerdrRuntime(object):
             return False
         return herdr_or(False, "pane", "close", pane) is not False
 
-    def worktree_create(self, repo, branch, label, start=None):
+    def worktree_create(self, repo, branch, label, start=None, sub=""):
         """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch
         starts at `start`, else HEAD; a worktree already there on `branch` is reused) and
         show it under the workspace of the repository's main checkout, opening that workspace first
-        when there is none (open_worktree). Returns id (the tab, or the workspace: to close it), path, place (its first pane)."""
+        when there is none (open_worktree). Returns id (the tab, or the workspace: to close it), path,
+        place (its first pane, in folder `sub` of the worktree)."""
         top = toplevel(repo)
         path = checkout_of(repo, branch)  # reused wherever it is
         if path is None:
             path = worktree_folder(top, branch)
             git_worktree_add(repo, path, branch, start)
             mark_group(os.path.dirname(path), top)
-        out = self.open_worktree(main_checkout(top) or top, path, label)
+        out = self.open_worktree(main_checkout(top) or top, path, label, os.path.join(path, sub) if sub else path)
         out["path"] = path
         return out
 

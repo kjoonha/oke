@@ -19,7 +19,8 @@ class FakeRuntime(object):
         self.calls = []
         self.cwd_of = cwd_of
 
-    def worktree_create(self, repo, branch, label, start=None):
+    def worktree_create(self, repo, branch, label, start=None, sub=""):
+        self.sub = sub
         self.calls.append(("worktree_create", repo, branch, label, start))
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
         launch.runtime_herdr.git_worktree_add(repo, path, branch, start)
@@ -343,6 +344,88 @@ class TestStart(LaunchBase):
         self.assertEqual(calls[0][1], rec["worktree"]["path"])
         self.assertIn(os.path.join(".claude", "worktrees", "oke-a"), rec["worktree"]["path"])
 
+    def subfolder_repo(self):
+        repo = self.git_repo("r")
+        sub = os.path.join(repo, "apps", "web")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "f.txt"), "w") as f:
+            f.write("x")
+        self.git(repo, "add", "apps")
+        self.git(repo, "commit", "-qm", "web")
+        return repo, sub
+
+    def test_start_from_a_subfolder_starts_in_that_subfolder_of_the_worktree(self):
+        repo, sub = self.subfolder_repo()
+        rec = launch.start("a", "r", path=sub)
+        there = os.path.join(rec["worktree"]["path"], "apps", "web")
+        self.assertEqual(rec["cwd"], there)
+        call = self.rt.calls[0]
+        self.assertEqual(call[0], "worktree_create")
+        self.assertEqual(self.rt.sub, os.path.join("apps", "web"))
+        prompt = self.rt.started()[4]
+        self.assertIn("- You work in %s, the folder apps/web of this git worktree (branch oke/a, from %s)."
+                      % (there, self.base(repo)), prompt)
+
+    def test_a_subfolder_the_worktree_would_not_have_is_refused_before_anything_is_made(self):
+        repo = self.git_repo("r")
+        sub = os.path.join(repo, "scratch")  # never committed
+        os.makedirs(sub)
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "r", path=sub)
+        self.assertIn("scratch", str(cm.exception))
+        self.assertIn("--worktree here", str(cm.exception))
+        self.assertEqual(self.rt.calls, [])
+        self.assertEqual(work.load_work()["sessions"], {})
+        self.assertNotEqual(launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet",
+                                                     "refs/heads/oke/a")[0], 0)
+
+    def test_start_bg_from_a_subfolder(self):
+        launch.choose_runtime = self._choose
+        repo, sub = self.subfolder_repo()
+        places = []
+
+        def fake_start(self_, name, place, argv, prompt, trusted, registered=lambda: None):
+            places.append(place)
+            registered()
+            return {"pane_id": "id-1", "name": name}
+        orig = launch.runtime_bg.BgRuntime.start
+        launch.runtime_bg.BgRuntime.start = fake_start
+        self.addCleanup(setattr, launch.runtime_bg.BgRuntime, "start", orig)
+        rec = launch.start("a", "r", path=sub)
+        self.assertEqual(places, [os.path.join(rec["worktree"]["path"], "apps", "web")])
+
+    def herdr_opens(self, tab):
+        ok = lambda result: [{"stdout": json.dumps({"id": "x", "result": result})}]
+        self.fake_herdr({
+            "workspace list": ok({"workspaces": [{"workspace_id": "w1",
+                                                  "worktree": {"checkout_path": self.path("r")}}]}),
+            "worktree list": ok({"worktrees": []}),
+            "worktree open": ok({"workspace": {"workspace_id": "w2"},
+                                 "root_pane": {"pane_id": "w2:p1", "tab_id": "w2:t1"}}),
+            "tab rename": ok({}), "tab create": tab, "pane close": ok({})})
+
+    def herdr_calls(self):
+        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def test_herdr_opens_the_session_pane_in_the_subfolder(self):
+        repo, sub = self.subfolder_repo()
+        self.herdr_opens([{"stdout": json.dumps({"result": {"root_pane": {"pane_id": "w2:p2"},
+                                                            "tab": {"tab_id": "w2:t2"}}})}])
+        folder = os.path.join(self.path("wts"), "oke-a")
+        orig = launch.runtime_herdr.worktree_folder
+        launch.runtime_herdr.worktree_folder = lambda repo_, branch: folder
+        self.addCleanup(setattr, launch.runtime_herdr, "worktree_folder", orig)
+        made = launch.runtime_herdr.HerdrRuntime().worktree_create(repo, "oke/a", "a",
+                                                                   sub=os.path.join("apps", "web"))
+        self.assertEqual((made["id"], made["place"], made["path"]), ("w2", "w2:p2", folder))
+        calls = self.herdr_calls()
+        tab = [c for c in calls if c[:2] == ["tab", "create"]][0]
+        self.assertEqual(tab[tab.index("--cwd") + 1], os.path.join(folder, "apps", "web"))
+        self.assertEqual(tab[tab.index("--workspace") + 1], "w2")
+        # the shell herdr opened at the top goes, once the session's own tab holds the workspace
+        self.assertGreater(calls.index(["pane", "close", "w2:p1"]), calls.index(tab))
+
     def test_start_refuses_taken_name(self):
         repo = self.git_repo("r")
         launch.start("a", "r", path=repo)
@@ -435,7 +518,7 @@ class TestStart(LaunchBase):
         self.git(mine, "add", "wip.txt")
         self.git(mine, "commit", "-q", "-m", "wip")
 
-        def reuse(repo_, branch, label, start=None):
+        def reuse(repo_, branch, label, start=None, sub=""):
             path = launch.runtime_herdr.checkout_of(repo_, branch)  # as HerdrRuntime does
             return {"id": "wt-" + label, "path": path, "place": "pane-wt"}
         self.rt.worktree_create = reuse

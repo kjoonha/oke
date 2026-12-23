@@ -207,7 +207,7 @@ class BgRuntime(object):
         """A work session's background session runs in its folder (`session`: {"name", "cwd", "git"})."""
         return session["cwd"]
 
-    def worktree_create(self, repo, branch, label, start=None):
+    def worktree_create(self, repo, branch, label, start=None, sub=""):
         """A worktree inside the repository: a folder in a trusted folder is trusted,
         so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD)."""
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
@@ -228,7 +228,7 @@ class BgRuntime(object):
                 os.makedirs(os.path.dirname(exclude))
             with io.open(exclude, "a", encoding="utf-8", newline="\n") as f:
                 f.write(u"\n%s\n" % line)
-        return {"id": path, "path": path, "place": path}
+        return {"id": path, "path": path, "place": os.path.join(path, sub) if sub else path}
 
     def worktree_places(self, repo, path, own=()):
         return []  # no tabs or workspaces: the folder is all there is

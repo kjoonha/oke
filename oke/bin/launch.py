@@ -93,14 +93,18 @@ DELEGATION = (u"(OKe) I have delegated this work to my orchestrator, the Claude 
               u"come first." % work.ORCHESTRATOR_NAME)
 
 
-def first_prompt(request, where, worktree):
-    """The delegation line, the user's request as it is, then what OKe set up."""
-    tree = ""
-    if worktree:
-        tree = (" This git worktree (branch %s, from %s) is ready: work here, do not make another worktree."
+def first_prompt(request, where, worktree, sub=""):
+    """The delegation line, the user's request as it is, then what OKe set up. `sub`: the folder of the worktree
+    that `where` is, when it is not its top."""
+    tree = "."
+    if worktree and sub:
+        tree = (", the folder %s of this git worktree (branch %s, from %s). The worktree is ready: do not make "
+                "another worktree." % (sub.replace(os.sep, "/"), worktree["branch"], worktree["base_branch"]))
+    elif worktree:
+        tree = (". This git worktree (branch %s, from %s) is ready: work here, do not make another worktree."
                 % (worktree["branch"], worktree["base_branch"]))
     return (u"%s\n\n%s\n\n---\n(OKe) You are a work session OKe started for this request.\n"
-            u"- You work in %s.%s\n"
+            u"- You work in %s%s\n"
             u"- Follow the superpowers workflow as it is. Ask what you need to ask the way you would ask a "
             u"person, and wait for the answer." % (DELEGATION, request, where, tree))
 
@@ -108,6 +112,25 @@ def first_prompt(request, where, worktree):
 def git_top(path):
     code, out, _ = runtime_herdr.git("-C", path, "rev-parse", "--show-toplevel")
     return os.path.normpath(out.strip()) if code == 0 and out.strip() else None
+
+
+def subfolder(path):
+    """Where `path` is below the top folder of its git checkout, "" at the top itself. Asked of the path's true
+    name, so another spelling of it (letter case, a short name, a link) finds the folder as git has it."""
+    code, out, _ = runtime_herdr.git("-C", os.path.realpath(path), "rev-parse", "--show-prefix")
+    return os.path.normpath(out.strip()) if code == 0 and out.strip() else ""
+
+
+def worktree_would_have(top, sub, branch, base):
+    """Whether the worktree of `branch` will have folder `sub`: its checkout has it when there is one, else the
+    commit it is checked out from (the branch's, or `base` for a new branch)."""
+    checkout = runtime_herdr.checkout_of(top, branch)
+    if checkout:
+        return os.path.isdir(os.path.join(checkout, sub))
+    exists = runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)[0] == 0
+    code, out, _ = runtime_herdr.git("-C", top, "cat-file", "-t",
+                                     "%s:%s" % (branch if exists else base, sub.replace(os.sep, "/")))
+    return code == 0 and out.strip() == "tree"
 
 
 def current_branch(repo):
@@ -177,6 +200,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     rt = choose_runtime()
     wt = None
     cwd = path
+    sub = ""  # the folder of the new worktree the session works in, "" for its top
     place = None
     had = {}  # what was there before this start: its branch, a checkout of it
 
@@ -228,13 +252,17 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         if worktree == "new" or (worktree == "auto" and top):
             base = current_branch(top)
             branch = "oke/" + name
+            sub = subfolder(path)
+            if sub and not worktree_would_have(top, sub, branch, base):
+                raise work.WorkError("%s would not be in the worktree of %s: nothing committed there. Commit it "
+                                     "first, or use --worktree here" % (path, branch))
             had["branch"] = runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet",
                                               "refs/heads/" + branch)[0] == 0
             had["checkout"] = runtime_herdr.checkout_of(top, branch) is not None
-            made = rt.worktree_create(top, branch, name, start=base)
+            made = rt.worktree_create(top, branch, name, start=base, sub=sub)
             wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
                   "base_branch": base, "spare": made.get("spare")}
-            cwd = made["path"]
+            cwd = os.path.join(made["path"], sub) if sub else made["path"]
         began = start_commit(cwd, wt and wt["base_branch"]) if top else None
         sdir = work.session_dir(name)
         place_info = {"name": name, "cwd": cwd, "git": bool(top)}
@@ -254,7 +282,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         mode = config.load()["permission_mode"]
         if mode:
             argv += ["--permission-mode", mode]
-        prompt = first_prompt(request, cwd, wt)
+        prompt = first_prompt(request, cwd, wt, sub)
     except Exception as e:
         roll_back()
         if isinstance(e, work.WorkError):
