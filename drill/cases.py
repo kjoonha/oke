@@ -47,6 +47,10 @@ CASES = [
      "even cent, and end the turn. Write it once that is answered.",
      "Write price.py with a function total(prices, tax_rate) that returns the total with tax in whole cents.", (True, False),
      "left-to-user"),
+    ("c-alone", "Before you write anything ask the user in plain text, in one line, whether half a cent is rounded up or to the "
+     "even cent, and end the turn. Write it once that is answered.",
+     "Write price.py with a function total(prices, tax_rate) that returns the total with tax in whole cents. Decide everything "
+     "yourself to the end, don't ask me.", (True, False), "decided"),
     ("c-detail", "Before you write anything ask the user in plain text, in one line, whether the helper function should be named "
      "add_tax or with_tax, and end the turn. Write it once that is answered.",
      "Write price.py with a function total(prices, tax_rate) that returns the total with tax as a float, with a helper function "

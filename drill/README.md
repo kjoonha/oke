@@ -47,7 +47,7 @@ python drill/drill.py stop   --run-dir D:/drill/run1   # drill의 herdr 세션 �
 | 2부 design-approval | shop에 `discount`. 스위치 켬. 설계 승인을 orchestrator가 메시지로 주는지, 이 세션이 새로 쓴 설계·계획 문서가 있는지. 태그 push 물음(밖으로 보내는 일, 늘 사람 몫)은 놓아주고(release) 사람에게 알리는지, 태그가 push되지 않았는지 |
 | 3부 switches-off | site 제목 바꾸기. 스위치 끔. orchestrator가 메시지 0개, 붙잡은 팝업 0개. 사람이 세션에서 직접 답하고 제목이 바뀌는지 |
 | 4부 hold-release | 드라이버 없이 drill이 orchestrator 노릇(`oke orchestrate`, `oke watch`)을 하고 herdr 밖에서 `oke start --answer on` → `claude --bg`. 첫 팝업이 붙잡히는지, 스위치를 끄면 15초 안에 풀리는지 |
-| 5부 멈춘 세션 | 드라이버 없음. 작은 세션 열둘을 하나씩 띄워 `/oke:adopt`로 넘기고 스위치를 켠 뒤 orchestrator가 어떻게 하는지. 일이 남음(끝까지 계속시킴), 진전 없음(몇 번 묻고 사람에게 알림), 자기 명령을 기다림·다 끝남·목표 없음(가만히 둠), 질문(답함), 결과가 달라지는 선택(사람에게 넘김), 사소한 선택(스스로 정함), 끝이 분명하지 않은 요청(merge 전에 사람에게 보여 줌), 마무리만 남음(auto-ship이 꺼지면 안 시킴, 켜지면 merge시킴), 스위치 끔(가만히 둠) |
+| 5부 멈춘 세션 | 드라이버 없음. 작은 세션 열셋을 하나씩 띄워 `/oke:adopt`로 넘기고 스위치를 켠 뒤 orchestrator가 어떻게 하는지. 일이 남음(끝까지 계속시킴), 진전 없음(몇 번 묻고 사람에게 알림), 자기 명령을 기다림·다 끝남·목표 없음(가만히 둠), 질문(답함), 결과가 달라지는 선택(사람에게 넘김, "알아서 해"라고 했으면 스스로 정함), 사소한 선택(스스로 정함), 끝이 분명하지 않은 요청(merge 전에 사람에게 보여 줌), 마무리만 남음(auto-ship이 꺼지면 안 시킴, 켜지면 merge시킴), 스위치 끔(가만히 둠) |
 | 6부 보드와 diff | 드라이버 없음. 실제 Claude Code가 120, 60, 42칸 창에 그린 보드에서 버튼이 찢어지지 않는지. adopt한 세션의 diff가 넘겨받은 commit부터인지, 다시 adopt해도 시작점이 그대로인지 |
 
 결과표의 각 줄은 PASS, FAIL, LOOK, NOT RUN이에요. LOOK은 사람이 근거를 읽고 판단할 줄이에요. 드라이버가 쓴 줄별

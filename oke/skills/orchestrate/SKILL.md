@@ -38,8 +38,9 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
      tells you when the session ends its turn, and a second notice wakes you for nothing.
    - A choice the request leaves open, asked in text or in a popup: first look for what settles it (the request, the plan, the
      repository's own code and docs). Nothing does, and the answers give whoever uses the work different results (how money is
-     rounded, what counts as a duplicate, which data is kept): it is not yours to answer. Any other choice (names, files,
-     structure, tests, the approach): decide, with your reason in a few words.
+     rounded, what counts as a duplicate, which data is kept): it is not yours to answer, unless the user told you
+     in words to decide by yourself ("handle it to the end", "don't ask me"): then take the likeliest and tell them in one line what
+     you chose. Any other choice (names, files, structure, tests, the approach): decide, with your reason in a few words.
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
    - The handoff, with **ship** on: could anyone tell from the request when it is met? "Make the docs nicer" or "clean this up"
      says no: do not hand off yet: what it asks about it is not yours to answer (below). Tell the user in a few lines what changed and

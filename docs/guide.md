@@ -112,7 +112,7 @@ New sessions take the defaults (both off); change them, or one session's, at any
 
 **Two cases where it comes to you first, though the switch is on:**
 
-- a choice your request leaves open, that nothing in the repository settles, and that changes the results people get (how an amount is rounded, what counts as a duplicate). Other choices it makes itself; `oke decisions` lists them.
+- a choice your request leaves open, that nothing in the repository settles, and that changes the results people get (how an amount is rounded, what counts as a duplicate). Say "decide by yourself, don't ask me" with the job, and it takes the likeliest and tells you which. Other choices it always makes itself; `oke decisions` lists them.
 - the handoff of an open-ended request ("make the docs nicer"): it tells you what changed and asks before it merges. Tell it in words to merge without asking, and it does.
 
 **Always yours, whatever the switches say:**
