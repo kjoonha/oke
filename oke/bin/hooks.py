@@ -201,8 +201,8 @@ def session_start(hook_input, env):
     that went well. After /clear, the work record moves to the session's new id first."""
     if hook_input.get("source") == "clear":
         try:
-            work.carry_clear(env.get("CLAUDE_PID"), hook_input.get("session_id"))
-        except (work.WorkError, OSError) as e:  # the settings are still told
+            work.carry_clear(env.get("CLAUDE_PID"), hook_input.get("session_id"), env.get("OKE_WORK"))
+        except (work.WorkError, core.LockError, OSError) as e:  # the settings are still told
             sys.stderr.write(u"oke hook: the session was not carried over /clear: %s\n" % e)
     wrong = config.problems()
     return {"systemMessage": u"\n".join(wrong)} if wrong else None

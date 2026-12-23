@@ -87,7 +87,7 @@ The first word is the name; the rest is an optional note for the orchestrator. T
 - The session's name changes to `<name>`. Switches start at the defaults (both off).
 - It does not change the flow the session was in.
 
-`/clear` keeps the session adopted: the band, the switches and held popups go on under its new id (Claude Code 2.1.214 or later; a session `oke start` made is kept the same way). One thing does not carry over: `/clear` empties the conversation, and with it your line that the orchestrator speaks for you, so the session may not take the orchestrator's messages as your word. OKe does not type that line for you: in an adopted session, `/oke:adopt <name>` says it again (and writes `request.md` anew from what you typed since the `/clear`); in a session `oke start` made, say it in your own words. A session that still runs keeps the name it was adopted under; another name is refused.
+`/clear` keeps the session adopted: the band, the switches and held popups go on under its new id (Claude Code 2.1.214 or later; a session `oke start` made is kept the same way). One thing does not carry over: `/clear` empties the conversation, and with it your line that the orchestrator speaks for you, so the session may not take the orchestrator's messages as your word. OKe does not type that line for you: in an adopted session, `/oke:adopt <name>` says it again (it writes `request.md` anew from what you typed since the `/clear`, so give your note again with it); in a session `oke start` made, say it in your own words. A session that still runs keeps the name it was adopted under; another name is refused.
 
 An adopted session cannot become the orchestrator: `/oke:orchestrate` in it is refused until you release it (`oke release <name>`).
 

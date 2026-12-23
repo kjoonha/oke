@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import os
@@ -582,6 +583,50 @@ class TestClear(WorkBase):
         self.clear("old", "new")
         self.assertEqual(launch.attach("a"), "claude attach id-new")
         self.assertEqual(launch.close("a"), "closed a.")
+
+
+    def test_resuming_the_cleared_conversation_is_still_the_started_session(self):
+        self.put("w1", "old")
+        self.clear("old", "new", OKE_WORK="w1")
+        self.assertEqual(work.caller({"OKE_WORK": "w1"}, {"session_id": "old"}), ("work", "w1"))
+        self.assertTrue(work.still_started(work.load_work(), "w1", "old"))
+        adopt.release_session("w1")  # released: neither conversation is w1's any more
+        self.put("w1", "other")
+        for sid in ("old", "new"):
+            self.assertEqual(work.caller({"OKE_WORK": "w1"}, {"session_id": sid}), (None, None))
+
+    def test_a_released_session_stays_released(self):
+        self.put("w1", "old")
+        adopt.release_session("w1")
+        self.clear("old", "new", OKE_WORK="w1")
+        self.clear("new", "newer", OKE_WORK="w1")
+        self.put("w1", "other")  # the old name, now another session's
+        self.assertEqual(work.caller({"OKE_WORK": "w1"}, {"session_id": "newer"}), (None, None))
+        self.assertEqual(self.ids(), {"w1": "other"})
+
+    def test_a_busy_lock_is_said_and_the_settings_still_told(self):
+        def busy(*args):
+            raise core.LockError("work")
+        self.addCleanup(setattr, work, "carry_clear", work.carry_clear)
+        work.carry_clear = busy
+        with io.open(os.path.join(self.home, "config.json"), "w") as f:
+            f.write(u"{")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got = hooks.session_start({"source": "clear", "session_id": "new"}, {"CLAUDE_PID": "1"})
+        self.assertIn("not carried", err.getvalue())
+        self.assertTrue(got["systemMessage"])
+
+    def test_without_oke_home_the_home_is_the_one_python_takes(self):
+        unix, windows = self.path("unix"), self.path("windows")
+        for folder in (unix, windows):
+            os.makedirs(os.path.join(folder, ".oke"))
+        script = os.path.join(os.path.dirname(os.path.abspath(hooks.__file__)), "clear-end")
+        for system, home, pid in (("", unix, "1"), ("Windows_NT", windows, "2")):
+            env = dict(os.environ, HOME=unix, USERPROFILE=windows, OS=system, CLAUDE_PID=pid)
+            env.pop("OKE_HOME")
+            subprocess.run([shutil.which("sh"), script], input=b"{}", env=env, check=True)
+            self.assertEqual(os.listdir(os.path.join(home, ".oke", "clear")), [pid])
 
 
 class TestHooksJson(unittest.TestCase):

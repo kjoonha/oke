@@ -158,7 +158,9 @@ def release_session(name):
         row = watch.row_of(record, watch.agent_rows())
     except work.LookError:
         row = None  # what runs is unknown: the record's own session id
-    work.log_release(name, [record.get("session"), watch.session_id(record, row)])
+    let_go = work.released_sessions(name, cleared=False)
+    cleared = [i for i in work.released_sessions(name) if i not in let_go]  # released now too
+    work.log_release(name, [record.get("session"), watch.session_id(record, row)] + cleared)
     diff.clear_copies(name)
     released = 0
     for ask in held.pending_asks(name):

@@ -167,7 +167,7 @@ def still_started(data, started_as, sid):
     after a release): that record is there, and this session was not the one released from the name."""
     record = data["sessions"].get(started_as)
     return (isinstance(record, dict) and not record.get("adopted")
-            and sid not in released_sessions(started_as))
+            and sid not in released_sessions(started_as, cleared=False))
 
 
 def caller(env, hook_input):
@@ -183,7 +183,7 @@ def caller(env, hook_input):
     orch = data.get("orchestrator")
     if sid and isinstance(orch, dict) and orch.get("session") == sid:
         return "orchestrator", None
-    if name and sid not in released_sessions(name):
+    if name and sid not in released_sessions(name, cleared=False):
         return "work", name
     return None, None
 
@@ -191,9 +191,10 @@ def caller(env, hook_input):
 CLEAR_FRESH = 60  # seconds: the SessionStart of a /clear follows its SessionEnd at once; a file older is not its
 
 
-def carry_clear(pid, sid):
+def carry_clear(pid, sid, started_as=None):
     """Move the work record of the session Claude Code process `pid` just cleared to its new id `sid`. bin/clear-end
-    kept the old id at SessionEnd; without that file, or with a stale or broken one, nothing changes."""
+    kept the old id at SessionEnd; without that file, or with a stale or broken one, nothing changes. A session
+    released from `started_as` (its OKE_WORK) stays released under the new id."""
     if not sid or not (pid or "").isdigit():
         return
     path = os.path.join(core.oke_home(), "clear", pid)
@@ -206,6 +207,8 @@ def carry_clear(pid, sid):
         return
     if not fresh or not isinstance(old, str) or not old:
         return
+    if started_as and NAME.match(started_as) and old in released_sessions(started_as, cleared=False):
+        log_release(started_as, [sid])
     import watch
     with core.locked("work"):
         data = load_work()
@@ -218,7 +221,7 @@ def carry_clear(pid, sid):
             record["undelivered"] = None  # it reached the session, whose new transcript is empty
         record["session"] = sid
         save_work(data)
-    log_release(name, [old])  # `oke decisions` still reads what was said before the /clear
+    log_release(name, [old], cleared=True)  # `oke decisions` still reads what was said before the /clear
 
 
 def row_live(row):
@@ -311,10 +314,12 @@ def log_entries(name):
     return out
 
 
-def log_release(name, ids):
-    """Keep the session ids of a session being released: its record, which names them, is about to be deleted."""
+def log_release(name, ids, cleared=False):
+    """Keep the session ids of a session being released: its record, which names them, is about to be deleted.
+    `cleared`: an id a /clear left behind: not released, the person may /resume it."""
     at = _now()
-    lines = u"".join(json.dumps({"at": at, "session": i}) + u"\n" for i in dict.fromkeys(ids) if i)
+    mark = {"cleared": True} if cleared else {}
+    lines = u"".join(json.dumps(dict({"at": at, "session": i}, **mark)) + u"\n" for i in dict.fromkeys(ids) if i)
     with core.locked("work"):
         os.makedirs(session_dir(name), exist_ok=True)
         with io.open(os.path.join(session_dir(name), "released.jsonl"), "a+b") as f:
@@ -325,8 +330,9 @@ def log_release(name, ids):
             f.write(lines.encode("utf-8"))
 
 
-def released_sessions(name):
-    """The session ids kept by each release of `name`, oldest first, each once; a broken line is skipped."""
+def released_sessions(name, cleared=True):
+    """The session ids kept for `name`, oldest first, each once; a broken line is skipped. Not `cleared`: only those
+    let go, without the ones a /clear left behind."""
     out = []
     try:
         with io.open(os.path.join(session_dir(name), "released.jsonl"), encoding="utf-8-sig", errors="replace") as f:
@@ -335,10 +341,11 @@ def released_sessions(name):
         return out
     for line in kept:
         try:
-            sid = json.loads(line)["session"]
+            e = json.loads(line)
+            sid = e["session"]
         except (ValueError, KeyError, TypeError):
             continue
-        if isinstance(sid, str) and sid not in out:
+        if isinstance(sid, str) and sid not in out and (cleared or not e.get("cleared")):
             out.append(sid)
     return out
 
