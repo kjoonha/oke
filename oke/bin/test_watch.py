@@ -11,7 +11,7 @@ import held
 import runtime_bg
 import watch
 import work
-from test_transcript import assistant, text
+from test_transcript import assistant, peer, text
 from worktestutil import WorkBase, row
 
 
@@ -35,6 +35,14 @@ class WatchBase(WorkBase):
                                                      ship=ship, **dict({"runtime": "bg"}, **fields))
             data["orchestrator"] = {"session": "s-o"}
             work.save_work(data)
+
+
+    def transcript(self, sid, entries):
+        folder = os.path.join(self.conf, "projects", "C--w")
+        os.makedirs(folder, exist_ok=True)
+        with io.open(os.path.join(folder, sid + ".jsonl"), "w", encoding="utf-8") as f:
+            for e in entries:
+                f.write(json.dumps(e, ensure_ascii=False) + u"\n")
 
 
 class TestPoll(WatchBase):
@@ -84,6 +92,53 @@ class TestPoll(WatchBase):
         second = held.open_ask("a", "permission", {"tool_name": "Write"})
         self.assertEqual(self.poll([live("a", "s-a", "waiting", "permission prompt")]),
                          ["a: waiting (permission prompt), held permission %s" % second])
+
+    def test_a_turn_too_short_to_be_seen_busy(self):
+        # the orchestrator asks for no notice of its own: the watch must not miss an answer given between two looks
+        idle, said = [live("a", "s-a", "idle")], [assistant("m1", text("A or B?"))]
+        self.session("a")
+        self.transcript("s-a", said)
+        self.assertEqual(self.poll(idle), ["a: idle (turn ended)"])
+        said.append(peer("oke-orchestrator", "A."))
+        self.transcript("s-a", said)
+        self.assertEqual(self.poll(idle), [])  # it has not answered yet
+        said.append(assistant("m2", text("Done.")))
+        self.transcript("s-a", said)
+        self.assertEqual(watch.poll(self.seen, error="gone"), [])
+        self.assertEqual(self.poll(idle), ["a: idle (turn ended)"])
+        self.assertEqual(self.poll(idle), [])
+        said.append(assistant("m3", text("One more word.")))
+        self.transcript("s-a", said)
+        self.assertEqual(self.poll(idle), [])
+
+    def test_a_turn_seen_busy_is_announced_once(self):
+        said = [assistant("m1", text("A or B?"))]
+        self.session("a")
+        self.transcript("s-a", said)
+        self.poll([live("a", "s-a", "idle")])
+        self.transcript("s-a", said + [peer("oke-orchestrator", "A.")])
+        self.assertEqual(self.poll([live("a", "s-a", "busy")]), [])
+        self.transcript("s-a", said + [peer("oke-orchestrator", "A."), assistant("m2", text("Done."))])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), ["a: idle (turn ended)"])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+
+    def test_what_an_older_watch_kept_is_no_news(self):
+        self.session("a")
+        self.transcript("s-a", [peer("oke-orchestrator", "A."), assistant("m2", text("Done."))])
+        self.seen = {"a": [["idle", None], []]}
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+
+    def test_a_session_just_started_has_ended_no_turn(self):
+        def stamp(ago):
+            return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - ago))
+        idle = [live("a", "s-a", "idle")]
+        self.session("a", started=stamp(5))
+        self.assertEqual(self.poll(idle), [])
+        self.transcript("s-a", [assistant("m1", text("Hello."))])
+        self.assertEqual(self.poll(idle), ["a: idle (turn ended)"])
+        self.session("b", started=stamp(watch.BEGINNING + 5))  # it never began: that is news
+        self.assertEqual(self.poll(idle + [live("b", "s-b", "idle")]), ["b: idle (turn ended)"])
 
     def test_only_sessions_with_a_switch_on(self):
         self.session("a", answer=False, ship=False)
@@ -245,6 +300,21 @@ class TestRun(WatchBase):
         lines = self.run_watch(lambda n: n < 2)
         self.assertNotIn("a: idle (turn ended)", lines)
 
+    def test_the_band_counts_the_sessions_that_run(self):
+        for n in ("a", "b", "c"):
+            self.session(n)
+        self.assertEqual(watch.watched_live(work.load_work()), 3)  # no look yet
+        self.fake_agents([live("a", "s-a", "busy"), live("b", "s-b", "idle"), live("o", "s-o", "busy")])
+        self.run_watch(lambda n: n < 2)
+        self.assertEqual(watch.watched_live(work.load_work()), 2)
+        self.fake_agents([live("a", "s-a", "busy"), live("o", "s-o", "busy")])
+        self.run_watch(lambda n: n < 2)
+        self.assertEqual(watch.watched_live(work.load_work()), 1)
+        os.remove(watch.seen_path())
+        self.fake_agents([live("o", "s-o", "busy")])
+        self.run_watch(lambda n: n < 2)
+        self.assertEqual(watch.watched_live(work.load_work()), 0)
+
     def test_orchestrate_says_whether_the_watch_runs(self):
         self.session("a")
         os.environ["CLAUDE_CODE_SESSION_ID"] = "s-o"
@@ -314,13 +384,6 @@ class TestRun(WatchBase):
 
 
 class TestLook(WatchBase):
-    def transcript(self, sid, entries):
-        folder = os.path.join(self.conf, "projects", "C--w")
-        os.makedirs(folder, exist_ok=True)
-        with io.open(os.path.join(folder, sid + ".jsonl"), "w", encoding="utf-8") as f:
-            for e in entries:
-                f.write(json.dumps(e, ensure_ascii=False) + u"\n")
-
     def test_look_shows_state_held_and_last_message(self):
         self.session("a", ship=True)
         self.fake_agents([live("a", "s-a2", "waiting", "permission prompt")])

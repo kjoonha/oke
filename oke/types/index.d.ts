@@ -104,6 +104,8 @@ declare module 'claude-code' {
       diff: Shaped<DiffView | null>
       /** Whether the board shows the switches new sessions start with. */
       showDefaults: Shaped<boolean>
+      /** Whether the board shows the sessions that are closed. */
+      showClosed: Shaped<boolean>
       /** The board mod's last `oke band --session <id> --json`; null before it, or when it failed. */
       band: Shaped<BandInfo | null>
       /** The name the board mod last gave this session as an adopted work session; null before. */

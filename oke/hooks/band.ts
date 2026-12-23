@@ -222,8 +222,8 @@ export const BAND_BG = `#${BG.toString(16).padStart(6, '0')}`
 /** The line beside the sprite: whether the orchestrator watches this session, or how many it watches. */
 export function bandLine(info: BandInfo): string {
   if (info.role === 'orchestrator') {
-    if (info.state === 'watching') return `oke-orchestrator ♫ watching ${info.watched} session${info.watched === 1 ? '' : 's'}`  // a closed one too
-    if (info.state === 'resting') return 'oke-orchestrator ☾ watching no session (all are yours)'
+    if (info.state === 'watching') return `oke-orchestrator ♫ watching ${info.watched} session${info.watched === 1 ? '' : 's'}`
+    if (info.state === 'resting') return 'oke-orchestrator ☾ watching no session'
     return 'oke-orchestrator ✗ not watching'
   }
   const name = info.name ?? ''

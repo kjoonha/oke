@@ -68,6 +68,7 @@ INTERVAL = 3.0  # seconds between looks
 # (`claude agents` is killed at its timeout) and a pause, with room to spare.
 PROGRESS = runtime_bg.CLAUDE_TIMEOUT + 4 * INTERVAL
 OUTAGE = 180.0  # seconds the looks must have failed before that is news: a Claude Code update takes `claude` away a while
+BEGINNING = 60.0  # seconds a started session may sit idle before its first word: its first turn has yet to begin
 _ERROR = "\0error"  # the key in `seen` of failed looks: {"since": when they began, "said": whether it was announced}
 
 
@@ -104,9 +105,43 @@ def state_line(state):
     return u"%s (%s)" % (status, waiting) if waiting else status
 
 
+_answered = {}  # transcript path -> (its size, transcript.answered of it): read again only once it grew
+
+
+def answered(path):
+    """transcript.answered for the orchestrator's messages."""
+    try:
+        size = os.path.getsize(path)
+    except (OSError, TypeError):
+        return None
+    if _answered.get(path, (None,))[0] != size:
+        _answered[path] = (size, transcript.answered(path, work.ORCHESTRATOR_NAME))
+    return _answered[path][1]
+
+
+def beginning(record, path):
+    """Whether the session was started just now and has said nothing yet: idle, but no turn has ended."""
+    try:
+        since = time.time() - time.mktime(time.strptime(record.get("started"), "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return 0 <= since < BEGINNING and not transcript.last_message(path)
+
+
+def watched_live(data):
+    """How many sessions with a switch on ran at the watch's last look; all of them before its first."""
+    names = [n for n in data["sessions"] if work.any_switch(data, n)]
+    kept, orch = core.read_json(seen_path(), {}), data.get("orchestrator")
+    if isinstance(kept, dict) and isinstance(orch, dict) and kept.get("session") == orch.get("session") \
+            and isinstance(kept.get("seen"), dict):
+        names = [n for n in names if isinstance(kept["seen"].get(n), list)]  # else "exited", or never seen running
+    return len(names)
+
+
 def poll(seen, data=None, rows=None, error=None):
     """One look at the sessions with a switch on: a line for each change since `seen` (updated). A change is a
-    session that ended a turn (idle), waits (on a dialog), has a new held popup, or exited; a busy session is
+    session that ended a turn (idle; also one that began and ended between two looks, on a message of the
+    orchestrator's), waits (on a dialog), has a new held popup, or exited; a busy session is
     news only with a held popup."""
     data = work.load_work() if data is None else data
     lines = []
@@ -139,9 +174,11 @@ def poll(seen, data=None, rows=None, error=None):
                 lines.append(u"%s: unknown" % name + u"".join(u", held %s %s" % (a.get("kind"), a.get("id"))
                                                                  for a in asks))
             if asks or name in seen:
-                seen[name] = key
+                seen[name] = key + (known[2:] if isinstance(known, list) else [])
             continue
-        state = status_of(row_of(work.get_session(data, name), rows))
+        record = work.get_session(data, name)
+        row = row_of(record, rows)
+        state = status_of(row)
         if state is None:
             if seen.get(name) not in (None, "exited"):
                 lines.append(u"%s: exited" % name)
@@ -149,9 +186,19 @@ def poll(seen, data=None, rows=None, error=None):
                 seen[name] = "exited"
             continue
         asks = held.pending_asks(name)
-        key = [list(state), [a.get("id") for a in asks]]  # lists: `seen` is kept as JSON
-        if seen.get(name) == key:
-            continue
+        key, known = [list(state), [a.get("id") for a in asks], None], seen.get(name)  # lists: `seen` is kept as JSON
+        if state == ("idle", None) and not asks:
+            path = transcript.find(session_id(record, row))
+            if beginning(record, path):
+                continue
+            key[2] = answered(path)
+        if isinstance(known, list) and known[:2] == key[:2]:
+            if key[2] is None:
+                continue
+            if len(known) < 3:  # kept by an OKe that did not note it: no news
+                seen[name] = key
+            if seen[name] == key:
+                continue
         seen[name] = key
         if state[0] == "busy" and not asks:
             continue
@@ -226,6 +273,7 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     said = [None]
     active = [None]  # None: not yet the orchestrator; True: it is; False: it was, and was replaced
     own_live, gone = [False], [0]
+    noted = [False]  # whether this watch wrote what it saw: the band counts the running sessions by it
     stop = start_beating(session, lambda: progress[0])
     try:
         while owner_alive():
@@ -256,7 +304,8 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
                             return 0
                     before = json.dumps(seen, sort_keys=True)
                     lines = poll(seen, data, rows, error)
-                    if json.dumps(seen, sort_keys=True) != before:
+                    if json.dumps(seen, sort_keys=True) != before or (rows is not None and not noted[0]):
+                        noted[0] = noted[0] or rows is not None
                         core.write_json_atomic(seen_path(), {"session": session, "seen": seen})
                     said[0] = None
                     say(*lines)

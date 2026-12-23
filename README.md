@@ -120,7 +120,6 @@ Settings live in one file, `~/.oke/config.json`. Create it if it is not there, a
 | [Handing over a running session](docs/guide.md#handing-over-a-running-session) | `/oke:adopt` |
 | [Switches](docs/guide.md#switches-who-answers-a-session) | what the orchestrator may answer, and what is always yours |
 | [The board](docs/guide.md#the-board) · [The band](docs/guide.md#the-band) | seeing it all |
-| [Scheduled runs](docs/guide.md#scheduled-runs) | `/oke:automate`: a prompt every morning |
 | [Configuration](docs/guide.md#configuration) · [Privacy and cost](docs/guide.md#privacy-and-cost) | the rest |
 
 OKe runs on your machine, with no server or daemon. Each session is billed to your own Claude account like any other, so more sessions cost more.

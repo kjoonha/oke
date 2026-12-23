@@ -104,6 +104,11 @@ test('the board groups sessions by whose turn it is: needs you, for the orchestr
   expect(okeArgs(runs)).toContain('board --json')
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
+    // a closed session is hidden until asked for
+    expect((await textsOf(ui)).some(t => /^DONE$|^delta$/.test(t))).toBe(false)
+    expect((await ui.find({ key: 'closed' }))?.text).toMatch(/show 1 closed/)
+    await ui.press({ key: 'closed' })
+    expect((await ui.find({ key: 'closed' }))?.text).toMatch(/hide closed/)
     const texts = await textsOf(ui)
     const at = (re: RegExp) => texts.findIndex(t => re.test(t))
     // the sections in order, each above its sessions
@@ -123,6 +128,8 @@ test('the board groups sessions by whose turn it is: needs you, for the orchestr
     expect((await ui.find({ key: 'go-beta' }))?.text).toMatch(/go/)
     expect(await ui.find({ key: 'open-alpha' })).toBeTruthy()
     for (const k of ['answer-alpha', 'ship-alpha', 'default-answer', 'fold-alpha']) expect(await ui.find({ key: k })).toBeFalsy()
+    await ui.press({ key: 'closed' })
+    expect((await textsOf(ui)).some(t => /^delta$/.test(t))).toBe(false)
     await ui.unmount()
   }
 })
@@ -358,6 +365,7 @@ test('a diff that cannot be made says why, and an empty one says so', async ($, 
   boardNow = { header: head(), rows: [row('alpha', 'stopped', { diff: true })] }
   await opened($, on, runs)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'closed' })
   await ui.press({ key: 'diff-alpha' })
   expect((await textsOf(ui)).some(t => /its worktree is gone/.test(t))).toBe(true)
   await ui.press({ key: 'diff-back' })
@@ -581,7 +589,7 @@ const LINES: [Record<string, any>, string][] = [
   [{ state: 'unwatched' }, 'login-fix ✗ no orchestrator watching'],
   [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 3 }, 'oke-orchestrator ♫ watching 3 sessions'],
   [{ role: 'orchestrator', name: 'oke-orchestrator', watched: 1 }, 'oke-orchestrator ♫ watching 1 session'],
-  [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'resting' }, 'oke-orchestrator ☾ watching no session (all are yours)'],
+  [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'resting' }, 'oke-orchestrator ☾ watching no session'],
   [{ role: 'orchestrator', name: 'oke-orchestrator', state: 'unwatched' }, 'oke-orchestrator ✗ not watching'],
 ]
 for (const [more, line] of LINES) {

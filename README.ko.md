@@ -120,7 +120,6 @@ claude plugin install oke@oke
 | [돌고 있는 세션 넘기기](docs/guide.ko.md#돌고-있는-세션-넘기기) | `/oke:adopt` |
 | [스위치](docs/guide.ko.md#스위치-세션에-누가-답하나) | orchestrator가 답해도 되는 것, 늘 내 몫인 것 |
 | [보드](docs/guide.ko.md#보드) · [밴드](docs/guide.ko.md#밴드) | 한눈에 보기 |
-| [예약 실행](docs/guide.ko.md#예약-실행) | `/oke:automate`: 매일 아침 프롬프트 하나 |
 | [설정](docs/guide.ko.md#설정) · [개인정보와 비용](docs/guide.ko.md#개인정보와-비용) | 나머지 |
 
 OKe는 내 컴퓨터에서 돈다. 서버도 데몬도 없다. 세션마다 내 Claude 계정으로 평소처럼 과금되니, 세션이 많을수록 비용도 늘어난다.

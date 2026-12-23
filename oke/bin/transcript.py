@@ -176,6 +176,17 @@ def read(path, sender=None):
     return out
 
 
+def answered(path, sender):
+    """When (seconds) session `sender` sent this session its last message, once the session said something after it;
+    None before that, or when there is no such message."""
+    spoke = False
+    for e in backwards(path, PEER_SCAN_MAX):
+        if _peer_message(e, sender) is not None:
+            return _seconds(e.get("timestamp")) if spoke else None
+        spoke = spoke or (e.get("type") == "assistant" and any(t.strip() for t in _texts(e)))
+    return None
+
+
 def last_message(path):
     """The text of the session's last assistant message that has any, its text blocks joined, as written."""
     return read(path)["message"]

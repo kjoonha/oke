@@ -27,6 +27,8 @@ const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'na
 // the row shown open, and whether the switches of new sessions show
 const opened = atom({ plugin: 'oke', key: 'opened' } as const, null as string | null, { shape: 'opened-1' })
 const showDefaults = atom({ plugin: 'oke', key: 'showDefaults' } as const, false, { shape: 'show-defaults-1' })
+// whether the closed sessions show
+const showClosed = atom({ plugin: 'oke', key: 'showClosed' } as const, false, { shape: 'show-closed-1' })
 // the diff shown in the board's place
 const diffView = atom({ plugin: 'oke', key: 'diff' } as const, null as DiffView | null, { shape: 'diff-1' })
 // how often a memo was sent: Enter empties the field, and Claude Code fills it again only when it is drawn with
@@ -583,7 +585,10 @@ export const register: Register = on => {
         </Box>
       )
     }
+    const closed = rows.filter(r => r.group === 'done').length
+    const closedToo = await read($, showClosed)
     const sections = GROUPS.map(([g, title]) => {
+      if (g === 'done' && !closedToo) return ''
       const mine = rows.filter(r => (r.group ?? 'needs_you') === g).sort((x, y) => x.name.localeCompare(y.name))
       if (!mine.length) return ''
       return (
@@ -593,6 +598,10 @@ export const register: Register = on => {
         </Box>
       )
     })
-    return <Box flexDirection="column" paddingX={1} width={width + 2}>{top}{defaults}{sections}</Box>
+    return <Box flexDirection="column" paddingX={1} width={width + 2}>{top}{defaults}{sections}{closed ? (
+      <Box marginTop={1}>
+        <Button key="closed" label={closedToo ? 'hide closed' : `show ${closed} closed`} onPress={() => void update($, showClosed, v => !v)} />
+      </Box>
+    ) : ''}</Box>
   })
 }

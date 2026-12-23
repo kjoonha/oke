@@ -34,9 +34,18 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
    The handoff is the end of the work: merge locally, push and open a PR, or keep the branch. A plan's "Execution Handoff"
    (approve the plan, pick how to execute it) is under answer, not the handoff; never tell a session to stop at "the handoff" in words
    it could take for that one.
-   - A plain question or a step to take: SendMessage to the session's name, with `notify_when_idle: true`. Write it as the user's answer or instruction.
+   - A plain question or a step to take: SendMessage to the session's name. Write it as the user's answer or instruction. Never set `notify_when_idle`: the watch
+     tells you when the session ends its turn, and a second notice wakes you for nothing.
+   - A choice the request leaves open, asked in text or in a popup: first look for what settles it (the request, the plan, the
+     repository's own code and docs). Nothing does, and the answers give whoever uses the work different results (how money is
+     rounded, what counts as a duplicate, which data is kept): it is not yours to answer. Any other choice (names, files,
+     structure, tests, the approach): decide, with your reason in a few words.
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
-   - Not yours to answer (an always-human item, a popup of a phase whose switch is off: popups are held whatever the phase, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
+   - The handoff, with **ship** on: could anyone tell from the request when it is met? "Make the docs nicer" or "clean this up"
+     says no: do not hand off yet, and do not answer the session's handoff question. Tell the user in a few lines what changed and
+     that **diff** on the board (or `oke diff <name>`) shows it, and ask whether to hand it off. Do so once they say yes. A clear
+     request, or a user who told you in words to merge or open the PR without asking, needs no such stop.
+   - Not yours to answer (an always-human item, a choice of results nothing settles, a popup of a phase whose switch is off: popups are held whatever the phase, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
    - Nothing asked (a report, or it just stopped): compare what it says it did with the user's request and the plan they approved.
      - It waits for something of its own (a background command, a subagent, CI): do nothing; it goes on by itself.
      - Work they asked for is clearly left, and **answer** is on: SendMessage it to go on, naming what is left. Only what the

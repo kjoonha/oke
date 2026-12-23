@@ -180,6 +180,16 @@ class TestHeader(BoardBase):
         self.assertIn("alpha  idle  answer on  ship off\n    Design written.\n    \n    Shall I?", self.out)
 
 
+    def test_the_text_names_closed_sessions_in_one_line(self):
+        self.session("alpha", "busy")
+        self.session("beta", None)
+        self.session("gamma", None)
+        self.assertEqual(self.cli("board"), 0, self.err)
+        self.assertIn("alpha  busy", self.out)
+        self.assertNotIn("beta  stopped", self.out)
+        self.assertEqual(self.out.splitlines()[-1], "closed: beta, gamma")
+
+
 class TestBand(BoardBase):
     def switches(self, name, answer, ship):
         with core.locked("work"):

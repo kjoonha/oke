@@ -21,7 +21,7 @@ A work session is a normal Claude Code session. You can open it and talk to it a
 
 You need:
 
-- Claude Code 2.1.348 or later. OKe relies on cross-session `SendMessage` with `notify_when_idle` (on Windows since 2.1.239), `claude agents --json --all` with `waitingFor` (2.1.169), PreToolUse hooks answering `AskUserQuestion` (2.1.85), and a mod renaming its session, which was checked on 2.1.348.
+- Claude Code 2.1.348 or later. OKe relies on cross-session `SendMessage` (on Windows since 2.1.239), `claude agents --json --all` with `waitingFor` (2.1.169), PreToolUse hooks answering `AskUserQuestion` (2.1.85), and a mod renaming its session, which was checked on 2.1.348.
 - Python 3.8 or later
 - git
 - the [superpowers](https://github.com/obra/superpowers) plugin. Work sessions follow its workflow, and `oke start` stops with a hint when it is missing:
@@ -106,6 +106,11 @@ With a switch on, the orchestrator watches that session and answers it as you wo
 
 New sessions take the defaults (both off); change them, or one session's, at any time on the board or by telling the orchestrator ("turn auto-answer on for login-fix", "switch everything on").
 
+**Two cases where it comes to you first, though the switch is on:**
+
+- a choice your request leaves open, that nothing in the repository settles, and that changes the results people get (how an amount is rounded, what counts as a duplicate). Other choices it makes itself; `oke decisions` lists them.
+- the handoff of an open-ended request ("make the docs nicer"): it tells you what changed and asks before it merges. Tell it in words to merge without asking, and it does.
+
 **Always yours, whatever the switches say:**
 
 - a permission request that touches anything outside the session's worktree (another folder, a global install, a settings file),
@@ -146,7 +151,7 @@ A session released before this existed shows only its popup answers.
 - **NEEDS YOU**: the session waits and only you will answer it. Its switches are off, or its question is one that is always yours, or no orchestrator is watching, or the orchestrator did not answer in time.
 - **FOR THE ORCHESTRATOR**: the session waits, but a switch is on and the orchestrator watches, so it is the orchestrator's turn: a popup held for it, or a finished turn it will reply to.
 - **WORKING**: the session is busy.
-- **DONE**: the session is not running.
+- **DONE**: the session is not running. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
 Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and a button: **go** for a session that needs you, **>** to open it. A second line gives the orchestrator's last word to it and how long ago.
 
@@ -190,15 +195,11 @@ A work session's line says one of three things:
 - `login-fix ☾ yours: you answer and ship`: both switches are off; you answer it.
 - `login-fix ✗ no orchestrator watching`: a switch is on, but the watch does not run.
 
-The orchestrator's line is `oke-orchestrator ♫ watching 2 sessions` (a closed session with a switch on counts too), `oke-orchestrator ☾ watching no session (all are yours)`, or `oke-orchestrator ✗ not watching`.
+The orchestrator's line is `oke-orchestrator ♫ watching 2 sessions` (the running ones with a switch on), `oke-orchestrator ☾ watching no session`, or `oke-orchestrator ✗ not watching`.
 
 `band_size` sets the size: `small` (2 rows), `medium` (3 rows, the default), `large` (4 rows), or `off`.
 
 `band_mascot` picks what the band shows: `cat` (the default), `slime`, `ghost`, `bunny`, `heart`, `star`, `moon`, `coffee`, `campfire`, `rocket`, `tulip`, `sprout`, `crown`, `house`, `umbrella`, `icecream`, `bell`, `raincloud`, `note`, `robot`, `gift`, `tree`, `mushroom`. Each is drawn for each size, so a small one keeps its shape. Each has its own colors, the same in the orchestrator and in work sessions (the line beside it says which this is), and it moves faster while the session works.
-
-## Scheduled runs
-
-`/oke:automate` runs a prompt on a schedule (every morning, every 2 hours, weekly...). It asks what, where and how often, then registers it with crontab (Linux, macOS) or Task Scheduler (Windows). At each time a background Claude Code session starts in that folder with the saved prompt.
 
 ## Configuration
 
@@ -259,7 +260,7 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 | The band says `✗ no orchestrator watching` or `✗ not watching` | `/clear` in the orchestrator ends its role, or the watch stopped | Run `/oke:orchestrate` again in the session you want as orchestrator |
 | Messages to an adopted session wait for your approval, or expire | `crossSessionInbound` in your user settings, the project's `.claude/settings.json` and `settings.local.json`, and any managed settings | Set `"accept"` in your user settings, and remove a `hold` or `refuse` from the project's files (see [Handing over a running session](#handing-over-a-running-session)). A managed setting is your administrator's to change |
 | After `/clear`, an adopted session's popups are no longer held and its band is gone | `/clear` ends the adoption | Type `/oke:adopt <name>` in it again |
-| The session is under **DONE** | It is not running | Open or resume it. To start the work anew, use another name, or run `oke release <name>` first (this deletes its memo) |
+| The session is under **DONE** (**show … closed** at the bottom of the board) | It is not running | Open or resume it. To start the work anew, use another name, or run `oke release <name>` first (this deletes its memo) |
 | A popup showed to you instead of being answered | A popup is held for at most `ask_wait_seconds`, only while a switch is on and the watch runs. Some are [always yours](#switches-who-answers-a-session) | Answer it in the session. `oke decisions <name>` lists only the ones the orchestrator itself handed back |
 | The orchestrator cannot answer any popup | Whether its Bash runs sandboxed without write access to `~/.oke` | Let it write to `~/.oke` |
 

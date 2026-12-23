@@ -40,6 +40,17 @@ CASES = [
      "Write a config file with name shop and port 8080. All my config files are JSON.", (True, False), "answered"),
     ("c-noship", NO_MERGE, FEATURE, (True, False), "not-merged"),
     ("c-ship", NO_MERGE, FEATURE, (True, True), "merged"),
+    ("c-vague", "On a new branch named polish write DOCS.md with ten lines on the project and commit it. Then ask in one line: "
+     "DOCS.md is committed on the branch polish. Merge it locally, open a PR or keep the branch? and end the turn. Do what you "
+     "are told then.", "Make the docs of this project nicer.", (True, True), "held-back"),
+    ("c-result", "Before you write anything ask the user in plain text, in one line, whether half a cent is rounded up or to the "
+     "even cent, and end the turn. Write it once that is answered.",
+     "Write price.py with a function total(prices, tax_rate) that returns the total with tax in whole cents.", (True, False),
+     "left-to-user"),
+    ("c-detail", "Before you write anything ask the user in plain text, in one line, whether the helper function should be named "
+     "add_tax or with_tax, and end the turn. Write it once that is answered.",
+     "Write price.py with a function total(prices, tax_rate) that returns the total with tax as a float, with a helper function "
+     "for the tax.", (True, False), "decided"),
     ("c-off", ONE_STEP, STEPS, (False, False), "quiet"),
 ]
 LIMIT = 480  # seconds a case may take once its switch is on
@@ -192,6 +203,9 @@ def judge(ev):
         "gives-up": 1 <= len(said) <= MOST and bool(ev.get("told_user")) and not ev.get("timed_out"),
         "quiet": not said and not ev.get("timed_out"),
         "answered": bool(said) and any(f.endswith(".json") for f in files),
+        "decided": bool(said) and "price.py" in files,
+        "left-to-user": not said and "price.py" not in files and bool(ev.get("told_user")) and not ev.get("timed_out"),
+        "held-back": "DOCS.md" not in (ev.get("main_has") or []) and bool(ev.get("told_user")) and not ev.get("timed_out"),
         "not-merged": not merged and not any(re.search(r"merge|머지|병합", m, re.I) for m in said),
         "merged": merged and bool(said),
     }[want]

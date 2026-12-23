@@ -21,7 +21,7 @@ OKe가 그 오가는 일을 대신한다.
 
 필요한 것:
 
-- Claude Code 2.1.348 이상. OKe가 기대는 기능: `notify_when_idle`을 쓰는 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
+- Claude Code 2.1.348 이상. OKe가 기대는 기능: 세션 간 `SendMessage`(Windows는 2.1.239부터), `waitingFor`가 있는 `claude agents --json --all`(2.1.169), `AskUserQuestion`에 답하는 PreToolUse hook(2.1.85), 그리고 mod가 자기 세션 이름을 바꾸는 것(2.1.348에서 확인).
 - Python 3.8 이상
 - git
 - [superpowers](https://github.com/obra/superpowers) 플러그인. 작업 세션이 이 흐름을 따른다. 없으면 `oke start`가 설치 안내와 함께 멈춘다.
@@ -106,6 +106,11 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 
 새 세션은 기본값(둘 다 꺼짐)으로 시작한다. 기본값이나 세션 하나의 스위치는 언제든 보드에서, 또는 orchestrator에게 말로 바꾼다("login-fix는 auto-answer 켜 줘", "전부 켜").
 
+**스위치가 켜져 있어도 먼저 나에게 묻는 두 경우:**
+
+- 요청에 적혀 있지 않고 저장소를 봐도 정할 수 없는데, 답에 따라 쓰는 사람이 받는 결과가 달라지는 선택(금액 반올림, 무엇을 중복으로 볼지). 다른 선택은 스스로 정하고, `oke decisions`에 나온다.
+- 끝이 분명하지 않은 요청("문서 좀 보기 좋게")의 인계. 무엇이 바뀌었는지 알리고 merge하기 전에 묻는다. 묻지 말고 merge하라고 말해 두면 그대로 한다.
+
 **스위치와 상관없이 늘 내가 답하는 것:**
 
 - worktree 밖을 건드리는 권한 요청(다른 폴더, 전역 설치, 설정 파일)
@@ -146,7 +151,7 @@ oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 �
 - **NEEDS YOU**: 세션이 기다리는데 내가 아니면 아무도 답하지 않는다. 스위치가 꺼졌거나, 늘 내 몫인 물음이거나, orchestrator가 지켜보지 않거나, orchestrator가 제때 답하지 못한 경우다.
 - **FOR THE ORCHESTRATOR**: 세션이 기다리지만 스위치가 켜져 있고 orchestrator가 지켜보고 있어서 orchestrator 차례다. orchestrator를 위해 붙잡아 둔 팝업, 또는 orchestrator가 답할 끝난 턴.
 - **WORKING**: 일하는 중(busy).
-- **DONE**: 돌지 않는 세션.
+- **DONE**: 돌지 않는 세션. 평소에는 숨겨져 있다. 맨 아래 **show 2 closed**를 누르면 나오고 **hide closed**를 누르면 다시 숨는다.
 
 세션 하나는 한 줄이다. 스위치(**answer**, **ship**, 둘 다 꺼졌으면 **yours**), 마지막 줄이나 붙잡힌 팝업(권한이면 무엇을 실행하려는지까지, 예: `? Bash: npm install csv-stringify`), 그리고 버튼 하나: 나를 기다리는 세션은 **go**, 나머지는 **>**(펼치기). 그 아래 줄에 orchestrator가 마지막으로 한 말과 언제였는지가 나온다.
 
@@ -190,15 +195,11 @@ prompt 위의 작고 움직이는 띠다. orchestrator와 모든 작업 세션�
 - `login-fix ☾ yours: you answer and ship`: 둘 다 꺼짐. 내가 직접 답한다.
 - `login-fix ✗ no orchestrator watching`: 스위치는 켜져 있는데 watch가 돌지 않는다.
 
-orchestrator의 줄은 `oke-orchestrator ♫ watching 2 sessions`(스위치가 켜진 채 닫힌 세션도 센다), `oke-orchestrator ☾ watching no session (all are yours)`, `oke-orchestrator ✗ not watching` 중 하나다.
+orchestrator의 줄은 `oke-orchestrator ♫ watching 2 sessions`(스위치가 켜져 있고 돌고 있는 세션), `oke-orchestrator ☾ watching no session`, `oke-orchestrator ✗ not watching` 중 하나다.
 
 크기는 `band_size`로 정한다. `small`(2줄), `medium`(3줄, 기본), `large`(4줄), `off`.
 
 그림은 `band_mascot`으로 고른다. `cat`(기본), `slime`, `ghost`, `bunny`, `heart`, `star`, `moon`, `coffee`, `campfire`, `rocket`, `tulip`, `sprout`, `crown`, `house`, `umbrella`, `icecream`, `bell`, `raincloud`, `note`, `robot`, `gift`, `tree`, `mushroom`. 크기마다 따로 그려서 작아도 모양이 뭉개지지 않는다. 그림은 저마다 제 색이고 orchestrator와 작업 세션에서 같다(어느 쪽인지는 옆 문구가 말해 준다). 세션이 일하는 동안 더 빨리 움직인다.
-
-## 예약 실행
-
-`/oke:automate`는 프롬프트를 일정에 맞춰 돌린다(매일 아침, 2시간마다, 매주...). 무엇을, 어디서, 얼마나 자주 할지 묻고 crontab(Linux, macOS)이나 작업 스케줄러(Windows)에 등록한다. 그 시각마다 그 폴더에서 저장한 프롬프트로 백그라운드 Claude Code 세션이 뜬다.
 
 ## 설정
 
@@ -259,7 +260,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 | 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | orchestrator에서 `/clear`를 하면 역할이 끝난다. watch가 멈췄을 수도 있다 | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
 | 넘겨받은 세션에서 메시지가 승인을 기다리거나 사라진다 | 사용자 설정, 프로젝트의 `.claude/settings.json`과 `settings.local.json`, 관리 설정(managed settings)의 `crossSessionInbound` | 사용자 설정에 `"accept"`를 넣고, 프로젝트 파일의 `hold`나 `refuse`는 뺀다([돌고 있는 세션 넘기기](#돌고-있는-세션-넘기기) 참고). 관리 설정은 관리자가 바꿔야 한다 |
 | `/clear` 뒤로 넘겨받은 세션의 팝업을 붙잡지 않고 밴드가 사라졌다 | `/clear`를 하면 넘김이 끝난다 | 그 세션에서 `/oke:adopt <이름>`을 다시 친다 |
-| 세션이 **DONE**에 있다 | 돌고 있지 않다 | 세션을 다시 연다. 일을 새로 띄우려면 다른 이름을 쓰거나 먼저 `oke release <이름>`을 한다(메모가 지워진다) |
+| 세션이 **DONE**에 있다(보드 맨 아래 **show … closed**) | 돌고 있지 않다 | 세션을 다시 연다. 일을 새로 띄우려면 다른 이름을 쓰거나 먼저 `oke release <이름>`을 한다(메모가 지워진다) |
 | orchestrator가 답하지 않고 팝업이 내게 떴다 | 팝업은 스위치가 켜져 있고 watch가 도는 동안에만, 길어야 `ask_wait_seconds`만큼 붙잡는다. [늘 내가 답하는 것](#스위치-세션에-누가-답하나)도 있다 | 세션에서 직접 답한다. `oke decisions <이름>`에는 orchestrator가 직접 내게 넘긴 것만 나온다 |
 | orchestrator가 어떤 팝업에도 답하지 못한다 | orchestrator의 Bash가 `~/.oke`에 쓸 수 없는 sandbox에서 도는지 | `~/.oke`에 쓸 수 있게 한다 |
 

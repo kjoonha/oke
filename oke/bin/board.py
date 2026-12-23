@@ -148,7 +148,7 @@ def band(session_id):
     beating = watch.watching(data)
     orch = data.get("orchestrator")
     if isinstance(orch, dict) and orch.get("session") == session_id:
-        watched = sum(1 for n in data["sessions"] if work.any_switch(data, n))
+        watched = watch.watched_live(data)
         out.update(role="orchestrator", watched=watched,
                    state=("watching" if watched else "resting") if beating else "unwatched")
         return out
@@ -174,7 +174,10 @@ def text(b):
         _on_off(h["defaults"]["answer"]), _on_off(h["defaults"]["ship"]))]
     if not b["rows"]:
         out.append(u"no work sessions")
+    closed = [r["name"] for r in b["rows"] if r["group"] == "done"]
     for r in b["rows"]:
+        if r["group"] == "done":
+            continue
         state = r["state"] + (u" (%s)" % r["waiting_for"] if r["waiting_for"] else u"")
         extra = u""
         if r["held"]:
@@ -184,4 +187,6 @@ def text(b):
         out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, _on_off(r["answer"]), _on_off(r["ship"]),
                                                       extra))
         out.extend(u"    " + line for line in r["message"].splitlines())  # the last message as it is
+    if closed:
+        out.append(u"closed: %s" % u", ".join(closed))
     return u"\n".join(out)

@@ -6,7 +6,6 @@ import os
 import sys
 
 import adopt
-import automate
 import board
 import config
 import core
@@ -106,7 +105,6 @@ def build_parser():
     bn.add_argument("--session", required=True)
     bn.add_argument("--json", action="store_true")
     bn.set_defaults(func=cmd_band)
-    automate.add_parser(sub, automate.cmd)
     return parser
 
 
