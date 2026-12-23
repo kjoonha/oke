@@ -1,6 +1,6 @@
 # OKe tests: less git work to set up `test_diff.py` and `test_launch.py`
 
-Date: 2026-12-24. Status: waiting for approval.
+Date: 2026-12-24. Status: approved 2026-12-24.
 
 ## Intent
 
@@ -47,3 +47,14 @@ Templates live in a temporary folder of their own, removed when the test process
 ## Left to the builder
 
 Helper names and where the templates are cached.
+
+## Result
+
+Old (`main`) and new run alternately, two rounds, on a busy computer (CPU 23-90%, so single values vary):
+
+| | before | after |
+|---|---|---|
+| `test_diff.py` | 99.9 s, 90.6 s | 58.2 s, 39.6 s |
+| `test_launch.py` | 96.7 s, 83.7 s | 67.9 s, 67.5 s |
+
+Every `test_*.py`: 440 tests, 2 skipped, all OK, before and after.
