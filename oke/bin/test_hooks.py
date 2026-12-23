@@ -1,17 +1,24 @@
+import contextlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
 import unittest
 
+import adopt
+import board
 import core
+import decisions
 import held
 import hooks
+import launch
 import watch
 import work
-from worktestutil import WorkBase
+from worktestutil import WorkBase, row
 
 QUESTIONS = [{"question": u"어떤 색?", "header": "Color", "multiSelect": False,
               "options": [{"label": "Blue", "description": "b"}, {"label": "Red", "description": "r"}]},
@@ -415,6 +422,213 @@ class TestPermission(HookBase):
         self.assertFalse(hooks.outside_worktree("Edit", {"file_path": "/home/me/a"}, "/home/me", windows=False))
 
 
+class TestClear(WorkBase):
+    """/clear: SessionEnd keeps the old id by process, SessionStart moves the record to the new one."""
+
+    def setUp(self):
+        super(TestClear, self).setUp()
+        self.conf = self.path("claude-config")
+        os.makedirs(self.conf)
+        os.environ["CLAUDE_CONFIG_DIR"] = self.conf
+        self.repo = self.git_repo("repo")
+
+    def end(self, sid, pid="4242", home=None):
+        """bin/clear-end as Claude Code runs it on /clear."""
+        env = dict(os.environ, OKE_HOME=home or self.home)
+        env.pop("CLAUDE_PID", None)
+        if pid is not None:
+            env["CLAUDE_PID"] = pid
+        script = os.path.join(os.path.dirname(os.path.abspath(hooks.__file__)), "clear-end")
+        data = json.dumps({"hook_event_name": "SessionEnd", "reason": "clear", "session_id": sid,
+                           "cwd": u"C:\\작업"}, ensure_ascii=False).encode("utf-8")
+        got = subprocess.run([shutil.which("sh"), script], input=data, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (0, b"", b""))
+
+    def start(self, sid, pid="4242", source="clear", **env):
+        if pid is not None:
+            env["CLAUDE_PID"] = pid
+        hooks.session_start({"hook_event_name": "SessionStart", "source": source, "session_id": sid}, env)
+
+    def clear(self, old, new, **env):
+        self.end(old)
+        self.start(new, **env)
+
+    def put(self, name, sid, **fields):
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"][name] = work.new_record(data, session=sid, agent=name, **fields)
+            data["orchestrator"] = {"session": "s-o"}
+            work.save_work(data)
+
+    def ids(self):
+        return dict((n, r["session"]) for n, r in work.load_work()["sessions"].items())
+
+    def kept(self):
+        folder = os.path.join(self.home, "clear")
+        return os.listdir(folder) if os.path.isdir(folder) else []
+
+    def test_an_adopted_session_keeps_its_band_and_record(self):
+        adopt.adopt("a", None, {"CLAUDE_CODE_SESSION_ID": "old"}, self.repo)
+        self.clear("old", "new")
+        self.assertEqual(work.caller({}, {"session_id": "new"}), ("work", "a"))
+        self.assertEqual((board.band("new")["name"], board.band("new")["adopted"]), ("a", True))
+        self.assertEqual(self.kept(), [])
+
+    def test_twice(self):
+        self.put("a", "one", adopted=True)
+        self.clear("one", "two")
+        self.clear("two", "three")
+        self.assertEqual(self.ids(), {"a": "three"})
+        self.assertEqual(work.released_sessions("a"), ["one", "two"])
+
+    def test_released_and_adopted_under_another_name(self):
+        self.put("w1", "old")
+        adopt.release_session("w1")
+        env = {"CLAUDE_CODE_SESSION_ID": "old", "OKE_WORK": "w1"}
+        adopt.adopt("b", None, env, self.repo)
+        self.put("w1", "other")  # the old name, now another session's
+        self.clear("old", "new", OKE_WORK="w1")
+        self.assertEqual(work.caller({"OKE_WORK": "w1"}, {"session_id": "new"}), ("work", "b"))
+        os.environ["OKE_WORK"] = "w1"
+        self.assertEqual(board.band("new")["name"], "b")
+        self.assertEqual(self.ids(), {"w1": "other", "b": "new"})
+
+    def test_what_is_not_a_work_session_changes_nothing(self):
+        self.put("a", "s-a")
+        for sid in ("s-nobody", "s-o"):
+            self.clear(sid, "new")
+            self.assertEqual(self.ids(), {"a": "s-a"})
+            self.assertEqual(work.load_work()["orchestrator"]["session"], "s-o")
+            self.assertEqual(self.kept(), [])
+
+    def test_only_a_clear_moves_a_record(self):
+        self.put("a", "old")
+        self.end("old")
+        for source in ("resume", "startup"):
+            self.start("new", source=source)
+        self.assertEqual(self.ids(), {"a": "old"})
+
+    def test_another_process_does_not_take_it(self):
+        self.put("a", "old")
+        self.end("old", pid="1")
+        self.start("new", pid="2")
+        self.assertEqual(self.ids(), {"a": "old"})
+
+    def test_a_stale_or_broken_file_is_ignored(self):
+        self.put("a", "old")
+        self.end("old")
+        kept = os.path.join(self.home, "clear", "4242")
+        os.utime(kept, (time.time() - 120, time.time() - 120))
+        self.start("new")
+        self.assertEqual((self.ids(), self.kept()), ({"a": "old"}, []))
+        with io.open(kept, "w") as f:
+            f.write(u'{"session_')
+        self.start("new")
+        self.assertEqual((self.ids(), self.kept()), ({"a": "old"}, []))
+
+    def test_without_a_process_id_nothing_happens(self):
+        self.put("a", "old")
+        self.end("old", pid=None)
+        self.assertEqual(self.kept(), [])
+        for pid in (None, "../x"):
+            self.start("new", pid=pid)
+        self.assertEqual(self.ids(), {"a": "old"})
+
+    def test_no_oke_home_is_not_made(self):
+        home = self.path("no home")
+        self.end("old", home=home)
+        self.assertFalse(os.path.exists(home))
+
+    def test_a_home_with_spaces(self):
+        home = self.path("a home")
+        os.makedirs(home)
+        self.end("old", home=home)
+        self.assertEqual(os.listdir(os.path.join(home, "clear")), ["4242"])
+
+    def test_decisions_still_reads_what_was_said_before(self):
+        self.put("a", "old", adopted=True)
+        folder = os.path.join(self.conf, "projects", "x")
+        os.makedirs(folder)
+        with io.open(os.path.join(folder, "old.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "timestamp": "2026-12-23T01:00:00Z",
+                                "origin": {"kind": "peer", "name": work.ORCHESTRATOR_NAME},
+                                "message": {"role": "user", "content": u"Go with A."}}) + u"\n")
+        before = [e["text"] for e in decisions.all_entries()]
+        self.assertEqual(len(before), 1)
+        self.clear("old", "new")
+        self.assertEqual([e["text"] for e in decisions.all_entries()], before)
+
+    def test_a_request_that_had_reached_the_session_stays_delivered(self):
+        folder = os.path.join(self.conf, "projects", "x")
+        os.makedirs(folder)
+        with io.open(os.path.join(folder, "s-got.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "origin": {"kind": "human"},
+                                "message": {"role": "user", "content": u"do it"}}) + u"\n")
+        self.put("got", "s-got", undelivered=True)
+        self.put("none", "s-none", undelivered=True)
+        self.clear("s-got", "new-got")
+        self.clear("s-none", "new-none")
+        sessions = work.load_work()["sessions"]
+        self.assertFalse(watch.pending(sessions["got"]))
+        self.assertTrue(watch.pending(sessions["none"]))
+
+
+    def test_an_adopted_background_session_still_attaches_and_closes(self):
+        # OKe did not name it: it is found by its session id alone, which /clear changes
+        self.put("a", "old", adopted=True, runtime="bg")
+        self.fake_agents([row("not-oke-s-name", "new", kind="background", status="idle")])
+        with self.assertRaisesRegex(work.WorkError, "a is not running"):
+            launch.attach("a")
+        self.clear("old", "new")
+        self.assertEqual(launch.attach("a"), "claude attach id-new")
+        self.assertEqual(launch.close("a"), "closed a.")
+
+
+    def test_resuming_the_cleared_conversation_is_still_the_started_session(self):
+        self.put("w1", "old")
+        self.clear("old", "new", OKE_WORK="w1")
+        self.assertEqual(work.caller({"OKE_WORK": "w1"}, {"session_id": "old"}), ("work", "w1"))
+        self.assertTrue(work.still_started(work.load_work(), "w1", "old"))
+        adopt.release_session("w1")  # released: neither conversation is w1's any more
+        self.put("w1", "other")
+        for sid in ("old", "new"):
+            self.assertEqual(work.caller({"OKE_WORK": "w1"}, {"session_id": sid}), (None, None))
+
+    def test_a_released_session_stays_released(self):
+        self.put("w1", "old")
+        adopt.release_session("w1")
+        self.clear("old", "new", OKE_WORK="w1")
+        self.clear("new", "newer", OKE_WORK="w1")
+        self.put("w1", "other")  # the old name, now another session's
+        self.assertEqual(work.caller({"OKE_WORK": "w1"}, {"session_id": "newer"}), (None, None))
+        self.assertEqual(self.ids(), {"w1": "other"})
+
+    def test_a_busy_lock_is_said_and_the_settings_still_told(self):
+        def busy(*args):
+            raise core.LockError("work")
+        self.addCleanup(setattr, work, "carry_clear", work.carry_clear)
+        work.carry_clear = busy
+        with io.open(os.path.join(self.home, "config.json"), "w") as f:
+            f.write(u"{")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got = hooks.session_start({"source": "clear", "session_id": "new"}, {"CLAUDE_PID": "1"})
+        self.assertIn("not carried", err.getvalue())
+        self.assertTrue(got["systemMessage"])
+
+    def test_without_oke_home_the_home_is_the_one_python_takes(self):
+        unix, windows = self.path("unix"), self.path("windows")
+        for folder in (unix, windows):
+            os.makedirs(os.path.join(folder, ".oke"))
+        script = os.path.join(os.path.dirname(os.path.abspath(hooks.__file__)), "clear-end")
+        for system, home, pid in (("", unix, "1"), ("Windows_NT", windows, "2")):
+            env = dict(os.environ, HOME=unix, USERPROFILE=windows, OS=system, CLAUDE_PID=pid)
+            env.pop("OKE_HOME")
+            subprocess.run([shutil.which("sh"), script], input=b"{}", env=env, check=True)
+            self.assertEqual(os.listdir(os.path.join(home, ".oke", "clear")), [pid])
+
+
 class TestHooksJson(unittest.TestCase):
     def test_the_watch_starts_with_the_orchestrate_skill(self):
         # a plugin skill's trigger is its qualified name (seen live: the bare `orchestrate` never fires)
@@ -431,10 +645,13 @@ class TestHooksJson(unittest.TestCase):
             data = json.load(f)
         self.assertEqual(data["modules"], ["./board.tsx"])
         h = data["hooks"]
-        self.assertEqual(sorted(h), ["PermissionRequest", "PreToolUse", "SessionStart"])
+        self.assertEqual(sorted(h), ["PermissionRequest", "PreToolUse", "SessionEnd", "SessionStart"])
         oke = 'sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" hook '
         [start] = h["SessionStart"]
-        self.assertEqual((start["matcher"], start["hooks"][0]["command"]), ("startup|resume", oke + "session-start"))
+        self.assertEqual((start["matcher"], start["hooks"][0]["command"]), ("startup|resume|clear", oke + "session-start"))
+        [end] = h["SessionEnd"]  # no Python: Claude Code gives these hooks 1.5 s in all
+        self.assertEqual((end["matcher"], [x["command"] for x in end["hooks"]]),
+                         ("clear", ['sh "${CLAUDE_PLUGIN_ROOT}/bin/clear-end"']))
         self.assertEqual(h["PreToolUse"][0]["matcher"], "AskUserQuestion")
         for event, word in (("PreToolUse", "pre-tool-use"), ("PermissionRequest", "permission-request")):
             [cmd] = [x for group in h[event] for x in group["hooks"]]

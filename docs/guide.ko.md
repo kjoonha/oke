@@ -87,7 +87,7 @@ herdr-app(GUI) 안에서 쓰면 작업 세션은 herdr 탭이 아니라 백그�
 - 세션 이름이 `<이름>`으로 바뀐다. 스위치는 기본값(둘 다 꺼짐)으로 시작한다.
 - 세션이 따르던 흐름은 바꾸지 않는다.
 
-`/clear`를 하면 세션 id가 바뀌어 넘김이 말없이 끝난다. 같은 이름으로 `/oke:adopt`를 다시 치면, 더는 돌지 않는 넘긴 세션의 기록을 새로 바꾼다. 아직 도는 세션은 넘길 때의 이름을 그대로 두고, 다른 이름은 거절된다.
+`/clear`를 해도 넘긴 상태는 유지된다. 밴드, 스위치, 팝업 붙잡기가 새 세션 id로 이어진다(Claude Code 2.1.214 이상. `oke start`로 만든 세션도 같다). 이어지지 않는 것이 하나 있다. `/clear`는 대화를 비우므로 "orchestrator의 말은 내 말이다"라는 문장도 사라져서, 세션이 orchestrator의 메시지를 내 말로 받지 않을 수 있다. OKe는 그 문장을 대신 치지 않는다. 넘긴 세션이면 `/oke:adopt <이름>`을 다시 치면 다시 전해지고(`request.md`는 `/clear` 뒤에 친 말로 새로 쓰므로, 남길 말도 함께 다시 적는다), `oke start`로 만든 세션이면 직접 말해 준다. 아직 도는 세션은 넘길 때의 이름을 그대로 두고, 다른 이름은 거절된다.
 
 넘긴 세션은 orchestrator가 될 수 없다. 그 세션에서 `/oke:orchestrate`를 치면 거절되고, 먼저 놓아줘야 한다(`oke release <이름>`).
 
@@ -136,7 +136,7 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 12-20 14:31  permission  Bash: git push --force -> left to you
 ```
 
-메시지는 세션의 지금 기록 파일에서 읽으므로 `/clear` 전의 것은 나오지 않는다. 팝업에 한 답은 나온다. `--json`을 붙이면 답 전체가 나온다.
+메시지는 세션의 기록 파일에서 읽으며 `/clear` 전의 것도 나온다. `--json`을 붙이면 답 전체가 나온다.
 
 이름 없이 `oke decisions`를 치면 release한 세션까지 모든 세션의 결정이 시간순으로 한 목록에 나오고, 줄마다 세션 이름이 붙는다. `--since`는 그 시각부터만 보여 주며 이름을 줄 때도 쓸 수 있다. 자고 일어나서는 이렇게 본다.
 
@@ -263,7 +263,8 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 | orchestrator가 세션에 아무것도 보내지 않는다 | 보드 줄이 **yours**이거나 밴드가 `☾ yours`면 두 스위치가 모두 꺼져 있다 | **auto-answer**나 **auto-ship**을 켠다 |
 | 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | orchestrator에서 `/clear`를 하면 역할이 끝난다. watch가 멈췄을 수도 있다 | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
 | 넘겨받은 세션에서 메시지가 승인을 기다리거나 사라진다 | 사용자 설정, 프로젝트의 `.claude/settings.json`과 `settings.local.json`, 관리 설정(managed settings)의 `crossSessionInbound` | 사용자 설정에 `"accept"`를 넣고, 프로젝트 파일의 `hold`나 `refuse`는 뺀다([돌고 있는 세션 넘기기](#돌고-있는-세션-넘기기) 참고). 관리 설정은 관리자가 바꿔야 한다 |
-| `/clear` 뒤로 넘겨받은 세션의 팝업을 붙잡지 않고 밴드가 사라졌다 | `/clear`를 하면 넘김이 끝난다 | 그 세션에서 `/oke:adopt <이름>`을 다시 친다 |
+| `/clear` 뒤로 세션이 orchestrator의 말대로 하지 않는다 | orchestrator가 나를 대신한다는 문장이 비워진 대화에 있었다 | 넘긴 세션이면 `/oke:adopt <이름>`을 다시 친다. `oke start`로 만든 세션이면 직접 말해 준다 |
+| `/clear` 뒤로 넘겨받은 세션의 밴드가 사라졌다 | Claude Code가 2.1.214보다 낮거나 `/clear` 훅이 돌지 못했다 | 그 세션에서 `/oke:adopt <이름>`을 다시 친다 |
 | 세션이 **DONE**에 있다(보드 맨 아래 **show … closed**) | 돌고 있지 않다 | 세션을 다시 연다. 일을 새로 띄우려면 다른 이름을 쓰거나 먼저 `oke release <이름>`을 한다(메모가 지워진다) |
 | orchestrator가 답하지 않고 팝업이 내게 떴다 | 팝업은 스위치가 켜져 있고 watch가 도는 동안에만, 길어야 `ask_wait_seconds`만큼 붙잡는다. [늘 내가 답하는 것](#스위치-세션에-누가-답하나)도 있다 | 세션에서 직접 답한다. `oke decisions <이름>`에는 orchestrator가 직접 내게 넘긴 것만 나온다 |
 | orchestrator가 어떤 팝업에도 답하지 못한다 | orchestrator의 Bash가 `~/.oke`에 쓸 수 없는 sandbox에서 도는지 | `~/.oke`에 쓸 수 있게 한다 |

@@ -1,0 +1,9 @@
+#!/bin/sh
+# SessionEnd on /clear: keep the hook input, which names the id being cleared, under this Claude Code process id. The
+# SessionStart that follows moves the work record to the new id (work.carry_clear). Shell only: SessionEnd hooks have
+# 1.5 s in all, too little to count on Python. The home is the one core.oke_home() names; none is made here.
+u="$HOME"
+[ "$OS" = Windows_NT ] && u="${USERPROFILE:-$HOME}"  # as Python; elsewhere a USERPROFILE is another system's
+h="${OKE_HOME:-$u/.oke}"
+[ -d "$h" ] && [ -n "$CLAUDE_PID" ] || exit 0
+mkdir -p "$h/clear" && cat > "$h/clear/$CLAUDE_PID"

@@ -1,4 +1,4 @@
-"""The plugin's hooks: a work session's popups, and the settings as a session starts. Python 3.8 or later.
+"""The plugin's hooks: a work session's popups, and as a session starts its settings and a /clear. Python 3.8 or later.
 
 `oke hook <event>` reads the hook input JSON on stdin and writes the hook output JSON on stdout (nothing at all to
 let Claude Code go on as usual). An AskUserQuestion or a permission request of a work session is held for the
@@ -198,7 +198,12 @@ def permission_request(hook_input, env):
 
 def session_start(hook_input, env):
     """Tell the person what is wrong with their settings. systemMessage: Claude Code shows nobody the stderr of a hook
-    that went well."""
+    that went well. After /clear, the work record moves to the session's new id first."""
+    if hook_input.get("source") == "clear":
+        try:
+            work.carry_clear(env.get("CLAUDE_PID"), hook_input.get("session_id"), env.get("OKE_WORK"))
+        except (work.WorkError, core.LockError, OSError) as e:  # the settings are still told
+            sys.stderr.write(u"oke hook: the session was not carried over /clear: %s\n" % e)
     wrong = config.problems()
     return {"systemMessage": u"\n".join(wrong)} if wrong else None
 
