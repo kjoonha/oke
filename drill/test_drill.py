@@ -483,7 +483,8 @@ class TestPartFiveAgain(DrillBase):
                  "oke": lambda env, *a, **kw: {"code": 0, "stdout": "", "stderr": ""}}
         for name, fake in fakes.items():
             self.fake(drill, name, fake)
-        self.fake(cases, "orchestrator", lambda run, fresh=False: "w9:p1")
+        self.fresh = []
+        self.fake(cases, "orchestrator", lambda run, fresh=False: self.fresh.append(fresh) or "w9:p1")
         self.fake(cases, "LIMIT", 0)  # no orchestrator here to wait for
         self.fake(cases.time, "sleep", lambda s: None)
         self.transcript("s-case", [first_prompt("the case")])
@@ -515,6 +516,20 @@ class TestPartFiveAgain(DrillBase):
         # a case not named keeps its folder and its result
         self.assertTrue(os.path.exists(os.path.join(cases.folder(self.run, "c-done"), "left.txt")))
         self.assertEqual(again["c-done"], first["c-done"])
+
+    def test_every_case_again_gets_a_new_orchestrator(self):
+        self.fake(cases, "CASES", [c for c in cases.CASES if c[0] in ("c-done", "c-off")])
+        cases.part_stopped(self.run)
+        cases.part_stopped(self.run)  # the first run's orchestrator has seen these names
+        self.assertEqual(self.fresh, [False, True])
+
+    def test_a_folder_that_cannot_be_deleted_says_so(self):
+        cases.part_stopped(self.run, ["c-done"])
+        self.fake(drill, "remove_tree", lambda path: path)  # as when a program still has it open
+        cases.part_stopped(self.run, ["c-done"])
+        error = self.results_of_part_five()["c-done"]["error"]
+        self.assertIn("could not delete", error)
+        self.assertIn(cases.folder(self.run, "c-done"), error)
 
 
 class TestPartSix(DrillBase):
