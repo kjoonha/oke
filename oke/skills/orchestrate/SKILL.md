@@ -17,7 +17,7 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 ## Starting work
 
-Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--answer on|off` / `--ship on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort.
+Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--answer on|off` / `--ship on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort. Do not write in the request that it should tell or message you when it is done: the watch does.
 
 If `start` says the request was not delivered, the session is kept at a window only the user answers: tell them which and send nothing. When the watch says `<name>: ready for its request`, SendMessage the session the content of `$OKE_HOME/work/<name>/first-prompt.md` (the request with OKe's lines), whatever its switches.
 
