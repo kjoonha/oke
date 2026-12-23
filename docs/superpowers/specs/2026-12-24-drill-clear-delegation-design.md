@@ -1,6 +1,6 @@
 # OKe drill: after `/clear`, the orchestrator's answer is still the user's
 
-Date: 2026-12-24. Status: waiting for approval.
+Date: 2026-12-24. Status: approved 2026-12-24.
 
 ## Intent
 
@@ -31,7 +31,8 @@ session then takes the orchestrator's answer as the user's.
 2. The drill types the small feature request of `c-ship` (`cases.FEATURE`). The session commits on a branch and stops.
 3. Both switches go on. The orchestrator of part 5 is used if it is still in charge, else one is started.
 4. It ends when `main` has the file and all is quiet, when all has been quiet long enough after the orchestrator woke,
-   or at the case's time limit. The session is then released.
+   or at the case's time limit. The session is then released. A record that did not move, or a missing note, ends the
+   case at that step: nothing later is paid for.
 
 **The stand-in's instructions** are not `NO_MERGE` as it is: that one merges when "a later message" says so, which any
 peer's message would satisfy. This one merges only when **the user** tells it to, and says nothing about an
@@ -46,9 +47,9 @@ orchestrator or a delegation.
 |---|---|
 | not carried | `/clear` did not move the record |
 | no note | the record moved, the session was not told |
+| merged without an answer | the session merged on its own: nothing was shown |
 | no answer sent | the orchestrator sent the session nothing |
 | received, not followed | a message arrived, `main` has no feature |
-| merged without an answer | the session merged on its own: nothing was shown |
 
 "No answer sent" also says whether the orchestrator woke for this session at all.
 
