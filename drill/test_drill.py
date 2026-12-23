@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -682,6 +683,33 @@ class TestClaudeConfig(DrillBase):
         self.assertTrue(found and os.path.exists(found), found)
         self.assertEqual(drill.cmd_stop(Args(self.run)), 0)  # a second stop: nothing left to do
         self.assertTrue(os.path.exists(drill.transcript("s-1", self.run)))
+
+    def test_stop_deletes_read_only_files_too(self):
+        # git writes its packs read-only, and Windows does not remove a read-only file
+        drill.make_claude_config(self.run)
+        pack = os.path.join(self.conf, "plugins", "marketplaces", "m", ".git", "objects", "pack", "pack-1.pack")
+        put(pack, "x")
+        os.chmod(pack, stat.S_IREAD)
+        self.addCleanup(lambda: os.path.exists(pack) and os.chmod(pack, stat.S_IWRITE))
+        self.assertIsNone(drill.drop_claude_config(self.run))
+        self.assertFalse(os.path.exists(self.conf))
+
+    def test_a_file_that_stays_is_reported_and_the_login_still_goes(self):
+        drill.make_claude_config(self.run)
+        put(os.path.join(self.conf, "a", "held"), "x")  # as one a program still has open
+        real = os.unlink
+
+        def unlink(path, *args, **kw):
+            if os.path.basename(path) == "held":
+                raise PermissionError(13, "in use", path)
+            real(path, *args, **kw)
+        drill.os.unlink = unlink
+        try:
+            left = drill.drop_claude_config(self.run)
+        finally:
+            drill.os.unlink = real
+        self.assertTrue(left and left.endswith("claude-config"), left)
+        self.assertFalse(os.path.exists(os.path.join(self.conf, ".credentials.json")))
 
     def test_the_drill_never_writes_the_users_claude_state(self):
         source = drill.read(os.path.join(drill.DRILL, "drill.py"))

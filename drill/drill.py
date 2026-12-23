@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -186,7 +187,14 @@ def drop_claude_config(run):
         projects, keep, conf = ("\\\\?\\" + os.path.abspath(p) for p in (projects, keep, conf))
     if os.path.isdir(projects):
         shutil.copytree(projects, keep, dirs_exist_ok=True)
-    shutil.rmtree(conf, ignore_errors=True)
+
+    def writable(remove, path, _):
+        try:
+            os.chmod(path, stat.S_IWRITE)  # git's packs are read-only, which keeps Windows from removing them
+            remove(path)
+        except OSError:
+            pass  # still open in a program: the rest goes, and this is reported
+    shutil.rmtree(conf, onerror=writable)
     return conf if os.path.exists(conf) else None
 
 
