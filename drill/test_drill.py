@@ -498,6 +498,9 @@ class TestPartSix(DrillBase):
         text = u"\u256d\u2500\u256e\n\u2502old\u2502\n\u2570\u2500\u256f\nx\n\u256d\u2500\u256e\n\u2502new [ > ]\u2502\n\u2570\u2500\u256f\n[-]"
         self.assertEqual(cases.frame(text), ["new [ > ]"])
         self.assertEqual(cases.frame("no board"), [])
+        docked = u"\n".join([u" " * 40 + u"\u2502" + u" " * 20 + u"\u2715", u"chat".ljust(40) + u"\u2502 a [ > ]"]
+                            + [u" " * 40 + u"\u2502"] * 12 + [u"\u2500" * 60])
+        self.assertEqual(cases.frame(docked), ["a [ > ]"])
 
 
 class TestSay(unittest.TestCase):

@@ -1235,7 +1235,7 @@ class TestHerdrPrompt(LaunchBase):
 
     def test_a_prompt_in_the_transcript_is_delivered_whatever_the_screen_shows(self):
         # seen live: claude on the alternate screen, at work on the prompt, whose first line had scrolled away
-        self.transcript(u"do it\n\nnow")
+        self.transcript(u'\n\n<pasted_content id="8fa1">\ndo it\n\nnow\n</pasted_content id="8fa1">')  # as claude keeps it
         self.run_start([INPUT], [u"", None], prompt=u"do it\n\nnow")
         self.assertEqual(len(self.calls("agent", "prompt")), 1)
 

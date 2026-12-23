@@ -5,6 +5,7 @@ of its own, told by its system prompt how to stop (the orchestrator never sees t
 user does, then switched on. What the orchestrator did is read from the files and the transcripts.
 Part 6: the board as Claude Code really draws it, wide and narrow, and the diff of an adopted session.
 """
+import collections
 import json
 import os
 import re
@@ -227,8 +228,13 @@ WIDTHS = (120, 60, 42)  # of the pane; a headless herdr is 120 wide
 
 
 def frame(text):
-    """The lines inside the last frame on a screen: the open board."""
+    """The lines of the open board: right of the rule when it is docked beside the chat (a wide window), else inside
+    the last frame on the screen."""
     lines = text.splitlines()
+    rules = collections.Counter(line.find(u"\u2502") for line in lines if line.find(u"\u2502") > 10).most_common(1)
+    if rules and rules[0][1] > 10:
+        at = rules[0][0]
+        return [line[at + 1:].strip() for line in lines if line[at:at + 1] == u"\u2502" and line[at + 1:].strip(u" \u2715")]
     tops = [i for i, line in enumerate(lines) if line.lstrip().startswith(u"\u256d")]
     if not tops:
         return []

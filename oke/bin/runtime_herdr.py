@@ -257,7 +257,8 @@ def taken(claude_args, prompt):
     except (ValueError, IndexError):
         return False
     start = "".join(prompt.split())[:40]
-    return any("".join(t.split()).startswith(start) for t in transcript.typed_messages(transcript.find(sid)))
+    # in it, not at its beginning: claude keeps what herdr pastes inside a <pasted_content> tag
+    return any(start in "".join(t.split()) for t in transcript.typed_messages(transcript.find(sid)))
 
 
 def prompt_count(agent, prompt):
