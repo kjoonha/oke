@@ -14,9 +14,10 @@ import core
 import decisions
 import held
 import hooks
+import launch
 import watch
 import work
-from worktestutil import WorkBase
+from worktestutil import WorkBase, row
 
 QUESTIONS = [{"question": u"어떤 색?", "header": "Color", "multiSelect": False,
               "options": [{"label": "Blue", "description": "b"}, {"label": "Red", "description": "r"}]},
@@ -570,6 +571,17 @@ class TestClear(WorkBase):
         sessions = work.load_work()["sessions"]
         self.assertFalse(watch.pending(sessions["got"]))
         self.assertTrue(watch.pending(sessions["none"]))
+
+
+    def test_an_adopted_background_session_still_attaches_and_closes(self):
+        # OKe did not name it: it is found by its session id alone, which /clear changes
+        self.put("a", "old", adopted=True, runtime="bg")
+        self.fake_agents([row("not-oke-s-name", "new", kind="background", status="idle")])
+        with self.assertRaisesRegex(work.WorkError, "a is not running"):
+            launch.attach("a")
+        self.clear("old", "new")
+        self.assertEqual(launch.attach("a"), "claude attach id-new")
+        self.assertEqual(launch.close("a"), "closed a.")
 
 
 class TestHooksJson(unittest.TestCase):
