@@ -142,8 +142,8 @@ def board():
 
 def band(session_id):
     """One session's band: who it is to the orchestrator and whether it is watched. Reads work.json and the watch
-    heartbeat only (every session's mod asks every few seconds), never `claude agents`. A session OKe started is told
-    by its OKE_WORK, as its hooks are (work.caller): after a /clear no record has its id."""
+    heartbeat only (every session's mod asks every few seconds), never `claude agents`. Which work session it is, is
+    what its hooks go by (work.caller)."""
     data = work.load_work()
     settings = config.load()
     out = {"role": None, "name": None, "adopted": False, "state": None, "answer": False, "ship": False,
@@ -158,15 +158,13 @@ def band(session_id):
         out.update(role="orchestrator", watched=watched,
                    state=("watching" if watched else "resting") if beating else "unwatched")
         return out
-    mine = os.environ.get("OKE_WORK")
-    for name in [mine] if mine else sorted(data["sessions"]):
-        record = data["sessions"].get(name)
-        if isinstance(record, dict) and (mine or record.get("session") == session_id):
-            out.update(role="work", name=name, adopted=record.get("adopted") is True,
-                       answer=work.switch_of(data, name, "answer"), ship=work.switch_of(data, name, "ship"))
-            out["state"] = ("resting" if not work.any_switch(data, name)
-                            else "watching" if beating else "unwatched")
-            break
+    name = work.caller(os.environ, {"session_id": session_id})[1]
+    record = data["sessions"].get(name)
+    if isinstance(record, dict):
+        out.update(role="work", name=name, adopted=record.get("adopted") is True,
+                   answer=work.switch_of(data, name, "answer"), ship=work.switch_of(data, name, "ship"))
+        out["state"] = ("resting" if not work.any_switch(data, name)
+                        else "watching" if beating else "unwatched")
     return out
 
 
