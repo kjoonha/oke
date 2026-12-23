@@ -308,6 +308,83 @@ class TestPermission(HookBase):
         out = hooks.permission_request(self.perm_input("Edit", file_path=os.path.join(self.root, "a.txt")), env)
         self.assertEqual(out["hookSpecificOutput"]["decision"], {"behavior": "allow"})
 
+    def folder_link(self, target, link):
+        """A link to a folder: a junction on Windows (no right needed), else a symlink."""
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(target, link)
+        else:
+            os.symlink(target, link)
+        self.addCleanup(os.rmdir if os.name == "nt" else os.remove, link)
+
+    def elsewhere(self):
+        """A folder outside the worktree, linked to from inside it as wt/link."""
+        other = self.path("elsewhere")
+        os.makedirs(os.path.join(other, "sub"))
+        self.folder_link(other, os.path.join(self.root, "link"))
+        return other
+
+    def test_a_link_to_another_folder_passes_to_the_person(self):
+        env = self.session()
+        self.elsewhere()
+        through = os.path.join(self.root, "link", "a.txt")
+        self.assertIsNone(self.quick(hooks.permission_request, self.perm_input("Edit", file_path=through), env))
+        self.assertEqual(held.pending_asks("alpha"), [])
+
+    def test_a_path_through_a_link_is_judged_where_it_lands(self):
+        self.elsewhere()
+        for value in (os.path.join(self.root, "link", "new", "a.txt"), os.path.join("link", "a.txt")):
+            self.assertTrue(hooks.outside_worktree("Write", {"file_path": value}, self.root), value)
+        self.assertTrue(hooks.outside_worktree("NotebookEdit", {"notebook_path": os.path.join("link", "n.ipynb")},
+                                               self.root))
+
+    def test_a_link_whose_target_is_gone_is_still_outside(self):
+        gone = self.path("gone")
+        os.makedirs(gone)
+        self.folder_link(gone, os.path.join(self.root, "dangling"))
+        os.rmdir(gone)
+        self.assertTrue(hooks.outside_worktree("Write", {"file_path": os.path.join("dangling", "a.txt")}, self.root))
+
+    def test_a_linked_file_is_outside(self):
+        target = self.path("secret.txt")
+        io.open(target, "w").close()
+        try:
+            os.symlink(target, os.path.join(self.root, "f.txt"))
+        except OSError:
+            self.skipTest("no right to make a file symlink")
+        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "f.txt"}, self.root))
+
+    def test_a_link_whose_name_lower_would_change_is_still_outside(self):
+        other = self.path("elsewhere")
+        os.makedirs(other)
+        name = u"\u212alink"  # KELVIN SIGN: str.lower() gives "k", which names no file on disk
+        self.folder_link(other, os.path.join(self.root, name))
+        self.assertTrue(hooks.outside_worktree("Write", {"file_path": os.path.join(name, "a.txt")}, self.root))
+
+    @unittest.skipIf(os.name == "nt", "a backslash separates folders on Windows")
+    def test_a_link_with_a_backslash_in_its_name_is_still_outside(self):
+        target = self.path("secret.txt")
+        io.open(target, "w").close()
+        os.symlink(target, os.path.join(self.root, "a\\b"))
+        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "a\\b"}, self.root))
+
+    def test_links_that_stay_in_the_worktree_stay_inside(self):
+        real = os.path.join(self.root, "real")
+        os.makedirs(real)
+        self.folder_link(real, os.path.join(self.root, "alias"))
+        self.assertFalse(hooks.outside_worktree("Edit", {"file_path": os.path.join("alias", "a.txt")}, self.root))
+        self.folder_link(self.root, self.path("wt-link"))  # the worktree itself recorded by a linked name
+        linked = self.path("wt-link")
+        for value in (os.path.join(linked, "a.txt"), "a.txt"):
+            self.assertFalse(hooks.outside_worktree("Edit", {"file_path": value}, linked), value)
+
+    @unittest.skipIf(os.name == "nt", "Windows drops `..` before it follows a link")
+    def test_dot_dot_after_a_link_is_judged_where_it_lands(self):
+        other = self.elsewhere()
+        os.remove(os.path.join(self.root, "link"))
+        os.symlink(os.path.join(other, "sub"), os.path.join(self.root, "link"))
+        self.assertTrue(hooks.outside_worktree("Write", {"file_path": "link/../a.txt"}, self.root))
+
     def test_root_falls_back_to_cwd(self):
         env = self.session(worktree=None, cwd=self.root)
         outside = os.path.join(self.tmp, "a.txt")
