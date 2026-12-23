@@ -67,7 +67,7 @@ Where the session runs:
 | inside herdr | in a new herdr tab (not focused), in the worktree's workspace. Worktrees go under `~/.herdr/worktrees/<repo>/`. |
 | outside herdr | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
 
-Inside herdr-app (the GUI), work sessions run as background sessions, not in herdr tabs. As in the "outside herdr" row, see them with `claude agents` and open one with `claude attach <name>`.
+Inside herdr-app (the GUI), work sessions run as background sessions, not in herdr tabs. As in the "outside herdr" row, see them with `claude agents` and open one with `claude attach <name>`, in a new tab for example. They keep running when you close the orchestrator's tab. A session you opened in a tab yourself and handed over with `/oke:adopt` stays in that tab.
 
 When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr tab has its pane closed, and an adopted background session (`claude --bg`) is stopped and removed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
 

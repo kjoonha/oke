@@ -21,7 +21,7 @@ Split the request only the way the user says. For each session: `$OKE start <nam
 
 If `start` says the request was not delivered, the session is kept at a window only the user answers: tell them which and send nothing. When the watch says `<name>: ready for its request`, SendMessage the session the content of `$OKE_HOME/work/<name>/first-prompt.md` (the request with OKe's lines), whatever its switches.
 
-A session outside herdr runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line).
+A session `start` made outside herdr runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line). When `look` prints no such line, `$OKE attach <name>` says where it is: a session they adopted from their own terminal is in its own window.
 
 ## Adopted sessions
 

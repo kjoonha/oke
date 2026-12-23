@@ -67,7 +67,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 | herdr 안 | 새 herdr 탭(포커스는 옮기지 않음), worktree의 workspace. worktree는 `~/.herdr/worktrees/<저장소>/` 아래. |
 | herdr 밖 | 백그라운드 세션(`claude --bg`). `claude agents`로 보고 `claude attach <이름>`으로 연다. worktree는 `<저장소>/.claude/worktrees/` 아래. |
 
-herdr-app(GUI) 안에서 쓰면 작업 세션은 herdr 탭이 아니라 백그라운드 세션으로 돈다. 표의 "herdr 밖"과 같이 `claude agents`로 보고 `claude attach <이름>`으로 연다.
+herdr-app(GUI) 안에서 쓰면 작업 세션은 herdr 탭이 아니라 백그라운드 세션으로 돈다. 표의 "herdr 밖"과 같이 `claude agents`로 보고, 새 탭 같은 데서 `claude attach <이름>`으로 연다. orchestrator 탭을 닫아도 계속 돈다. 탭에서 직접 띄워 `/oke:adopt`로 넘긴 세션은 그 탭에 그대로 있다.
 
 끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). 닫으면 무엇을 했는지 알려 준다. herdr에서는 세션 때문에 열린 저장소 workspace의 빈 셸도 닫는다. 그 셸에서 명령이 돌고 있거나 입력 중이면 남긴다. herdr 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫고, 넘긴 백그라운드 세션(`claude --bg`)은 띄운 세션처럼 멈추고 지운다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
 
