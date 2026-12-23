@@ -257,8 +257,8 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     /oke:orchestrate runs). While `session` is the registered orchestrator it looks every `interval` seconds and
     prints each change, and a thread beats the heartbeat; before that, or once another session took over, it waits
     and beats nothing. It stops when its session's process or its own parent is gone (`owner_alive`), when `claude agents` no longer
-    lists the session, or at once when another watch holds its lock. An error in one look is one line, and
-    the watch goes on, and the next look finds that one's changes again. What it announced is kept (watch-seen.json),
+    lists the session, or at once when another watch holds its lock. An error in one look is one line;
+    the watch goes on, and the next look finds that look's changes again. What it announced is kept (watch-seen.json),
     so a restart announces only what is new; while that cannot be written, a restart announces it again."""
     out = sys.stdout if out is None else out
     if owner_alive is None:
