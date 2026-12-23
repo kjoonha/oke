@@ -343,7 +343,7 @@ class AdoptTest(WorkBase):
 
     def test_close_herdr_adopted_closes_its_pane(self):
         self.herdr_adopted()
-        self.assertIsNone(launch.close("a"))
+        self.assertEqual(launch.close("a"), "closed a.")
         calls = self.herdr_calls()
         self.assertIn('["pane", "close", "w1:p1"]', calls)
         self.assertNotIn("id-sid-a", calls)
