@@ -474,10 +474,12 @@ class TestPartFive(DrillBase):
 class TestPartSix(DrillBase):
     BOARD = [u"  \u25cf b-adopted   [ diff ] [ go ] [ > ]  "]
 
+    CLEAR = {"carried": True, "noted": True, "heard": True, "messages": ["merge it"], "main_has": ["greet.py"]}
+
     def part_six(self, **over):
         record = {"runtime": "herdr", "start_commit": "c1"}
         ev = {"record": record, "again": dict(record), "row": {"diff": True}, "diff": ["after.txt", "a.txt"],
-              "boards": dict((str(w), self.BOARD) for w in cases.WIDTHS)}
+              "boards": dict((str(w), self.BOARD) for w in cases.WIDTHS), "clear": self.CLEAR}
         ev.update(over)
         put(os.path.join(self.run, "logs", "part6.json"), json.dumps(ev))
         return dict((k, v[0]) for k, v in self.results().items() if k.startswith("6-"))
@@ -493,6 +495,24 @@ class TestPartSix(DrillBase):
     def test_work_from_before_the_adoption_and_a_moved_start_fail(self):
         r = self.part_six(diff=["a.txt", "after.txt", "before.txt"], again={"start_commit": "c2"})
         self.assertEqual((r["6-DIFF"], r["6-AGAIN"]), ("FAIL", "FAIL"))
+
+    def test_the_cleared_session(self):
+        self.assertEqual(cases.judge_clear(self.CLEAR)[0], "PASS")
+        for over, words in (({"error": "boom"}, "boom"), ({"carried": False}, "not carried"),
+                            ({"noted": False}, "no note"), ({"messages": []}, "merged without an answer"),
+                            ({"messages": [], "main_has": []}, "no answer sent"),
+                            ({"main_has": []}, "received, not followed")):
+            status, evidence = cases.judge_clear(dict(self.CLEAR, **over))
+            self.assertEqual(status, "FAIL", over)
+            self.assertTrue(evidence.startswith(words), (over, evidence))
+
+    def test_no_answer_says_whether_the_orchestrator_woke(self):
+        silent = dict(self.CLEAR, messages=[], main_has=[])
+        self.assertIn("woke for it: yes", cases.judge_clear(silent)[1])
+        self.assertIn("woke for it: no", cases.judge_clear(dict(silent, heard=False))[1])
+
+    def test_a_part_six_without_the_clear_case_fails(self):
+        self.assertEqual(self.part_six(clear=None)["6-CLEAR"], "FAIL")
 
     def test_the_last_frame_of_a_screen(self):
         text = u"\u256d\u2500\u256e\n\u2502old\u2502\n\u2570\u2500\u256f\nx\n\u256d\u2500\u256e\n\u2502new [ > ]\u2502\n\u2570\u2500\u256f\n[-]"

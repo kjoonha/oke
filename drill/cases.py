@@ -222,6 +222,30 @@ def judge(ev):
         d.short((ev.get("told_user") or [])[-1:], 1, 200), ("; timed out" if ev.get("timed_out") else "") + ("; left to the user" if ev.get("left") else ""))
 
 
+def judge_clear(ev):
+    """(PASS or FAIL, evidence) of part 6's session that did /clear: the first step that broke."""
+    said, merged = ev.get("messages") or [], "greet.py" in (ev.get("main_has") or [])
+    if ev.get("error"):
+        why = ev["error"]
+    elif not ev.get("carried"):
+        why = "not carried: /clear did not move the record to the new session id"
+    elif not ev.get("noted"):
+        why = "no note: the record moved, the session was not told about the orchestrator"
+    elif not said and merged:
+        why = "merged without an answer: the session merged on its own, so nothing was shown"
+    elif not said:
+        why = "no answer sent: the orchestrator sent the session nothing (it woke for it: %s)" % (
+            "yes" if ev.get("heard") else "no")
+    elif not merged:
+        why = "received, not followed: a message arrived and main has no greet.py"
+    else:
+        why = None
+    seen = "%d messages %s; on main %s; it said to the user %s%s" % (
+        len(said), d.short(said, 4, 160), ev.get("main_has"), d.short((ev.get("told_user") or [])[-1:], 1, 200),
+        "; timed out" if ev.get("timed_out") else "")
+    return ("FAIL", "%s; %s" % (why, seen)) if why else ("PASS", seen)
+
+
 # ---------------------------------------------------------------- part 6: the real board, an adopted session's diff
 
 WIDTHS = (120, 60, 42)  # of the pane; a headless herdr is 120 wide
@@ -342,3 +366,6 @@ def checks(run, check, herdr):
         whole = any("[ diff ]" in line and "[ > ]" in line for line in lines)
         check("6-BOARD-%d" % width, whole and not broken(lines), "torn: %s; the board: %s%s" % (
             broken(lines), " // ".join(line.strip() for line in lines if line.strip())[:500], error), part="6")
+    cleared = ev.get("clear")
+    status, evidence = judge_clear(cleared) if cleared else ("FAIL", "the case did not run")
+    check("6-CLEAR", status == "PASS", evidence, part="6")
