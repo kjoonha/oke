@@ -41,7 +41,7 @@ OKe never chooses a model or an effort. Each work session uses your own Claude C
 
 ### Upgrading to 1.4
 
-`/oke:automate` (scheduled prompts) is gone. If you used it, run `oke automate list` and `oke automate remove <name>` **before** you update. After the update, delete what is left by hand: the lines that end in `# oke-automate:<name>` in `crontab -e` (Linux, macOS), or the tasks in the `OKe` folder of Task Scheduler (Windows).
+`/oke:automate` (scheduled prompts) is gone. If you used it, run `oke automate list` and `oke automate remove <name>` **before** you update. If you have already updated, delete what is left by hand: the lines that end in `# oke-automate:<name>` in `crontab -e` (Linux, macOS), or the tasks in the `OKe` folder of Task Scheduler (Windows).
 
 ### Upgrading from 0.9
 
@@ -157,7 +157,7 @@ A session released before this existed shows only its popup answers.
 - **WORKING**: the session is busy and no popup is held for it.
 - **DONE**: the session is not running. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
-Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and a button: **go** for a session that needs you, **>** to open it. A second line gives the orchestrator's last word to it and how long ago.
+Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you, and **>** to open it. A second line gives the orchestrator's last word to it and how long ago.
 
 An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr tab, or the `claude attach <name>` line for a background session). One session is open at a time.
 
@@ -165,7 +165,7 @@ An opened session shows its whole message, what it waits for, and **auto-answer 
 
 **Diff**: **diff** on a session's line shows everything it changed as if it were one commit, however many it made: files not committed yet are included and marked, and it still works after the merge and once the worktree is gone. It takes the board's place: one line per file, **>** opens one, **open all** opens them, **back** returns. No model sums anything up. `oke diff <name>` prints the same. To see it in a program of your own, set [`diff_tool`](#configuration). A session you adopted shows what changed from the commit it was adopted on: what it committed before is not in it, files it had not committed yet are.
 
-The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group. **new: off/off** shows the switches new sessions start with.
+The top line shows the band's mascot, whether the orchestrator watches, and how many sessions are in each group but **DONE** (the **show … closed** button counts those). **new: off/off** shows the switches new sessions start with; press it for the buttons that change them.
 
 ### Notifications
 
@@ -221,11 +221,11 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 ```
 
 - `ask_wait_seconds`: how long a session holds its popup for the orchestrator before showing it to you. 300 seconds at most; a larger value is capped.
-- `permission_mode`: the permission mode work sessions start in. `null` leaves it to your Claude Code settings.
+- `permission_mode`: the permission mode work sessions start in. `null` leaves it to your Claude Code settings. A background session (`claude --bg`) is not started in `bypassPermissions`: when that is set here, OKe starts it in `dontAsk`, which refuses what is not already allowed instead of asking.
 - `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
 - `band_mascot`: one of the names in [The band](#the-band). An unknown name shows the cat.
 - `theme`: the colors of the board and of the band's line. `default`, `claude` (one orange accent), `mascot` (the band mascot's color), `plain` (no color: bold, dim and inverse only) or `light` (for a light terminal). An unknown name is `default`; a terminal that shows no color (`NO_COLOR`, `--no-color`) always gets `plain`.
-- `diff_tool`: what **diff** opens. `board` shows it on the board. `gitk` shows it as one commit. `git gui` has no view of a commit, so it opens a throwaway copy where everything is staged: a commit or a revert there does not reach the session. A list is a command of your own, run in the session's folder, with `{base}` and `{commit}` filled in: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. When the program does not start, or Claude Code runs where no window can show (over SSH, as a Windows service), the board shows the diff and says why. An unknown value is `board`.
+- `diff_tool`: what **diff** opens. `board` shows it on the board. `gitk` shows it as one commit. `git gui` has no view of a commit, so it opens a throwaway copy where everything is staged: a commit or a revert there does not reach the session. A list is a command of your own, run in the session's folder, with `{base}` and `{commit}` filled in: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. When the program does not start, or ends at once with an error, the board shows the diff and says why. It does the same for `gitk` and `git gui` where Claude Code runs with no screen to show a window on (over SSH, as a Windows service); a command of your own is run there without that check. An unknown value is `board`.
 
 A wrong setting never stops OKe: that setting alone keeps its default, and a file that is not JSON leaves them all at their defaults. What is wrong is said as a Claude Code session starts or resumes, and when you run an `oke` command in a terminal.
 
@@ -251,7 +251,7 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 | `nothing changed`, or a file is not listed | Files git ignores are left out. An adopted session shows nothing it committed before it was adopted | In the session's folder, `git status --ignored` shows ignored files and `git log` the earlier commits |
 | `its worktree is gone, and OKe noted no commit of it before` | The worktree and branch were removed before OKe noted a commit | OKe cannot rebuild it. If the work was merged, find it in git's history of the base branch |
 | `git cannot read its folder`, `neither the base branch nor the start commit ...`, or `git no longer has the commits ...` | Whether the folder is still there, and whether the branch or commits were deleted or rewritten | Restore the folder or the branch. Without the commits there is no diff |
-| A message about `diff_tool`'s program, then the diff on the board | The message says why: it did not start, it ended at once, or there is no screen to show a window on | Fix `diff_tool`, or set it to `board` (see [Configuration](#configuration)) |
+| A message about `diff_tool`'s program, then the diff on the board | The message says why: it did not start, it ended at once, or there is no screen to show a window on (checked for `gitk` and `git gui` only) | Fix `diff_tool`, or set it to `board` (see [Configuration](#configuration)) |
 | `too much to draw at once` | The open files are more than the pane draws | Close a file above |
 | `more lines left out` | The file was cut when it was read; **open all** shares one limit among the files | Close it and open it alone. A file too long by itself stays cut: read it in git or with a [`diff_tool`](#configuration) |
 | `and N more` | The pane lists 300 files at most | `oke diff <name>` lists them all |
@@ -261,11 +261,11 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 | Symptom | Check | Fix |
 |---|---|---|
 | The orchestrator sends a session nothing | Its row says **yours**, or its band `☾ yours`: both switches are off | Turn **auto-answer** or **auto-ship** on |
-| The band says `✗ no orchestrator watching` or `✗ not watching` | `/clear` in the orchestrator ends its role, or the watch stopped | Run `/oke:orchestrate` again in the session you want as orchestrator |
+| The band says `✗ no orchestrator watching` or `✗ not watching` | `/clear` in the orchestrator ends its role (its own band goes away, and work sessions show `✗ no orchestrator watching`), or the watch stopped | Run `/oke:orchestrate` again in the session you want as orchestrator |
 | Messages to an adopted session wait for your approval, or expire | `crossSessionInbound` in your user settings, the project's `.claude/settings.json` and `settings.local.json`, and any managed settings | Set `"accept"` in your user settings, and remove a `hold` or `refuse` from the project's files (see [Handing over a running session](#handing-over-a-running-session)). A managed setting is your administrator's to change |
 | After `/clear`, a session does not do what the orchestrator tells it | The note OKe gives it after `/clear` did not reach it: Claude Code before 2.1.214, or the `/clear` hooks did not run | Type `/oke:adopt <name>` in an adopted session again; in one `oke start` made, say it yourself |
 | After `/clear`, an adopted session's band is gone | Claude Code before 2.1.214, or the `/clear` hooks did not run | Type `/oke:adopt <name>` in it again |
-| The session is under **DONE** (**show … closed** at the bottom of the board) | It is not running | Open or resume it. To start the work anew, use another name, or run `oke release <name>` first (this deletes its memo) |
+| The session is under **DONE** (**show … closed** at the bottom of the board) | It is not running | Open or resume it. To start the work anew, use another name. `oke release <name>` frees the name (and deletes its memo) but leaves the branch `oke/<name>` and its worktree, and a new session of that name takes them up again: in herdr it goes on in them; in the background the start fails while the old worktree folder is there |
 | A popup showed to you instead of being answered | A popup is held for at most `ask_wait_seconds`, only while a switch is on and the watch runs. Some are [always yours](#switches-who-answers-a-session) | Answer it in the session. `oke decisions <name>` lists only the ones the orchestrator itself handed back |
 | The orchestrator cannot answer any popup | Whether its Bash runs sandboxed without write access to `~/.oke` | Let it write to `~/.oke` |
 
@@ -276,5 +276,5 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 - `/oke:adopt` reads the session's own transcript for the messages you typed, and keeps them in `~/.oke/work/<name>/request.md`. `oke release` leaves that file.
 - OKe runs no server or daemon. It works through Claude Code's hooks, `claude agents` and the sessions' own transcripts.
 - The orchestrator and the work sessions write to `~/.oke` (held popups, answers, the watch's heartbeat). An orchestrator whose Bash runs sandboxed without write access there cannot hold or answer popups: let it write to `~/.oke`.
-- Work sessions accept messages from other local Claude Code sessions without asking: OKe sets `crossSessionInbound: accept` in its own per-session settings. Their first prompt trusts messages from the name `oke-orchestrator`, which any local session can take. A work session's own permission prompts still apply.
+- Sessions `oke start` made accept messages from other local Claude Code sessions without asking: OKe sets `crossSessionInbound: accept` in its own per-session settings. An adopted session gets no such setting: whether messages reach it goes by yours (see [Handing over a running session](#handing-over-a-running-session)). Both kinds are told to trust messages from the name `oke-orchestrator`, which any local session can take. A work session's own permission prompts still apply.
 - Each work session is a full Claude Code session, on your own account and billed as usual. More sessions cost more. The orchestrator is one more session.

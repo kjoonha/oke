@@ -157,7 +157,7 @@ oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 �
 - **WORKING**: 일하는 중(busy)이고 붙잡힌 팝업이 없다.
 - **DONE**: 돌지 않는 세션. 평소에는 숨겨져 있다. 맨 아래 **show 2 closed**를 누르면 나오고 **hide closed**를 누르면 다시 숨는다.
 
-세션 하나는 한 줄이다. 스위치(**answer**, **ship**, 둘 다 꺼졌으면 **yours**), 마지막 줄이나 붙잡힌 팝업(권한이면 무엇을 실행하려는지까지, 예: `? Bash: npm install csv-stringify`), 그리고 버튼 하나: 나를 기다리는 세션은 **go**, 나머지는 **>**(펼치기). 그 아래 줄에 orchestrator가 마지막으로 한 말과 언제였는지가 나온다.
+세션 하나는 한 줄이다. 스위치(**answer**, **ship**, 둘 다 꺼졌으면 **yours**), 마지막 줄이나 붙잡힌 팝업(권한이면 무엇을 실행하려는지까지, 예: `? Bash: npm install csv-stringify`), 그리고 버튼: diff가 있으면 **diff**, 나를 기다리는 세션에는 **go**, 모든 줄에 **>**(펼치기). 그 아래 줄에 orchestrator가 마지막으로 한 말과 언제였는지가 나온다.
 
 펼친 세션은 메시지 전체, 무엇을 기다리는지, **auto-answer on / off**, **auto-ship on / off**, **go to session**(herdr 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄)을 보여 준다. 한 번에 하나만 펼쳐진다.
 
@@ -165,7 +165,7 @@ oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 �
 
 **Diff**: 세션 줄의 **diff**를 누르면 그 세션이 바꾼 전부가 커밋 하나처럼 나온다. 커밋이 몇 개든 상관없고, 아직 커밋하지 않은 파일도 표시와 함께 들어가며, merge한 뒤나 worktree가 지워진 뒤에도 볼 수 있다. 보드 자리에 파일마다 한 줄씩 나오고, **>**로 하나를, **open all**로 전부를 펴고, **back**으로 돌아간다. 모델이 요약하지 않는다. `oke diff <이름>`도 같은 것을 보여 준다. 쓰던 프로그램으로 보려면 [`diff_tool`](#설정)을 정한다. 넘겨받은(adopt) 세션은 넘겨받은 순간의 커밋부터 바뀐 것을 보여 준다. 그 전에 커밋한 것은 빠지고, 아직 커밋하지 않았던 파일은 들어간다.
 
-맨 윗줄에는 밴드 마스코트, orchestrator가 지켜보는지, 묶음마다 몇 개인지가 나온다. **new: off/off**를 누르면 새 세션이 어떤 스위치로 시작하는지 나온다.
+맨 윗줄에는 밴드 마스코트, orchestrator가 지켜보는지, **DONE**을 뺀 묶음마다 몇 개인지가 나온다(닫힌 수는 **show … closed** 버튼에 있다). **new: off/off**는 새 세션이 시작하는 스위치를 보여 주고, 누르면 그것을 바꾸는 버튼이 나온다.
 
 ### 알림
 
@@ -221,11 +221,11 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 ```
 
 - `ask_wait_seconds`: 세션이 팝업을 내게 보여 주기 전에 orchestrator를 위해 붙잡아 두는 시간(초). 최대 300초이고, 더 크면 300으로 줄어든다.
-- `permission_mode`: 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정을 따른다.
+- `permission_mode`: 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정을 따른다. 백그라운드 세션(`claude --bg`)은 `bypassPermissions`로 띄우지 않는다. 여기에 그렇게 적으면 OKe가 `dontAsk`로 띄우며, 이 모드는 미리 허용되지 않은 것을 묻지 않고 거절한다.
 - `band_size`: `small`, `medium`, `large`, `off`. [밴드](#밴드) 참고.
 - `band_mascot`: [밴드](#밴드)에 있는 이름 중 하나. 모르는 이름이면 고양이가 나온다.
 - `theme`: 보드와 밴드 문구의 색. `default`, `claude`(주황 강조색 하나), `mascot`(밴드 마스코트의 색), `plain`(색 없이 굵게, 흐리게, 반전만), `light`(밝은 바탕 터미널용). 모르는 이름이면 `default`, 색을 못 쓰는 터미널(`NO_COLOR`, `--no-color`)은 늘 `plain`.
-- `diff_tool`: **diff**를 누르면 무엇으로 열지. `board`는 보드에서 보여 준다. `gitk`는 커밋 하나로 보여 준다. `git gui`에는 커밋을 보는 화면이 없어서, 전부 스테이징된 임시 복사본을 연다. 거기서 커밋하거나 되돌려도 세션에는 닿지 않는다. 목록을 적으면 내 명령이다. 세션 폴더에서 실행되고 `{base}`와 `{commit}`이 채워진다: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. 프로그램이 뜨지 않거나 Claude Code가 창을 띄울 수 없는 곳(SSH, Windows 서비스)에서 돌면, 보드가 이유를 알리고 diff를 직접 보여 준다. 모르는 값이면 `board`.
+- `diff_tool`: **diff**를 누르면 무엇으로 열지. `board`는 보드에서 보여 준다. `gitk`는 커밋 하나로 보여 준다. `git gui`에는 커밋을 보는 화면이 없어서, 전부 스테이징된 임시 복사본을 연다. 거기서 커밋하거나 되돌려도 세션에는 닿지 않는다. 목록을 적으면 내 명령이다. 세션 폴더에서 실행되고 `{base}`와 `{commit}`이 채워진다: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. 프로그램이 뜨지 않거나 곧바로 오류로 끝나면, 보드가 이유를 알리고 diff를 직접 보여 준다. `gitk`와 `git gui`는 Claude Code가 창을 띄울 화면이 없는 곳(SSH, Windows 서비스)에서 돌 때도 그렇게 한다. 내 명령은 그 확인 없이 그대로 실행한다. 모르는 값이면 `board`.
 
 잘못된 설정이 있어도 OKe는 멈추지 않는다. 틀린 설정만 기본값으로 돌고, 파일이 JSON이 아니면 전부 기본값으로 돈다. 무엇이 잘못됐는지는 Claude Code 세션을 시작하거나 이어서 열 때, 그리고 터미널에서 `oke` 명령을 칠 때 알려 준다.
 
@@ -251,7 +251,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 | `nothing changed`가 나오거나 어떤 파일이 목록에 없다 | git이 무시하는 파일은 빠진다. 넘겨받은 세션은 넘겨받기 전에 커밋한 것을 보여 주지 않는다 | 세션 폴더에서 무시한 파일은 `git status --ignored`, 이전 커밋은 `git log`로 본다 |
 | `its worktree is gone, and OKe noted no commit of it before` | OKe가 커밋을 적어 두기 전에 worktree와 브랜치가 지워졌다 | OKe는 되살릴 수 없다. merge한 작업이면 기준 브랜치의 git 기록에서 찾는다 |
 | `git cannot read its folder`, `neither the base branch nor the start commit ...`, `git no longer has the commits ...` | 폴더가 남아 있는지, 브랜치나 커밋이 지워지거나 다시 쓰였는지 | 폴더나 브랜치를 되살린다. 커밋이 없으면 diff도 없다 |
-| `diff_tool` 프로그램에 대한 알림이 뜨고 diff가 보드에 나온다 | 알림이 이유를 말한다. 뜨지 않았거나, 바로 끝났거나, 창을 띄울 화면이 없다 | `diff_tool`을 고치거나 `board`로 둔다([설정](#설정) 참고) |
+| `diff_tool` 프로그램에 대한 알림이 뜨고 diff가 보드에 나온다 | 알림이 이유를 말한다. 뜨지 않았거나, 바로 끝났거나, 창을 띄울 화면이 없다(화면은 `gitk`와 `git gui`만 확인한다) | `diff_tool`을 고치거나 `board`로 둔다([설정](#설정) 참고) |
 | `too much to draw at once` | 펼친 파일이 창에 그릴 수 있는 것보다 많다 | 위쪽 파일을 접는다 |
 | `more lines left out` | 파일을 읽을 때 잘렸다. **open all**은 한도를 파일들이 나눠 쓴다 | 그 파일을 접었다가 그것만 다시 편다. 혼자서도 너무 긴 파일은 잘린 채다. git이나 [`diff_tool`](#설정)로 본다 |
 | `and N more` | 창의 목록은 파일 300개까지다 | `oke diff <이름>`이 전부 보여 준다 |
@@ -261,11 +261,11 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 | 증상 | 확인할 것 | 해결 |
 |---|---|---|
 | orchestrator가 세션에 아무것도 보내지 않는다 | 보드 줄이 **yours**이거나 밴드가 `☾ yours`면 두 스위치가 모두 꺼져 있다 | **auto-answer**나 **auto-ship**을 켠다 |
-| 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | orchestrator에서 `/clear`를 하면 역할이 끝난다. watch가 멈췄을 수도 있다 | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
+| 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | orchestrator에서 `/clear`를 하면 역할이 끝난다(그 세션의 밴드는 사라지고, 작업 세션에는 `✗ no orchestrator watching`이 나온다). watch가 멈췄을 수도 있다 | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
 | 넘겨받은 세션에서 메시지가 승인을 기다리거나 사라진다 | 사용자 설정, 프로젝트의 `.claude/settings.json`과 `settings.local.json`, 관리 설정(managed settings)의 `crossSessionInbound` | 사용자 설정에 `"accept"`를 넣고, 프로젝트 파일의 `hold`나 `refuse`는 뺀다([돌고 있는 세션 넘기기](#돌고-있는-세션-넘기기) 참고). 관리 설정은 관리자가 바꿔야 한다 |
 | `/clear` 뒤로 세션이 orchestrator의 말대로 하지 않는다 | `/clear` 뒤에 OKe가 주는 안내가 닿지 않았다. Claude Code가 2.1.214보다 낮거나 `/clear` 훅이 돌지 못했다 | 넘긴 세션이면 `/oke:adopt <이름>`을 다시 친다. `oke start`로 만든 세션이면 직접 말해 준다 |
 | `/clear` 뒤로 넘겨받은 세션의 밴드가 사라졌다 | Claude Code가 2.1.214보다 낮거나 `/clear` 훅이 돌지 못했다 | 그 세션에서 `/oke:adopt <이름>`을 다시 친다 |
-| 세션이 **DONE**에 있다(보드 맨 아래 **show … closed**) | 돌고 있지 않다 | 세션을 다시 연다. 일을 새로 띄우려면 다른 이름을 쓰거나 먼저 `oke release <이름>`을 한다(메모가 지워진다) |
+| 세션이 **DONE**에 있다(보드 맨 아래 **show … closed**) | 돌고 있지 않다 | 세션을 다시 연다. 일을 새로 띄우려면 다른 이름을 쓴다. `oke release <이름>`은 이름을 비우지만(메모가 지워진다) `oke/<이름>` 브랜치와 worktree는 남기고, 같은 이름의 새 세션은 그것을 다시 쓴다. herdr에서는 거기서 이어서 일하고, 백그라운드에서는 옛 worktree 폴더가 남아 있으면 시작이 실패한다 |
 | orchestrator가 답하지 않고 팝업이 내게 떴다 | 팝업은 스위치가 켜져 있고 watch가 도는 동안에만, 길어야 `ask_wait_seconds`만큼 붙잡는다. [늘 내가 답하는 것](#스위치-세션에-누가-답하나)도 있다 | 세션에서 직접 답한다. `oke decisions <이름>`에는 orchestrator가 직접 내게 넘긴 것만 나온다 |
 | orchestrator가 어떤 팝업에도 답하지 못한다 | orchestrator의 Bash가 `~/.oke`에 쓸 수 없는 sandbox에서 도는지 | `~/.oke`에 쓸 수 있게 한다 |
 
@@ -276,5 +276,5 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 - `/oke:adopt`는 세션 자신의 기록 파일에서 내가 친 메시지를 읽어 `~/.oke/work/<이름>/request.md`에 남긴다. `oke release`는 이 파일을 지우지 않는다.
 - OKe는 서버나 데몬을 돌리지 않는다. Claude Code의 hook, `claude agents`, 세션의 기록 파일로 일한다.
 - orchestrator와 작업 세션은 `~/.oke`에 쓴다(붙잡은 팝업, 답, watch의 heartbeat). Bash가 sandbox 안에서 돌아 그곳에 쓸 수 없는 orchestrator는 팝업을 붙잡거나 답할 수 없다. `~/.oke`에 쓸 수 있게 해 두자.
-- 작업 세션은 내 컴퓨터의 다른 Claude Code 세션이 보낸 메시지를 묻지 않고 받는다. OKe가 세션별 자기 설정에 `crossSessionInbound: accept`를 넣기 때문이다. 첫 프롬프트는 `oke-orchestrator`라는 이름의 메시지를 믿는데, 이 이름은 내 컴퓨터의 어느 세션이든 가질 수 있다. 작업 세션 자신의 권한 확인은 그대로다.
+- `oke start`로 만든 세션은 내 컴퓨터의 다른 Claude Code 세션이 보낸 메시지를 묻지 않고 받는다. OKe가 세션별 자기 설정에 `crossSessionInbound: accept`를 넣기 때문이다. 넘겨받은 세션에는 그 설정을 넣지 않으며, 메시지가 들어가는지는 내 설정이 정한다([돌고 있는 세션 넘기기](#돌고-있는-세션-넘기기) 참고). 두 세션 모두 `oke-orchestrator`라는 이름의 메시지를 믿으라는 말을 듣는데, 이 이름은 내 컴퓨터의 어느 세션이든 가질 수 있다. 작업 세션 자신의 권한 확인은 그대로다.
 - 작업 세션 하나하나가 온전한 Claude Code 세션이고, 내 계정으로 평소처럼 과금된다. 세션이 많을수록 비용이 든다. orchestrator도 세션 하나다.
