@@ -244,6 +244,16 @@ class TestBand(BoardBase):
         got = board.band("s-o")
         self.assertEqual((got["state"], got["watched"]), ("resting", 0))
 
+    def test_band_of_a_started_session_after_a_clear(self):
+        # /clear gives the session a new id that no record has; OKE_WORK, from its start, stays
+        self.session("a", answer=True, ship=False)
+        self.orchestrate()
+        os.environ["OKE_WORK"] = "a"
+        got = board.band("s-after-clear")
+        self.assertEqual((got["role"], got["name"], got["state"], got["answer"]), ("work", "a", "watching", True))
+        os.environ["OKE_WORK"] = "gone"  # released: no record, no band
+        self.assertIsNone(board.band("s-after-clear")["role"])
+
     def test_band_other_session(self):
         self.session("a")
         self.orchestrate()
