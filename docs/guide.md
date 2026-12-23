@@ -154,7 +154,7 @@ A session released before this existed shows only its popup answers.
 
 - **NEEDS YOU**: the session waits and only you will answer it. Its switches are off, or its question is one that is always yours, or no orchestrator is watching, or the orchestrator did not answer in time.
 - **FOR THE ORCHESTRATOR**: the session waits, but a switch is on and the orchestrator watches, so it is the orchestrator's turn: a popup held for it, or a finished turn it will reply to.
-- **WORKING**: the session is busy.
+- **WORKING**: the session is busy and no popup is held for it.
 - **DONE**: the session is not running. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
 Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and a button: **go** for a session that needs you, **>** to open it. A second line gives the orchestrator's last word to it and how long ago.

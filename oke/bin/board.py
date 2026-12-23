@@ -68,10 +68,10 @@ def _group(data, name, status, asks, message=u""):
     the session waits on it: a held popup, or an ended turn), working (busy), done (not running)."""
     if status == "stopped":
         return "done"
+    if asks:  # before busy: a session shows busy while its hook holds the popup
+        return "orchestrator"  # a popup is held only for a watching orchestrator
     if status in ("busy", "unknown"):
         return "working"
-    if asks:
-        return "orchestrator"  # a popup is held only for a watching orchestrator
     left = data["sessions"][name].get("left")
     if status == "idle" and left and left == watch.digest(message):
         return "needs_you"  # the orchestrator left what it asks to the person (`oke leave`)
