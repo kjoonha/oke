@@ -383,13 +383,28 @@ def adopted_pane(record, name):
     return record["pane"]
 
 
-def _pane_holds_another(pane, session, name):
-    """Whether herdr says pane `pane` runs a session other than `session`."""
+def _herdr_pane(record, name):
+    """The pane to close for the running herdr session of `record`, asked of herdr, from inside herdr or not (outside,
+    the live sessions come from `claude agents`, which knows no pane). None: the pane it was adopted in now holds
+    another session. WorkError when herdr cannot be asked or does not show the session."""
     try:
-        here = [runtime_herdr.session_of(a) for a in work.live_sessions() if a.get("pane_id") == pane]
-    except work.LookError as e:
-        raise work.WorkError("cannot tell whether %s is running (%s): nothing was closed; try again" % (name, e))
-    return any(s and s != session for s in here)
+        agents = runtime_herdr.list_agents()
+    except (HerdrError, ValueError, AttributeError) as e:
+        raise work.WorkError("cannot close %s: herdr cannot be asked for its pane (%s): nothing was closed" % (name, e))
+    pane = adopted_pane(record, name)
+    if pane:
+        here = [a for a in agents if a.get("pane_id") == pane]
+        if any(runtime_herdr.session_of(a) not in (None, record.get("session")) for a in here):
+            return None
+        # outside herdr this may be another herdr server, where the same id is a pane of someone else's
+        if here or os.environ.get("HERDR_ENV") == "1":
+            return pane
+    else:
+        for agent in agents:
+            if agent.get("pane_id") and work.same_agent(record, agent):
+                return agent["pane_id"]
+    raise work.WorkError("cannot close %s: herdr does not show its pane (a session on a named herdr server is found "
+                         "from outside only with HERDR_SESSION): nothing was closed" % name)
 
 
 def find_live(record):
@@ -422,16 +437,21 @@ def attach(name):
 
 
 def close(name):
+    """Close the session's place; returns what to tell the person."""
     record = work.get_session(work.load_work(), name)
     if record.get("adopted") and record.get("runtime") == "interactive":
         return "%s is your own terminal session: OKe cannot close it. End it in its own window." % name
     agent = find_live_or_refuse(record, name, "nothing was closed; try again")
-    pane = adopted_pane(record, name)
+    pane = adopted_pane(record, name)  # refuses an adopted record without one, running or not
     if agent is None:
-        return "%s is not running: nothing was closed." % name if pane else None
-    if pane and _pane_holds_another(pane, record.get("session"), name):
-        return "%s: its pane %s now holds another session: nothing was closed." % (name, pane)
+        return "%s is not running: nothing was closed." % name
+    place = agent.get("pane_id")
+    if record.get("runtime") == "herdr":
+        place = _herdr_pane(record, name)
+        if place is None:
+            return "%s: its pane %s now holds another session: nothing was closed." % (name, pane)
     try:
-        runtime_named(record.get("runtime")).close(pane or agent.get("pane_id"))
+        runtime_named(record.get("runtime")).close(place)
     except HerdrError as e:
         raise work.WorkError("cannot close %s: %s" % (name, e))
+    return "closed %s." % name

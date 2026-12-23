@@ -69,6 +69,10 @@ class LaunchBase(WorkBase):
         with open(os.path.join(self.cfg, "settings.json"), "w") as f:
             json.dump({"enabledPlugins": enabled or {}}, f)
 
+    def herdr_calls(self):
+        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
 
 class TestSuperpowers(LaunchBase):
     def test_detection(self):
@@ -479,10 +483,6 @@ class TestStart(LaunchBase):
         scenario.update((key.replace("_", " "), ok(result)) for key, result in more.items())
         self.fake_herdr(scenario)
 
-    def herdr_calls(self):
-        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
-            return [json.loads(l) for l in f if l.strip()]
-
     def test_a_failed_start_closes_the_worktree_workspace_herdr_opened(self):
         repo, sub = self.subfolder_repo()
         folder = os.path.join(self.path("wts"), "oke-a")
@@ -859,10 +859,58 @@ class TestAttachClose(LaunchBase):
         self.fake_herdr({"agent list": [{"stdout": json.dumps({"id": "x", "result": {"agents": [
             {"name": "a", "pane_id": "p1", "agent_status": "idle"}]}})}],
             "pane close": [{"stdout": json.dumps({"id": "x", "result": {}})}]})
-        launch.close("a")
-        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
-            self.assertIn('["pane", "close", "p1"]', f.read())
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertIn(["pane", "close", "p1"], self.herdr_calls())
         self.assertIn("a", work.load_work()["sessions"])
+
+    def test_close_says_a_session_is_not_running(self):
+        for runtime in ("bg", "herdr"):
+            self.record(runtime)
+            self.assertEqual(launch.close("a"), "a is not running: nothing was closed.")
+
+    def outside_herdr(self, agents, **adopted):
+        """The session runs (claude agents, no pane id there) and OKe is run outside herdr, which lists `agents`."""
+        self.record("herdr")
+        if adopted:
+            with core.locked("work"):
+                data = work.load_work()
+                data["sessions"]["a"].update(adopted=True, **adopted)
+                work.save_work(data)
+        self.fake_agents([{"name": "a", "sessionId": "s-a", "kind": "interactive", "status": "idle", "cwd": "/w"}])
+        self.fake_herdr({"agent list": [{"stdout": json.dumps({"result": {"agents": agents}})}],
+                         "pane close": [{"stdout": json.dumps({"result": {}})}]})
+        del os.environ["HERDR_ENV"]
+
+    def pane_closes(self):
+        return [c for c in self.herdr_calls() if c[:2] == ["pane", "close"]]
+
+    def test_close_from_outside_herdr_asks_herdr_for_the_pane(self):
+        self.outside_herdr([{"name": "a", "pane_id": "p1"}])
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertEqual(self.pane_closes(), [["pane", "close", "p1"]])
+
+    def test_close_from_outside_refuses_when_herdr_does_not_show_the_session(self):
+        self.outside_herdr([{"name": "other", "pane_id": "p9"}])
+        with self.assertRaisesRegex(work.WorkError, "nothing was closed"):
+            launch.close("a")
+        self.assertEqual(self.pane_closes(), [])
+
+    def test_close_from_outside_refuses_when_herdr_cannot_be_asked(self):
+        self.outside_herdr([])
+        os.environ["OKE_HERDR"] = json.dumps(["no-such-program-oke"])
+        with self.assertRaisesRegex(work.WorkError, "herdr_unavailable.*nothing was closed"):
+            launch.close("a")
+
+    def test_an_adopted_pane_without_an_agent_is_not_closed_from_outside(self):
+        self.outside_herdr([], pane="p1")
+        with self.assertRaisesRegex(work.WorkError, "nothing was closed"):
+            launch.close("a")
+        self.assertEqual(self.pane_closes(), [])
+
+    def test_an_adopted_pane_herdr_shows_is_closed_from_outside(self):
+        self.outside_herdr([{"pane_id": "p1"}], pane="p1")
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertEqual(self.pane_closes(), [["pane", "close", "p1"]])
 
 
 class TestLockHold(LaunchBase):
