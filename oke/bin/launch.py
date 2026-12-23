@@ -108,14 +108,13 @@ DELEGATION = (u"(OKe) I have delegated this work to my orchestrator, the Claude 
 
 def first_prompt(request, where, worktree, sub=""):
     """The delegation line, the user's request as it is, then what OKe set up. `sub`: the folder of the worktree
-    that `where` is, when it is not its top."""
+    the request is for, when not its top (`where`, where the session starts)."""
     tree = "."
-    if worktree and sub:
-        tree = (", the folder %s of this git worktree (branch %s, from %s). The worktree is ready: do not make "
-                "another worktree." % (sub.replace(os.sep, "/"), worktree["branch"], worktree["base_branch"]))
-    elif worktree:
+    if worktree:
         tree = (". This git worktree (branch %s, from %s) is ready: work here, do not make another worktree."
                 % (worktree["branch"], worktree["base_branch"]))
+        if sub:
+            tree += "\n- Do your work in its subfolder %s." % sub.replace(os.sep, "/")
     return (u"%s\n\n%s\n\n---\n(OKe) You are a work session OKe started for this request.\n"
             u"- You work in %s%s\n"
             u"- Follow the superpowers workflow as it is. Ask what you need to ask the way you would ask a "
@@ -213,7 +212,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     rt = choose_runtime()
     wt = None
     cwd = path
-    sub = ""  # the folder of the new worktree the session works in, "" for its top
+    sub = ""  # the folder of the new worktree the request is for, "" for its top
     place = None
     had = {}  # what was there before this start: its branch, a checkout of it
 
@@ -279,19 +278,16 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                 raise work.WorkError("%s would not be in the session's worktree: %s, or use --worktree here"
                                      % (path, why))
             had["checkout"] = runtime_herdr.checkout_of(top, branch) is not None
-            made = rt.worktree_create(top, branch, name, start=base, sub=sub)
+            made = rt.worktree_create(top, branch, name, start=base)
             wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
                   "base_branch": base, "spare": made.get("spare")}
-            cwd = os.path.join(made["path"], sub) if sub else made["path"]
+            cwd = made["path"]  # the top, whatever folder was named: the repository's .claude/settings.json is there
         if not superpowers_installed(cwd):  # asked of the folder the session starts in, which a worktree only now is
             raise work.WorkError("the superpowers plugin would not load where this session starts, and work sessions "
                                  "follow its workflow (another project's install does not count, a new worktree has "
                                  "only committed settings, and a folder's settings can switch it off). Install it "
                                  "for your user (%s) and see that no settings file disables it, then start again"
                                  % SUPERPOWERS_URL)
-        if wt:
-            if made.get("top_only"):  # only now that wt is set: a failure here is rolled back
-                wt["place"] = rt.tab_in(made["id"], made["place"], cwd, name)
         began = start_commit(cwd, wt and wt["base_branch"]) if top else None
         sdir = work.session_dir(name)
         place_info = {"name": name, "cwd": cwd, "git": bool(top)}
