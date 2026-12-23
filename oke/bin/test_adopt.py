@@ -96,6 +96,12 @@ class AdoptTest(WorkBase):
         self.adopt()
         self.assertEqual(self.record()["runtime"], "interactive")
 
+    def test_a_stopped_background_row_does_not_make_a_resumed_session_one(self):
+        self.fake_agents([row("a", "sid-a", state="stopped", kind="background"),
+                          row("a", "sid-a", state=None, kind="interactive", status="idle")])
+        self.adopt()
+        self.assertEqual(self.record()["runtime"], "interactive")
+
     def test_refuses_when_it_cannot_tell_whether_it_runs_in_the_background(self):
         self.adopt()
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])

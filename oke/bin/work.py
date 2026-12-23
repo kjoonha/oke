@@ -171,8 +171,8 @@ def still_started(data, started_as, sid):
 
 
 def caller(env, hook_input):
-    """Who runs this: ("work", name), ("orchestrator", None) or (None, None). A record of this session id goes before
-    OKE_WORK: a released session keeps the variable and may be adopted under another name, or orchestrate; the
+    """Who runs this: ("work", name), ("orchestrator", None) or (None, None). A record of this session id, or the
+    orchestrator's, goes before OKE_WORK: a released session keeps the variable and may be adopted under another name, or orchestrate; the
     variable of a released session names nothing."""
     name = (env or {}).get("OKE_WORK")
     sid = (hook_input or {}).get("session_id")
@@ -180,12 +180,11 @@ def caller(env, hook_input):
     for n, record in (data.get("sessions") or {}).items():
         if isinstance(record, dict) and record.get("session") == sid:
             return "work", n
+    orch = data.get("orchestrator")
+    if sid and isinstance(orch, dict) and orch.get("session") == sid:
+        return "orchestrator", None
     if name and sid not in released_sessions(name):
         return "work", name
-    if sid:
-        orch = data.get("orchestrator")
-        if isinstance(orch, dict) and orch.get("session") == sid:
-            return "orchestrator", None
     return None, None
 
 

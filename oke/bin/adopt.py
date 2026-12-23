@@ -71,7 +71,9 @@ def _in_background(sid):
         rows = runtime_bg.BgRuntime().rows()
     except (runtime_herdr.HerdrError, ValueError) as e:
         raise work.WorkError("cannot tell whether this is a background session (%s): try again" % e)
-    return any(isinstance(r, dict) and r.get("sessionId") == sid and r.get("kind") == "background" for r in rows)
+    # a live row only: one stopped in the background may go on in a terminal under the same id
+    return any(isinstance(r, dict) and r.get("sessionId") == sid and r.get("kind") == "background" and work.row_live(r)
+               for r in rows)
 
 
 STRICT = ("accept", "hold", "refuse")  # crossSessionInbound's values, each stricter than the one before
