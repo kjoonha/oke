@@ -102,6 +102,80 @@ class TestSuperpowers(LaunchBase):
         self.assertIn(REPO_URL, str(cm.exception))
         self.assertEqual(work.load_work()["sessions"], {})
 
+    def only_in(self, scope, project):
+        self.plugins({"superpowers@m": [{"scope": scope, "projectPath": project}]})
+
+    def assert_refused(self, repo, **how):
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "do it", path=repo, **how)
+        self.assertIn("superpowers", str(cm.exception))
+        self.assertIn(REPO_URL, str(cm.exception))
+        self.assertEqual(work.load_work()["sessions"], {})
+        self.assertEqual([c for c in self.rt.calls if c[0] == "start"], [])
+
+    def test_start_refuses_superpowers_of_another_project(self):
+        repo = self.git_repo("r")
+        for scope in ("project", "local"):
+            self.only_in(scope, self.path("elsewhere"))
+            for mode in ("new", "here"):
+                self.assert_refused(repo, worktree=mode)
+        # the refused starts left neither a worktree nor a branch behind
+        self.assertEqual(len(launch.runtime_herdr.worktree_list(repo)), 1)
+        self.assertEqual(launch.runtime_herdr.git("-C", repo, "branch", "--list", "oke/*")[1].strip(), "")
+
+    def enable(self, repo, name="settings.json", commit=True):
+        os.makedirs(os.path.join(repo, ".claude"), exist_ok=True)
+        with open(os.path.join(repo, ".claude", name), "w") as f:
+            json.dump({"enabledPlugins": {"superpowers@m": True}}, f)
+        if commit:
+            self.git(repo, "add", "-f", ".claude/" + name)
+            self.git(repo, "commit", "-qm", "settings")
+
+    def starts(self):
+        return len([c for c in self.rt.calls if c[0] == "start"])
+
+    def test_another_projects_install_does_not_count_where_the_settings_enable_it(self):
+        # Claude Code says there: enabled in project settings but isn't installed
+        repo = self.git_repo("r")
+        self.enable(repo)
+        for scope in ("project", "local"):
+            self.only_in(scope, self.git_repo("other-" + scope))
+            for mode in ("new", "here"):
+                self.assert_refused(repo, worktree=mode)
+
+    def test_start_takes_superpowers_of_this_project(self):
+        repo = self.git_repo("r")
+        self.enable(repo)
+        self.only_in("project", repo)
+        launch.start("a", "r", path=repo)  # in a worktree of the project
+        self.assertEqual(self.starts(), 1)
+
+    def test_an_install_counts_across_the_folders_of_its_repository(self):
+        repo = self.git_repo("r")
+        sub = os.path.join(repo, "sub")
+        self.enable(sub, commit=False)
+        self.only_in("project", repo)
+        launch.start("a", "r", path=sub, worktree="here")
+        self.assertEqual(self.starts(), 1)
+
+    def test_outside_git_an_install_counts_in_its_own_folder_only(self):
+        project = self.path("plain")
+        kid = os.path.join(project, "kid")
+        self.enable(project, commit=False)
+        self.enable(kid, commit=False)
+        self.only_in("project", project)
+        self.assert_refused(kid)
+        launch.start("a", "r", path=project)
+        self.assertEqual(self.starts(), 1)
+
+    def test_uncommitted_local_settings_do_not_reach_a_new_worktree(self):
+        repo = self.git_repo("r")
+        self.enable(repo, "settings.local.json", commit=False)
+        self.only_in("local", repo)
+        self.assert_refused(repo, worktree="new")
+        launch.start("a", "r", path=repo, worktree="here")
+        self.assertEqual(self.starts(), 1)
+
     def test_choose_runtime(self):
         launch.choose_runtime = self._choose
         self.assertEqual(launch.choose_runtime().name, "bg")

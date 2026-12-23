@@ -31,13 +31,14 @@ def settings_layers(cwd=None):
     return layers
 
 
-def installed(name, cwd=None):
+def installed(name, cwd=None, own=False):
     """Claude Code's record of the installed plugins called `name`: [(key, install folder, enabled)], one per
     install, from installed_plugins.json. Whether a plugin is enabled follows Claude Code's precedence of
     enabledPlugins: managed settings, then (with `cwd`, the folder a session starts in) its
     `.claude/settings.local.json` (never in a new worktree), its `.claude/settings.json` (there when committed), then
     the user's settings. A plugin no file names is enabled when its install is the user's or managed, and not
-    otherwise (a project or local install is enabled by its own settings file)."""
+    otherwise (a project or local install is enabled by its own settings file). With `own` and `cwd`, the local and
+    project installs of other repositories are left out."""
     base = core.claude_config_dir()
     plugins = core.user_json(os.path.join(base, "plugins", "installed_plugins.json")).get("plugins")
     layers = [layer.get("enabledPlugins") for layer in settings_layers(cwd)]
@@ -51,14 +52,26 @@ def installed(name, cwd=None):
             if not isinstance(e, dict):
                 continue
             scope = e.get("scope") or "user"
+            if own and cwd and scope not in ("user", "managed"):
+                project = e.get("projectPath")
+                if not isinstance(project, str) or _repository(project) != _repository(cwd):
+                    continue
             on = said if said is not None else (scope in ("user", "managed") or cwd is None)
             out.append((key, e.get("installPath") if isinstance(e.get("installPath"), str) else None, on, scope))
     return out
 
 
-def superpowers_installed():
-    """superpowers is installed and not switched off."""
-    return any(on for _, _, on, _ in installed("superpowers"))
+def _repository(folder):
+    """What a local or project install belongs to: the repository `folder` is in (its worktrees and subfolders
+    share it), else the folder itself."""
+    return runtime_herdr.norm_path(runtime_herdr.main_checkout(folder) or runtime_herdr.toplevel(folder))
+
+
+def superpowers_installed(cwd=None):
+    """superpowers is installed and not switched off: for a session starting in `cwd` when given, else anywhere on
+    this machine. Claude Code loads a local or project install only in the repository it was installed for, even
+    where another folder's settings enable it."""
+    return any(on for _, _, on, _ in installed("superpowers", cwd, own=True))
 
 
 def _same_folder(a, b):
@@ -270,6 +283,13 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
                   "base_branch": base, "spare": made.get("spare")}
             cwd = os.path.join(made["path"], sub) if sub else made["path"]
+        if not superpowers_installed(cwd):  # asked of the folder the session starts in, which a worktree only now is
+            raise work.WorkError("the superpowers plugin would not load where this session starts, and work sessions "
+                                 "follow its workflow (another project's install does not count, a new worktree has "
+                                 "only committed settings, and a folder's settings can switch it off). Install it "
+                                 "for your user (%s) and see that no settings file disables it, then start again"
+                                 % SUPERPOWERS_URL)
+        if wt:
             if made.get("top_only"):  # only now that wt is set: a failure here is rolled back
                 wt["place"] = rt.tab_in(made["id"], made["place"], cwd, name)
         began = start_commit(cwd, wt and wt["base_branch"]) if top else None
