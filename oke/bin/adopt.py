@@ -82,8 +82,6 @@ def adopt(name, note=None, env=None, cwd=None):
     sid = env.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
         raise work.WorkError("run /oke:adopt inside the Claude Code session to hand over")
-    if env.get("OKE_WORK"):
-        raise work.WorkError("this already is the work session %s" % env["OKE_WORK"])
     if not isinstance(name, str) or not work.NAME.match(name):
         raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
     note = (note or u"").strip() or None  # a note of only whitespace is no note
@@ -91,6 +89,8 @@ def adopt(name, note=None, env=None, cwd=None):
     top = launch.git_top(cwd)
     boundary = top or cwd
     data = work.load_work()
+    if _still_started(data, env.get("OKE_WORK"), sid):
+        raise work.WorkError("this already is the work session %s" % env["OKE_WORK"])
     orch = data.get("orchestrator")
     if isinstance(orch, dict) and orch.get("session") == sid:
         raise work.WorkError("this session is the orchestrator: the orchestrator cannot be adopted")
@@ -155,6 +155,14 @@ def release_session(name):
         data["sessions"].pop(name, None)
         work.save_work(data)
     return released
+
+
+def _still_started(data, started_as, sid):
+    """Whether session `sid` still is the work session `oke start` made as `started_as` (its OKE_WORK, which it keeps
+    after a release): that record is there, and this session was not the one released from the name."""
+    record = data["sessions"].get(started_as)
+    return (isinstance(record, dict) and not record.get("adopted")
+            and sid not in work.released_sessions(started_as))
 
 
 def _same_id_elsewhere(data, name, sid):
