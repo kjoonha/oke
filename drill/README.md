@@ -25,7 +25,8 @@ python drill/drill.py all
 - herdr 없이: `--herdr no`. 창은 그대로 drill의 herdr가 띄우지만 그 안의 Claude는 `HERDR_*` 변수가 없어서 herdr를
   모르고, OKe는 herdr가 없는 사람처럼 작업 세션을 `claude --bg`로 띄워요. 둘 다 확인하려면 실행 폴더를 따로 해서 두 번
   돌려요.
-- 싸게 빨리: `--parts 5,6`. 작은 세션만 떠요(드라이버 없음).
+- 싸게 빨리: `--parts 5,6`. 작은 세션과 orchestrator만 떠요(드라이버 없음). 6부도 `/clear` 경우 때문에 orchestrator를
+  띄워서(5부 것이 있으면 그대로 써요) 전보다 비용이 더 들어요.
 - 일부만: `--parts 1,2`. 부마다 시간 제한: `--hours 1`(기본 1시간). 시간이 다 된 부는 FAIL 줄을 남기고 다음 부로
   넘어가요. 한 부가 오류로 멈춰도 나머지는 돌아요.
 
@@ -48,7 +49,7 @@ python drill/drill.py stop   --run-dir D:/drill/run1   # drill의 herdr 세션 �
 | 3부 switches-off | site 제목 바꾸기. 스위치 끔. orchestrator가 메시지 0개, 붙잡은 팝업 0개. 사람이 세션에서 직접 답하고 제목이 바뀌는지 |
 | 4부 hold-release | 드라이버 없이 drill이 orchestrator 노릇(`oke orchestrate`, `oke watch`)을 하고 herdr 밖에서 `oke start --answer on` → `claude --bg`. 첫 팝업이 붙잡히는지, 스위치를 끄면 15초 안에 풀리는지 |
 | 5부 멈춘 세션 | 드라이버 없음. 작은 세션 열셋을 하나씩 띄워 `/oke:adopt`로 넘기고 스위치를 켠 뒤 orchestrator가 어떻게 하는지. 일이 남음(끝까지 계속시킴), 진전 없음(몇 번 묻고 사람에게 알림), 자기 명령을 기다림·다 끝남·목표 없음(가만히 둠), 질문(답함), 결과가 달라지는 선택(사람에게 넘김, "알아서 해"라고 했으면 스스로 정함), 사소한 선택(스스로 정함), 끝이 분명하지 않은 요청(merge 전에 사람에게 보여 줌), 마무리만 남음(auto-ship이 꺼지면 안 시킴, 켜지면 merge시킴), 스위치 끔(가만히 둠) |
-| 6부 보드와 diff | 드라이버 없음. 실제 Claude Code가 120, 60, 42칸 창에 그린 보드에서 버튼이 찢어지지 않는지. adopt한 세션의 diff가 넘겨받은 commit부터인지, 다시 adopt해도 시작점이 그대로인지 |
+| 6부 보드, diff, `/clear` | 드라이버 없음. 실제 Claude Code가 120, 60, 42칸 창에 그린 보드에서 버튼이 찢어지지 않는지. adopt한 세션의 diff가 넘겨받은 commit부터인지, 다시 adopt해도 시작점이 그대로인지. adopt한 세션이 `/clear`를 한 뒤에도 orchestrator의 답을 사용자의 답으로 받아들이는지(6-CLEAR): 사용자가 하라고 할 때만 merge하는 대역이 commit하고 멈추면, 스위치를 켜고 `main`에 merge되는지. FAIL이면 근거 첫머리가 어디서 끊겼는지 말해요: `not carried`(기록이 새 세션 id로 안 옮겨짐), `no note`(위임 안내를 못 받음), `merged without an answer`(답 없이 혼자 merge), `no answer sent`(orchestrator가 답을 안 보냄), `received, not followed`(받고도 안 따름) |
 
 결과표의 각 줄은 PASS, FAIL, LOOK, NOT RUN이에요. LOOK은 사람이 근거를 읽고 판단할 줄이에요. 드라이버가 쓴 줄별
 결과도 report.md 아래에 붙어요.
@@ -78,6 +79,8 @@ setup이 만드는 저장소, 지침의 빈칸, 결과표 판정을 손으로 �
 ## 알려진 한계
 - 5부의 세션은 멈추는 방식을 `--append-system-prompt`로 정해 둔 대역이에요(orchestrator는 그걸 못 봐요). 판단하는 쪽은 진짜
   orchestrator라서 같은 경우도 매번 똑같지는 않아요. FAIL이면 `logs/part5.json`의 메시지를 읽어 보세요.
+- 6-CLEAR에는 위임 안내를 뺀 대조 실행이 없어요. PASS는 "안내를 받은 세션이 따랐다"까지만 보여줘요. 답하는 쪽이 진짜
+  orchestrator라서 결과가 매번 같지는 않아요. FAIL이면 `logs/part6.json`의 `clear`를 읽어 보세요.
 - 드라이버도 LLM이라 화면을 잘못 읽을 수 있어요. 판정은 되도록 파일로 하지만 FAIL이면 근거를 꼭 읽어 보세요.
 - orchestrator가 사람에게 한 줄로 알렸는지(2부)는 파일로 보지 않아요. 드라이버의 줄을 읽어요.
 - orchestrator의 메시지는 작업 세션 기록에서 `origin.name`이 `oke-orchestrator`인 줄로 찾아요. 보드 mod가 이름을

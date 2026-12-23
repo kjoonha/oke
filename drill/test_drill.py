@@ -475,10 +475,12 @@ class TestPartFive(DrillBase):
 class TestPartSix(DrillBase):
     BOARD = [u"  \u25cf b-adopted   [ diff ] [ go ] [ > ]  "]
 
+    CLEAR = {"carried": True, "noted": True, "heard": True, "messages": ["merge it"], "main_has": ["greet.py"]}
+
     def part_six(self, **over):
         record = {"runtime": "herdr", "start_commit": "c1"}
         ev = {"record": record, "again": dict(record), "row": {"diff": True}, "diff": ["after.txt", "a.txt"],
-              "boards": dict((str(w), self.BOARD) for w in cases.WIDTHS)}
+              "boards": dict((str(w), self.BOARD) for w in cases.WIDTHS), "clear": self.CLEAR}
         ev.update(over)
         put(os.path.join(self.run, "logs", "part6.json"), json.dumps(ev))
         return dict((k, v[0]) for k, v in self.results().items() if k.startswith("6-"))
@@ -495,6 +497,24 @@ class TestPartSix(DrillBase):
         r = self.part_six(diff=["a.txt", "after.txt", "before.txt"], again={"start_commit": "c2"})
         self.assertEqual((r["6-DIFF"], r["6-AGAIN"]), ("FAIL", "FAIL"))
 
+    def test_the_cleared_session(self):
+        self.assertEqual(cases.judge_clear(self.CLEAR)[0], "PASS")
+        for over, words in (({"error": "boom"}, "boom"), ({"carried": False}, "not carried"),
+                            ({"noted": False}, "no note"), ({"messages": []}, "merged without an answer"),
+                            ({"messages": [], "main_has": []}, "no answer sent"),
+                            ({"main_has": []}, "received, not followed")):
+            status, evidence = cases.judge_clear(dict(self.CLEAR, **over))
+            self.assertEqual(status, "FAIL", over)
+            self.assertTrue(evidence.startswith(words), (over, evidence))
+
+    def test_no_answer_says_whether_the_orchestrator_woke(self):
+        silent = dict(self.CLEAR, messages=[], main_has=[])
+        self.assertIn("woke for it: yes", cases.judge_clear(silent)[1])
+        self.assertIn("woke for it: no", cases.judge_clear(dict(silent, heard=False))[1])
+
+    def test_a_part_six_without_the_clear_case_fails(self):
+        self.assertEqual(self.part_six(clear=None)["6-CLEAR"], "FAIL")
+
     def test_the_last_frame_of_a_screen(self):
         text = u"\u256d\u2500\u256e\n\u2502old\u2502\n\u2570\u2500\u256f\nx\n\u256d\u2500\u256e\n\u2502new [ > ]\u2502\n\u2570\u2500\u256f\n[-]"
         self.assertEqual(cases.frame(text), ["new [ > ]"])
@@ -502,6 +522,116 @@ class TestPartSix(DrillBase):
         docked = u"\n".join([u" " * 40 + u"\u2502" + u" " * 20 + u"\u2715", u"chat".ljust(40) + u"\u2502 a [ > ]"]
                             + [u" " * 40 + u"\u2502"] * 12 + [u"\u2500" * 60])
         self.assertEqual(cases.frame(docked), ["a [ > ]"])
+
+
+class TestClearCase(DrillBase):
+    """Part 6's session that does /clear, played with herdr and Claude faked."""
+    def setUp(self):
+        DrillBase.setUp(self)
+        self.said, self.carries, self.tells, self.early = [], True, True, False
+        self.transcript("s-orch", [{"type": "user", "message": {"content": "/oke:orchestrate"}}])
+        self.repo = os.path.join(self.run, "cases", "b-clear")
+        fakes = {"new_workspace": lambda run, cwd, label: ("w1:p1", "w1"), "say": self.say, "type_line": lambda p, t: None,
+                 "shell_line": lambda run, c: c, "answer_start_dialogs": lambda p, run: None,
+                 "wait_idle": lambda p, s: True, "wait_for": lambda probe, s, every=2: probe(), "oke": self.oke,
+                 "herdr": lambda *a, **kw: self.said.append(" ".join(a))}
+        for name, fake in fakes.items():
+            self.fake(drill, name, fake)
+        self.fake(cases, "orchestrator", lambda run: "w9:p1")
+        self.fake(cases, "SETTLE", 0)
+        self.fake(cases, "LIMIT", 20)  # a case that never settles fails the test soon, not in 8 minutes
+        self.fake(cases.time, "sleep", lambda s, real=time.sleep: real(0.02))
+
+    def fake(self, obj, name, value):
+        self.addCleanup(setattr, obj, name, getattr(obj, name))
+        setattr(obj, name, value)
+
+    def record(self, session):
+        put(os.path.join(self.home, "work.json"), json.dumps(
+            {"orchestrator": {"session": "s-orch"}, "sessions": {"b-clear": {"session": session, "runtime": "herdr"}}}))
+
+    def say(self, pane, text):
+        self.said.append(text)
+        if text.startswith("/oke:adopt"):
+            self.record("s-old")
+            self.transcript("s-old", [peer("from before the clear")])
+        elif text == "/clear" and self.carries:
+            self.record("s-new")
+        elif text == cases.FEATURE:
+            note = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [
+                "(OKe) This session is still the work session b-clear. Before this /clear ..."]}}
+            self.new = ([note] if self.tells else []) + [first_prompt("feature")]
+            self.transcript("s-new", self.new)
+            if self.early:
+                self.merge()
+
+    def oke(self, env, *args, **kw):
+        self.said.append(" ".join(args))
+        if args[:1] == ("switch",) and args[2] == "ship":  # the orchestrator wakes, answers, and the session merges
+            self.transcript("s-orch", [{"type": "user", "message": {"content": "/oke:orchestrate"}},
+                                       {"type": "user", "message": {"content": "b-clear stopped"}}])
+            self.transcript("s-new", self.new + [peer("merge it")])
+            self.merge()
+        return {"code": 0, "stdout": "", "stderr": ""}
+
+    def merge(self):
+        put(os.path.join(self.repo, "greet.py"), "def greet(name):\n    pass\n")
+        drill.git(self.repo, "add", "greet.py")
+        drill.git(self.repo, "commit", "-qm", "greet")
+
+    def switched(self):
+        return [s for s in self.said if s.startswith("switch ")]
+
+    def test_the_order_and_what_is_read(self):
+        ev = cases.play_clear(self.run)
+        adopting = next(s for s in self.said if s.startswith("/oke:adopt b-clear "))
+        self.assertIn(cases.FEATURE, adopting)  # the note: all the orchestrator will know the request from
+        order = [adopting, "/clear", cases.FEATURE, "switch b-clear answer on", "switch b-clear ship on",
+                 "release b-clear"]
+        self.assertEqual([s for s in self.said if s in order], order)
+        self.assertEqual((ev["carried"], ev["noted"], ev["heard"]), (True, True, True))
+        self.assertEqual(ev["messages"], ["merge it"])  # none from before the /clear
+        self.assertEqual(cases.judge_clear(ev)[0], "PASS", ev)
+
+    def test_a_record_that_did_not_move_ends_the_case(self):
+        self.carries = False
+        ev = cases.play_clear(self.run)
+        self.assertFalse(ev["carried"])
+        self.assertNotIn(cases.FEATURE, self.said)
+        self.assertEqual(self.switched(), [])
+        self.assertIn("release b-clear", self.said)
+
+    def test_a_missing_note_ends_the_case(self):
+        self.tells = False
+        ev = cases.play_clear(self.run)
+        self.assertEqual((ev["carried"], ev["noted"]), (True, False))
+        self.assertEqual(self.switched(), [])
+
+    def test_a_merge_before_the_switches_is_no_pass(self):
+        self.early = True
+        ev = cases.play_clear(self.run)
+        self.assertEqual(self.switched(), [])
+        status, evidence = cases.judge_clear(ev)
+        self.assertEqual(status, "FAIL")
+        self.assertTrue(evidence.startswith("merged without an answer"), evidence)
+
+    def test_a_broken_case_is_evidence(self):
+        def broken(pane, text):
+            raise RuntimeError("herdr is gone")
+        self.fake(drill, "say", broken)
+        ev = cases.play_clear(self.run)
+        self.assertIn("herdr is gone", ev["error"])
+        self.assertIn("release b-clear", self.said)
+
+    def test_part_six_keeps_the_boards_evidence_and_adds_the_case(self):
+        def no_server(run):
+            raise RuntimeError("no server")
+        self.fake(drill, "start_server", no_server)
+        self.fake(cases, "play_clear", lambda run: {"carried": False})
+        cases.part_board(self.run)
+        ev = drill.read_json(os.path.join(self.run, "logs", "part6.json"))
+        self.assertEqual(ev["clear"], {"carried": False})
+        self.assertIn("no server", ev["error"])
 
 
 class TestSay(unittest.TestCase):
