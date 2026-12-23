@@ -2,6 +2,7 @@ import json
 import unittest
 from unittest import mock
 
+import adopt
 import core
 import work
 from worktestutil import WorkBase, row
@@ -101,17 +102,60 @@ class TestWork(WorkBase):
         self.assertTrue(work.same_agent(rec, {"name": "a"}))
         self.assertTrue(work.same_agent(rec, {"name": "x", "agent_session": {"value": "s1"}}))
 
-    def test_caller_by_env_then_session_then_orchestrator(self):
+    def test_caller_by_session_then_orchestrator_then_env(self):
         with core.locked("work"):
             data = work.load_work()
             data["sessions"]["a"] = work.new_record(data, session="s-a")
             data["orchestrator"] = {"name": "orch", "session": "s-o"}
             work.save_work(data)
-        self.assertEqual(work.caller({"OKE_WORK": "b"}, {"session_id": "s-o"}), ("work", "b"))
+        self.assertEqual(work.caller({"OKE_WORK": "b"}, {"session_id": "s-o"}), ("orchestrator", None))
+        self.assertEqual(work.caller({"OKE_WORK": "b"}, {"session_id": "other"}), ("work", "b"))
         self.assertEqual(work.caller({}, {"session_id": "s-a"}), ("work", "a"))
         self.assertEqual(work.caller({}, {"session_id": "s-o"}), ("orchestrator", None))
         self.assertEqual(work.caller({}, {"session_id": "other"}), (None, None))
         self.assertEqual(work.caller({}, {}), (None, None))
+
+    def started_then_released(self):
+        """The environment of a session `oke start` made as a, then released: it keeps OKE_WORK while it runs."""
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["a"] = work.new_record(data, session="s-a")
+            work.save_work(data)
+        adopt.release_session("a")
+        return {"CLAUDE_CODE_SESSION_ID": "s-a", "OKE_WORK": "a"}
+
+    def test_a_released_work_session_can_become_the_orchestrator(self):
+        env = self.started_then_released()
+        self.assertEqual(work.orchestrate(env)["orchestrator"]["session"], "s-a")
+        self.assertEqual(work.caller(env, {"session_id": "s-a"}), ("orchestrator", None))
+
+    def test_a_released_session_is_not_the_one_started_anew_under_its_name(self):
+        env = self.started_then_released()
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["a"] = work.new_record(data, session="s-new")
+            work.save_work(data)
+        self.assertEqual(work.caller(env, {"session_id": "s-a"}), (None, None))
+        work.orchestrate(env)
+        self.assertEqual(work.caller(env, {"session_id": "s-a"}), ("orchestrator", None))
+
+    def test_the_orchestrator_is_one_even_after_a_release_and_clear(self):
+        env = dict(self.started_then_released(), CLAUDE_CODE_SESSION_ID="s-after-clear")  # an id no release kept
+        work.orchestrate(env)
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["a"] = work.new_record(data, session="s-new")  # it starts a session of that name
+            work.save_work(data)
+        self.assertEqual(work.caller(env, {"session_id": "s-after-clear"}), ("orchestrator", None))
+
+    def test_orchestrate_refuses_a_started_session_after_clear(self):
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["a"] = work.new_record(data, session="s-a")
+            work.save_work(data)
+        with self.assertRaises(work.WorkError) as c:
+            work.orchestrate({"CLAUDE_CODE_SESSION_ID": "s-after-clear", "OKE_WORK": "a"})
+        self.assertIn("this is OKe's work session a", str(c.exception))
 
     def test_orchestrate_refuses_an_adopted_session(self):
         with core.locked("work"):

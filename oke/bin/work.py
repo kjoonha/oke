@@ -162,21 +162,29 @@ def same_agent(record, agent):
     return bool(mine and runtime_herdr.session_of(agent) == mine)
 
 
+def still_started(data, started_as, sid):
+    """Whether session `sid` still is the work session `oke start` made as `started_as` (its OKE_WORK, which it keeps
+    after a release): that record is there, and this session was not the one released from the name."""
+    record = data["sessions"].get(started_as)
+    return (isinstance(record, dict) and not record.get("adopted")
+            and sid not in released_sessions(started_as))
+
+
 def caller(env, hook_input):
-    """Who runs this: ("work", name), ("orchestrator", None) or (None, None). A record of this session id goes before
-    OKE_WORK: a released session keeps the variable and may be adopted under another name."""
+    """Who runs this: ("work", name), ("orchestrator", None) or (None, None). A record of this session id, or the
+    orchestrator's, goes before OKE_WORK: a released session keeps the variable and may be adopted under another name, or orchestrate; the
+    variable of a released session names nothing."""
     name = (env or {}).get("OKE_WORK")
     sid = (hook_input or {}).get("session_id")
     data = load_work() if sid else {}
     for n, record in (data.get("sessions") or {}).items():
         if isinstance(record, dict) and record.get("session") == sid:
             return "work", n
-    if name:
+    orch = data.get("orchestrator")
+    if sid and isinstance(orch, dict) and orch.get("session") == sid:
+        return "orchestrator", None
+    if name and sid not in released_sessions(name):
         return "work", name
-    if sid:
-        orch = data.get("orchestrator")
-        if isinstance(orch, dict) and orch.get("session") == sid:
-            return "orchestrator", None
     return None, None
 
 
@@ -257,12 +265,13 @@ def orchestrate(env=None):
     sid = env.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
         raise WorkError("run this from inside a Claude Code session")
-    if env.get("OKE_WORK"):
-        raise WorkError("this is OKe's work session %s: run /oke:orchestrate in a session of your own" % env["OKE_WORK"])
     pane = env.get("HERDR_PANE_ID") if env.get("HERDR_ENV") == "1" or env.get("HERDR_PANE_ID") else None
     runtime = "herdr" if pane else "bg"
     with core.locked("work"):
         data = load_work()
+        if still_started(data, env.get("OKE_WORK"), sid):
+            raise WorkError("this is OKe's work session %s: run /oke:orchestrate in a session of your own"
+                            % env["OKE_WORK"])
         for n, record in data["sessions"].items():
             if isinstance(record, dict) and record.get("session") == sid:
                 raise WorkError("this session is OKe's work session %s: release it first (oke release %s)" % (n, n))
