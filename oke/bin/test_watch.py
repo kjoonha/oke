@@ -392,6 +392,44 @@ class TestRun(WatchBase):
         self.assertIn("(the watch goes on)", lines[0])
         self.assertEqual(lines[1], "a: idle (turn ended)")
 
+    def test_a_look_that_fails_midway_loses_no_change(self):
+        self.session("a")
+        self.session("b")
+        self.fake_agents([live("a", "s-a", "idle"), live("b", "s-b", "idle"), live("o", "s-o", "busy")])
+        real = held.pending_asks
+        self.addCleanup(setattr, held, "pending_asks", real)
+        failures = []
+
+        def fails_once_at_b(name):
+            if name == "b" and not failures:
+                failures.append(name)
+                raise core.LockError("held-b is locked")
+            return real(name)
+        held.pending_asks = fails_once_at_b
+        self.assertEqual(self.run_watch(lambda n: n < 3)[:-1], [
+            "watch: held-b is locked (the watch goes on)", "a: idle (turn ended)", "b: idle (turn ended)"])
+
+    def test_a_watch_that_cannot_write_what_it_saw_still_announces_and_writes_it_later(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])
+        real = core.write_json_atomic
+        self.addCleanup(setattr, core, "write_json_atomic", real)
+        broken = [True]
+
+        def write(path, obj):
+            if broken[0] and path == watch.seen_path():
+                raise OSError("disk full")
+            real(path, obj)
+        core.write_json_atomic = write
+
+        def step(n):
+            if n == 3:
+                broken[0] = False
+            return n < 5
+        self.assertEqual(self.run_watch(step)[:-1], [
+            "a: idle (turn ended)", "watch: disk full (the watch goes on)"])
+        self.assertIn("a", core.read_json(watch.seen_path(), {}).get("seen", {}))
+
     def test_a_slow_look_does_not_stale_the_heartbeat(self):
         # `claude agents` may take up to its timeout: the heartbeat goes on beside it
         self.session("a")

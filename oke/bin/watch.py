@@ -257,8 +257,9 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     /oke:orchestrate runs). While `session` is the registered orchestrator it looks every `interval` seconds and
     prints each change, and a thread beats the heartbeat; before that, or once another session took over, it waits
     and beats nothing. It stops when its session's process or its own parent is gone (`owner_alive`), when `claude agents` no longer
-    lists the session, or at once when another watch holds its lock. An error in one look is one line, and
-    the watch goes on. What it announced is kept (watch-seen.json), so a restart announces only what is new."""
+    lists the session, or at once when another watch holds its lock. An error in one look is one line;
+    the watch goes on, and the next look finds that look's changes again. What it announced is kept (watch-seen.json),
+    so a restart announces only what is new; while that cannot be written, a restart announces it again."""
     out = sys.stdout if out is None else out
     if owner_alive is None:
         owner_alive = owners_alive(owners())
@@ -279,6 +280,7 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     active = [None]  # None: not yet the orchestrator; True: it is; False: it was, and was replaced
     own_live, gone = [False], [0]
     noted = [False]  # whether this watch wrote what it saw: the band counts the running sessions by it
+    written = json.dumps(seen, sort_keys=True)  # what watch-seen.json holds: a failed write is tried again
     stop = start_beating(session, lambda: progress[0])
     try:
         while owner_alive():
@@ -307,13 +309,15 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
                         if gone[0] >= GONE_LOOKS:
                             say(u"watch: the orchestrator's session no longer runs: the watch stops")
                             return 0
-                    before = json.dumps(seen, sort_keys=True)
-                    lines = poll(seen, data, rows, error)
-                    if json.dumps(seen, sort_keys=True) != before or (rows is not None and not noted[0]):
-                        noted[0] = noted[0] or rows is not None
+                    after = json.loads(json.dumps(seen))  # a look that fails midway leaves `seen` as it was
+                    lines = poll(after, data, rows, error)
+                    say(*lines)  # said first: only what was said counts as announced
+                    seen = after
+                    now = json.dumps(seen, sort_keys=True)
+                    if now != written or (rows is not None and not noted[0]):
                         core.write_json_atomic(seen_path(), {"session": session, "seen": seen})
+                        written, noted[0] = now, noted[0] or rows is not None
                     said[0] = None
-                    say(*lines)
             except (core.LockError, work.WorkError, OSError, ValueError) as e:
                 if said[0] != str(e):
                     say(u"watch: %s (the watch goes on)" % e)
