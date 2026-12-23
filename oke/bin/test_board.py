@@ -125,6 +125,20 @@ class TestRows(BoardBase):
         self.assertIsNone(self.one("beta")["said_at"])
 
 
+class TestUndelivered(BoardBase):
+    def test_needs_you_while_it_waits_at_a_dialog(self):
+        # claude agents does not list it yet; herdr does
+        self.session("a", status=None, runtime="herdr", undelivered=True, answer=True)
+        self.herdr_agents([{"name": "a", "pane_id": "w1:p1", "agent_status": "idle"}])
+        row = self.one("a")
+        self.assertEqual((row["group"], row["state"], row["line"]), ("needs_you", "waiting", "request not delivered"))
+
+    def test_done_once_its_pane_is_gone(self):
+        self.session("a", status=None, runtime="herdr", undelivered=True)
+        self.herdr_agents([])
+        self.assertEqual(self.one("a")["group"], "done")
+
+
 class TestHeader(BoardBase):
     def test_header(self):
         self.session()

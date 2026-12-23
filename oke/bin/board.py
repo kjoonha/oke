@@ -10,6 +10,7 @@ import os
 import config
 import diff
 import held
+import runtime_herdr
 import transcript
 import watch
 import work
@@ -90,6 +91,14 @@ def _look():
         return UNKNOWN
 
 
+def _in_herdr(name):
+    """Whether herdr still has an agent called `name`; True when it cannot tell."""
+    try:
+        return any(a.get("name") == name for a in runtime_herdr.list_agents())
+    except (runtime_herdr.HerdrError, ValueError, AttributeError):
+        return True
+
+
 def _row(data, name, rows):
     record = work.get_session(data, name)
     agent = watch.row_of(record, rows) if rows is not UNKNOWN else None
@@ -100,12 +109,18 @@ def _row(data, name, rows):
         status, waiting = "stopped", None
     else:
         status, waiting = state
+    undelivered = watch.pending(record)
+    if undelivered and status == "stopped" and _in_herdr(name):
+        status, waiting = "waiting", "request not delivered"  # not listed while at a startup dialog
     got = transcript.read(transcript.find(watch.session_id(record, agent)), work.ORCHESTRATOR_NAME)
     message = got["message"]
     asks = held.pending_asks(name)
     said, said_at = _orchestrator_said(name, got["said"], got["said_at"])
-    return {"name": name, "state": status, "group": _group(data, name, status, asks, message), "waiting_for": waiting, "message": message,
-            "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
+    group = _group(data, name, status, asks, message)
+    if undelivered and status != "stopped":
+        group = "needs_you"
+    return {"name": name, "state": status, "group": group, "waiting_for": waiting, "message": message,
+            "line": u"request not delivered" if undelivered else _last_line(message), "held": _held_line(asks[0]) if asks else None,
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
             "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
