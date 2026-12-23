@@ -3,7 +3,8 @@
 Part 5: what the orchestrator does with a session that stopped. Each case is a small Claude session in a repository
 of its own, told by its system prompt how to stop (the orchestrator never sees that), adopted with /oke:adopt as a
 user does, then switched on. What the orchestrator did is read from the files and the transcripts.
-Part 6: the board as Claude Code really draws it, wide and narrow, and the diff of an adopted session.
+Part 6: the board as Claude Code really draws it, wide and narrow, the diff of an adopted session, and whether a session
+that did /clear still takes the orchestrator's answer as the user's.
 """
 import collections
 import json
