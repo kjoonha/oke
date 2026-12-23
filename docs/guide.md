@@ -87,7 +87,7 @@ The first word is the name; the rest is an optional note for the orchestrator. T
 - The session's name changes to `<name>`. Switches start at the defaults (both off).
 - It does not change the flow the session was in.
 
-`/clear` gives the session a new id and ends the adoption without a word. Type `/oke:adopt` again under the same name: it replaces the record of an adopted session that no longer runs. A session that still runs keeps the name it was adopted under; another name is refused.
+`/clear` keeps the session adopted: the band, the switches and held popups go on under its new id (Claude Code 2.1.214 or later; a session `oke start` made is kept the same way). One thing does not carry over: `/clear` empties the conversation, and with it your line that the orchestrator speaks for you, so the session may not take the orchestrator's messages as your word. OKe does not type that line for you: in an adopted session, `/oke:adopt <name>` says it again (and writes `request.md` anew from what you typed since the `/clear`); in a session `oke start` made, say it in your own words. A session that still runs keeps the name it was adopted under; another name is refused.
 
 An adopted session cannot become the orchestrator: `/oke:orchestrate` in it is refused until you release it (`oke release <name>`).
 
@@ -136,7 +136,7 @@ How it works: a session with a switch on holds its popup or permission dialog fo
 12-20 14:31  permission  Bash: git push --force -> left to you
 ```
 
-The messages are read from the session's current transcript: ones from before a `/clear` are not listed, answers to popups are. `--json` gives the whole answers.
+The messages are read from the session's transcripts, the ones from before a `/clear` too. `--json` gives the whole answers.
 
 `oke decisions` with no name lists every session's decisions, released ones included, oldest first, each line with its session's name. `--since` shows only from that time on, with a name too. After a night:
 
@@ -263,7 +263,8 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 | The orchestrator sends a session nothing | Its row says **yours**, or its band `☾ yours`: both switches are off | Turn **auto-answer** or **auto-ship** on |
 | The band says `✗ no orchestrator watching` or `✗ not watching` | `/clear` in the orchestrator ends its role, or the watch stopped | Run `/oke:orchestrate` again in the session you want as orchestrator |
 | Messages to an adopted session wait for your approval, or expire | `crossSessionInbound` in your user settings, the project's `.claude/settings.json` and `settings.local.json`, and any managed settings | Set `"accept"` in your user settings, and remove a `hold` or `refuse` from the project's files (see [Handing over a running session](#handing-over-a-running-session)). A managed setting is your administrator's to change |
-| After `/clear`, an adopted session's popups are no longer held and its band is gone | `/clear` ends the adoption | Type `/oke:adopt <name>` in it again |
+| After `/clear`, a session does not do what the orchestrator tells it | The line that said the orchestrator speaks for you was in the cleared conversation | Type `/oke:adopt <name>` in an adopted session again; in one `oke start` made, say it yourself |
+| After `/clear`, an adopted session's band is gone | Claude Code before 2.1.214, or the `/clear` hooks did not run | Type `/oke:adopt <name>` in it again |
 | The session is under **DONE** (**show … closed** at the bottom of the board) | It is not running | Open or resume it. To start the work anew, use another name, or run `oke release <name>` first (this deletes its memo) |
 | A popup showed to you instead of being answered | A popup is held for at most `ask_wait_seconds`, only while a switch is on and the watch runs. Some are [always yours](#switches-who-answers-a-session) | Answer it in the session. `oke decisions <name>` lists only the ones the orchestrator itself handed back |
 | The orchestrator cannot answer any popup | Whether its Bash runs sandboxed without write access to `~/.oke` | Let it write to `~/.oke` |
