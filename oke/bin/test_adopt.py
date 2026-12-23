@@ -101,9 +101,40 @@ class AdoptTest(WorkBase):
         self.assertEqual(str(c.exception), "run /oke:adopt inside the Claude Code session to hand over")
 
     def test_refuses_a_work_session(self):
+        self.put("w1", session="sid-a")  # as `oke start` records it
         with self.assertRaises(work.WorkError) as c:
             self.adopt(env=dict(self.env, OKE_WORK="w1"))
         self.assertIn("already is the work session w1", str(c.exception))
+
+    def test_refuses_a_work_session_after_clear(self):
+        self.put("w1", session="sid-a")
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt(env={"CLAUDE_CODE_SESSION_ID": "sid-after-clear", "OKE_WORK": "w1"})
+        self.assertIn("already is the work session w1", str(c.exception))
+
+    def released_start(self):
+        """A session `oke start` made as w1, then released: it keeps OKE_WORK for as long as it runs."""
+        self.put("w1", session="sid-a")
+        adopt.release_session("w1")
+        return dict(self.env, OKE_WORK="w1")
+
+    def test_adopts_a_released_work_session_again(self):
+        env = self.released_start()
+        self.adopt("w1", env=env)
+        self.assertEqual((self.record("w1")["session"], self.record("w1")["adopted"]), ("sid-a", True))
+        self.adopt("w1", "more", env=env)  # and once more, as any adopted session may
+        self.assertEqual(self.record("w1")["request"], "more")
+
+    def test_a_released_work_session_adopted_under_another_name_is_known_by_it(self):
+        env = self.released_start()
+        self.adopt("b", env=env)
+        self.assertEqual(work.caller(env, {"session_id": "sid-a"}), ("work", "b"))
+
+    def test_a_released_work_session_whose_name_was_started_anew(self):
+        env = self.released_start()
+        self.put("w1", session="sid-new")
+        self.adopt("b", env=env)
+        self.assertEqual(self.record("b")["session"], "sid-a")
 
     def test_refuses_the_orchestrator(self):
         work.orchestrate({"CLAUDE_CODE_SESSION_ID": "sid-a"})

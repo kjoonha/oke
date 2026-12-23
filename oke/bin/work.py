@@ -163,16 +163,17 @@ def same_agent(record, agent):
 
 
 def caller(env, hook_input):
-    """Who runs this: ("work", name), ("orchestrator", None) or (None, None)."""
+    """Who runs this: ("work", name), ("orchestrator", None) or (None, None). A record of this session id goes before
+    OKE_WORK: a released session keeps the variable and may be adopted under another name."""
     name = (env or {}).get("OKE_WORK")
+    sid = (hook_input or {}).get("session_id")
+    data = load_work() if sid else {}
+    for n, record in (data.get("sessions") or {}).items():
+        if isinstance(record, dict) and record.get("session") == sid:
+            return "work", n
     if name:
         return "work", name
-    sid = (hook_input or {}).get("session_id")
     if sid:
-        data = load_work()
-        for n, record in (data.get("sessions") or {}).items():
-            if isinstance(record, dict) and record.get("session") == sid:
-                return "work", n
         orch = data.get("orchestrator")
         if isinstance(orch, dict) and orch.get("session") == sid:
             return "orchestrator", None
