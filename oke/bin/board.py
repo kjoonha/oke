@@ -65,7 +65,7 @@ def _orchestrator_said(name, sent, sent_at):
 
 def _group(data, name, status, asks, message=u""):
     """Whose turn it is: needs_you (only the person will answer), orchestrator (a switch is on, the watch runs and
-    the session waits on it: a held popup, or an ended turn), working (busy), done (not running)."""
+    the session waits on it: a held popup, or an ended turn), working (busy, no popup held), done (not running)."""
     if status == "stopped":
         return "done"
     if asks:  # before busy: a session shows busy while its hook holds the popup

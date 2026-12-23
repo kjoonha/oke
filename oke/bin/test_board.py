@@ -166,10 +166,12 @@ class TestHeader(BoardBase):
     def test_a_held_popup_is_the_orchestrators_turn_while_the_session_shows_busy(self):
         self.orchestrate()
         self.session(status="busy", answer=True)  # as `claude agents` reports it while the hook holds the popup
-        held.open_ask("alpha", "question", {"questions": [{"question": "Which color?"}]})
+        ask = held.open_ask("alpha", "question", {"questions": [{"question": "Which color?"}]})
         self.assertEqual(self.one()["group"], "orchestrator")
         # nor does a failed listing put it back among the sessions at work
         self.assertEqual(board.rows(agents=board.UNKNOWN)[0]["group"], "orchestrator")
+        work.release("alpha", ask)  # no longer held: the session is at work again
+        self.assertEqual(self.one()["group"], "working")
 
     def test_with_no_watch_running_everything_waiting_is_yours(self):
         self.orchestrate(beating=False)
