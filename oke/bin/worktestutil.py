@@ -97,9 +97,12 @@ class WorkBase(unittest.TestCase):
         return os.path.join(self.tmp, name)
 
     def git(self, cwd, *args):
-        # no auto-maintenance: a commit starts a process of its own for it, and no test needs one
-        subprocess.check_call(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false",
-                               "-c", "gc.auto=0"] + list(args), cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # no auto-maintenance: a commit starts a process of its own for it, and no test needs one. The copies of
+        # prepared repositories need absolute worktree links and refs kept as files, whatever the user set
+        settings = ("user.name=t", "user.email=t@t", "maintenance.auto=false", "gc.auto=0",
+                    "worktree.useRelativePaths=false", "init.defaultRefFormat=files")
+        subprocess.check_call(["git"] + [a for s in settings for a in ("-c", s)] + list(args),
+                              cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def git_repo(self, name):
         """A repository with one empty commit."""
