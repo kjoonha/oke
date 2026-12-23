@@ -254,6 +254,18 @@ class TestBand(BoardBase):
         os.environ["OKE_WORK"] = "gone"  # released: no record, no band
         self.assertIsNone(board.band("s-after-clear")["role"])
 
+    def test_band_of_a_released_session_adopted_under_another_name(self):
+        # it keeps OKE_WORK=a for as long as it runs; the record of its id is b's
+        self.session("b", answer=False, ship=True, adopted=True)
+        self.orchestrate()
+        os.environ["OKE_WORK"] = "a"
+        got = board.band("s-b")
+        self.assertEqual((got["role"], got["name"], got["adopted"], got["answer"], got["ship"]),
+                         ("work", "b", True, False, True))
+        self.session("a", answer=True, ship=False)  # the old name, now another session's
+        got = board.band("s-b")
+        self.assertEqual((got["name"], got["adopted"], got["answer"], got["ship"]), ("b", True, False, True))
+
     def test_band_other_session(self):
         self.session("a")
         self.orchestrate()
