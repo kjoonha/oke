@@ -102,6 +102,38 @@ class TestSuperpowers(LaunchBase):
         self.assertIn(REPO_URL, str(cm.exception))
         self.assertEqual(work.load_work()["sessions"], {})
 
+    def only_in(self, scope, project):
+        self.plugins({"superpowers@m": [{"scope": scope, "projectPath": project}]})
+
+    def assert_refused(self, repo, **how):
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "do it", path=repo, **how)
+        self.assertIn("superpowers", str(cm.exception))
+        self.assertIn(REPO_URL, str(cm.exception))
+        self.assertEqual(work.load_work()["sessions"], {})
+        self.assertEqual([c for c in self.rt.calls if c[0] == "start"], [])
+
+    def test_start_refuses_superpowers_of_another_project(self):
+        repo = self.git_repo("r")
+        for scope in ("project", "local"):
+            self.only_in(scope, self.path("elsewhere"))
+            for mode in ("new", "here"):
+                self.assert_refused(repo, worktree=mode)
+        # the refused starts left neither a worktree nor a branch behind
+        self.assertEqual(len(launch.runtime_herdr.worktree_list(repo)), 1)
+        self.assertEqual(launch.runtime_herdr.git("-C", repo, "branch", "--list", "oke/*")[1].strip(), "")
+
+    def test_start_takes_superpowers_of_this_project(self):
+        repo = self.git_repo("r")
+        os.makedirs(os.path.join(repo, ".claude"))
+        with open(os.path.join(repo, ".claude", "settings.json"), "w") as f:
+            json.dump({"enabledPlugins": {"superpowers@m": True}}, f)
+        self.git(repo, "add", "-f", ".claude/settings.json")
+        self.git(repo, "commit", "-qm", "settings")
+        self.only_in("project", repo)
+        launch.start("a", "r", path=repo)
+        self.assertEqual(len([c for c in self.rt.calls if c[0] == "start"]), 1)
+
     def test_choose_runtime(self):
         launch.choose_runtime = self._choose
         self.assertEqual(launch.choose_runtime().name, "bg")

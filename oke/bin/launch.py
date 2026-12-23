@@ -56,9 +56,10 @@ def installed(name, cwd=None):
     return out
 
 
-def superpowers_installed():
-    """superpowers is installed and not switched off."""
-    return any(on for _, _, on, _ in installed("superpowers"))
+def superpowers_installed(cwd=None):
+    """superpowers is installed and not switched off: in a session starting in `cwd` when given (a local or project
+    install then counts only if that folder's settings enable it), else anywhere on this machine."""
+    return any(on for _, _, on, _ in installed("superpowers", cwd))
 
 
 def _same_folder(a, b):
@@ -270,6 +271,12 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
                   "base_branch": base, "spare": made.get("spare")}
             cwd = os.path.join(made["path"], sub) if sub else made["path"]
+        if not superpowers_installed(cwd):  # asked of the folder the session starts in, which a worktree only now is
+            raise work.WorkError("the superpowers plugin is not enabled where this session would start, and work "
+                                 "sessions follow its workflow (another project's install does not count, and a new "
+                                 "worktree has only committed settings). Install it for your user (%s), then start "
+                                 "again" % SUPERPOWERS_URL)
+        if wt:
             if made.get("top_only"):  # only now that wt is set: a failure here is rolled back
                 wt["place"] = rt.tab_in(made["id"], made["place"], cwd, name)
         began = start_commit(cwd, wt and wt["base_branch"]) if top else None
