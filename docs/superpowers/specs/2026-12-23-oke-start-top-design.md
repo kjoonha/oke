@@ -17,4 +17,5 @@ Picked: 1.
 **Removed.** `tab_in`, `top_only`, the `cwd` argument of `open_worktree`, the `sub` argument of both
 runtimes' `worktree_create`, and the `cwd` argument of `hooks.outside_worktree` (the session's folder
 is now the worktree's top). A session an earlier OKe started in a subfolder has its relative paths
-read from the top, which passes more of them to the person, never fewer.
+read from the top too: a `..` then reaches outside sooner, but a link in that subfolder that leads out
+of the worktree is not seen for a relative path through it.

@@ -467,9 +467,56 @@ class TestStart(LaunchBase):
         rec = launch.start("a", "r", path=sub)
         self.assertEqual(places, [rec["worktree"]["path"]])
 
+    def herdr_opens(self, **more):
+        ok = lambda result: [{"stdout": json.dumps({"id": "x", "result": result})}]
+        scenario = {
+            "workspace list": ok({"workspaces": [{"workspace_id": "w1",
+                                                  "worktree": {"checkout_path": self.path("r")}}]}),
+            "worktree list": ok({"worktrees": []}),
+            "worktree open": ok({"workspace": {"workspace_id": "w2"},
+                                 "root_pane": {"pane_id": "w2:p1", "tab_id": "w2:t1"}}),
+            "tab rename": ok({}), "agent list": ok({"agents": []})}
+        scenario.update((key.replace("_", " "), ok(result)) for key, result in more.items())
+        self.fake_herdr(scenario)
+
     def herdr_calls(self):
         with open(os.path.join(self.herdr_dir, "calls.log")) as f:
             return [json.loads(l) for l in f if l.strip()]
+
+    def test_a_failed_start_closes_the_worktree_workspace_herdr_opened(self):
+        repo, sub = self.subfolder_repo()
+        folder = os.path.join(self.path("wts"), "oke-a")
+        orig = launch.runtime_herdr.worktree_folder
+        launch.runtime_herdr.worktree_folder = lambda repo_, branch: folder
+        self.addCleanup(setattr, launch.runtime_herdr, "worktree_folder", orig)
+        launch.choose_runtime = launch.runtime_herdr.HerdrRuntime
+        real = launch.files.write_text_atomic
+        launch.files.write_text_atomic = lambda *a, **k: (_ for _ in ()).throw(OSError("disk"))
+        self.addCleanup(setattr, launch.files, "write_text_atomic", real)
+        self.herdr_opens(workspace_close={})
+        pane = {"pane_id": "w2:p1", "tab_id": "w2:t1", "workspace_id": "w2", "cwd": folder}
+        with open(os.path.join(self.herdr_dir, "scenario.json")) as f:
+            scenario = json.load(f)
+        scenario["pane list"] = [{"stdout": json.dumps({"result": {"panes": p}})} for p in ([pane], [])]
+        self.fake_herdr(scenario)
+        with self.assertRaisesRegex(work.WorkError, "disk"):
+            launch.start("a", "r", path=sub)
+        launch.files.write_text_atomic = real
+        self.assertIn(["workspace", "close", "w2"], self.herdr_calls())
+        self.assertFalse(os.path.exists(folder))
+        self.assertNotEqual(launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet",
+                                                     "refs/heads/oke/a")[0], 0)
+        self.assertEqual(work.load_work()["sessions"], {})
+
+    def test_herdr_opens_a_tab_at_the_top_of_a_worktree_already_shown(self):
+        folder, root = os.path.join(self.path("wts"), "oke-a"), self.path("r")
+        self.herdr_opens(tab_create={"root_pane": {"pane_id": "w3:p2"}, "tab": {"tab_id": "w3:t2"}},
+                         workspace_list={"workspaces": [{"workspace_id": "w1", "worktree": {"checkout_path": root}},
+                                                        {"workspace_id": "w3", "worktree": {"checkout_path": folder}}]})
+        made = launch.runtime_herdr.HerdrRuntime().open_worktree(root, folder, "a")
+        self.assertEqual((made["id"], made["place"]), ("w3:t2", "w3:p2"))
+        tab = [c for c in self.herdr_calls() if c[:2] == ["tab", "create"]][0]
+        self.assertEqual(tab[tab.index("--cwd") + 1], folder)
 
     def test_a_refused_start_outside_git_does_not_keep_the_name(self):
         folder = self.path("plain")
