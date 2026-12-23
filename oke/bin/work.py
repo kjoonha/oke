@@ -20,7 +20,7 @@ FORMER_SWITCHES = {"before": "answer", "after": "ship"}  # their names until 1.x
 ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
 FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up
 RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "answer", "ship",
-                 "started", "memo", "start_commit", "span", "left")
+                 "started", "memo", "start_commit", "span", "left", "undelivered")
 
 
 class WorkError(Exception):
