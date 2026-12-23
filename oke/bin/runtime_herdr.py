@@ -528,23 +528,19 @@ class HerdrRuntime(object):
                 made.append(pane)
         return reply_field(got, "workspace", "workspace_id")
 
-    def open_worktree(self, root, path, label, cwd=None):
+    def open_worktree(self, root, path, label):
         """Show the linked worktree at `path` of the repository at `root` under the repository's workspace:
         a new tab named `label` in the workspace already showing it (the user's, maybe: `worktree open`
         would rename it), else its own worktree workspace named `label`, which herdr shows under the
         repository's. A worktree herdr will not open there: a tab in the repository's workspace.
         Returns id (that tab or workspace: what OKe closes with the session), place (its first pane), and spare:
-        the shell pane of a repository workspace opened for it, which OKe closes with the session (close_spare).
-        `cwd`: the folder in the worktree the first pane is to be in, when not its top. A worktree workspace
-        opened just now has its shell at the top all the same: top_only says so, and the caller moves it (tab_in),
-        once it knows what to undo should that fail."""
-        cwd = cwd or path
+        the shell pane of a repository workspace opened for it, which OKe closes with the session (close_spare)."""
         workspaces = herdr("workspace", "list").get("workspaces", [])
         fresh = []
         ws = self.repo_space(root, workspaces, fresh)
         spare = {"spare": fresh[0]} if fresh else {}
         try:
-            return dict(self._show_worktree(ws, workspaces, path, label, cwd), **spare)
+            return dict(self._show_worktree(ws, workspaces, path, label), **spare)
         except HerdrError:
             if fresh:  # the caller never learns of this shell: close it here
                 try:
@@ -553,8 +549,8 @@ class HerdrRuntime(object):
                     pass  # the first failure is the one to report
             raise
 
-    def _show_worktree(self, ws, workspaces, path, label, cwd):
-        """open_worktree, once the repository's workspace `ws` is there: id, place and maybe top_only."""
+    def _show_worktree(self, ws, workspaces, path, label):
+        """open_worktree, once the repository's workspace `ws` is there: id and place."""
         want = norm_path(path)
         open_ws = next((w["workspace_id"] for w in workspaces
                         if (w.get("worktree") or {}).get("checkout_path")
@@ -568,21 +564,11 @@ class HerdrRuntime(object):
                 made = herdr_or(None, "worktree", "open", "--workspace", ws, "--path", path, "--label", label,
                                 "--no-focus")
                 if made and not made.get("already_open"):
-                    out = {"id": reply_field(made, "workspace", "workspace_id"),
-                           "place": self.first_tab(made, label)}
-                    if norm_path(cwd) != want:
-                        out["top_only"] = True
-                    return out
+                    return {"id": reply_field(made, "workspace", "workspace_id"),
+                            "place": self.first_tab(made, label)}
                 open_ws = (made or {}).get("workspace", {}).get("workspace_id")
-        made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", cwd, "--label", label, "--no-focus")
+        made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", path, "--label", label, "--no-focus")
         return {"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")}
-
-    def tab_in(self, workspace, top_pane, folder, label):
-        """A tab in `folder` of workspace `workspace`, in place of its shell `top_pane`; returns the tab's pane."""
-        made = herdr("tab", "create", "--workspace", workspace, "--cwd", folder, "--label", label, "--no-focus")
-        pane = reply_field(made, "root_pane", "pane_id")
-        herdr_or(None, "pane", "close", top_pane)  # after the new tab: the workspace never stands empty
-        return pane
 
     def close_spare(self, pane, folder):
         """Close `pane`, a repository workspace's first shell (open_worktree's spare), when it is still that:
@@ -596,19 +582,19 @@ class HerdrRuntime(object):
             return False
         return herdr_or(False, "pane", "close", pane) is not False
 
-    def worktree_create(self, repo, branch, label, start=None, sub=""):
+    def worktree_create(self, repo, branch, label, start=None):
         """Check out `branch` in a worktree under ~/.herdr/worktrees/<repo>/ (a new branch
         starts at `start`, else HEAD; a worktree already there on `branch` is reused) and
         show it under the workspace of the repository's main checkout, opening that workspace first
         when there is none (open_worktree). Returns id (the tab, or the workspace: to close it), path,
-        place (its first pane, in folder `sub` of the worktree)."""
+        place (its first pane)."""
         top = toplevel(repo)
         path = checkout_of(repo, branch)  # reused wherever it is
         if path is None:
             path = worktree_folder(top, branch)
             git_worktree_add(repo, path, branch, start)
             mark_group(os.path.dirname(path), top)
-        out = self.open_worktree(main_checkout(top) or top, path, label, os.path.join(path, sub) if sub else path)
+        out = self.open_worktree(main_checkout(top) or top, path, label)
         out["path"] = path
         return out
 

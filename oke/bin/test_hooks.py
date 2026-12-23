@@ -390,12 +390,6 @@ class TestPermission(HookBase):
         outside = os.path.join(self.tmp, "a.txt")
         self.assertIsNone(self.quick(hooks.permission_request, self.perm_input("Write", file_path=outside), env))
 
-    def test_a_relative_path_is_read_from_the_sessions_folder(self):
-        root, cwd = "/home/me/wt", "/home/me/wt/apps/web"
-        for value, outside in (("../shared", False), ("../../x", False), ("../../../x", True), ("a.py", False)):
-            self.assertEqual(hooks.outside_worktree("Read", {"file_path": value}, root, windows=False, cwd=cwd),
-                             outside, value)
-
     def test_a_home_path_is_outside(self):
         self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "~/.bashrc"}, "/home/me/wt", windows=False))
 
