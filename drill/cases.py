@@ -146,6 +146,8 @@ def play(run, case, orch_pane):
     name, system, typed, (answer, ship), want = case
     ev = {"name": name, "want": want, "started_at": time.time()}
     cwd = folder(run, name)
+    if os.path.exists(cwd):  # played before in this run dir: it starts from nothing again
+        d.remove_tree(cwd)
     d.make_repo(cwd, {"README.md": "# %s\n" % name}, "start")
     env = dict(d.clean_env(), **d.run_env(run))
     pane, workspace = open_claude(run, cwd, name, COMMON + system)
