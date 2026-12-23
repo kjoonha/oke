@@ -245,7 +245,10 @@ def log_event(name, entry):
     the name may be used again."""
     path = os.path.join(session_dir(name), "log.jsonl")
     with core.locked("work"):
-        record = load_work()["sessions"].get(name)
+        try:
+            record = load_work()["sessions"].get(name)
+        except WorkError:  # the popup is answered already: the entry goes without a session, not lost
+            record = None
         sid = record.get("session") if isinstance(record, dict) else None
         line = json.dumps(dict({"session": sid}, **entry), ensure_ascii=False) + u"\n"
         os.makedirs(session_dir(name), exist_ok=True)

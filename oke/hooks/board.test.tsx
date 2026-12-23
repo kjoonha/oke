@@ -667,8 +667,7 @@ test('an adopted session takes its name once', async ($, on) => {
 test('a session adopted again under its name takes it again after it was the orchestrator', async ($, on) => {
   const runs: Run[] = []
   const renames: string[] = []
-  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
-  const clock = await banded($, on, runs, info(), renames)
+  const clock = await banded($, on, runs, info({ started: '2026-12-23T10:00:00' }), renames)
   try {
     // released, then /oke:orchestrate, then another session takes over
     bandNow = info({ role: 'orchestrator', name: 'oke-orchestrator', adopted: false })
@@ -678,8 +677,8 @@ test('a session adopted again under its name takes it again after it was the orc
     bandNow = OUTSIDE
     await clock.advance(20_000)
     expect(renames).toEqual(['login-fix', 'orch-from-cli', 'former-from-cli'])
-    await $.prompt.submit({ text: '/oke:adopt login-fix', wait: false } as any)
-    bandNow = info()
+    // adopted again, however it was asked for: the record is a new one
+    bandNow = info({ started: '2026-12-23T11:00:00' })
     await clock.advance(70_000)
     expect(renames).toEqual(['login-fix', 'orch-from-cli', 'former-from-cli', 'login-fix'])
   } finally {

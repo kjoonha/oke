@@ -318,6 +318,10 @@ class TestBand(BoardBase):
         self.assertEqual(self.cli("band", "--session", "s-a", "--json"), 0)
         self.assertEqual(json.loads(self.out)["name"], "a")
 
+    def test_band_says_when_the_record_was_made(self):
+        self.session("a", adopted=True, started="2026-12-23T10:00:00")
+        self.assertEqual(board.band("s-a")["started"], "2026-12-23T10:00:00")  # anew at each adoption
+
     def test_row_adopted(self):
         self.session("a")
         self.session("b", adopted=True)
@@ -422,6 +426,15 @@ class TestNameUsedAgain(BoardBase):
         self.assertIsNone(self.said())
         work.log_event("alpha", {"at": time.time() + 1, "text": "deny", "release": False, "session": None})
         self.assertEqual(self.said(), "answered a held popup: deny")
+
+
+class TestLogUnreadableWork(BoardBase):
+    def test_an_entry_is_logged_though_work_json_cannot_be_read(self):
+        # the popup is answered before it is logged: logging must not fail an answer that was delivered
+        with io.open(work.work_path(), "w", encoding="utf-8") as f:
+            f.write(u"{")
+        work.log_event("alpha", {"at": 1.0, "text": "allow"})
+        self.assertEqual(work.log_entries("alpha"), [{"at": 1.0, "text": "allow", "session": None}])
 
 
 class TestUnknown(BoardBase):

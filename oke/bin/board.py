@@ -174,7 +174,7 @@ def band(session_id):
     name = work.caller(os.environ, {"session_id": session_id})[1]
     record = data["sessions"].get(name)
     if isinstance(record, dict):
-        out.update(role="work", name=name, adopted=record.get("adopted") is True,
+        out.update(role="work", name=name, adopted=record.get("adopted") is True, started=record.get("started"),
                    answer=work.switch_of(data, name, "answer"), ship=work.switch_of(data, name, "ship"))
         out["state"] = ("resting" if not work.any_switch(data, name)
                         else "watching" if beating else "unwatched")
