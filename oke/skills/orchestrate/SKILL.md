@@ -42,16 +42,18 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
      structure, tests, the approach): decide, with your reason in a few words.
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
    - The handoff, with **ship** on: could anyone tell from the request when it is met? "Make the docs nicer" or "clean this up"
-     says no: do not hand off yet, and do not answer the session's handoff question. Tell the user in a few lines what changed and
-     that **diff** on the board (or `oke diff <name>`) shows it, and ask whether to hand it off. Do so once they say yes. A clear
+     says no: do not hand off yet: what it asks about it is not yours to answer (below). Tell the user in a few lines what changed and
+     that **diff** on the board (or `oke diff <name>`) shows it, and ask whether to hand it off. Once they say yes to you, tell the
+     session to; a popup you released they answer in the session itself, so tell them that. A clear
      request, or a user who told you in words to merge or open the PR without asking, needs no such stop.
-   - Not yours to answer (an always-human item, a choice of results nothing settles, a popup of a phase whose switch is off: popups are held whatever the phase, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
+   - Not yours to answer (an always-human item, a choice of results nothing settles, a popup of a phase whose switch is off: popups are held whatever the phase, or you are not sure): a held popup gets `$OKE answer <name> --ask <id> --release`, which shows the session's own popup to the user; a question in plain text gets `$OKE leave <name>`, which puts the session under NEEDS YOU on the board. Then tell the user in one line which session waits, quoting its question as it is. Send the session nothing.
    - Nothing asked (a report, or it just stopped): compare what it says it did with the user's request and the plan they approved.
      - It waits for something of its own (a background command, a subagent, CI): do nothing; it goes on by itself.
      - Work they asked for is clearly left, and **answer** is on: SendMessage it to go on, naming what is left. Only what the
        request or the plan says: never add work. If it stops again and got no further, ask it once what stops it; still no further,
        tell the user in one line. While it gets further, keep it going.
-     - The work is done: do nothing. With **ship** on and the handoff not made, tell it to make it, as the user would.
+     - The work is done: do nothing. With **ship** on and the handoff not made, tell it to make it, as the user would,
+       unless the request is open-ended: then ask the user first, as for the handoff above.
      - You cannot tell what the user wanted, or whether it is done: send the session nothing, and tell the user so in one line.
 
 ## Always the user's
@@ -73,7 +75,7 @@ The user sees them as **auto-answer** (`answer`: you answer the session up to it
 ```
 $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
 $OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off]
-$OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release
+$OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release   $OKE leave <name>
 $OKE attach <name>           $OKE close <name>           $OKE release <name>
 $OKE decisions [name] [--since WHEN] [--json]   $OKE memo <name>           $OKE diff <name> [--patch [--file F]]
 ```

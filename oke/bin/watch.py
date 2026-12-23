@@ -5,6 +5,7 @@ and the held folders of the sessions with a switch on, and prints one line per c
 It refreshes a heartbeat file while it runs: a work session's hooks hold a popup only while the heartbeat is fresh
 (someone is watching). `oke look <name>` is what the orchestrator then reads.
 """
+import hashlib
 import json
 import os
 import sys
@@ -109,13 +110,13 @@ _answered = {}  # transcript path -> (its size, transcript.answered of it): read
 
 
 def answered(path):
-    """transcript.answered for the orchestrator's messages."""
+    """transcript.answered, kept while the transcript does not grow."""
     try:
         size = os.path.getsize(path)
     except (OSError, TypeError):
         return None
     if _answered.get(path, (None,))[0] != size:
-        _answered[path] = (size, transcript.answered(path, work.ORCHESTRATOR_NAME))
+        _answered[path] = (size, transcript.answered(path))
     return _answered[path][1]
 
 
@@ -197,7 +198,11 @@ def poll(seen, data=None, rows=None, error=None):
                 continue
             if len(known) < 3:  # kept by an OKe that did not note it: no news
                 seen[name] = key
-            if seen[name] == key:
+            if seen[name][2] == key[2]:
+                continue
+            # the rows are older than the transcript: it may just have begun that turn. The next look tells
+            if known[3:] != [key[2]]:
+                seen[name] = known[:3] + [key[2]]
                 continue
         seen[name] = key
         if state[0] == "busy" and not asks:
@@ -338,6 +343,29 @@ def session_id(record, row):
     """The Claude Code session id of `record`, whose row is `row`: the row's while it runs (a /clear gives a new
     one), else the record's."""
     return (row.get("sessionId") if status_of(row) is not None else None) or record.get("session")
+
+
+def digest(message):
+    return hashlib.sha1(message.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def leave(name):
+    """Leave what session `name` asks in its last message to the person: the board shows it as theirs until it says
+    something new, and `oke decisions` lists it."""
+    record = work.get_session(work.load_work(), name)
+    try:
+        row = row_of(record, agent_rows())
+    except work.LookError:
+        row = None
+    message = transcript.last_message(transcript.find(session_id(record, row)))
+    lines = [l.strip() for l in message.splitlines() if l.strip()]
+    if not lines:
+        raise work.WorkError("%s has said nothing yet" % name)
+    with core.locked("work"):
+        data = work.load_work()
+        work.get_session(data, name)["left"] = digest(message)
+        work.save_work(data)
+    work.log_event(name, {"at": time.time(), "kind": "message", "about": lines[-1], "text": u"", "release": True})
 
 
 def look(name):

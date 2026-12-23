@@ -176,12 +176,15 @@ def read(path, sender=None):
     return out
 
 
-def answered(path, sender):
-    """When (seconds) session `sender` sent this session its last message, once the session said something after it;
-    None before that, or when there is no such message."""
+def answered(path):
+    """When (seconds) another session last sent this one a message, once this one said something after it; None before
+    that, or when there is no such message. Any session: the orchestrator writes under its old name until the board
+    mod renamed it. A subagent's hand-back is no such message."""
     spoke = False
     for e in backwards(path, PEER_SCAN_MAX):
-        if _peer_message(e, sender) is not None:
+        origin = e.get("origin")
+        if isinstance(origin, dict) and origin.get("kind") == "peer" and not origin.get("senderTaskId") \
+                and not origin.get("handback"):
             return _seconds(e.get("timestamp")) if spoke else None
         spoke = spoke or (e.get("type") == "assistant" and any(t.strip() for t in _texts(e)))
     return None

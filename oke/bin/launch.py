@@ -279,7 +279,8 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                 raise work.WorkError("the record of %s is no longer this start's (another start took "
                                      "the name)" % name)
             record.update(agent=name, request=request, path=path, repo=top, worktree=wt, runtime=rt.name,
-                          session=sid or session, cwd=cwd, start_commit=began)
+                          session=sid or session, cwd=cwd, start_commit=began,
+                          started=time.strftime("%Y-%m-%dT%H:%M:%S"))  # it runs from now: the checkout took its time
             if final:
                 record.pop("start")
             work.save_work(data)

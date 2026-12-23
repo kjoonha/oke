@@ -180,6 +180,23 @@ class TestHeader(BoardBase):
         self.assertIn("alpha  idle  answer on  ship off\n    Design written.\n    \n    Shall I?", self.out)
 
 
+    def test_a_question_left_to_the_person_needs_them_until_it_says_more(self):
+        said = [assistant("m1", text("Half a cent up or to even?"))]
+        self.session(entries=said, answer=True)
+        self.orchestrate()
+        self.assertEqual(self.one()["group"], "orchestrator")
+        self.assertEqual(self.cli("leave", "alpha"), 0, self.err)
+        r = self.one()
+        self.assertEqual((r["group"], r["orchestrator_said"]), ("needs_you", "left to you: Half a cent up or to even?"))
+        self.session(entries=said + [assistant("m2", text("Done."))], answer=True)
+        with core.locked("work"):
+            data = work.load_work()
+            data["sessions"]["alpha"]["left"] = watch.digest(u"Half a cent up or to even?")
+            work.save_work(data)
+        self.assertEqual(self.one()["group"], "orchestrator")
+        self.session("beta", entries=[])
+        self.assertEqual(self.cli("leave", "beta"), 1)
+
     def test_the_text_names_closed_sessions_in_one_line(self):
         self.session("alpha", "busy")
         self.session("beta", None)

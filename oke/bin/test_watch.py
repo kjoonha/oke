@@ -99,12 +99,13 @@ class TestPoll(WatchBase):
         self.session("a")
         self.transcript("s-a", said)
         self.assertEqual(self.poll(idle), ["a: idle (turn ended)"])
-        said.append(peer("oke-orchestrator", "A."))
+        said.append(peer("not-renamed-yet", "A."))
         self.transcript("s-a", said)
         self.assertEqual(self.poll(idle), [])  # it has not answered yet
         said.append(assistant("m2", text("Done.")))
         self.transcript("s-a", said)
         self.assertEqual(watch.poll(self.seen, error="gone"), [])
+        self.assertEqual(self.poll(idle), [])  # it may have begun just now: the look is older than its words
         self.assertEqual(self.poll(idle), ["a: idle (turn ended)"])
         self.assertEqual(self.poll(idle), [])
         said.append(assistant("m3", text("One more word.")))
@@ -121,6 +122,26 @@ class TestPoll(WatchBase):
         self.transcript("s-a", said + [peer("oke-orchestrator", "A."), assistant("m2", text("Done."))])
         self.assertEqual(self.poll([live("a", "s-a", "idle")]), ["a: idle (turn ended)"])
         self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+
+    def test_a_turn_that_began_after_the_look_is_announced_only_at_its_end(self):
+        said = [assistant("m1", text("A or B?"))]
+        self.session("a")
+        self.transcript("s-a", said)
+        self.poll([live("a", "s-a", "idle")])
+        said += [peer("oke-orchestrator", "A."), assistant("m2", text("I will look."))]
+        self.transcript("s-a", said)
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])  # the rows were read before it began
+        self.assertEqual(self.poll([live("a", "s-a", "busy")]), [])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), ["a: idle (turn ended)"])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+
+    def test_a_subagents_report_is_no_message(self):
+        back = peer("general-purpose", "done")
+        back["origin"].update(senderTaskId="x", handback=True)
+        self.session("a")
+        self.transcript("s-a", [back, assistant("m2", text("Done."))])
+        self.poll([live("a", "s-a", "idle")])
+        self.assertIsNone(self.seen["a"][2])
 
     def test_what_an_older_watch_kept_is_no_news(self):
         self.session("a")

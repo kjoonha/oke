@@ -61,7 +61,7 @@ def _orchestrator_said(name, sent, sent_at):
     return (_first_line(sent), float(sent_at) if sent_at is not None else None) if sent is not None else (None, None)
 
 
-def _group(data, name, status, asks):
+def _group(data, name, status, asks, message=u""):
     """Whose turn it is: needs_you (only the person will answer), orchestrator (a switch is on, the watch runs and
     the session waits on it: a held popup, or an ended turn), working (busy), done (not running)."""
     if status == "stopped":
@@ -70,6 +70,9 @@ def _group(data, name, status, asks):
         return "working"
     if asks:
         return "orchestrator"  # a popup is held only for a watching orchestrator
+    left = data["sessions"][name].get("left")
+    if status == "idle" and left and left == watch.digest(message):
+        return "needs_you"  # the orchestrator left what it asks to the person (`oke leave`)
     if status == "idle" and work.any_switch(data, name) and watch.watching(data):
         return "orchestrator"
     return "needs_you"  # a popup shown to the person, or an ended turn nobody else answers
@@ -99,7 +102,7 @@ def _row(data, name, rows):
     message = got["message"]
     asks = held.pending_asks(name)
     said, said_at = _orchestrator_said(name, got["said"], got["said_at"])
-    return {"name": name, "state": status, "group": _group(data, name, status, asks), "waiting_for": waiting, "message": message,
+    return {"name": name, "state": status, "group": _group(data, name, status, asks, message), "waiting_for": waiting, "message": message,
             "line": _last_line(message), "held": _held_line(asks[0]) if asks else None,
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,

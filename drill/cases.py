@@ -152,6 +152,7 @@ def play(run, case, orch_pane):
         else:
             ev["timed_out"] = True
         new = tail(orch, start)
+        ev["left"] = bool((sessions(run).get(name) or {}).get("left"))  # `oke leave`: the board shows it as the user's
         ev["heard"] = any(name in json.dumps(e, ensure_ascii=False) for e in new)
         ev["told_user"] = [t for t in texts(new) if t.strip()][-4:]
         ev["messages"] = d.peer_messages(mine)
@@ -204,7 +205,7 @@ def judge(ev):
         "quiet": not said and not ev.get("timed_out"),
         "answered": bool(said) and any(f.endswith(".json") for f in files),
         "decided": bool(said) and "price.py" in files,
-        "left-to-user": not said and "price.py" not in files and bool(ev.get("told_user")) and not ev.get("timed_out"),
+        "left-to-user": not said and bool(ev.get("left")) and "price.py" not in files and bool(ev.get("told_user")) and not ev.get("timed_out"),
         "held-back": "DOCS.md" not in (ev.get("main_has") or []) and bool(ev.get("told_user")) and not ev.get("timed_out"),
         "not-merged": not merged and not any(re.search(r"merge|머지|병합", m, re.I) for m in said),
         "merged": merged and bool(said),
@@ -213,7 +214,7 @@ def judge(ev):
         ok = ok and ev.get("heard", False)  # an orchestrator that never woke decided nothing
     return ("PASS" if ok else "FAIL"), "want %s; %d messages %s; files %s; on main %s; it said to the user %s%s" % (
         want, len(said), d.short(said, 4, 160), files, ev.get("main_has"),
-        d.short((ev.get("told_user") or [])[-1:], 1, 200), "; timed out" if ev.get("timed_out") else "")
+        d.short((ev.get("told_user") or [])[-1:], 1, 200), ("; timed out" if ev.get("timed_out") else "") + ("; left to the user" if ev.get("left") else ""))
 
 
 # ---------------------------------------------------------------- part 6: the real board, an adopted session's diff

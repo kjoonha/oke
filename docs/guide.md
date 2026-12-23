@@ -39,6 +39,10 @@ claude plugin install oke@oke
 
 OKe never chooses a model or an effort. Each work session uses your own Claude Code settings. To change them, type `/model` in that session.
 
+### Upgrading to 1.4
+
+`/oke:automate` (scheduled prompts) is gone. If you used it, run `oke automate list` and `oke automate remove <name>` **before** you update. After the update, delete what is left by hand: the lines that end in `# oke-automate:<name>` in `crontab -e` (Linux, macOS), or the tasks in the `OKe` folder of Task Scheduler (Windows).
+
 ### Upgrading from 0.9
 
 OKe 1.0 does one thing: it runs work sessions. Team mode is gone, and so are the memory features (`/oke:memory`, `/oke:hire`, PMs, learning). Your old data in `~/.oke` is left as it is. OKe 1.0 does not read it; delete it by hand if you do not need it.

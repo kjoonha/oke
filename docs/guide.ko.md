@@ -39,6 +39,10 @@ claude plugin install oke@oke
 
 OKe는 모델과 effort를 정하지 않는다. 작업 세션은 내 Claude Code 설정을 그대로 쓴다. 바꾸고 싶으면 그 세션에서 `/model`을 친다.
 
+### 1.4로 올리기
+
+`/oke:automate`(예약 실행)가 없어졌다. 쓰고 있었다면 업데이트하기 **전에** `oke automate list`로 보고 `oke automate remove <이름>`으로 지운다. 이미 업데이트했다면 남은 것을 직접 지운다. Linux와 macOS는 `crontab -e`에서 `# oke-automate:<이름>`으로 끝나는 줄, Windows는 작업 스케줄러의 `OKe` 폴더에 있는 작업이다.
+
 ### 0.9에서 올리는 경우
 
 OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없어졌다. 메모리 기능(`/oke:memory`, `/oke:hire`, PM, 학습)도 없어졌다. `~/.oke`의 옛 데이터는 그대로 둔다. OKe 1.0은 그것을 읽지 않는다. 필요 없으면 직접 지우면 된다.

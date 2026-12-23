@@ -70,6 +70,9 @@ def build_parser():
     an.add_argument("--release", action="store_true", help="show the session's own popup or dialog to the person")
     an.add_argument("text", nargs="*")
     an.set_defaults(func=cmd_answer)
+    lv = sub.add_parser("leave", help="leave what a work session asks in its last message to the person")
+    lv.add_argument("name")
+    lv.set_defaults(func=cmd_leave)
     wa = sub.add_parser("watch", help="print one line per change of the watched sessions (run under Monitor)")
     wa.set_defaults(func=cmd_watch)
     lk = sub.add_parser("look", help="a work session's state, held popups and last message")
@@ -321,6 +324,11 @@ def cmd_attach(args):
     hint = launch.attach(args.name)
     if hint:
         say(hint)
+    return 0
+
+
+def cmd_leave(args):
+    watch.leave(args.name)
     return 0
 
 
