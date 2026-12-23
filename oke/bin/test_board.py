@@ -5,6 +5,7 @@ import re
 import time
 import unittest
 
+import adopt
 import board
 import config
 import core
@@ -331,6 +332,10 @@ class TestBand(BoardBase):
         self.assertEqual(self.cli("band", "--session", "s-a", "--json"), 0)
         self.assertEqual(json.loads(self.out)["name"], "a")
 
+    def test_band_says_when_the_record_was_made(self):
+        self.session("a", adopted=True, started="2026-12-23T10:00:00")
+        self.assertEqual(board.band("s-a")["started"], "2026-12-23T10:00:00")  # anew at each adoption
+
     def test_row_adopted(self):
         self.session("a")
         self.session("b", adopted=True)
@@ -388,6 +393,62 @@ class TestWhere(BoardBase):
         self.assertIn(work.ORCHESTRATOR_NAME, launch.DELEGATION)
         mod = core.read_text(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "board.tsx"))
         self.assertNotIn(work.ORCHESTRATOR_NAME, mod)
+
+
+class TestNameUsedAgain(BoardBase):
+    """A name's folder and its log outlive the session: the board shows only what this session was answered."""
+
+    def take(self, sid):
+        """Session `sid` adopts the name alpha (no session by that name runs)."""
+        self.fake_agents([])
+        adopt.adopt("alpha", None, {"CLAUDE_CODE_SESSION_ID": sid}, self.tmp)
+
+    def said(self):
+        return self.one()["orchestrator_said"]
+
+    def answered(self, about, **more):
+        work.log_event("alpha", dict({"at": time.time(), "kind": "permission", "about": about, "text": "allow",
+                                      "release": False}, **more))
+
+    def test_after_a_release(self):
+        self.take("s-old")
+        self.answered("Bash: old")
+        held.open_ask("alpha", "question", {"questions": []})
+        adopt.release_session("alpha")  # the held popup is left to the person, and logged as the name is let go
+        self.take("s-new")
+        self.assertIsNone(self.said())
+        self.answered("Bash: new")
+        self.assertEqual(self.said(), "allowed Bash: new")
+
+    def test_after_a_stopped_adopted_record_is_replaced(self):
+        self.take("s-old")
+        self.answered("Bash: old")
+        work.log_event("alpha", {"at": time.time(), "kind": "message", "about": "Merge?", "text": "",
+                                 "release": True})  # `oke leave`
+        self.take("s-new")
+        self.assertIsNone(self.said())
+
+    def test_the_same_session_adopted_again_keeps_its_answer(self):
+        self.take("s-a")
+        self.answered("Bash: mine")
+        self.take("s-a")
+        self.assertEqual(self.said(), "allowed Bash: mine")
+
+    def test_an_entry_that_names_no_session_is_of_the_one_running_when_it_was_written(self):
+        work.log_event("alpha", {"at": 1.0, "text": "allow", "release": False})  # from before entries named one
+        self.take("s-new")
+        self.assertIsNone(self.said())
+        work.log_event("alpha", {"at": time.time() + 1, "text": "deny", "release": False, "session": None})
+        self.assertEqual(self.said(), "answered a held popup: deny")
+
+
+class TestLogUnreadableWork(BoardBase):
+    def test_an_entry_is_logged_though_work_json_cannot_be_read(self):
+        # the popup is answered before it is logged: logging must not fail an answer that was delivered
+        with io.open(work.work_path(), "w", encoding="utf-8") as f:
+            f.write(u"{")
+        work.log_event("alpha", {"at": 1.0, "text": "allow"})
+        self.assertEqual(work.log_entries("alpha"), [{"at": 1.0, "text": "allow", "session": None}])
 
 
 class TestUnknown(BoardBase):
