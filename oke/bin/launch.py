@@ -175,6 +175,10 @@ def taken(data, name):
         raise work.WorkError("cannot tell whether a session named %s already runs (%s): try again" % (name, e))
 
 
+class _Kept(Exception):
+    """A start that failed with its session kept: nothing is rolled back."""
+
+
 def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     if not isinstance(name, str) or not work.NAME.match(name):
         raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
@@ -323,7 +327,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         except (ValueError, HerdrError, TypeError, OSError):
             return False
 
-    def save(sid=None, final=False):
+    def save(sid=None, final=False, **more):
         """Fill in this start's reserved record, keeping what changed meanwhile (`oke switch`). The final save drops the reservation's token."""
         with core.locked("work"):
             data = work.load_work()
@@ -334,18 +338,34 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             record.update(agent=name, request=request, path=path, repo=top, worktree=wt, runtime=rt.name,
                           session=sid or session, cwd=cwd, start_commit=began,
                           started=time.strftime("%Y-%m-%dT%H:%M:%S"))  # it runs from now: the checkout took its time
+            record.update(more)
             if final:
                 record.pop("start")
             work.save_work(data)
             box["record"] = record
         return True
 
+    def keep_undelivered(screen):
+        """The window is the user's to answer: keep the session, worktree and record, and say what blocks."""
+        later = os.path.join(sdir, "first-prompt.md")
+        files.write_text_atomic(later, prompt)  # the request with OKe's own lines: what is still to be sent
+        save(final=True, undelivered=True)
+        shown = [line.rstrip() for line in screen.splitlines() if line.strip()][-20:]
+        return _Kept(u"%s: the request was not delivered. Its window (pane %s) shows this, which is yours to answer:\n"
+                     u"%s\nThe session, its worktree and its record are kept. Once the session takes input, send it "
+                     u"%s" % (name, place, u"\n".join(shown), later))
+
     try:
         started[0] = True
-        got = rt.start(name, place, argv, prompt, trusted, save)
+        try:
+            got = rt.start(name, place, argv, prompt, trusted, save)
+        except runtime_herdr.NotDelivered as e:
+            raise keep_undelivered(e.screen)
         got = got if isinstance(got, dict) else {}
         sid = runtime_herdr.session_of(got)
         save(sid if isinstance(sid, str) and sid else None, final=True)
+    except _Kept as e:
+        raise work.WorkError(str(e))
     except Exception as e:
         roll_back()
         if isinstance(e, work.WorkError):

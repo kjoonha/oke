@@ -20,7 +20,7 @@ FORMER_SWITCHES = {"before": "answer", "after": "ship"}  # their names until 1.x
 ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
 FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up
 RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "answer", "ship",
-                 "started", "memo", "start_commit", "span", "left")
+                 "started", "memo", "start_commit", "span", "left", "undelivered")
 
 
 class WorkError(Exception):
@@ -241,9 +241,16 @@ def orchestrate(env=None):
 
 
 def log_event(name, entry):
+    """Append `entry` to the log of `name`, with the session id the name has now: the log outlives the session, and
+    the name may be used again."""
     path = os.path.join(session_dir(name), "log.jsonl")
-    line = json.dumps(entry, ensure_ascii=False) + u"\n"
     with core.locked("work"):
+        try:
+            record = load_work()["sessions"].get(name)
+        except WorkError:  # the popup is answered already: the entry goes without a session, not lost
+            record = None
+        sid = record.get("session") if isinstance(record, dict) else None
+        line = json.dumps(dict({"session": sid}, **entry), ensure_ascii=False) + u"\n"
         os.makedirs(session_dir(name), exist_ok=True)
         with io.open(path, "a", encoding="utf-8") as f:
             f.write(line)

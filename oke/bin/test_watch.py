@@ -45,6 +45,28 @@ class WatchBase(WorkBase):
                 f.write(json.dumps(e, ensure_ascii=False) + u"\n")
 
 
+class TestUndelivered(WatchBase):
+    def poll(self, rows):
+        self.fake_agents(rows)
+        return watch.poll(self.seen)
+
+    def setUp(self):
+        super(TestUndelivered, self).setUp()
+        self.seen = {}
+
+    def test_says_once_when_the_session_takes_input_whatever_its_switches(self):
+        self.session("a", answer=False, undelivered=True)
+        self.assertEqual(self.poll([]), [])  # seen live: not listed while at a startup dialog
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), ["a: ready for its request (not delivered yet)"])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+
+    def test_a_session_that_has_its_request_is_like_any_other(self):
+        self.session("a", answer=False, undelivered=True)
+        self.transcript("s-a", [{"type": "user", "origin": {"kind": "peer", "name": work.ORCHESTRATOR_NAME,
+                                                            "body": "do it"}, "message": {"content": "do it"}}])
+        self.assertEqual(self.poll([live("a", "s-a", "idle")]), [])
+
+
 class TestPoll(WatchBase):
     def poll(self, rows):
         self.fake_agents(rows)

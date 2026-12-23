@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import shutil
@@ -1150,21 +1151,109 @@ class TestNameReservation(LaunchBase):
         self.assertTrue(seen[0].get("start"))
 
 
+RULE = u"\u2500" * 60
+# screens as Claude Code 2.1.357 drew them (seen live)
+INPUT = u" Claude Code v2.1.357\n\n%s backend \u2500\n\u276f\u00a0Try \"how do I log an error?\"\n%s\n  auto mode on\n" % (RULE, RULE)
+MCP = (u"%s\n  2 new MCP servers found in this project\n  Select any you wish to enable.\n\n  \u276f [\u2714] repro-a\n"
+       u"    [\u2714] repro-b\n       Enable selected\n\n  space to select \u00b7 esc to reject all\n" % RULE)
+TRUST = (u"%s\n Trust this folder?\n\n \u276f No, exit\n   Yes, I trust this folder\n\n"
+         u" enter to confirm \u00b7 esc to cancel\n" % RULE)
+
+
+class TestNotDelivered(LaunchBase):
+    def test_the_session_worktree_and_record_are_kept_and_the_dialog_is_named(self):
+        repo = self.git_repo("r")
+        sub = os.path.join(repo, "sub")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "f"), "w") as f:
+            f.write("x")
+        self.git(repo, "add", "sub")
+        self.git(repo, "commit", "-qm", "sub")
+
+        def stuck(name, place, argv, prompt, trusted, registered=lambda: None):
+            registered()
+            raise launch.runtime_herdr.NotDelivered(u"2 new MCP servers found in this project")
+        self.rt.start = stuck
+        self.assertEqual(self.cli("start", "a", "--request", "do it", "--path", sub), 1)
+        self.assertNotIn("started a", self.out)
+        for part in ("not delivered", "2 new MCP servers found", "pane-wt", "first-prompt.md"):
+            self.assertIn(part, self.err)
+        rec = work.load_work()["sessions"]["a"]
+        self.assertTrue(rec["undelivered"])
+        self.assertNotIn("start", rec)
+        self.assertTrue(os.path.isdir(rec["worktree"]["path"]))
+        self.assertEqual([c for c in self.rt.calls if c[0] in ("worktree_close", "close")], [])
+        with io.open(os.path.join(work.session_dir("a"), "first-prompt.md"), encoding="utf-8") as f:
+            sent = f.read()
+        self.assertTrue(sent.startswith(launch.DELEGATION))
+        self.assertIn("do it", sent)
+        self.assertIn("Do your work in its subfolder sub.", sent)
+
+
 class TestHerdrPrompt(LaunchBase):
+    OK = json.dumps({"id": "x", "result": {}})
+
+    def setUp(self):
+        super(TestHerdrPrompt, self).setUp()
+        for name, value in (("DIALOG_POLL", 0), ("PROMPT_POLL", 0), ("INPUT_TRIES", 3)):
+            self.addCleanup(setattr, launch.runtime_herdr, name, getattr(launch.runtime_herdr, name, value))
+            setattr(launch.runtime_herdr, name, value)
+
+    def run_start(self, screens, history, status="working", prompt=u"do it", start=None, trusted=False):
+        """start_agent on a fake herdr: `screens` are the visible ones in turn, `history` the scrollback."""
+        ok = [{"stdout": self.OK}]
+        out = lambda texts: [{"stdout": t} for t in texts]
+        self.fake_herdr({"agent start": start or ok, "agent wait": ok, "agent prompt": ok, "agent send-keys": ok,
+                         "agent read a --source visible": out(screens),
+                         "agent read a --source recent-unwrapped": out(history),
+                         "agent get": [{"stdout": json.dumps({"result": {"agent": {"agent_status": status}}})}]})
+        launch.runtime_herdr.start_agent("a", "w1:p1", ["--name", "a"], prompt, trusted=lambda: trusted)
+
+    def calls(self, *verb):
+        with io.open(os.path.join(self.herdr_dir, "calls.log"), encoding="utf-8") as f:
+            calls = [json.loads(l) for l in f if l.strip()]
+        return [c for c in calls if c[:2] == list(verb)]
+
+    def not_delivered(self, *a, **k):
+        with self.assertRaises(launch.runtime_herdr.NotDelivered) as cm:
+            self.run_start(*a, **k)
+        return cm.exception.screen
+
     def test_the_first_prompt_is_herdrs_text_argument_whatever_it_starts_with(self):
         # herdr takes the word after the agent as the text, dashes and all (checked with herdr 0.9.5: a text
         # "--bogus" or "-x y" there reached the agent lookup, while "-x y" after --wait was "unknown option");
         # herdr has no `--` (it says "unknown option: --")
         prompt = u"--help is broken: fix it"
-        ok = json.dumps({"id": "x", "result": {}})
-        self.fake_herdr({"agent start": [{"stdout": ok}], "agent wait": [{"stdout": ok}],
-                         "agent read": [{"stdout": ""}, {"stdout": prompt}], "agent prompt": [{"stdout": ok}],
-                         "agent get": [{"stdout": json.dumps({"result": {"agent": {"agent_status": "working"}}})}]})
-        launch.runtime_herdr.start_agent("a", "w1:p1", ["--name", "a"], prompt, trusted=lambda: False)
-        with open(os.path.join(self.herdr_dir, "calls.log")) as f:
-            calls = [json.loads(l) for l in f if l.strip()]
-        prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
-        self.assertEqual([c[2:4] for c in prompts], [["a", prompt]])
+        self.run_start([INPUT], [u"", prompt], prompt=prompt)
+        self.assertEqual([c[2:4] for c in self.calls("agent", "prompt")], [["a", prompt]])
+
+    def test_nothing_is_typed_at_a_dialog_herdr_calls_idle(self):
+        # seen live: herdr says idle at the MCP dialog, and typing there changed the selection
+        self.assertIn("new MCP servers", self.not_delivered([MCP], [u""], status="idle"))
+        self.assertEqual(self.calls("agent", "prompt") + self.calls("agent", "send-keys"), [])
+
+    def test_the_prompt_waits_for_the_input_box(self):
+        self.run_start([u"", INPUT], [u"", u"do it"])
+        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+
+    def test_a_dialog_after_the_trust_dialog_stays_the_users(self):
+        blocked = [{"stderr": json.dumps({"error": {"code": "agent_not_ready", "message": "blocked"}}), "exit": 1}]
+        self.not_delivered([TRUST, MCP], [u""], status="idle", start=blocked, trusted=True)
+        self.assertEqual([c[3:] for c in self.calls("agent", "send-keys")], [["down", "enter"]])
+        self.assertEqual(self.calls("agent", "prompt"), [])
+
+    def test_a_dialog_that_comes_up_over_the_prompt_gets_no_enter_and_no_second_copy(self):
+        self.not_delivered([INPUT, MCP], [u""], status="idle")
+        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+        self.assertEqual(self.calls("agent", "send-keys"), [])
+
+    def test_a_prompt_never_shown_is_not_delivered(self):
+        self.not_delivered([INPUT], [u""], status="idle")
+
+    def test_a_prompt_left_in_the_input_box_is_not_delivered(self):
+        for left in (u"do it", u"[Pasted text #1 +12 lines]"):
+            box = u"%s\n\u276f %s\n%s\n" % (RULE, left, RULE)
+            self.not_delivered([INPUT, box], [u"", box], status="idle")
 
 
 class TestCli(LaunchBase):

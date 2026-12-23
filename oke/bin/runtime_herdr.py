@@ -95,6 +95,7 @@ DIALOG_TRIES = 5
 DIALOG_POLL = 1.0
 PROMPT_TRIES = 3  # looks for the first prompt on screen, typing it again after each miss but the last
 PROMPT_POLL = 3.0  # seconds claude gets to finish starting before the next look
+INPUT_TRIES = 30  # looks, DIALOG_POLL apart, for the input box before the first prompt is given up
 START_TIMEOUT_MS = 90000
 READY_TIMEOUT_MS = 60000  # how long a started claude may stay busy before its first prompt is typed anyway
 
@@ -108,15 +109,20 @@ def list_agents():
     return herdr("agent", "list").get("agents", [])
 
 
-class DialogError(Exception):
-    """The new agent stopped at a dialog OKe may not answer. The message is the screen."""
+class NotDelivered(Exception):
+    """The request did not reach the new agent, which is left as it is: what it shows is the user's to answer.
+    `screen`: what that is."""
+
+    def __init__(self, screen):
+        Exception.__init__(self, screen)
+        self.screen = screen
 
 
 def start_agent(agent, pane, claude_args, prompt, trusted, registered=lambda: None):
     """Needs herdr 0.9.0 or later: `agent prompt --wait` waits for the turn to start.
 Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
-    send the first prompt and make sure the first turn started. `registered` runs once
-    herdr knows the name. Returns herdr's agent info."""
+    send the first prompt into claude's input box and make sure it got there, else NotDelivered. `registered` runs
+    once herdr knows the name. Returns herdr's agent info."""
     try:
         # herdr's 30 s default was too short live for a claude resuming a long session
         herdr("agent", "start", agent, "--kind", "claude", "--pane", pane, "--timeout", str(START_TIMEOUT_MS),
@@ -140,6 +146,9 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
         if e.code != "timeout":
             raise
 
+    # herdr's status is no proof: seen live, it says idle at the "new MCP servers" dialog
+    wait_for_input(agent)
+
     # a resumed session shows its earlier prompts: only a new copy counts as this one
     shown = prompt_count(agent, prompt) or 0
 
@@ -152,7 +161,7 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
         if e.code not in ("agent_prompt_stalled", "timeout"):
             raise
     info = herdr("agent", "get", agent).get("agent", {})
-    if info.get("agent_status") in ("idle", "done"):
+    if info.get("agent_status") in ("idle", "done") and input_box(read_screen(agent)) is not None:
         # Seen live: the prompt text sat in the input box with its Enter lost.
         # Enter on an empty input does nothing, so one more is safe.
         herdr("agent", "send-keys", agent, "enter")
@@ -174,6 +183,8 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
         info = herdr("agent", "get", agent).get("agent", {})
         if info.get("agent_status") not in ("idle", "done"):
             continue  # still starting, or at a dialog: herdr refuses a prompt now; look again
+        if input_box(read_screen(agent)) is None:
+            continue
         try:
             herdr("agent", "prompt", agent, prompt,
                   "--wait", "--until", "working", "--until", "blocked", "--timeout", "20000")
@@ -181,7 +192,54 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
             if e.code not in ("agent_prompt_stalled", "timeout", "agent_not_idle", "agent_blocked"):
                 raise
         info = herdr("agent", "get", agent).get("agent", {})
+    count = prompt_count(agent, prompt)
+    screen = read_screen(agent)
+    if count is None or count <= shown or still_typed(input_box(screen), prompt):
+        raise NotDelivered(screen)
     return info
+
+
+def read_screen(agent):
+    """What the agent's pane shows now, "" when it cannot be read."""
+    try:
+        return herdr_text("agent", "read", agent, "--source", "visible", "--lines", "100")
+    except HerdrError:
+        return ""
+
+
+def _is_rule(line):
+    line = line.strip()
+    return line.startswith(u"\u2500" * 3) and line.endswith(u"\u2500")  # the top one may carry the session's name
+
+
+def input_box(screen):
+    """The text in claude's input box on `screen`, or None when it shows none: a line starting with the prompt mark,
+    a horizontal rule right above it and another below. A dialog's selected option has the mark too, but not these."""
+    lines = screen.splitlines()
+    for i in range(len(lines) - 1, 0, -1):
+        if lines[i].startswith(u"\u276f") and _is_rule(lines[i - 1]):
+            for end in range(i + 1, len(lines)):
+                if _is_rule(lines[end]):
+                    return u"\n".join(lines[i:end])[1:]
+    return None
+
+
+def still_typed(box, prompt):
+    """Whether input box `box` still holds `prompt`, typed and not sent (claude folds a long paste)."""
+    if box is None:
+        return False
+    return "[Pastedtext" in "".join(box.split()) or "".join(prompt.split())[:40] in "".join(box.split())
+
+
+def wait_for_input(agent):
+    """Return once the agent shows its input box; NotDelivered when it does not: nothing may be typed then."""
+    for attempt in range(INPUT_TRIES):
+        if attempt:
+            time.sleep(DIALOG_POLL)
+        screen = read_screen(agent)
+        if input_box(screen) is not None:
+            return
+    raise NotDelivered(screen)
 
 
 def prompt_count(agent, prompt):
@@ -219,7 +277,7 @@ def startup_keys(screen, trusted):
 
 def answer_startup_dialogs(agent, trusted):
     """Answer the trust dialog when `trusted()` allows it. Anything else is the user's
-    call: DialogError with the screen."""
+    call: NotDelivered with the screen."""
     for _ in range(3):
         # The dialog can still be drawing when herdr reports the agent blocked.
         for _ in range(DIALOG_TRIES):
@@ -229,7 +287,7 @@ def answer_startup_dialogs(agent, trusted):
                 break
             time.sleep(DIALOG_POLL)
         if not keys:
-            raise DialogError(screen)
+            raise NotDelivered(screen)
         herdr("agent", "send-keys", agent, *keys)
         try:
             herdr("agent", "wait", agent, "--until", "idle", "--timeout", "30000")
@@ -237,7 +295,7 @@ def answer_startup_dialogs(agent, trusted):
         except HerdrError as e:
             if e.code != "timeout":
                 raise  # still blocked: the next screen is another dialog
-    raise DialogError(screen)
+    raise NotDelivered(screen)
 
 
 def tab_of(pane):

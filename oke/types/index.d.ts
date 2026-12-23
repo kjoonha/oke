@@ -65,6 +65,8 @@ export type BandInfo = {
   role: 'orchestrator' | 'work' | null
   name: string | null
   adopted: boolean
+  /** A work session's: when its record was made, anew at each adoption. */
+  started?: string | null
   state: 'watching' | 'resting' | 'unwatched' | null
   answer: boolean
   ship: boolean
@@ -108,7 +110,7 @@ declare module 'claude-code' {
       showClosed: Shaped<boolean>
       /** The board mod's last `oke band --session <id> --json`; null before it, or when it failed. */
       band: Shaped<BandInfo | null>
-      /** The name the board mod last gave this session as an adopted work session; null before. */
+      /** The adoption (name and time) the board mod last named this session for; null before. */
       workName: Shaped<string | null>
     }
   }

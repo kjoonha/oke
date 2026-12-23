@@ -164,14 +164,17 @@ async function nameSession($: any, orchestrator: boolean): Promise<void> {
   }
 }
 
-/** An adopted work session takes the name OKe gave it, once: as `nameSession`, one rename pending at a time. */
+/** An adopted work session takes the name OKe gave it, once for each adoption (the record's `started` tells them
+ * apart: since the last, it may have been renamed, as the orchestrator or with /rename): as `nameSession`, one rename
+ * pending at a time. */
 async function nameWork($: any, info: BandInfo | null): Promise<void> {
   const want = info?.role === 'work' && info.adopted ? info.name : null
-  if (!want || want === await read($, workName) || issued === want) return
+  const adoption = `${want} ${info?.started ?? ''}`
+  if (!want || adoption === await read($, workName) || issued === want) return
   issued = want
   try {
     await $.command.run({ command: 'rename', args: want })
-    await update($, workName, () => want)
+    await update($, workName, () => adoption)
   } catch {
     // the session ends, or refused: the next tick asks again
   } finally {
