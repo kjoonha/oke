@@ -19,6 +19,8 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--answer on|off` / `--ship on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort.
 
+If `start` says the request was not delivered, the session is kept at a window only the user answers: tell them which and send nothing. When the watch says `<name>: ready for its request`, SendMessage the session the content of `$OKE_HOME/work/<name>/first-prompt.md` (the request with OKe's lines), whatever its switches.
+
 A session outside herdr runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line).
 
 ## Adopted sessions

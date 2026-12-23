@@ -129,6 +129,15 @@ def beginning(record, path):
     return 0 <= since < BEGINNING and not transcript.last_message(path)
 
 
+def pending(record):
+    """Whether `oke start` could not give the session its request and nothing has reached it since."""
+    if not record.get("undelivered"):
+        return False
+    path = transcript.find(record.get("session"))
+    got = transcript.read(path, work.ORCHESTRATOR_NAME)
+    return not (got["message"] or got["said"] is not None or transcript.typed_messages(path))
+
+
 def watched_live(data):
     """How many sessions with a switch on ran at the watch's last look; all of them before its first."""
     names = [n for n in data["sessions"] if work.any_switch(data, n)]
@@ -160,9 +169,15 @@ def poll(seen, data=None, rows=None, error=None):
             failing["said"] = True
     if rows is not None:
         seen.pop(_ERROR, None)
-    watched = [n for n in sorted(data["sessions"]) if work.any_switch(data, n)]
+    waiting = [n for n in sorted(data["sessions"]) if pending(work.get_session(data, n))]
+    for name in waiting if rows is not None else []:
+        # whatever the switches: the session is not listed while at a startup dialog, so idle means it takes input
+        if status_of(row_of(work.get_session(data, name), rows)) == ("idle", None) and seen.get(name) != "ready":
+            seen[name] = "ready"
+            lines.append(u"%s: ready for its request (not delivered yet)" % name)
+    watched = [n for n in sorted(data["sessions"]) if work.any_switch(data, n) and n not in waiting]
     for name in list(seen):
-        if name not in watched and name != _ERROR:
+        if name not in watched and name not in waiting and name != _ERROR:
             del seen[name]  # switched off: back on, it is news again
     for name in watched:
         if rows is None:  # what runs is unknown: the held popups are still news
