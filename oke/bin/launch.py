@@ -179,6 +179,9 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     path = os.path.abspath(path or os.getcwd())
     if not os.path.isdir(path):
         raise work.WorkError("no such folder: %s" % path)
+    top = git_top(path)
+    if worktree == "new" and not top:
+        raise work.WorkError("%s is not in a git repository: use --worktree here" % path)
     taken_msg = "the name %s is taken (a record or a running session): pick another" % name
     # the look at the running sessions takes up to minutes: never under the work lock, which hooks wait on
     if taken(work.load_work(), name):
@@ -194,9 +197,6 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         record.update(switches)
         data["sessions"][name] = record
         work.save_work(data)
-    top = git_top(path)
-    if worktree == "new" and not top:
-        raise work.WorkError("%s is not in a git repository: use --worktree here" % path)
     rt = choose_runtime()
     wt = None
     cwd = path
@@ -211,22 +211,27 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         try:
             if started[0]:
                 stop_and_wait(rt, name)  # a process left in the worktree would keep Windows from removing it
-            if wt:
-                try:
-                    for wid in rt.worktree_places(top, wt["path"], own=[i for i in (wt.get("id"),) if i]):
-                        rt.worktree_close(wid)
-                    if wt.get("spare") and hasattr(rt, "close_spare"):
-                        rt.close_spare(wt["spare"], top)
-                except (HerdrError, OSError, ValueError):
-                    pass
-                if not had["checkout"]:  # a checkout this start reused is the user's: it stays
+            tree = wt
+            if tree is None and "checkout" in had:  # worktree_create failed: it may have made the worktree by then
+                tree = {"branch": branch,
+                        "path": None if had["checkout"] else runtime_herdr.checkout_of(top, branch)}
+            if tree:
+                if tree["path"]:
                     try:
-                        runtime_herdr.git_worktree_remove(wt["path"], top)
-                    except (HerdrError, OSError):
+                        for wid in rt.worktree_places(top, tree["path"], own=[i for i in (tree.get("id"),) if i]):
+                            rt.worktree_close(wid)
+                        if tree.get("spare") and hasattr(rt, "close_spare"):
+                            rt.close_spare(tree["spare"], top)
+                    except (HerdrError, OSError, ValueError):
                         pass
+                    if not had["checkout"]:  # a checkout this start reused is the user's: it stays
+                        try:
+                            runtime_herdr.git_worktree_remove(tree["path"], top)
+                        except (HerdrError, OSError):
+                            pass
                 # only a branch this start made, and never one still checked out somewhere
-                if not had["branch"] and not any(on == wt["branch"] for _, on in runtime_herdr.worktree_list(top)):
-                    runtime_herdr.git("-C", top, "branch", "-D", wt["branch"])
+                if not had["branch"] and not any(on == tree["branch"] for _, on in runtime_herdr.worktree_list(top)):
+                    runtime_herdr.git("-C", top, "branch", "-D", tree["branch"])
             elif place and hasattr(rt, "close"):
                 try:
                     rt.close(place)

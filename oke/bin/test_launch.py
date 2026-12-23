@@ -450,6 +450,72 @@ class TestStart(LaunchBase):
                                                      "refs/heads/oke/a")[0], 0)
         self.assertEqual(work.load_work()["sessions"], {})
 
+    def test_a_refused_start_outside_git_does_not_keep_the_name(self):
+        folder = self.path("plain")
+        os.makedirs(folder)
+        with self.assertRaisesRegex(work.WorkError, "not in a git repository"):
+            launch.start("a", "r", path=folder, worktree="new")
+        self.assertEqual(work.load_work()["sessions"], {})
+        launch.start("a", "r", path=folder, worktree="here")
+
+    def herdr_cannot_open_a_tab(self, workspaces):
+        """herdr refuses to open the worktree, then fails the tab; returns where the worktree will be."""
+        folder = os.path.join(self.path("wts"), "oke-a")
+        orig = launch.runtime_herdr.worktree_folder
+        launch.runtime_herdr.worktree_folder = lambda repo_, branch: folder
+        self.addCleanup(setattr, launch.runtime_herdr, "worktree_folder", orig)
+        launch.choose_runtime = launch.runtime_herdr.HerdrRuntime
+        no = [{"stderr": json.dumps({"error": {"code": "tab_failed", "message": "no"}}), "exit": 1}]
+        ok = lambda result: [{"stdout": json.dumps({"result": result})}]
+        self.fake_herdr({"workspace list": ok({"workspaces": workspaces}), "pane list": ok({"panes": []}),
+                         "worktree list": ok({"worktrees": []}), "worktree open": no, "tab create": no,
+                         "workspace create": ok({"workspace": {"workspace_id": "w1"},
+                                                 "root_pane": {"pane_id": "w1:p1"}}),
+                         "pane get": ok({"pane": {"cwd": self.path("r")}}), "agent list": ok({"agents": []}),
+                         "pane close": ok({})})
+        return folder
+
+    def has_branch(self, repo, branch):
+        return launch.runtime_herdr.git("-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)[0] == 0
+
+    def shown(self):
+        return [{"workspace_id": "w1", "worktree": {"checkout_path": self.path("r")}}]
+
+    def test_a_tab_herdr_cannot_open_leaves_no_branch_or_worktree(self):
+        repo = self.git_repo("r")
+        folder = self.herdr_cannot_open_a_tab(self.shown())
+        with self.assertRaisesRegex(work.WorkError, "tab_failed"):
+            launch.start("a", "r", path=repo)
+        self.assertFalse(os.path.exists(folder))
+        self.assertFalse(self.has_branch(repo, "oke/a"))
+        self.assertEqual(work.load_work()["sessions"], {})
+
+    def test_a_tab_herdr_cannot_open_keeps_a_branch_that_was_there(self):
+        repo = self.git_repo("r")
+        self.git(repo, "branch", "oke/a")
+        folder = self.herdr_cannot_open_a_tab(self.shown())
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertFalse(os.path.exists(folder))
+        self.assertTrue(self.has_branch(repo, "oke/a"))
+
+    def test_a_tab_herdr_cannot_open_keeps_a_checkout_that_was_there(self):
+        repo = self.git_repo("r")
+        mine = self.path("mine")
+        self.git(repo, "worktree", "add", "-q", "-b", "oke/a", mine)
+        self.herdr_cannot_open_a_tab(self.shown())
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertTrue(os.path.isdir(mine))
+        self.assertTrue(self.has_branch(repo, "oke/a"))
+
+    def test_a_tab_herdr_cannot_open_closes_the_shell_of_a_workspace_opened_for_it(self):
+        repo = self.git_repo("r")
+        self.herdr_cannot_open_a_tab([])  # no workspace shows the repository yet: one is made, with a shell
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertIn(["pane", "close", "w1:p1"], self.herdr_calls())
+
     def test_herdr_opens_a_tab_in_the_subfolder_of_a_worktree_already_shown(self):
         self.herdr_opens([{"stdout": json.dumps({"result": {"root_pane": {"pane_id": "w3:p2"},
                                                             "tab": {"tab_id": "w3:t2"}}})}])

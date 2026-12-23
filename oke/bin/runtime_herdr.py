@@ -543,6 +543,18 @@ class HerdrRuntime(object):
         fresh = []
         ws = self.repo_space(root, workspaces, fresh)
         spare = {"spare": fresh[0]} if fresh else {}
+        try:
+            return dict(self._show_worktree(ws, workspaces, path, label, cwd), **spare)
+        except HerdrError:
+            if fresh:  # the caller never learns of this shell: close it here
+                try:
+                    self.close_spare(fresh[0], root)
+                except HerdrError:
+                    pass  # the first failure is the one to report
+            raise
+
+    def _show_worktree(self, ws, workspaces, path, label, cwd):
+        """open_worktree, once the repository's workspace `ws` is there: id, place and maybe top_only."""
         want = norm_path(path)
         open_ws = next((w["workspace_id"] for w in workspaces
                         if (w.get("worktree") or {}).get("checkout_path")
@@ -556,15 +568,14 @@ class HerdrRuntime(object):
                 made = herdr_or(None, "worktree", "open", "--workspace", ws, "--path", path, "--label", label,
                                 "--no-focus")
                 if made and not made.get("already_open"):
-                    out = dict({"id": reply_field(made, "workspace", "workspace_id"),
-                                "place": self.first_tab(made, label)}, **spare)
+                    out = {"id": reply_field(made, "workspace", "workspace_id"),
+                           "place": self.first_tab(made, label)}
                     if norm_path(cwd) != want:
                         out["top_only"] = True
                     return out
                 open_ws = (made or {}).get("workspace", {}).get("workspace_id")
         made = herdr("tab", "create", "--workspace", open_ws or ws, "--cwd", cwd, "--label", label, "--no-focus")
-        return dict({"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")},
-                    **spare)
+        return {"id": reply_field(made, "tab", "tab_id"), "place": reply_field(made, "root_pane", "pane_id")}
 
     def tab_in(self, workspace, top_pane, folder, label):
         """A tab in `folder` of workspace `workspace`, in place of its shell `top_pane`; returns the tab's pane."""
