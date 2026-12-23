@@ -498,6 +498,25 @@ class TestStart(LaunchBase):
             launch.start("a", "r", path=repo)
         self.assertFalse(os.path.exists(folder))
         self.assertTrue(self.has_branch(repo, "oke/a"))
+        self.assertEqual(work.load_work()["sessions"], {})
+
+    def test_a_branch_git_could_not_look_up_is_never_deleted(self):
+        repo = self.git_repo("r")
+        self.git(repo, "branch", "oke/a")
+        self.herdr_cannot_open_a_tab(self.shown())
+        real, failed = launch.runtime_herdr.git, []
+
+        def flaky(*args):
+            if "refs/heads/oke/a" in args and not failed:
+                failed.append(args)
+                return 128, "", "fatal: unable to read"  # the first look, the start's own
+            return real(*args)
+        launch.runtime_herdr.git = flaky
+        self.addCleanup(setattr, launch.runtime_herdr, "git", real)
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertTrue(failed)
+        self.assertTrue(self.has_branch(repo, "oke/a"))
 
     def test_a_tab_herdr_cannot_open_keeps_a_checkout_that_was_there(self):
         repo = self.git_repo("r")
@@ -508,6 +527,7 @@ class TestStart(LaunchBase):
             launch.start("a", "r", path=repo)
         self.assertTrue(os.path.isdir(mine))
         self.assertTrue(self.has_branch(repo, "oke/a"))
+        self.assertEqual(work.load_work()["sessions"], {})
 
     def test_a_tab_herdr_cannot_open_closes_the_shell_of_a_workspace_opened_for_it(self):
         repo = self.git_repo("r")

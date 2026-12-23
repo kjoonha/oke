@@ -259,7 +259,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             branch = "oke/" + name
             sub = subfolder(path)
             had["branch"] = runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet",
-                                              "refs/heads/" + branch)[0] == 0
+                                              "refs/heads/" + branch)[0] != 1  # 1: not there. A look that failed: leave it
             if sub and not worktree_would_have(top, sub, branch, base):
                 why = ("the branch %s, which is already there, does not have it. Use another name" % branch
                        if had["branch"] else "nothing is committed there. Commit it first")
