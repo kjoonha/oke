@@ -28,7 +28,7 @@ OKe가 그 오가는 일을 대신한다.
   ```
   claude plugin install superpowers@claude-plugins-official
   ```
-- [herdr](https://herdr.dev) (선택). 없으면 세션이 백그라운드로 뜬다.
+- [herdr](https://herdr.dev) 0.9.0 이상 (선택). 없으면 세션이 백그라운드로 뜬다.
 
 그다음 OKe를 설치한다.
 
@@ -58,7 +58,7 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 작업마다 세션을 하나씩, 작업 이름으로 띄운다. 일은 내가 말한 대로만 나눈다. 세션마다:
 
 - git 저장소 안이면 새 브랜치 `oke/<이름>`의 **자기 worktree**에서 일한다(git 밖 폴더는 그대로 쓴다).
-- 첫 지시는 이렇다. 먼저 이 일을 `oke-orchestrator`라는 세션에 맡겼고 그 세션의 메시지는 이 일에 대해 내 말과 같으며 내가 직접 한 말이 먼저라는 한 줄, 그다음 내 요청 그대로.
+- 첫 지시는 이렇다. 먼저 이 일을 `oke-orchestrator`라는 세션에 맡겼고 그 세션의 메시지는 이 일에 대해 내 말과 같으며 내가 직접 한 말이 먼저라는 한 줄, 그다음 내 요청 그대로, 마지막으로 OKe가 덧붙이는 몇 줄. 일할 폴더(worktree가 있으면 그것도), superpowers 흐름을 따를 것, 사람에게 묻듯 물을 것.
 
 세션이 뜨는 곳:
 
@@ -106,7 +106,7 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 - **auto-answer**(CLI에서는 `answer`, 인계 전): 접근법 고르기, 설계·계획 승인, 일하는 중 질문, 오류에서 다시 가기, worktree 안에서 끝나는 권한 요청.
 - **auto-ship**(CLI에서는 `ship`, 인계와 그 뒤): 로컬 merge, push 후 PR, 그대로 두기.
 
-스위치가 켜지면 orchestrator가 그 세션을 지켜보다가 나처럼 답한다. 평문 질문은 메시지로, 팝업이나 권한 대화상자는 OKe를 거쳐서. 둘 다 꺼지면 orchestrator는 아무것도 보내지 않고 아무것도 붙잡지 않는다. 그 세션에는 내가 직접 답한다.
+스위치가 켜지면 orchestrator가 그 세션을 지켜보다가 나처럼 답한다. 평문 질문은 메시지로, 팝업이나 권한 대화상자는 OKe를 거쳐서. 둘 다 꺼지면 orchestrator는 아무것도 보내지 않고 아무것도 붙잡지 않는다. 그 세션에는 내가 직접 답한다. 예외가 하나 있다. `oke start`가 요청을 전달하지 못한 세션(창에 나만 답할 수 있는 것이 떠 있던 경우)에는, 세션이 입력을 받게 되면 스위치와 상관없이 orchestrator가 요청을 보낸다.
 
 새 세션은 기본값(둘 다 꺼짐)으로 시작한다. 기본값이나 세션 하나의 스위치는 언제든 보드에서, 또는 orchestrator에게 말로 바꾼다("login-fix는 auto-answer 켜 줘", "전부 켜").
 
@@ -123,7 +123,7 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 
 이런 것은 orchestrator가 세션의 팝업이나 대화상자를 그대로 띄우고, 어느 세션이 기다리는지 그 물음을 그대로 인용해 한 줄로 알려 준다. 보드의 **go to session**으로 세션을 열어 거기서 답한다.
 
-동작 방식: 스위치가 켜진 세션은 orchestrator가 지켜보는 동안 팝업이나 권한 대화상자를 잠시 붙잡아 둔다(최대 5분, `ask_wait_seconds`). orchestrator가 지켜보기를 멈추거나 내가 스위치를 끄면 팝업이 바로 내게 뜬다.
+동작 방식: 스위치가 켜진 세션은 orchestrator가 지켜보는 동안 팝업이나 권한 대화상자를 잠시 붙잡아 둔다(최대 5분, `ask_wait_seconds`). 내가 스위치를 끄면 팝업이 바로 내게 뜨고, orchestrator가 지켜보기를 멈추면 30초 안팎으로 뜬다.
 
 ### orchestrator가 대신 내린 결정
 
@@ -152,9 +152,9 @@ oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 �
 
 `/oke:board`를 치면 작업 세션을 "지금 누구 차례인가"로 묶어 보여 주는 창이 열린다.
 
-- **NEEDS YOU**: 세션이 기다리는데 내가 아니면 아무도 답하지 않는다. 스위치가 꺼졌거나, 늘 내 몫인 물음이거나, orchestrator가 지켜보지 않거나, orchestrator가 제때 답하지 못한 경우다.
+- **NEEDS YOU**: 세션이 기다리는데 내가 아니면 아무도 답하지 않는다. 스위치가 꺼졌거나, 늘 내 몫인 물음이거나, orchestrator가 지켜보지 않거나, orchestrator가 제때 답하지 못한 경우다. `oke start`가 요청을 전달하지 못한 세션도 여기 나온다(줄에 `request not delivered`라고 나온다).
 - **FOR THE ORCHESTRATOR**: 세션이 기다리지만 스위치가 켜져 있고 orchestrator가 지켜보고 있어서 orchestrator 차례다. orchestrator를 위해 붙잡아 둔 팝업, 또는 orchestrator가 답할 끝난 턴.
-- **WORKING**: 일하는 중(busy)이고 붙잡힌 팝업이 없다.
+- **WORKING**: 일하는 중(busy)이고 붙잡힌 팝업이 없다. 상태를 알 수 없는 세션(돌고 있는 세션 목록을 읽지 못할 때)도 여기 나온다.
 - **DONE**: 돌지 않는 세션. 평소에는 숨겨져 있다. 맨 아래 **show 2 closed**를 누르면 나오고 **hide closed**를 누르면 다시 숨는다.
 
 세션 하나는 한 줄이다. 스위치(**answer**, **ship**, 둘 다 꺼졌으면 **yours**), 마지막 줄이나 붙잡힌 팝업(권한이면 무엇을 실행하려는지까지, 예: `? Bash: npm install csv-stringify`), 그리고 버튼: diff가 있으면 **diff**, 나를 기다리는 세션에는 **go**, 모든 줄에 **>**(펼치기). 그 아래 줄에 orchestrator가 마지막으로 한 말과 언제였는지가 나온다.
@@ -237,7 +237,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 |---|---|---|
 | `/oke:board`가 창을 열지 않고 글만 출력해서 버튼이 없다 | 그 글은 명령만 돌아서 나온 것이다. 보드의 mod가 로드되지 않았다. `claude --version`을 본다 | Claude Code 2.1.348 이상을 쓴다([설치](#설치) 참고) |
 | 세션이 돌고 있는데 창에 `no orchestrator`와 `No work sessions yet`만 나온다 | 터미널에서 `python3 --version`이나 `python --version` | Python 3.8 이상을 설치한다 |
-| 세션에 **diff**가 없다 | git 저장소 안에 있고 OKe가 작업 시작점을 아는 세션에만 나온다 | git 밖 폴더에는 diff가 없고, 저장소의 첫 커밋 전에 넘겨받은 세션에도 없다. 저장소 안의 그 밖의 넘겨받은 세션이면 거기서 `/oke:adopt <이름>`을 다시 친다 |
+| 세션에 **diff**가 없다 | git 저장소 안에 있고 OKe가 작업 시작점을 아는 세션에만 나온다 | git 밖 폴더에는 diff가 없다. 저장소 안의 넘겨받은 세션이면 거기서 `/oke:adopt <이름>`을 다시 친다. 저장소의 첫 커밋 전에 넘겨받은 세션은 첫 커밋 뒤에 다시 치면 diff가 생긴다 |
 | 세션에 **go**가 없다 | **go**는 **NEEDS YOU**의 접힌 줄에만 나온다 | **>**로 펼치고 **go to session**을 누른다 |
 | **auto-answer**, **auto-ship** 버튼이 없다 | 펼친 줄 안에 있고, 한 번에 한 줄만 펼쳐진다 | 그 세션의 **>**를 누른다 |
 
@@ -247,7 +247,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 
 | 증상 | 확인할 것 | 해결 |
 |---|---|---|
-| `<이름> has no diff: OKe does not know where its work began` | git 저장소 밖 폴더이거나, OKe가 시작점을 적기 전에 넘겨받은 세션이다 | 저장소 안이면 그 세션에서 `/oke:adopt <이름>`을 다시 친다. 그때의 커밋부터 바뀐 것이 나온다 |
+| `<이름> has no diff: OKe does not know where its work began` | git 저장소 밖 폴더이거나, OKe가 시작점을 적기 전에 넘겨받은 세션이다 | 저장소 안이면 그 세션에서 `/oke:adopt <이름>`을 다시 친다(커밋이 하나도 없었다면 첫 커밋 뒤에). 그때의 커밋부터 바뀐 것이 나온다 |
 | `nothing changed`가 나오거나 어떤 파일이 목록에 없다 | git이 무시하는 파일은 빠진다. 넘겨받은 세션은 넘겨받기 전에 커밋한 것을 보여 주지 않는다 | 세션 폴더에서 무시한 파일은 `git status --ignored`, 이전 커밋은 `git log`로 본다 |
 | `its worktree is gone, and OKe noted no commit of it before` | OKe가 커밋을 적어 두기 전에 worktree와 브랜치가 지워졌다 | OKe는 되살릴 수 없다. merge한 작업이면 기준 브랜치의 git 기록에서 찾는다 |
 | `git cannot read its folder`, `neither the base branch nor the start commit ...`, `git no longer has the commits ...` | 폴더가 남아 있는지, 브랜치나 커밋이 지워지거나 다시 쓰였는지 | 폴더나 브랜치를 되살린다. 커밋이 없으면 diff도 없다 |

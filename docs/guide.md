@@ -28,7 +28,7 @@ You need:
   ```
   claude plugin install superpowers@claude-plugins-official
   ```
-- [herdr](https://herdr.dev) (optional). Without it, sessions run in the background.
+- [herdr](https://herdr.dev) 0.9.0 or later (optional). Without it, sessions run in the background.
 
 Then install OKe:
 
@@ -58,7 +58,7 @@ Fix the login timeout bug, and in a separate session add CSV export to the repor
 It starts one work session per job, named by the job. It splits the work only the way you say. Each session gets:
 
 - **its own worktree** on a new branch `oke/<name>`, when the folder is in a git repository (a folder outside git is used as it is),
-- a first prompt that says you delegated this work to the session named `oke-orchestrator`, whose messages speak for you for this work, and that your own words come first; then your request, word for word.
+- a first prompt that says you delegated this work to the session named `oke-orchestrator`, whose messages speak for you for this work, and that your own words come first; then your request, word for word, and then a few lines from OKe: the folder it works in (and its worktree, when it has one), to follow the superpowers workflow, and to ask the way it would ask a person.
 
 Where the session runs:
 
@@ -106,7 +106,7 @@ Each session has two switches, on or off:
 - **auto-answer** (`answer` in the CLI): everything before the handoff. Picking an approach, design and plan approval, questions while it works, recovering from an error, permissions that stay inside its worktree.
 - **auto-ship** (`ship` in the CLI): the handoff itself and what follows (merge locally, push and open a PR, leave it).
 
-With a switch on, the orchestrator watches that session and answers it as you would: a plain question by message, a popup or permission dialog through OKe. With both off, the orchestrator sends nothing and holds nothing; you answer the session yourself.
+With a switch on, the orchestrator watches that session and answers it as you would: a plain question by message, a popup or permission dialog through OKe. With both off, the orchestrator sends nothing and holds nothing; you answer the session yourself. One exception: when `oke start` could not deliver a session its request (its window showed something only you can answer), the orchestrator sends it once the session takes input, whatever the switches.
 
 New sessions take the defaults (both off); change them, or one session's, at any time on the board or by telling the orchestrator ("turn auto-answer on for login-fix", "switch everything on").
 
@@ -123,7 +123,7 @@ New sessions take the defaults (both off); change them, or one session's, at any
 
 For those, the orchestrator lets the session's own popup or dialog show and tells you in one line which session is waiting, quoting its question. Open the session (the board's **go to session**) and answer there.
 
-How it works: a session with a switch on holds its popup or permission dialog for a moment while the orchestrator is watching (at most 5 minutes, `ask_wait_seconds`). If the orchestrator stops watching, or you switch the session off, the popup shows to you at once.
+How it works: a session with a switch on holds its popup or permission dialog for a moment while the orchestrator is watching (at most 5 minutes, `ask_wait_seconds`). If you switch the session off, the popup shows to you at once; if the orchestrator stops watching, it shows within about half a minute.
 
 ### What the orchestrator decided
 
@@ -152,9 +152,9 @@ A session released before this existed shows only its popup answers.
 
 `/oke:board` opens a pane that groups the work sessions by whose turn it is:
 
-- **NEEDS YOU**: the session waits and only you will answer it. Its switches are off, or its question is one that is always yours, or no orchestrator is watching, or the orchestrator did not answer in time.
+- **NEEDS YOU**: the session waits and only you will answer it. Its switches are off, or its question is one that is always yours, or no orchestrator is watching, or the orchestrator did not answer in time. A session whose request `oke start` could not deliver is here too (its line says `request not delivered`).
 - **FOR THE ORCHESTRATOR**: the session waits, but a switch is on and the orchestrator watches, so it is the orchestrator's turn: a popup held for it, or a finished turn it will reply to.
-- **WORKING**: the session is busy and no popup is held for it.
+- **WORKING**: the session is busy and no popup is held for it. A session whose state cannot be told (the running sessions cannot be listed) is here too.
 - **DONE**: the session is not running. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
 Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you, and **>** to open it. A second line gives the orchestrator's last word to it and how long ago.
@@ -237,7 +237,7 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 |---|---|---|
 | `/oke:board` prints text and opens no pane, so there are no buttons | The text comes from the command alone: the board's mod is not loaded. Look at `claude --version` | Use Claude Code 2.1.348 or later (see [Install](#install)) |
 | The pane says `no orchestrator` and `No work sessions yet` although sessions run | `python3 --version` or `python --version` in a terminal | Install Python 3.8 or later |
-| A session has no **diff** | It appears only for a session in a git repository whose starting point OKe knows | A folder outside git has no diff, nor has a session adopted before the repository's first commit. For another adopted session in a repository, type `/oke:adopt <name>` in it again |
+| A session has no **diff** | It appears only for a session in a git repository whose starting point OKe knows | A folder outside git has no diff. For an adopted session in a repository, type `/oke:adopt <name>` in it again; one adopted before the repository's first commit gets a diff when you do that after the commit |
 | A session has no **go** | **go** shows only on a closed row under **NEEDS YOU** | Open the row with **>** and press **go to session** |
 | No **auto-answer** or **auto-ship** button | They are inside an opened row; only one row is open at a time | Press **>** on the session |
 
@@ -247,7 +247,7 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 
 | Symptom | Check | Fix |
 |---|---|---|
-| `<name> has no diff: OKe does not know where its work began` | The folder is not in a git repository, or the session was adopted before OKe noted its starting point | In a repository, type `/oke:adopt <name>` in the session again. It then shows what changed from that commit on |
+| `<name> has no diff: OKe does not know where its work began` | The folder is not in a git repository, or the session was adopted before OKe noted its starting point | In a repository, type `/oke:adopt <name>` in the session again (after the first commit, when there was none). It then shows what changed from that commit on |
 | `nothing changed`, or a file is not listed | Files git ignores are left out. An adopted session shows nothing it committed before it was adopted | In the session's folder, `git status --ignored` shows ignored files and `git log` the earlier commits |
 | `its worktree is gone, and OKe noted no commit of it before` | The worktree and branch were removed before OKe noted a commit | OKe cannot rebuild it. If the work was merged, find it in git's history of the base branch |
 | `git cannot read its folder`, `neither the base branch nor the start commit ...`, or `git no longer has the commits ...` | Whether the folder is still there, and whether the branch or commits were deleted or rewritten | Restore the folder or the branch. Without the commits there is no diff |
