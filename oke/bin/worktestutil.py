@@ -1,10 +1,12 @@
 """Test base for OKe's modules (work, held, watch, launch, hooks, board, runtime_bg): a temp OKE_HOME, a fake
 claude and a fake herdr."""
+import atexit
 import contextlib
 import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,29 @@ def row(name, session, state="working", **extra):
     r = {"name": name, "id": "id-" + session, "sessionId": session, "state": state, "cwd": "/w"}
     r.update(extra)
     return r
+
+
+_templates = {}  # key -> (folder, what its build returned)
+_templates_root = None
+
+
+def template(key, build):
+    """(folder, result) of `build(folder)`, run once per test process. A test copies the folder, never works in it."""
+    global _templates_root
+    if key not in _templates:
+        if _templates_root is None:
+            _templates_root = tempfile.mkdtemp(prefix="oke-templates-")
+            atexit.register(_remove_templates)
+        folder = tempfile.mkdtemp(dir=_templates_root)
+        _templates[key] = (folder, build(folder))
+    return _templates[key]
+
+
+def _remove_templates():
+    def writable(remove, path, _):
+        os.chmod(path, stat.S_IWRITE)  # git's objects are read-only, which keeps Windows from removing them
+        remove(path)
+    shutil.rmtree(_templates_root, onerror=writable)
 
 
 class WorkBase(unittest.TestCase):
@@ -72,15 +97,17 @@ class WorkBase(unittest.TestCase):
         return os.path.join(self.tmp, name)
 
     def git(self, cwd, *args):
-        subprocess.check_call(["git", "-c", "user.name=t", "-c", "user.email=t@t"] + list(args),
-                              cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # no auto-maintenance: a commit starts a process of its own for it, and no test needs one
+        subprocess.check_call(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false",
+                               "-c", "gc.auto=0"] + list(args), cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def git_repo(self, name):
         """A repository with one empty commit."""
+        def build(folder):
+            self.git(folder, "init", "-q")
+            self.git(folder, "commit", "-q", "--allow-empty", "-m", "init")
         p = self.path(name)
-        os.makedirs(p)
-        self.git(p, "init", "-q")
-        self.git(p, "commit", "-q", "--allow-empty", "-m", "init")
+        shutil.copytree(template("repo", build)[0], p)
         return p
 
     def cli(self, *argv):
