@@ -696,7 +696,7 @@ class TestClaudeConfig(DrillBase):
 
     def test_a_file_that_stays_is_reported_and_the_login_still_goes(self):
         drill.make_claude_config(self.run)
-        put(os.path.join(self.conf, "a", "held"), "x")  # as one a program still has open
+        put(os.path.join(self.conf, "!a", "held"), "x")  # still open in a program; listed before the login
         real = os.unlink
 
         def unlink(path, *args, **kw):
@@ -710,6 +710,18 @@ class TestClaudeConfig(DrillBase):
             drill.os.unlink = real
         self.assertTrue(left and left.endswith("claude-config"), left)
         self.assertFalse(os.path.exists(os.path.join(self.conf, ".credentials.json")))
+
+    @unittest.skipIf(os.name == "nt" or os.getuid() == 0, "needs a folder that refuses its own user")
+    def test_a_folder_that_cannot_be_read_is_reported_not_raised(self):
+        drill.make_claude_config(self.run)
+        shut = os.path.join(self.conf, "shut")
+        put(os.path.join(shut, "f"), "x")
+        os.chmod(shut, 0)
+        try:
+            self.assertEqual(drill.drop_claude_config(self.run), self.conf)
+            self.assertEqual(os.stat(shut).st_mode & 0o777, 0)  # left as it was
+        finally:
+            os.chmod(shut, 0o700)  # before tearDown, which has to remove it
 
     def test_the_drill_never_writes_the_users_claude_state(self):
         source = drill.read(os.path.join(drill.DRILL, "drill.py"))

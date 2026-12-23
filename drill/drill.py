@@ -189,6 +189,8 @@ def drop_claude_config(run):
         shutil.copytree(projects, keep, dirs_exist_ok=True)
 
     def writable(remove, path, _):
+        if os.name != "nt":
+            return  # no read-only files to clear: what cannot be deleted is left and reported
         try:
             os.chmod(path, stat.S_IWRITE)  # git's packs are read-only, which keeps Windows from removing them
             remove(path)
