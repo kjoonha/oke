@@ -60,7 +60,9 @@ the user's.
 - [ ] **Step 1: Failing tests** `TestClearCase`, `play_clear` run with `d.new_workspace`, `d.say`, `d.type_line`,
   `d.shell_line`, `d.answer_start_dialogs`, `d.wait_idle`, `d.wait_for` (one probe, no waiting), `d.oke`, `d.herdr`,
   `cases.orchestrator`, `time.sleep` and `cases.SETTLE` faked; the fake `say` writes `work.json` and transcripts.
-  - `test_the_order_and_what_is_read`: said, in order, `/oke:adopt b-clear`, `/clear`, `cases.FEATURE`; both switches
+  - `test_a_merge_before_the_switches_is_no_pass`: `main` has the file before the switches: no switch, FAIL "merged
+    without an answer".
+  - `test_the_order_and_what_is_read`: said, in order, `/oke:adopt b-clear <note carrying FEATURE>`, `/clear`, `cases.FEATURE`; both switches
     on only after `FEATURE`; `carried` and `noted` True; `messages` are those of the new session's transcript only; the
     session is released.
   - `test_a_record_that_did_not_move_ends_the_case`: `carried` False, `FEATURE` never said, no switch, released.

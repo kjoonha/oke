@@ -527,7 +527,7 @@ class TestClearCase(DrillBase):
     """Part 6's session that does /clear, played with herdr and Claude faked."""
     def setUp(self):
         DrillBase.setUp(self)
-        self.said, self.carries, self.tells = [], True, True
+        self.said, self.carries, self.tells, self.early = [], True, True, False
         self.transcript("s-orch", [{"type": "user", "message": {"content": "/oke:orchestrate"}}])
         self.repo = os.path.join(self.run, "cases", "b-clear")
         fakes = {"new_workspace": lambda run, cwd, label: ("w1:p1", "w1"), "say": self.say, "type_line": lambda p, t: None,
@@ -561,6 +561,8 @@ class TestClearCase(DrillBase):
                 "(OKe) This session is still the work session b-clear. Before this /clear ..."]}}
             self.new = ([note] if self.tells else []) + [first_prompt("feature")]
             self.transcript("s-new", self.new)
+            if self.early:
+                self.merge()
 
     def oke(self, env, *args, **kw):
         self.said.append(" ".join(args))
@@ -568,17 +570,22 @@ class TestClearCase(DrillBase):
             self.transcript("s-orch", [{"type": "user", "message": {"content": "/oke:orchestrate"}},
                                        {"type": "user", "message": {"content": "b-clear stopped"}}])
             self.transcript("s-new", self.new + [peer("merge it")])
-            put(os.path.join(self.repo, "greet.py"), "def greet(name):\n    pass\n")
-            drill.git(self.repo, "add", "greet.py")
-            drill.git(self.repo, "commit", "-qm", "greet")
+            self.merge()
         return {"code": 0, "stdout": "", "stderr": ""}
+
+    def merge(self):
+        put(os.path.join(self.repo, "greet.py"), "def greet(name):\n    pass\n")
+        drill.git(self.repo, "add", "greet.py")
+        drill.git(self.repo, "commit", "-qm", "greet")
 
     def switched(self):
         return [s for s in self.said if s.startswith("switch ")]
 
     def test_the_order_and_what_is_read(self):
         ev = cases.play_clear(self.run)
-        order = ["/oke:adopt b-clear", "/clear", cases.FEATURE, "switch b-clear answer on", "switch b-clear ship on",
+        adopting = next(s for s in self.said if s.startswith("/oke:adopt b-clear "))
+        self.assertIn(cases.FEATURE, adopting)  # the note: all the orchestrator will know the request from
+        order = [adopting, "/clear", cases.FEATURE, "switch b-clear answer on", "switch b-clear ship on",
                  "release b-clear"]
         self.assertEqual([s for s in self.said if s in order], order)
         self.assertEqual((ev["carried"], ev["noted"], ev["heard"]), (True, True, True))
@@ -598,6 +605,14 @@ class TestClearCase(DrillBase):
         ev = cases.play_clear(self.run)
         self.assertEqual((ev["carried"], ev["noted"]), (True, False))
         self.assertEqual(self.switched(), [])
+
+    def test_a_merge_before_the_switches_is_no_pass(self):
+        self.early = True
+        ev = cases.play_clear(self.run)
+        self.assertEqual(self.switched(), [])
+        status, evidence = cases.judge_clear(ev)
+        self.assertEqual(status, "FAIL")
+        self.assertTrue(evidence.startswith("merged without an answer"), evidence)
 
     def test_a_broken_case_is_evidence(self):
         def broken(pane, text):

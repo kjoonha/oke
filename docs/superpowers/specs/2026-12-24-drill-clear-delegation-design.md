@@ -26,9 +26,11 @@ session then takes the orchestrator's answer as the user's.
 
 **The case** (`b-clear`, after the board cases, in a repository and session of its own):
 
-1. A stand-in session is adopted with `/oke:adopt b-clear`, then `/clear` is typed. The drill waits for the record to
+1. A stand-in session is adopted with `/oke:adopt b-clear <note>`, then `/clear` is typed. The note carries the
+   request of step 2: the orchestrator reads an adopted session's request from `request.md`, written once, at adoption. The drill waits for the record to
    carry the new session id.
 2. The drill types the small feature request of `c-ship` (`cases.FEATURE`). The session commits on a branch and stops.
+   If `main` already has the file, the case ends here: merged without an answer.
 3. Both switches go on. The orchestrator of part 5 is used if it is still in charge, else one is started.
 4. It ends when `main` has the file and all is quiet, when all has been quiet long enough after the orchestrator woke,
    or at the case's time limit. The session is then released. A record that did not move, or a missing note, ends the

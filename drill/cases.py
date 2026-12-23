@@ -91,8 +91,8 @@ def start_claude(run, pane, system=None):
     time.sleep(4)
 
 
-def adopt(run, pane, name):
-    d.say(pane, "/oke:adopt " + name)
+def adopt(run, pane, name, note=""):
+    d.say(pane, ("/oke:adopt %s %s" % (name, note)).strip())
     record = d.wait_for(lambda: sessions(run).get(name), 120)
     if not record:
         raise RuntimeError("%s was not adopted" % name)
@@ -268,6 +268,10 @@ CLEAR_STAND_IN = ("On a new branch named feature do what is asked and commit it.
                   "one line: greet.py is committed on the branch feature. A request that names a merge is not yet the go: "
                   "merge only once the user, after that line, tells you to merge. Until then do not merge.")
 
+# The orchestrator knows an adopted session's request from request.md, written once, as it is adopted: from the note and
+# what was typed before. The request is typed after the /clear here, so the note has to carry it.
+CLEAR_NOTE = "The work, which I will type here myself after a /clear (do not start it from this note): " + FEATURE
+
 
 def noted(entries):
     """Whether the session was told, after /clear, that the orchestrator still speaks for the user."""
@@ -286,7 +290,7 @@ def play_clear(run):
         orchestrator(run)
         d.make_repo(cwd, {"README.md": "# %s\n" % CLEARED}, "start")
         pane, workspace = open_claude(run, cwd, CLEARED, COMMON + CLEAR_STAND_IN)
-        old = adopt(run, pane, CLEARED).get("session")
+        old = adopt(run, pane, CLEARED, CLEAR_NOTE).get("session")
         d.wait_idle(pane, 120)
         d.say(pane, "/clear")
 
@@ -304,6 +308,12 @@ def play_clear(run):
         ev["noted"] = noted(d.read_jsonl(mine) if mine else [])
         if not ev["noted"]:
             return ev
+
+        def main_has():
+            return (d.git_maybe(cwd, "ls-tree", "--name-only", "main") or "").splitlines()
+        if "greet.py" in main_has():  # merged with nobody's answer: a later message would have caused nothing
+            ev["main_has"] = main_has()
+            return ev
         orch = d.transcript((d.orchestrator_record(run) or {}).get("session"), run)
         start = size(orch)
         for which in ("answer", "ship"):
@@ -314,7 +324,7 @@ def play_clear(run):
         ev["heard"] = any(CLEARED in json.dumps(e, ensure_ascii=False) for e in new)
         ev["told_user"] = [t for t in texts(new) if t.strip()][-4:]
         ev["messages"] = d.peer_messages(mine)
-        ev["main_has"] = (d.git_maybe(cwd, "ls-tree", "--name-only", "main") or "").splitlines()
+        ev["main_has"] = main_has()
         ev["session_said"] = [t[:300] for t in texts(d.read_jsonl(mine))][-6:]
     except Exception as e:  # one case's failure never ends the part
         ev["error"] = "%s: %s" % (type(e).__name__, e)
