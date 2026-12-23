@@ -13,10 +13,12 @@
   For an adopted session outside herdr, its pane must also show an agent (pane ids repeat across
   herdr servers: a plain shell there is not ours).
 - **Spare shell.** Every close of a herdr session, ended ones included, tries the `spare` of each record
-  of the same repository. A spare is closed only when it is in the repository's folder, has no agent and
-  is idle: the last line on its screen is a shell prompt. A busy or half-typed one stays, and the close
+  of the same repository. A spare is closed only when it is still the shell that was opened (its herdr
+  terminal id is recorded at the start; records of earlier starts have none), is in the repository's folder, has no
+  agent and is idle: the last line on its screen is a shell prompt. A busy or half-typed one stays, and the close
   says so. herdr refuses to close it while another worktree workspace of the repository is open: it
-  stays quietly, and the last close takes it. A spare closed or found gone is cleared from its record.
+  stays quietly, and the last close takes it. A bare continuation prompt (`>`, `>>`, `>>>`, `...`) is busy. An
+  ended session whose spare was closed reads `X is not running: closed the empty shell left in R.` A spare closed or found gone is cleared from its record.
 
 **Approaches** (which shells to close). (A) Only idle ones, told by the screen: keeps a running command;
 an unusual prompt is read as busy. (B) Folder and no agent, as a failed start does: simplest, kills a

@@ -920,14 +920,15 @@ class TestCloseSpare(LaunchBase):
         super(TestCloseSpare, self).setUp()
         self.repo = self.git_repo("r")
 
-    def record(self, name, spare=None, repo=None):
+    def record(self, name, spare=None, repo=None, terminal=None):
         with core.locked("work"):
             data = work.load_work()
             data["sessions"][name] = work.new_record(data, agent=name, runtime="herdr", session="s-" + name,
-                                                     repo=repo or self.repo, worktree={"spare": spare})
+                                                     repo=repo or self.repo,
+                                                     worktree={"spare": spare, "spare_terminal": terminal})
             work.save_work(data)
 
-    def herdr(self, running=("a",), screen="PS C:\\r> ", cwd=None, refuse=None):
+    def herdr(self, running=("a",), screen="PS C:\\r> ", cwd=None, refuse=None, terminal="t1"):
         """herdr with the sessions `running` and shell w0:p1 in the repository showing `screen`."""
         agents = [{"name": n, "pane_id": "p-" + n} for n in running]
         ok = lambda result: [{"stdout": json.dumps({"result": result})}]
@@ -935,7 +936,7 @@ class TestCloseSpare(LaunchBase):
         if refuse:
             closed = [{"stderr": json.dumps({"error": {"code": refuse, "message": "no"}}), "exit": 1}]
         self.fake_herdr({"agent list": ok({"agents": agents}), "pane close": ok({}), "pane close w0:p1": closed,
-                         "pane get": ok({"pane": {"cwd": cwd or self.repo}}),
+                         "pane get": ok({"pane": {"cwd": cwd or self.repo, "terminal_id": terminal}}),
                          "pane read": [{"stdout": screen + "\n\n"}]})
 
     def spare_closes(self):
@@ -948,7 +949,8 @@ class TestCloseSpare(LaunchBase):
         at = launch.runtime_herdr.at_prompt
         for screen in (u"PS C:\\r> \n\n", u"hello\nu@h:~$ ", u"\u276f", u"root# ", u"host% "):
             self.assertTrue(at(screen), screen)
-        for screen in (u"PS C:\\r> npm start", u"Downloading 45%", u"Listening on port 80", u"", u" \n"):
+        for screen in (u"PS C:\\r> npm start", u"Downloading 45%", u"Listening on port 80", u"", u" \n",
+                       u"PS C:\\r> foreach {\n>> ", u"$ echo 'a\n> ", u">>> ", u"... "):
             self.assertFalse(at(screen), screen)
 
     def test_close_closes_the_idle_spare_and_forgets_it(self):
@@ -982,6 +984,29 @@ class TestCloseSpare(LaunchBase):
         self.assertEqual(launch.close("a"), "closed a.")
         self.assertEqual(self.spare_closes(), 0)
 
+    def test_a_pane_id_that_is_now_another_shell_is_not_closed(self):
+        self.record("a", "w0:p1", terminal="t1")
+        self.herdr(terminal="t2")  # herdr reuses pane ids, and another herdr server has its own
+        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertEqual(self.spare_closes(), 0)
+
+    def test_the_recorded_shell_is_closed(self):
+        self.record("a", "w0:p1", terminal="t1")
+        self.herdr(terminal="t1")
+        launch.close("a")
+        self.assertEqual(self.spare_closes(), 1)
+
+    def test_a_start_records_which_shell_the_spare_is(self):
+        ok = lambda result: [{"stdout": json.dumps({"result": result})}]
+        self.fake_herdr({"workspace list": ok({"workspaces": []}), "pane list": ok({"panes": []}),
+                         "worktree list": ok({"worktrees": []}), "tab rename": ok({}),
+                         "workspace create": ok({"workspace": {"workspace_id": "w1"},
+                                                 "root_pane": {"pane_id": "w0:p1"}}),
+                         "worktree open": ok({"workspace": {"workspace_id": "w2"}, "root_pane": {"pane_id": "w2:p1"}}),
+                         "pane get": ok({"pane": {"terminal_id": "t1"}})})
+        got = launch.runtime_herdr.HerdrRuntime().open_worktree(self.repo, self.path("tree"), "a")
+        self.assertEqual((got["spare"], got["spare_terminal"]), ("w0:p1", "t1"))
+
     def test_a_later_close_takes_an_earlier_records_spare(self):
         self.record("first", "w0:p1")
         self.record("a")
@@ -993,7 +1018,7 @@ class TestCloseSpare(LaunchBase):
     def test_close_never_takes_another_repositorys_spare(self):
         self.record("other", "w0:p1", repo=self.git_repo("r2"))
         self.record("a")
-        self.herdr(cwd=self.path("r2"))
+        self.herdr()  # the shell would pass every other check: only its record's repository keeps it
         self.assertEqual(launch.close("a"), "closed a.")
         self.assertEqual(self.spare_closes(), 0)
 

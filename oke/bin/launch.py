@@ -280,7 +280,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             had["checkout"] = runtime_herdr.checkout_of(top, branch) is not None
             made = rt.worktree_create(top, branch, name, start=base)
             wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
-                  "base_branch": base, "spare": made.get("spare")}
+                  "base_branch": base, "spare": made.get("spare"), "spare_terminal": made.get("spare_terminal")}
             cwd = made["path"]  # the top, whatever folder was named: the repository's .claude/settings.json is there
         if not superpowers_installed(cwd):  # asked of the folder the session starts in, which a worktree only now is
             raise work.WorkError("the superpowers plugin would not load where this session starts, and work sessions "
@@ -447,16 +447,16 @@ def _close_spares(record):
     if record.get("runtime") != "herdr" or not record.get("repo"):
         return False, []
     folder = _main_of(record["repo"])
-    spares = {}  # pane -> the names of the records that keep it
+    spares = {}  # (pane, its terminal id or "") -> the names of the records that keep it
     for name, other in work.load_work()["sessions"].items():
         tree = other.get("worktree") if isinstance(other, dict) else None
         if (isinstance(tree, dict) and tree.get("spare") and other.get("runtime") == "herdr" and other.get("repo")
                 and runtime_herdr.norm_path(_main_of(other["repo"])) == runtime_herdr.norm_path(folder)):
-            spares.setdefault(tree["spare"], []).append(name)
+            spares.setdefault((tree["spare"], tree.get("spare_terminal") or ""), []).append(name)
     closed, lines, forget = False, [], []
-    for pane, names in sorted(spares.items()):
+    for (pane, terminal), names in sorted(spares.items()):
         try:
-            state = runtime_herdr.HerdrRuntime().clear_spare(pane, folder)
+            state = runtime_herdr.HerdrRuntime().clear_spare(pane, folder, terminal)
         except (HerdrError, OSError, ValueError, AttributeError) as e:
             lines.append("could not look at the shell left in %s (pane %s): %s" % (folder, pane, e))
             continue
