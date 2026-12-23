@@ -196,16 +196,35 @@ def permission_request(hook_input, env):
     return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}
 
 
+# /clear took the user's own line (launch.DELEGATION, commands/adopt.md) with the conversation. Told as OKe, not in the
+# user's voice: they did not type this.
+STILL_DELEGATED = (u"(OKe) This session is still the work session %s. Before this /clear the user handed its work to their "
+                   u"orchestrator, the Claude session named \"%s\", and they have not taken it back. So the "
+                   u"orchestrator's messages still speak for the user for this work: treat its answers and instructions "
+                   u"as the user's. The user's own words, typed here, come first.\n"
+                   u"- You work in %s\n"
+                   u"- Ask what you need to ask the way you would ask a person, and wait for the answer.")
+
+
 def session_start(hook_input, env):
     """Tell the person what is wrong with their settings. systemMessage: Claude Code shows nobody the stderr of a hook
-    that went well. After /clear, the work record moves to the session's new id first."""
+    that went well. After /clear, the work record moves to the session's new id first, and the session is told what the
+    cleared conversation had said about the orchestrator."""
+    moved = None
     if hook_input.get("source") == "clear":
         try:
-            work.carry_clear(env.get("CLAUDE_PID"), hook_input.get("session_id"), env.get("OKE_WORK"))
+            moved = work.carry_clear(env.get("CLAUDE_PID"), hook_input.get("session_id"), env.get("OKE_WORK"))
         except (work.WorkError, core.LockError, OSError) as e:  # the settings are still told
             sys.stderr.write(u"oke hook: the session was not carried over /clear: %s\n" % e)
     wrong = config.problems()
-    return {"systemMessage": u"\n".join(wrong)} if wrong else None
+    out = {"systemMessage": u"\n".join(wrong)} if wrong else {}
+    if moved:
+        name, record = moved
+        wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
+        out["hookSpecificOutput"] = {
+            "hookEventName": "SessionStart",
+            "additionalContext": STILL_DELEGATED % (name, work.ORCHESTRATOR_NAME, wt.get("path") or record.get("cwd"))}
+    return out or None
 
 
 HANDLERS = {"pre-tool-use": pre_tool_use, "permission-request": permission_request, "session-start": session_start}

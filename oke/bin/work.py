@@ -194,7 +194,8 @@ CLEAR_FRESH = 60  # seconds: the SessionStart of a /clear follows its SessionEnd
 def carry_clear(pid, sid, started_as=None):
     """Move the work record of the session Claude Code process `pid` just cleared to its new id `sid`. bin/clear-end
     kept the old id at SessionEnd; without that file, or with a stale or broken one, nothing changes. A session
-    released from `started_as` (its OKE_WORK) stays released under the new id."""
+    released from `started_as` (its OKE_WORK) stays released under the new id. Returns the name and the record it
+    moved, else None."""
     if not sid or not (pid or "").isdigit():
         return
     path = os.path.join(core.oke_home(), "clear", pid)
@@ -222,6 +223,7 @@ def carry_clear(pid, sid, started_as=None):
         record["session"] = sid
         save_work(data)
     log_release(name, [old], cleared=True)  # `oke decisions` still reads what was said before the /clear
+    return name, record
 
 
 def row_live(row):

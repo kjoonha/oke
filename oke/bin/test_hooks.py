@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 import adopt
 import board
@@ -448,11 +449,40 @@ class TestClear(WorkBase):
     def start(self, sid, pid="4242", source="clear", **env):
         if pid is not None:
             env["CLAUDE_PID"] = pid
-        hooks.session_start({"hook_event_name": "SessionStart", "source": source, "session_id": sid}, env)
+        return hooks.session_start({"hook_event_name": "SessionStart", "source": source, "session_id": sid}, env)
 
     def clear(self, old, new, **env):
         self.end(old)
-        self.start(new, **env)
+        return self.start(new, **env)
+
+    def told(self, out):
+        return ((out or {}).get("hookSpecificOutput") or {}).get("additionalContext")
+
+    def test_the_session_is_told_again_whom_the_orchestrator_speaks_for(self):
+        self.put("a", "one", adopted=True, cwd=self.repo)
+        self.put("w1", "s-w1", worktree={"path": self.path("tree")}, cwd=self.repo)
+        for name, old, where, env in (("a", "one", self.repo, {}), ("w1", "s-w1", self.path("tree"), {"OKE_WORK": "w1"})):
+            out = self.clear(old, "new-" + name, **env)
+            self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            for part in (work.ORCHESTRATOR_NAME, "work session %s" % name, where, "come first"):
+                self.assertIn(part, self.told(out))
+        self.assertIn("work session a", self.told(self.clear("new-a", "newer")))  # and after the next /clear
+
+    def test_nobody_else_is_told(self):
+        self.put("a", "s-a")
+        self.put("w1", "s-w1")
+        self.assertIsNone(self.told(self.clear("s-nobody", "x1")))
+        self.assertIsNone(self.told(self.clear("s-o", "x2")))
+        self.assertIsNone(self.told(self.start("s-a", source="resume")))
+        adopt.release_session("w1")
+        self.assertIsNone(self.told(self.clear("s-w1", "x3", OKE_WORK="w1")))
+
+    def test_wrong_settings_are_still_told_beside_it(self):
+        self.put("a", "one", adopted=True)
+        with mock.patch.object(hooks.config, "problems", lambda: ["bad setting"]):
+            out = self.clear("one", "two")
+        self.assertEqual(out["systemMessage"], "bad setting")
+        self.assertIn("work session a", self.told(out))
 
     def put(self, name, sid, **fields):
         with core.locked("work"):
