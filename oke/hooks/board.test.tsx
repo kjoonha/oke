@@ -664,6 +664,29 @@ test('an adopted session takes its name once', async ($, on) => {
   expect(renames).toEqual(['login-fix'])
 })
 
+test('a session adopted again under its name takes it again after it was the orchestrator', async ($, on) => {
+  const runs: Run[] = []
+  const renames: string[] = []
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  const clock = await banded($, on, runs, info(), renames)
+  try {
+    // released, then /oke:orchestrate, then another session takes over
+    bandNow = info({ role: 'orchestrator', name: 'oke-orchestrator', adopted: false })
+    workJson = JSON.stringify({ orchestrator: { session: 'sid-1' } })
+    await clock.advance(20_000)
+    workJson = JSON.stringify({ orchestrator: { session: 'sid-2' } })
+    bandNow = OUTSIDE
+    await clock.advance(20_000)
+    expect(renames).toEqual(['login-fix', 'orch-from-cli', 'former-from-cli'])
+    await $.prompt.submit({ text: '/oke:adopt login-fix', wait: false } as any)
+    bandNow = info()
+    await clock.advance(70_000)
+    expect(renames).toEqual(['login-fix', 'orch-from-cli', 'former-from-cli', 'login-fix'])
+  } finally {
+    workJson = null
+  }
+})
+
 test('a work session OKe started keeps the name it has', async ($, on) => {
   const runs: Run[] = []
   const renames: string[] = []

@@ -164,7 +164,7 @@ async function nameSession($: any, orchestrator: boolean): Promise<void> {
   }
 }
 
-/** An adopted work session takes the name OKe gave it, once: as `nameSession`, one rename pending at a time. */
+/** An adopted work session takes the name OKe gave it, once for each /oke:adopt: as `nameSession`, one rename pending at a time. */
 async function nameWork($: any, info: BandInfo | null): Promise<void> {
   const want = info?.role === 'work' && info.adopted ? info.name : null
   if (!want || want === await read($, workName) || issued === want) return
@@ -304,6 +304,9 @@ export const register: Register = on => {
       outside = false
       skipped = 0
     }
+    // an adoption names the session anew: what it was renamed to meanwhile (the orchestrator's names, a /rename)
+    // is not the name OKe gives it now
+    if (e.command?.name === 'oke:adopt' || /^\/oke:adopt\b/.test(e.text)) await update($, workName, () => null)
     return next(e)
   })
 

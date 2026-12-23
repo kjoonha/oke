@@ -125,6 +125,8 @@ there is no worktree; adopt sets `cwd` to the git top when there is one.
 The board mod, on each tick, checks whether `work.json` has a record whose `session` is this session's id and
 `adopted` is true. If so, and the session's name is not the record's name, it asks `rename` once (the same guard as
 the orchestrator's: one pending rename at a time, retried on the next tick). Started sessions already carry their name.
+The mod cannot read the session's name: it remembers the one it gave, and forgets it at each `/oke:adopt`, so the name
+is given again (the session may have been renamed since, as the orchestrator or with `/rename`).
 
 ### Other commands on an adopted session
 
