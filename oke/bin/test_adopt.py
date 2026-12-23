@@ -76,6 +76,59 @@ class AdoptTest(WorkBase):
         self.adopt("b", env={"CLAUDE_CODE_SESSION_ID": "sid-b", "HERDR_PANE_ID": "p2"})
         self.assertEqual(self.record("b")["runtime"], "herdr")
 
+    def background(self, sid="sid-a", name="started-as", **extra):
+        """The `claude agents` row of a `claude --bg` session."""
+        return row(name, sid, kind="background", id="b1", status="idle", **extra)
+
+    def calls(self):
+        with io.open(os.path.join(self.claude_dir, "calls.log"), encoding="utf-8") as f:
+            return [json.loads(line)["argv"] for line in f]
+
+    def test_a_background_session_is_recorded_as_one(self):
+        self.fake_agents([self.background()])
+        # the HERDR_* of the terminal `claude --bg` was typed in come along: that pane is not the session's
+        self.adopt(env=dict(self.env, HERDR_ENV="1", HERDR_PANE_ID="p1"))
+        self.assertEqual(self.record()["runtime"], "bg")
+        self.assertFalse(self.record().get("pane"))
+
+    def test_an_interactive_row_is_the_persons_own_terminal(self):
+        self.fake_agents([row("a", "sid-a", state=None, kind="interactive", status="idle")])
+        self.adopt()
+        self.assertEqual(self.record()["runtime"], "interactive")
+
+    def test_refuses_when_it_cannot_tell_whether_it_runs_in_the_background(self):
+        self.adopt()
+        os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])
+        with self.assertRaises(work.WorkError) as c:
+            self.adopt()  # again: nothing else looks at the running sessions
+        self.assertIn("try again", str(c.exception))
+
+    def test_a_released_background_session_adopted_again_attaches_and_closes(self):
+        self.put("w1", session="sid-a", runtime="bg")
+        adopt.release_session("w1")
+        self.fake_agents([self.background(name="w1")])
+        self.adopt("w1", env=dict(self.env, OKE_WORK="w1"))
+        self.assertEqual(self.cli("attach", "w1"), 0, self.err)
+        self.assertEqual(self.out, "claude attach b1\n")
+        self.assertEqual(self.cli("close", "w1"), 0, self.err)
+        self.assertEqual(self.out, "closed w1.\n")
+        self.assertEqual([c for c in self.calls() if c[0] != "agents"], [["stop", "b1"], ["rm", "b1"]])
+
+    def test_look_at_an_adopted_background_session_says_how_to_attach(self):
+        self.fake_agents([self.background()])  # its name is not the record's until the mod renames it
+        self.adopt()
+        self.assertEqual(self.cli("look", "a"), 0, self.err)
+        self.assertIn("claude attach b1\n", self.out)
+
+    def test_close_never_stops_another_session_with_an_adopted_name(self):
+        self.fake_agents([self.background()])
+        self.adopt()
+        self.fake_agents([self.background("sid-other", name="a")])
+        self.assertEqual(self.cli("close", "a"), 0, self.err)
+        self.assertEqual(self.out, "a is not running: nothing was closed.\n")
+        self.assertEqual(self.cli("attach", "a"), 1)
+        self.assertEqual([c for c in self.calls() if c[0] != "agents"], [])
+
     def test_request_md_holds_note_then_typed(self):
         self.transcript("sid-a", [self.human("m1"), self.human("m2")])
         self.adopt("a", "merge it")

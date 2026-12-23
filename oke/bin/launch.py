@@ -430,8 +430,19 @@ def _herdr_pane(record, name):
                          "from outside only with HERDR_SESSION): nothing was closed" % name)
 
 
+def adopted_background(record):
+    return bool(record.get("adopted") and record.get("runtime") == "bg")
+
+
 def find_live(record):
-    """The running agent of `record`, or None; LookError when the live sessions cannot be listed."""
+    """The running agent of `record`, or None; LookError when the live sessions cannot be listed. An adopted
+    background session is known by its session id only: OKe did not name it, and a close removes what it finds."""
+    if adopted_background(record):
+        try:
+            agents = runtime_bg.BgRuntime().agents()
+        except (HerdrError, ValueError) as e:
+            raise work.LookError("cannot tell which sessions run: claude agents failed (%s)" % e)
+        return next((a for a in agents if runtime_herdr.session_of(a) == record.get("session")), None)
     for agent in work.live_sessions():
         if work.same_agent(record, agent):
             return agent
@@ -450,8 +461,11 @@ def attach(name):
     record = work.get_session(data, name)
     if record.get("runtime") == "interactive":
         return "%s is your own terminal session: go to its window." % name
-    if find_live_or_refuse(record, name, "try again") is None:
+    agent = find_live_or_refuse(record, name, "try again")
+    if agent is None:
         raise work.WorkError("%s is not running" % name)
+    if adopted_background(record):
+        return "claude attach %s" % agent.get("pane_id")  # its id: the session's name may not be OKe's
     rt = runtime_named(record.get("runtime"))
     try:
         return rt.attach(adopted_pane(record, name) or record.get("agent") or name) or ""

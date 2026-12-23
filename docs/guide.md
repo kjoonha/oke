@@ -69,11 +69,11 @@ Where the session runs:
 
 Inside herdr-app (the GUI), work sessions run as background sessions, not in herdr tabs. As in the "outside herdr" row, see them with `claude agents` and open one with `claude attach <name>`.
 
-When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr tab has its pane closed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
+When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr tab has its pane closed, and an adopted background session (`claude --bg`) is stopped and removed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
 
 ## Handing over a running session
 
-You may already be partway through work in a session you opened yourself, in a plain terminal or a herdr tab. To have the orchestrator watch it, type this in that session:
+You may already be partway through work in a session you opened yourself, in a plain terminal, a herdr tab or the background (`claude --bg`). To have the orchestrator watch it, type this in that session:
 
 ```
 /oke:adopt login-fix keep the API the same

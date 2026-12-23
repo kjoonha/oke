@@ -9,6 +9,8 @@ import time
 import core
 import files
 import launch
+import runtime_bg
+import runtime_herdr
 import transcript
 import work
 
@@ -48,7 +50,7 @@ def _check_name(data, name, sid):
                 raise work.WorkError(_taken(name))
             return True
         for a in work.live_sessions():
-            if work.same_agent({"agent": name}, a) and launch.runtime_herdr.session_of(a) != sid:
+            if work.same_agent({"agent": name}, a) and runtime_herdr.session_of(a) != sid:
                 raise work.WorkError(_taken(name))
     except work.LookError as e:
         raise work.WorkError("cannot tell whether a session named %s already runs (%s): try again" % (name, e))
@@ -58,8 +60,18 @@ def _check_name(data, name, sid):
 def _runs_elsewhere(record, sid):
     """Whether a running session other than `sid` is the one of `record`. After /clear the same process runs on
     under the name the record gave it, with the new id `sid`: that one is not the record's any more."""
-    return any(work.same_agent(record, a) and launch.runtime_herdr.session_of(a) != sid
+    return any(work.same_agent(record, a) and runtime_herdr.session_of(a) != sid
                for a in work.live_sessions())
+
+
+def _in_background(sid):
+    """Whether session `sid` is a `claude --bg` one, which has no terminal of its own: `claude agents` says so. Its
+    HERDR_* variables are no sign either way: they are those of wherever it was started from."""
+    try:
+        rows = runtime_bg.BgRuntime().rows()
+    except (runtime_herdr.HerdrError, ValueError) as e:
+        raise work.WorkError("cannot tell whether this is a background session (%s): try again" % e)
+    return any(isinstance(r, dict) and r.get("sessionId") == sid and r.get("kind") == "background" for r in rows)
 
 
 STRICT = ("accept", "hold", "refuse")  # crossSessionInbound's values, each stricter than the one before
@@ -89,7 +101,7 @@ def adopt(name, note=None, env=None, cwd=None):
     top = launch.git_top(cwd)
     boundary = top or cwd
     data = work.load_work()
-    if _still_started(data, env.get("OKE_WORK"), sid):
+    if work.still_started(data, env.get("OKE_WORK"), sid):
         raise work.WorkError("this already is the work session %s" % env["OKE_WORK"])
     orch = data.get("orchestrator")
     if isinstance(orch, dict) and orch.get("session") == sid:
@@ -99,15 +111,16 @@ def adopt(name, note=None, env=None, cwd=None):
     replaced = _check_name(data, name, sid)  # outside the work lock: it looks at the running sessions
     messages = transcript.typed_messages(transcript.find(sid))
     text = request_text(note, messages)
+    background = _in_background(sid)
     pane = env.get("HERDR_PANE_ID")
-    herdr = env.get("HERDR_ENV") == "1" or bool(pane)
+    herdr = not background and (env.get("HERDR_ENV") == "1" or bool(pane))
     with core.locked("work"):
         data = work.load_work()
         _same_id_elsewhere(data, name, sid)
         if data["sessions"].get(name) != seen:
             raise work.WorkError(_taken(name) + " (it changed meanwhile)")
         fields = dict(adopted=True, session=sid, agent=name, request=note or "(adopted)", path=boundary,
-                      cwd=boundary, repo=top, worktree=None, runtime="herdr" if herdr else "interactive",
+                      cwd=boundary, repo=top, worktree=None, runtime="bg" if background else "herdr" if herdr else "interactive",
                       started=time.strftime("%Y-%m-%dT%H:%M:%S"),
                       # where its diff begins: what it committed before is not known to be its work
                       start_commit=launch.start_commit(top, None) if top else None)
@@ -155,14 +168,6 @@ def release_session(name):
         data["sessions"].pop(name, None)
         work.save_work(data)
     return released
-
-
-def _still_started(data, started_as, sid):
-    """Whether session `sid` still is the work session `oke start` made as `started_as` (its OKE_WORK, which it keeps
-    after a release): that record is there, and this session was not the one released from the name."""
-    record = data["sessions"].get(started_as)
-    return (isinstance(record, dict) and not record.get("adopted")
-            and sid not in work.released_sessions(started_as))
 
 
 def _same_id_elsewhere(data, name, sid):

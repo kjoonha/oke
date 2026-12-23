@@ -399,7 +399,11 @@ def look(name):
     switches = u", ".join(u"%s %s" % (w, "on" if work.switch_of(data, name, w) else "off") for w in work.SWITCHES)
     lines = [u"%s: %s   %s" % (name, shown, switches)]
     if record.get("runtime") == "bg" and status_of(row) is not None:  # no tab of its own: the way in, for the user
-        lines.append(u"open it in a terminal: claude attach %s" % (record.get("agent") or name))
+        way = record.get("agent") or name
+        if record.get("adopted"):  # by its id, as `oke attach` says: the session's name may not be OKe's
+            way = row.get("id") if row.get("sessionId") == record.get("session") else None
+        if way:
+            lines.append(u"open it in a terminal: claude attach %s" % way)
     for a in held.pending_asks(name):
         payload = a.get("payload") if isinstance(a.get("payload"), dict) else {}
         lines.append(u"held %s %s:" % (a.get("kind"), a.get("id")))
