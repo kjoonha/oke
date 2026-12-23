@@ -187,6 +187,11 @@ def drop_claude_config(run):
         projects, keep, conf = ("\\\\?\\" + os.path.abspath(p) for p in (projects, keep, conf))
     if os.path.isdir(projects):
         shutil.copytree(projects, keep, dirs_exist_ok=True)
+    return remove_tree(conf)
+
+
+def remove_tree(path):
+    """Delete the folder `path`, git's read-only files too. Returns `path` when something is left of it, else None."""
 
     def writable(remove, path, _):
         if os.name != "nt":
@@ -196,8 +201,8 @@ def drop_claude_config(run):
             remove(path)
         except OSError:
             pass  # still open in a program: the rest goes, and this is reported
-    shutil.rmtree(conf, onerror=writable)
-    return conf if os.path.exists(conf) else None
+    shutil.rmtree(path, onerror=writable)
+    return path if os.path.exists(path) else None
 
 
 def herdr(*args, timeout=HERDR_TIMEOUT, check=True):

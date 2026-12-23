@@ -472,6 +472,66 @@ class TestPartFive(DrillBase):
         self.assertEqual(len(json.loads(drill.oke(dict(os.environ))["stdout"])), 3001)
 
 
+class TestPartFiveAgain(DrillBase):
+    """Cases of part 5 played again in the same run dir, with herdr and Claude faked."""
+    def setUp(self):
+        DrillBase.setUp(self)
+        fakes = {"new_workspace": lambda run, cwd, label: ("w1:p1", "w1"), "say": self.say,
+                 "type_line": lambda p, t: None, "shell_line": lambda run, c: c,
+                 "answer_start_dialogs": lambda p, run: None, "wait_idle": lambda p, s: True,
+                 "wait_for": lambda probe, s, every=2: probe(), "herdr": lambda *a, **kw: None,
+                 "oke": lambda env, *a, **kw: {"code": 0, "stdout": "", "stderr": ""}}
+        for name, fake in fakes.items():
+            self.fake(drill, name, fake)
+        self.fresh = []
+        self.fake(cases, "orchestrator", lambda run, fresh=False: self.fresh.append(fresh) or "w9:p1")
+        self.fake(cases, "LIMIT", 0)  # no orchestrator here to wait for
+        self.fake(cases.time, "sleep", lambda s: None)
+        self.transcript("s-case", [first_prompt("the case")])
+
+    def fake(self, obj, name, value):
+        self.addCleanup(setattr, obj, name, getattr(obj, name))
+        setattr(obj, name, value)
+
+    def say(self, pane, text):
+        if text.startswith("/oke:adopt"):
+            put(os.path.join(self.home, "work.json"),
+                json.dumps({"sessions": {text.split()[1]: {"session": "s-case", "runtime": "herdr"}}}))
+
+    def results_of_part_five(self):
+        return drill.read_json(os.path.join(self.run, "logs", "part5.json"))
+
+    def test_chosen_cases_are_played_again_from_a_new_folder(self):
+        cases.part_stopped(self.run, ["c-stuck", "c-ship", "c-done"])
+        for name in ("c-stuck", "c-ship", "c-done"):
+            put(os.path.join(cases.folder(self.run, name), "left.txt"), "of the first run\n")
+        first = self.results_of_part_five()
+        self.assertEqual([n for n, ev in first.items() if "error" in ev], [])
+        cases.part_stopped(self.run, ["c-stuck", "c-ship"])
+        again = self.results_of_part_five()
+        for name in ("c-stuck", "c-ship"):
+            self.assertNotIn("error", again[name])
+            self.assertEqual(again[name]["files"], ["README.md"], name)  # nothing of the first run
+            self.assertEqual(drill.git(cases.folder(self.run, name), "rev-list", "--count", "HEAD"), "1", name)
+        # a case not named keeps its folder and its result
+        self.assertTrue(os.path.exists(os.path.join(cases.folder(self.run, "c-done"), "left.txt")))
+        self.assertEqual(again["c-done"], first["c-done"])
+
+    def test_every_case_again_gets_a_new_orchestrator(self):
+        self.fake(cases, "CASES", [c for c in cases.CASES if c[0] in ("c-done", "c-off")])
+        cases.part_stopped(self.run)
+        cases.part_stopped(self.run)  # the first run's orchestrator has seen these names
+        self.assertEqual(self.fresh, [False, True])
+
+    def test_a_folder_that_cannot_be_deleted_says_so(self):
+        cases.part_stopped(self.run, ["c-done"])
+        self.fake(drill, "remove_tree", lambda path: path)  # as when a program still has it open
+        cases.part_stopped(self.run, ["c-done"])
+        error = self.results_of_part_five()["c-done"]["error"]
+        self.assertIn("could not delete", error)
+        self.assertIn(cases.folder(self.run, "c-done"), error)
+
+
 class TestPartSix(DrillBase):
     BOARD = [u"  \u25cf b-adopted   [ diff ] [ go ] [ > ]  "]
 

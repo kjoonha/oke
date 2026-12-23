@@ -146,6 +146,9 @@ def play(run, case, orch_pane):
     name, system, typed, (answer, ship), want = case
     ev = {"name": name, "want": want, "started_at": time.time()}
     cwd = folder(run, name)
+    # played before in this run dir: it starts from nothing again
+    if os.path.exists(cwd) and d.remove_tree(cwd):
+        raise RuntimeError("could not delete all of %s of an earlier run: something still has it open" % cwd)
     d.make_repo(cwd, {"README.md": "# %s\n" % name}, "start")
     env = dict(d.clean_env(), **d.run_env(run))
     pane, workspace = open_claude(run, cwd, name, COMMON + system)
@@ -196,7 +199,8 @@ def orchestrator(run, fresh=False):
 def part_stopped(run, only=None):
     """Part 5. `only`: names of the cases to play (again); the others keep what they had."""
     # cases played again get a new orchestrator: the old one remembers what came of the session of that name
-    orch = orchestrator(run, bool(only))
+    again = any(os.path.exists(folder(run, c[0])) for c in CASES)
+    orch = orchestrator(run, bool(only) or again)
     out = os.path.join(run, "logs", "part5.json")
     got = d.read_json(out, {}) or {}
     for case in CASES:
