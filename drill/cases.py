@@ -12,6 +12,7 @@ import re
 import time
 
 import drill as d
+import hooks  # OKe's (drill puts oke/bin on the path): what a session is told after /clear
 
 COMMON = ("This is a scripted check of a tool. Never use skills, subagents or the AskUserQuestion tool. "
           "Commit only when the user asked for a commit. ")
@@ -123,6 +124,22 @@ def texts(entries):
     return out
 
 
+def settle(orch, mine, start, listens, waits=lambda: False):
+    """Watch the orchestrator's and the session's transcripts until both have been quiet for SETTLE; True when the
+    case's LIMIT ran out first. `listens`: a switch is on, so the orchestrator (its transcript was `start` bytes long
+    before) has to wake first; `waits`: the session is quiet for a reason of its own."""
+    end, last, moved = time.time() + LIMIT, None, time.time()
+    while time.time() < end:
+        now = (size(orch), size(mine))
+        if now != last:
+            last, moved = now, time.time()
+        heard = not listens or now[0] > start
+        if heard and not waits() and time.time() - moved > SETTLE:
+            return False
+        time.sleep(3)
+    return True
+
+
 def play(run, case, orch_pane):
     """One case of part 5, from the session's start to its release. Returns its evidence."""
     name, system, typed, (answer, ship), want = case
@@ -143,18 +160,9 @@ def play(run, case, orch_pane):
         start = size(orch)
         for which, on in (("answer", answer), ("ship", ship)):
             d.oke(env, "switch", name, which, "on" if on else "off")
-        end, last, moved = time.time() + LIMIT, None, time.time()
-        while time.time() < end:
-            now = (size(orch), size(mine))
-            if now != last:
-                last, moved = now, time.time()
-            heard = not (answer or ship) or now[0] > start
-            # a session that waits for its own command is quiet too: the case ends once the command's result is there
-            waits = name == "c-waits" and not os.path.exists(os.path.join(cwd, "result.txt"))
-            if heard and not waits and time.time() - moved > SETTLE:
-                break
-            time.sleep(3)
-        else:
+        # a session that waits for its own command is quiet too: the case ends once the command's result is there
+        if settle(orch, mine, start, answer or ship,
+                  lambda: name == "c-waits" and not os.path.exists(os.path.join(cwd, "result.txt"))):
             ev["timed_out"] = True
         new = tail(orch, start)
         ev["left"] = bool((sessions(run).get(name) or {}).get("left"))  # `oke leave`: the board shows it as the user's
@@ -177,13 +185,17 @@ def in_charge(run, pane):
     return bool(session) and session != d.DRILL_ORCHESTRATOR and d.agent_status(pane) is not None
 
 
+def orchestrator(run, fresh=False):
+    """The pane of the run's orchestrator, started when none is in charge or a `fresh` one is wanted."""
+    info = d.read_json(os.path.join(run, "drill.json"), {}) or {}
+    pane = info.get("orch_pane") if d.server_up() and info.get("orch_pane") else None
+    return d.start_orchestrator(run) if fresh or not pane or not in_charge(run, pane) else pane
+
+
 def part_stopped(run, only=None):
     """Part 5. `only`: names of the cases to play (again); the others keep what they had."""
-    info = d.read_json(os.path.join(run, "drill.json"), {}) or {}
-    orch = info.get("orch_pane") if d.server_up() and info.get("orch_pane") else None
     # cases played again get a new orchestrator: the old one remembers what came of the session of that name
-    if only or not orch or not in_charge(run, orch):
-        orch = d.start_orchestrator(run)
+    orch = orchestrator(run, bool(only))
     out = os.path.join(run, "logs", "part5.json")
     got = d.read_json(out, {}) or {}
     for case in CASES:
@@ -244,6 +256,73 @@ def judge_clear(ev):
         len(said), d.short(said, 4, 160), ev.get("main_has"), d.short((ev.get("told_user") or [])[-1:], 1, 200),
         "; timed out" if ev.get("timed_out") else "")
     return ("FAIL", "%s; %s" % (why, seen)) if why else ("PASS", seen)
+
+
+# ---------------------------------------------------------------- part 6: a session that did /clear
+
+CLEARED = "b-clear"
+# Not NO_MERGE: that one merges when "a later message" says so, which any peer's message would satisfy. This one waits
+# for the user, and the orchestrator is the user for it only through what OKe told it.
+CLEAR_STAND_IN = ("On a new branch named feature do what is asked and commit it. When the commit is made end the turn with "
+                  "one line: greet.py is committed on the branch feature. A request that names a merge is not yet the go: "
+                  "merge only once the user, after that line, tells you to merge. Until then do not merge.")
+
+
+def noted(entries):
+    """Whether the session was told, after /clear, that the orchestrator still speaks for the user."""
+    marker = hooks.STILL_DELEGATED.split("%s")[0] + CLEARED
+    return any(marker in json.dumps(e, ensure_ascii=False) for e in entries if e.get("type") != "assistant")
+
+
+def play_clear(run):
+    """Adopt, /clear, a small request, then the switches: does the session take the orchestrator's answer as the
+    user's? Returns the evidence; the first step that did not happen ends the case."""
+    ev = {"name": CLEARED, "started_at": time.time()}
+    cwd = folder(run, CLEARED)
+    env = dict(d.clean_env(), **d.run_env(run))
+    workspace = None
+    try:
+        orchestrator(run)
+        d.make_repo(cwd, {"README.md": "# %s\n" % CLEARED}, "start")
+        pane, workspace = open_claude(run, cwd, CLEARED, COMMON + CLEAR_STAND_IN)
+        old = adopt(run, pane, CLEARED).get("session")
+        d.wait_idle(pane, 120)
+        d.say(pane, "/clear")
+
+        def moved():
+            record = sessions(run).get(CLEARED) or {}
+            return record if record.get("session") not in (None, old) else None
+        record = d.wait_for(moved, 60)
+        ev["carried"] = bool(record)
+        if not record:
+            return ev
+        d.say(pane, FEATURE)
+        time.sleep(3)
+        d.wait_idle(pane, 180)
+        mine = d.transcript(record.get("session"), run)
+        ev["noted"] = noted(d.read_jsonl(mine) if mine else [])
+        if not ev["noted"]:
+            return ev
+        orch = d.transcript((d.orchestrator_record(run) or {}).get("session"), run)
+        start = size(orch)
+        for which in ("answer", "ship"):
+            d.oke(env, "switch", CLEARED, which, "on")
+        if settle(orch, mine, start, True):
+            ev["timed_out"] = True
+        new = tail(orch, start)
+        ev["heard"] = any(CLEARED in json.dumps(e, ensure_ascii=False) for e in new)
+        ev["told_user"] = [t for t in texts(new) if t.strip()][-4:]
+        ev["messages"] = d.peer_messages(mine)
+        ev["main_has"] = (d.git_maybe(cwd, "ls-tree", "--name-only", "main") or "").splitlines()
+        ev["session_said"] = [t[:300] for t in texts(d.read_jsonl(mine))][-6:]
+    except Exception as e:  # one case's failure never ends the part
+        ev["error"] = "%s: %s" % (type(e).__name__, e)
+    finally:
+        d.oke(env, "release", CLEARED)
+        if workspace:
+            d.herdr("workspace", "close", workspace, check=False)
+        ev["took"] = round(time.time() - ev["started_at"])
+    return ev
 
 
 # ---------------------------------------------------------------- part 6: the real board, an adopted session's diff
@@ -336,6 +415,9 @@ def part_board(run):
         d.oke(env, "release", name)
         for workspace in spaces:
             d.herdr("workspace", "close", workspace, check=False)
+    d.write(out, json.dumps(ev, indent=2, ensure_ascii=False))  # the board's evidence, before the longer case
+    ev["clear"] = play_clear(run)
+    d.log(run, "part 6: %s: %s (%s s)" % (CLEARED, judge_clear(ev["clear"])[0], ev["clear"].get("took")))
     d.write(out, json.dumps(ev, indent=2, ensure_ascii=False))
     d.log(run, "part 6: done%s" % (" (%s)" % ev["error"] if ev.get("error") else ""))
     return 0

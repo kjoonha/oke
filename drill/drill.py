@@ -42,7 +42,7 @@ PARTS = {
     "3": "part3-switches-off.md",           # switches off: the orchestrator sends and holds nothing
     "4": None,  # a switch turned off while a popup is held releases it: the drill plays the orchestrator, no driver
     "5": None,  # what the orchestrator does with a session that stopped: small cases, no driver (cases.py)
-    "6": None,  # the board as Claude Code draws it, an adopted session's diff: no driver (cases.py)
+    "6": None,  # the board as Claude Code draws it, an adopted session's diff, a session after /clear: no driver (cases.py)
 }
 TAG = "v0.2"  # part 2: the tag the session asks to push (sending out, not the handoff: always the user's)
 BG_NAME = "bg-check"

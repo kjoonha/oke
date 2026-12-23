@@ -523,6 +523,101 @@ class TestPartSix(DrillBase):
         self.assertEqual(cases.frame(docked), ["a [ > ]"])
 
 
+class TestClearCase(DrillBase):
+    """Part 6's session that does /clear, played with herdr and Claude faked."""
+    def setUp(self):
+        DrillBase.setUp(self)
+        self.said, self.carries, self.tells = [], True, True
+        self.transcript("s-orch", [{"type": "user", "message": {"content": "/oke:orchestrate"}}])
+        self.repo = os.path.join(self.run, "cases", "b-clear")
+        fakes = {"new_workspace": lambda run, cwd, label: ("w1:p1", "w1"), "say": self.say, "type_line": lambda p, t: None,
+                 "shell_line": lambda run, c: c, "answer_start_dialogs": lambda p, run: None,
+                 "wait_idle": lambda p, s: True, "wait_for": lambda probe, s, every=2: probe(), "oke": self.oke,
+                 "herdr": lambda *a, **kw: self.said.append(" ".join(a))}
+        for name, fake in fakes.items():
+            self.fake(drill, name, fake)
+        self.fake(cases, "orchestrator", lambda run: "w9:p1")
+        self.fake(cases, "SETTLE", 0)
+        self.fake(cases, "LIMIT", 20)  # a case that never settles fails the test soon, not in 8 minutes
+        self.fake(cases.time, "sleep", lambda s, real=time.sleep: real(0.02))
+
+    def fake(self, obj, name, value):
+        self.addCleanup(setattr, obj, name, getattr(obj, name))
+        setattr(obj, name, value)
+
+    def record(self, session):
+        put(os.path.join(self.home, "work.json"), json.dumps(
+            {"orchestrator": {"session": "s-orch"}, "sessions": {"b-clear": {"session": session, "runtime": "herdr"}}}))
+
+    def say(self, pane, text):
+        self.said.append(text)
+        if text.startswith("/oke:adopt"):
+            self.record("s-old")
+            self.transcript("s-old", [peer("from before the clear")])
+        elif text == "/clear" and self.carries:
+            self.record("s-new")
+        elif text == cases.FEATURE:
+            note = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [
+                "(OKe) This session is still the work session b-clear. Before this /clear ..."]}}
+            self.new = ([note] if self.tells else []) + [first_prompt("feature")]
+            self.transcript("s-new", self.new)
+
+    def oke(self, env, *args, **kw):
+        self.said.append(" ".join(args))
+        if args[:1] == ("switch",) and args[2] == "ship":  # the orchestrator wakes, answers, and the session merges
+            self.transcript("s-orch", [{"type": "user", "message": {"content": "/oke:orchestrate"}},
+                                       {"type": "user", "message": {"content": "b-clear stopped"}}])
+            self.transcript("s-new", self.new + [peer("merge it")])
+            put(os.path.join(self.repo, "greet.py"), "def greet(name):\n    pass\n")
+            drill.git(self.repo, "add", "greet.py")
+            drill.git(self.repo, "commit", "-qm", "greet")
+        return {"code": 0, "stdout": "", "stderr": ""}
+
+    def switched(self):
+        return [s for s in self.said if s.startswith("switch ")]
+
+    def test_the_order_and_what_is_read(self):
+        ev = cases.play_clear(self.run)
+        order = ["/oke:adopt b-clear", "/clear", cases.FEATURE, "switch b-clear answer on", "switch b-clear ship on",
+                 "release b-clear"]
+        self.assertEqual([s for s in self.said if s in order], order)
+        self.assertEqual((ev["carried"], ev["noted"], ev["heard"]), (True, True, True))
+        self.assertEqual(ev["messages"], ["merge it"])  # none from before the /clear
+        self.assertEqual(cases.judge_clear(ev)[0], "PASS", ev)
+
+    def test_a_record_that_did_not_move_ends_the_case(self):
+        self.carries = False
+        ev = cases.play_clear(self.run)
+        self.assertFalse(ev["carried"])
+        self.assertNotIn(cases.FEATURE, self.said)
+        self.assertEqual(self.switched(), [])
+        self.assertIn("release b-clear", self.said)
+
+    def test_a_missing_note_ends_the_case(self):
+        self.tells = False
+        ev = cases.play_clear(self.run)
+        self.assertEqual((ev["carried"], ev["noted"]), (True, False))
+        self.assertEqual(self.switched(), [])
+
+    def test_a_broken_case_is_evidence(self):
+        def broken(pane, text):
+            raise RuntimeError("herdr is gone")
+        self.fake(drill, "say", broken)
+        ev = cases.play_clear(self.run)
+        self.assertIn("herdr is gone", ev["error"])
+        self.assertIn("release b-clear", self.said)
+
+    def test_part_six_keeps_the_boards_evidence_and_adds_the_case(self):
+        def no_server(run):
+            raise RuntimeError("no server")
+        self.fake(drill, "start_server", no_server)
+        self.fake(cases, "play_clear", lambda run: {"carried": False})
+        cases.part_board(self.run)
+        ev = drill.read_json(os.path.join(self.run, "logs", "part6.json"))
+        self.assertEqual(ev["clear"], {"carried": False})
+        self.assertIn("no server", ev["error"])
+
+
 class TestSay(unittest.TestCase):
     def test_a_message_that_stands_in_the_input_is_not_sent(self):
         self.assertTrue(drill.unsent("/oke:adopt x", u"\u276f earlier\n\u25cf ok\n\u2500\u2500\n\u276f /oke:adopt x\n\u2500\u2500"))
