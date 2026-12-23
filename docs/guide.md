@@ -136,7 +136,7 @@ How it works: a session with a switch on holds its popup or permission dialog fo
 12-20 14:31  permission  Bash: git push --force -> left to you
 ```
 
-The messages are read from the session's transcripts, the ones from before a `/clear` too. `--json` gives the whole answers.
+The messages are read from the session's transcripts, the ones from before a `/clear` too. If you used the name before, only the session that has it now is listed. `--json` gives the whole answers.
 
 `oke decisions` with no name lists every session's decisions, released ones included, oldest first, each line with its session's name. `--since` shows only from that time on, with a name too. After a night:
 

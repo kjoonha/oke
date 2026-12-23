@@ -6,7 +6,6 @@ session's last message as it is (from its transcript), a held popup, the two swi
 message to it (a message it sent, or an answer to a held popup, whichever came last) and how to go to it.
 """
 import os
-import time
 
 import config
 import diff
@@ -48,23 +47,11 @@ def _answer_line(e):
     return u"answered %s: %s" % (about, text)
 
 
-def _of_session(entry, record):
-    """Whether the log entry is of the session `record` names now, not of an earlier one under its name. An entry from
-    before the log named the session goes by time: written since this record was started."""
-    if entry.get("session"):
-        return entry["session"] == record.get("session")
-    try:
-        return entry["at"] >= time.mktime(time.strptime(record.get("started"), "%Y-%m-%dT%H:%M:%S"))
-    except (TypeError, ValueError, OverflowError):
-        return True
-
-
 def _last_answer(name, record):
     """(time, one line) of the orchestrator's last answer to a held popup of this session, or (None, None)."""
     last = (None, None)
-    for e in work.log_entries(name):
-        if _of_session(e, record):
-            last = (e["at"], _answer_line(e)[:LINE_MAX])
+    for e in work.log_entries(name, record):
+        last = (e["at"], _answer_line(e)[:LINE_MAX])
     return last
 
 

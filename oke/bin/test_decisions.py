@@ -5,6 +5,7 @@ import time
 import unittest
 
 import adopt
+import board
 import core
 import decisions
 import work
@@ -135,15 +136,36 @@ class TestAllSessions(BoardBase):
         self.assertEqual(self.seen(decisions.all_entries()), self.ALL)
         self.assertEqual([e["about"] or e["text"] for e in decisions.entries("alpha")], ["a1", "From alpha."])
 
-    def test_a_released_name_started_again_shows_both(self):
-        self.two()
-        adopt.release_session("alpha")
-        self.session("alpha", None)
+    def give_id(self, sid):
         with core.locked("work"):
             data = work.load_work()
-            data["sessions"]["alpha"]["session"] = "s-new"
+            data["sessions"]["alpha"]["session"] = sid
             work.save_work(data)
-        self.assertEqual([e["about"] or e["text"] for e in decisions.entries("alpha")], ["a1", "From alpha."])
+
+    def of_alpha(self):
+        return [e["about"] or e["text"] for e in decisions.entries("alpha")]
+
+    def test_a_released_name_started_again_shows_the_new_session_only(self):
+        self.two()
+        adopt.release_session("alpha")
+        self.agents = [a for a in self.agents if a["name"] != "alpha"]
+        self.session("alpha", None)
+        self.give_id("s-new")
+        self.assertEqual(self.of_alpha(), [])
+        self.log("alpha", 900, "a2")
+        self.assertEqual(self.of_alpha(), ["a2"])
+        self.assertEqual(self.seen(decisions.all_entries()), self.ALL + [("alpha", "a2")])  # nothing is lost
+        adopt.release_session("alpha")
+        self.assertEqual(self.of_alpha(), ["a1", "From alpha.", "a2"])  # no session has the name now: all of them
+
+    def test_what_was_said_before_a_clear_is_the_same_session(self):
+        self.two()
+        self.agents = [a for a in self.agents if a["name"] != "alpha"]
+        self.fake_agents(self.agents)
+        self.give_id("s-new")
+        work.log_release("alpha", ["s-alpha"], cleared=True)
+        self.assertEqual(self.of_alpha(), ["a1", "From alpha."])
+        self.assertEqual(board._last_answer("alpha", work.load_work()["sessions"]["alpha"])[1], "allowed a1")
 
     def test_one_session_id_under_two_names_is_listed_once_under_the_registered_one(self):
         self.two()

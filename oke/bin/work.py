@@ -301,15 +301,35 @@ def log_event(name, entry):
             f.write(line)
 
 
-def log_entries(name):
-    """log.jsonl's entries in the order written, each with a time; a broken line is skipped. [] when there is none."""
+def current_ids(name, record):
+    """The session ids of the session `record` names now, not of an earlier one under its name: its own, and those
+    each /clear left behind."""
+    let_go = released_sessions(name, cleared=False)
+    return [i for i in released_sessions(name) if i not in let_go] + [record.get("session")]
+
+
+def _of_session(entry, record, ids):
+    """Whether the log entry is of the session `record` names now. An entry from before the log named the session goes
+    by time: written since this record was started."""
+    if entry.get("session"):
+        return entry["session"] in ids
+    try:
+        return entry["at"] >= time.mktime(time.strptime(record.get("started"), "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError, OverflowError):
+        return True
+
+
+def log_entries(name, record=None):
+    """log.jsonl's entries in the order written, each with a time; a broken line is skipped. [] when there is none.
+    With `record`, only those of the session it names now."""
     out = []
+    ids = current_ids(name, record) if record else ()
     for line in core.read_text(os.path.join(session_dir(name), "log.jsonl")).split("\n"):
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if isinstance(e, dict) and isinstance(e.get("at"), (int, float)):
+        if isinstance(e, dict) and isinstance(e.get("at"), (int, float)) and (not record or _of_session(e, record, ids)):
             out.append(e)
     return out
 

@@ -20,12 +20,13 @@ DAY = re.compile(r"^(?:(\d{4})-)?(\d\d)-(\d\d)(?: (\d{1,2}):(\d\d))?$")
 
 def entries(name, since=None):
     """One session's decisions, oldest first: {"at", "kind": permission, question or message (None: not recorded),
-    "about": one line or None, "text", "release": left to the person}. `since`: seconds; nothing earlier."""
+    "about": one line or None, "text", "release": left to the person}. Of the session that has the name now, not of an
+    earlier one; of every one when none has it. `since`: seconds; nothing earlier."""
     record = (work.load_work()["sessions"]).get(name)
     if not isinstance(record, dict) and not work.has_history(name):
         raise work.WorkError("unknown session: %s" % name)
     rows = _rows() if isinstance(record, dict) else []
-    return _since(_entries(name, record, rows, set()), since)
+    return _since(_entries(name, record, rows, set(), only=isinstance(record, dict)), since)
 
 
 def all_entries(since=None):
@@ -46,10 +47,11 @@ def _rows():
         return []  # what runs is unknown: the record's own session id
 
 
-def _entries(name, record, rows, read):
+def _entries(name, record, rows, read, only=False):
+    """`only`: those of the session `record` names now."""
     out = [{"at": e["at"], "kind": e.get("kind"), "about": e.get("about"), "text": e.get("text") or u"",
-            "release": bool(e.get("release"))} for e in work.log_entries(name)]
-    ids = work.released_sessions(name)
+            "release": bool(e.get("release"))} for e in work.log_entries(name, record if only else None)]
+    ids = work.current_ids(name, record) if only else work.released_sessions(name)
     if isinstance(record, dict):
         record.setdefault("name", name)
         ids.append(watch.session_id(record, watch.row_of(record, rows)))
