@@ -63,6 +63,8 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 | herdr 안 | 새 herdr 탭(포커스는 옮기지 않음), worktree의 workspace. worktree는 `~/.herdr/worktrees/<저장소>/` 아래. |
 | herdr 밖 | 백그라운드 세션(`claude --bg`). `claude agents`로 보고 `claude attach <이름>`으로 연다. worktree는 `<저장소>/.claude/worktrees/` 아래. |
 
+herdr-app(GUI) 안에서 쓰면 작업 세션은 herdr 탭이 아니라 백그라운드 세션으로 돈다. 표의 "herdr 밖"과 같이 `claude agents`로 보고 `claude attach <이름>`으로 연다.
+
 끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). herdr 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫는다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
 
 ## 돌고 있는 세션 넘기기
@@ -126,6 +128,16 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 ```
 
 메시지는 세션의 지금 기록 파일에서 읽으므로 `/clear` 전의 것은 나오지 않는다. 팝업에 한 답은 나온다. `--json`을 붙이면 답 전체가 나온다.
+
+이름 없이 `oke decisions`를 치면 release한 세션까지 모든 세션의 결정이 시간순으로 한 목록에 나오고, 줄마다 세션 이름이 붙는다. `--since`는 그 시각부터만 보여 주며 이름을 줄 때도 쓸 수 있다. 자고 일어나서는 이렇게 본다.
+
+```
+oke decisions --since 8h                지금부터 8시간 전까지 (30m은 30분)
+oke decisions --since 23:00             가장 최근에 지난 23시부터
+oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 쓰면 0시부터)
+```
+
+이 기능이 생기기 전에 release한 세션은 팝업에 한 답만 나온다.
 
 ## 보드
 
@@ -211,6 +223,45 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 - `diff_tool`: **diff**를 누르면 무엇으로 열지. `board`는 보드에서 보여 준다. `gitk`는 커밋 하나로 보여 준다. `git gui`에는 커밋을 보는 화면이 없어서, 전부 스테이징된 임시 복사본을 연다. 거기서 커밋하거나 되돌려도 세션에는 닿지 않는다. 목록을 적으면 내 명령이다. 세션 폴더에서 실행되고 `{base}`와 `{commit}`이 채워진다: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. 프로그램이 뜨지 않거나 Claude Code가 창을 띄울 수 없는 곳(SSH, Windows 서비스)에서 돌면, 보드가 이유를 알리고 diff를 직접 보여 준다. 모르는 값이면 `board`.
 
 잘못된 설정이 있어도 OKe는 멈추지 않는다. 틀린 설정만 기본값으로 돌고, 파일이 JSON이 아니면 전부 기본값으로 돈다. 무엇이 잘못됐는지는 Claude Code 세션을 시작하거나 이어서 열 때, 그리고 터미널에서 `oke` 명령을 칠 때 알려 준다.
+
+## 문제 해결
+
+### 버튼이 안 보일 때
+
+| 증상 | 확인할 것 | 해결 |
+|---|---|---|
+| `/oke:board`가 창을 열지 않고 글만 출력해서 버튼이 없다 | 그 글은 명령만 돌아서 나온 것이다. 보드의 mod가 로드되지 않았다. `claude --version`을 본다 | Claude Code 2.1.348 이상을 쓴다([설치](#설치) 참고) |
+| 세션이 돌고 있는데 창에 `no orchestrator`와 `No work sessions yet`만 나온다 | 터미널에서 `python3 --version`이나 `python --version` | Python 3.8 이상을 설치한다 |
+| 세션에 **diff**가 없다 | git 저장소 안에 있고 OKe가 작업 시작점을 아는 세션에만 나온다 | git 밖 폴더에는 diff가 없고, 저장소의 첫 커밋 전에 넘겨받은 세션에도 없다. 저장소 안의 그 밖의 넘겨받은 세션이면 거기서 `/oke:adopt <이름>`을 다시 친다 |
+| 세션에 **go**가 없다 | **go**는 **NEEDS YOU**의 접힌 줄에만 나온다 | **>**로 펼치고 **go to session**을 누른다 |
+| **auto-answer**, **auto-ship** 버튼이 없다 | 펼친 줄 안에 있고, 한 번에 한 줄만 펼쳐진다 | 그 세션의 **>**를 누른다 |
+
+### diff가 안 나올 때
+
+`oke diff <이름>`은 같은 diff를 글로 출력하고, 낼 수 없으면 이유를 말한다.
+
+| 증상 | 확인할 것 | 해결 |
+|---|---|---|
+| `<이름> has no diff: OKe does not know where its work began` | git 저장소 밖 폴더이거나, OKe가 시작점을 적기 전에 넘겨받은 세션이다 | 저장소 안이면 그 세션에서 `/oke:adopt <이름>`을 다시 친다. 그때의 커밋부터 바뀐 것이 나온다 |
+| `nothing changed`가 나오거나 어떤 파일이 목록에 없다 | git이 무시하는 파일은 빠진다. 넘겨받은 세션은 넘겨받기 전에 커밋한 것을 보여 주지 않는다 | 세션 폴더에서 무시한 파일은 `git status --ignored`, 이전 커밋은 `git log`로 본다 |
+| `its worktree is gone, and OKe noted no commit of it before` | OKe가 커밋을 적어 두기 전에 worktree와 브랜치가 지워졌다 | OKe는 되살릴 수 없다. merge한 작업이면 기준 브랜치의 git 기록에서 찾는다 |
+| `git cannot read its folder`, `neither the base branch nor the start commit ...`, `git no longer has the commits ...` | 폴더가 남아 있는지, 브랜치나 커밋이 지워지거나 다시 쓰였는지 | 폴더나 브랜치를 되살린다. 커밋이 없으면 diff도 없다 |
+| `diff_tool` 프로그램에 대한 알림이 뜨고 diff가 보드에 나온다 | 알림이 이유를 말한다. 뜨지 않았거나, 바로 끝났거나, 창을 띄울 화면이 없다 | `diff_tool`을 고치거나 `board`로 둔다([설정](#설정) 참고) |
+| `too much to draw at once` | 펼친 파일이 창에 그릴 수 있는 것보다 많다 | 위쪽 파일을 접는다 |
+| `more lines left out` | 파일을 읽을 때 잘렸다. **open all**은 한도를 파일들이 나눠 쓴다 | 그 파일을 접었다가 그것만 다시 편다. 혼자서도 너무 긴 파일은 잘린 채다. git이나 [`diff_tool`](#설정)로 본다 |
+| `and N more` | 창의 목록은 파일 300개까지다 | `oke diff <이름>`이 전부 보여 준다 |
+
+### orchestrator 메시지가 안 들어갈 때
+
+| 증상 | 확인할 것 | 해결 |
+|---|---|---|
+| orchestrator가 세션에 아무것도 보내지 않는다 | 보드 줄이 **yours**이거나 밴드가 `☾ yours`면 두 스위치가 모두 꺼져 있다 | **auto-answer**나 **auto-ship**을 켠다 |
+| 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | orchestrator에서 `/clear`를 하면 역할이 끝난다. watch가 멈췄을 수도 있다 | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
+| 넘겨받은 세션에서 메시지가 승인을 기다리거나 사라진다 | 사용자 설정, 프로젝트의 `.claude/settings.json`과 `settings.local.json`, 관리 설정(managed settings)의 `crossSessionInbound` | 사용자 설정에 `"accept"`를 넣고, 프로젝트 파일의 `hold`나 `refuse`는 뺀다([돌고 있는 세션 넘기기](#돌고-있는-세션-넘기기) 참고). 관리 설정은 관리자가 바꿔야 한다 |
+| `/clear` 뒤로 넘겨받은 세션의 팝업을 붙잡지 않고 밴드가 사라졌다 | `/clear`를 하면 넘김이 끝난다 | 그 세션에서 `/oke:adopt <이름>`을 다시 친다 |
+| 세션이 **DONE**에 있다 | 돌고 있지 않다 | 세션을 다시 연다. 일을 새로 띄우려면 다른 이름을 쓰거나 먼저 `oke release <이름>`을 한다(메모가 지워진다) |
+| orchestrator가 답하지 않고 팝업이 내게 떴다 | 팝업은 스위치가 켜져 있고 watch가 도는 동안에만, 길어야 `ask_wait_seconds`만큼 붙잡는다. [늘 내가 답하는 것](#스위치-세션에-누가-답하나)도 있다 | 세션에서 직접 답한다. `oke decisions <이름>`에는 orchestrator가 직접 내게 넘긴 것만 나온다 |
+| orchestrator가 어떤 팝업에도 답하지 못한다 | orchestrator의 Bash가 `~/.oke`에 쓸 수 없는 sandbox에서 도는지 | `~/.oke`에 쓸 수 있게 한다 |
 
 ## 개인정보와 비용
 

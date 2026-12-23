@@ -648,6 +648,21 @@ class TestNameReservation(LaunchBase):
         self.assertEqual((saved["request"], rec["request"]), ("mine", "mine"))
         self.assertNotIn("start", saved)  # the reservation's token goes once the start is done
 
+    def test_a_failed_start_keeps_an_earlier_sessions_history(self):
+        repo = self.git_repo("r")
+        work.log_event("a", {"at": 1.0, "text": "allow"})
+        work.log_release("a", ["s-old"])
+
+        def boom(*a, **k):
+            a[-1]()
+            raise OSError("no herdr")
+        self.rt.start = boom
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=repo)
+        self.assertEqual(len(work.log_entries("a")), 1)
+        self.assertEqual(work.released_sessions("a"), ["s-old"])
+        self.assertEqual(sorted(os.listdir(work.session_dir("a"))), ["log.jsonl", "released.jsonl"])
+
     def test_a_failed_start_leaves_a_record_it_does_not_own(self):
         repo = self.git_repo("r")
 
