@@ -11,6 +11,7 @@ import os
 import subprocess
 import time
 
+import transcript
 from core import child_env, git, run_timed, text_of, timed_out
 
 
@@ -95,6 +96,8 @@ DIALOG_TRIES = 5
 DIALOG_POLL = 1.0
 PROMPT_TRIES = 3  # looks for the first prompt on screen, typing it again after each miss but the last
 PROMPT_POLL = 3.0  # seconds claude gets to finish starting before the next look
+TAKEN_TRIES = 6  # looks, TAKEN_POLL apart, for the first prompt in the transcript before the screen decides
+TAKEN_POLL = 0.5
 INPUT_TRIES = 30  # looks, DIALOG_POLL apart, for the input box before the first prompt is given up
 START_TIMEOUT_MS = 90000
 READY_TIMEOUT_MS = 60000  # how long a started claude may stay busy before its first prompt is typed anyway
@@ -175,7 +178,7 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
     # already said working (the startup itself), so the session never had a first turn.
     # Give claude time to finish starting, then type it again.
     for attempt in range(PROMPT_TRIES):
-        if prompt_seen(agent, prompt, shown):
+        if taken(claude_args, prompt) or prompt_seen(agent, prompt, shown):
             break
         time.sleep(PROMPT_POLL)
         if attempt == PROMPT_TRIES - 1 or prompt_seen(agent, prompt, shown):
@@ -192,6 +195,10 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
             if e.code not in ("agent_prompt_stalled", "timeout", "agent_not_idle", "agent_blocked"):
                 raise
         info = herdr("agent", "get", agent).get("agent", {})
+    for attempt in range(TAKEN_TRIES):
+        if taken(claude_args, prompt):
+            return info
+        time.sleep(TAKEN_POLL)
     count = prompt_count(agent, prompt)
     screen = read_screen(agent)
     if count is None or count <= shown or still_typed(input_box(screen), prompt):
@@ -242,13 +249,27 @@ def wait_for_input(agent):
     raise NotDelivered(screen)
 
 
+def taken(claude_args, prompt):
+    """Whether claude's transcript has `prompt`, the proof that it was sent. The screen is none: at work on a long
+    prompt its start scrolls away, and herdr does not give the scrollback then."""
+    try:
+        sid = claude_args[claude_args.index("--session-id") + 1]
+    except (ValueError, IndexError):
+        return False
+    start = "".join(prompt.split())[:40]
+    return any("".join(t.split()).startswith(start) for t in transcript.typed_messages(transcript.find(sid)))
+
+
 def prompt_count(agent, prompt):
     """How often the start of `prompt` is on the agent's screen (typed or taken), or None
     when the screen cannot be read."""
     try:
         screen = herdr_text("agent", "read", agent, "--source", "recent-unwrapped", "--lines", "400")
-    except HerdrError:
-        return None
+    except HerdrError as e:
+        # herdr 0.9.5 reads no more than the visible screen while claude works on the alternate screen
+        screen = read_screen(agent) if e.code == "agent_not_idle" else ""
+        if not screen:
+            return None
     return "".join(screen.split()).count("".join(prompt.split())[:40])
 
 

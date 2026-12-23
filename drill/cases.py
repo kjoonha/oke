@@ -295,7 +295,8 @@ def part_board(run):
             time.sleep(2)
             start_claude(run, p)
             d.say(p, "/oke:board")
-            time.sleep(8)
+            d.wait_for(lambda: frame(d.screen(p)), 40)
+            time.sleep(4)  # its rows come after its frame
             ev["boards"][str(width)] = frame(d.screen(p))
             d.write(out, json.dumps(ev, indent=2, ensure_ascii=False))
             d.herdr("workspace", "close", spaces.pop(), check=False)

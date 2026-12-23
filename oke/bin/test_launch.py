@@ -1221,22 +1221,51 @@ class TestNotDelivered(LaunchBase):
 
 class TestHerdrPrompt(LaunchBase):
     OK = json.dumps({"id": "x", "result": {}})
+    SID = "988c4ab6-af66-41dc-9199-81f5f7fbe01e"
+
+    def transcript(self, *typed):
+        conf = self.path("claude-config")
+        os.environ["CLAUDE_CONFIG_DIR"] = conf
+        folder = os.path.join(conf, "projects", "x")
+        os.makedirs(folder)
+        with io.open(os.path.join(folder, self.SID + ".jsonl"), "w", encoding="utf-8") as f:
+            for text in typed:
+                f.write(json.dumps({"type": "user", "origin": {"kind": "human"},
+                                    "message": {"role": "user", "content": text}}) + u"\n")
+
+    def test_a_prompt_in_the_transcript_is_delivered_whatever_the_screen_shows(self):
+        # seen live: claude on the alternate screen, at work on the prompt, whose first line had scrolled away
+        self.transcript(u"do it\n\nnow")
+        self.run_start([INPUT], [u"", None], prompt=u"do it\n\nnow")
+        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+
+    def test_herdr_refusing_the_history_leaves_the_visible_screen_to_tell(self):
+        self.transcript()
+        self.run_start([INPUT, u"\u276f do it\n" + INPUT], [u"", None])
+        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+
+    def test_a_prompt_neither_on_screen_nor_in_the_transcript_is_not_delivered(self):
+        self.transcript(u"something else")
+        self.not_delivered([INPUT], [u"", None])
 
     def setUp(self):
         super(TestHerdrPrompt, self).setUp()
-        for name, value in (("DIALOG_POLL", 0), ("PROMPT_POLL", 0), ("INPUT_TRIES", 3)):
+        for name, value in (("DIALOG_POLL", 0), ("PROMPT_POLL", 0), ("INPUT_TRIES", 3), ("TAKEN_POLL", 0)):
             self.addCleanup(setattr, launch.runtime_herdr, name, getattr(launch.runtime_herdr, name, value))
             setattr(launch.runtime_herdr, name, value)
 
     def run_start(self, screens, history, status="working", prompt=u"do it", start=None, trusted=False):
-        """start_agent on a fake herdr: `screens` are the visible ones in turn, `history` the scrollback."""
+        """start_agent on a fake herdr: `screens` are the visible ones in turn, `history` the scrollback (None: herdr
+        refuses it, as it does while claude works on the alternate screen)."""
         ok = [{"stdout": self.OK}]
-        out = lambda texts: [{"stdout": t} for t in texts]
+        refused = {"stderr": json.dumps({"error": {"code": "agent_not_idle", "message": "cannot read 400 lines while a "
+                                                   "is working"}}), "exit": 1}
+        out = lambda texts: [refused if t is None else {"stdout": t} for t in texts]
         self.fake_herdr({"agent start": start or ok, "agent wait": ok, "agent prompt": ok, "agent send-keys": ok,
                          "agent read a --source visible": out(screens),
                          "agent read a --source recent-unwrapped": out(history),
                          "agent get": [{"stdout": json.dumps({"result": {"agent": {"agent_status": status}}})}]})
-        launch.runtime_herdr.start_agent("a", "w1:p1", ["--name", "a"], prompt, trusted=lambda: trusted)
+        launch.runtime_herdr.start_agent("a", "w1:p1", ["--session-id", self.SID, "--name", "a"], prompt, trusted=lambda: trusted)
 
     def calls(self, *verb):
         with io.open(os.path.join(self.herdr_dir, "calls.log"), encoding="utf-8") as f:
