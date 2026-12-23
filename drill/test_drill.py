@@ -532,6 +532,41 @@ class TestPartFiveAgain(DrillBase):
         self.assertIn(cases.folder(self.run, "c-done"), error)
 
 
+class TestPartSixBoardAgain(DrillBase):
+    """Part 6's board half played again in the same run dir, with herdr and Claude faked."""
+    def setUp(self):
+        DrillBase.setUp(self)
+        fakes = {"start_server": lambda run: None, "new_workspace": lambda run, cwd, label: ("w1:p1", "w1"),
+                 "say": self.say, "type_line": lambda p, t: None, "shell_line": lambda run, c: c,
+                 "answer_start_dialogs": lambda p, run: None, "wait_idle": lambda p, s: True,
+                 "wait_for": lambda probe, s, every=2: probe(), "screen": lambda p: "",
+                 "herdr": lambda *a, **kw: None, "oke": lambda env, *a, **kw: {"code": 0, "stdout": "", "stderr": ""}}
+        for name, fake in fakes.items():
+            self.fake(drill, name, fake)
+        self.fake(cases, "narrow_pane", lambda run, cwd, width: ("w1:p2", "w2"))
+        self.fake(cases, "play_clear", lambda run: {"carried": False})
+        self.fake(cases.time, "sleep", lambda s: None)
+
+    def fake(self, obj, name, value):
+        self.addCleanup(setattr, obj, name, getattr(obj, name))
+        setattr(obj, name, value)
+
+    def say(self, pane, text):
+        if text.startswith("/oke:adopt"):
+            put(os.path.join(self.home, "work.json"),
+                json.dumps({"sessions": {text.split()[1]: {"session": "s-b", "runtime": "herdr"}}}))
+
+    def test_the_adopted_session_starts_from_a_new_folder(self):
+        cwd = cases.folder(self.run, "b-adopted")
+        cases.part_board(self.run)
+        put(os.path.join(cwd, "left.txt"), "of the first run\n")
+        cases.part_board(self.run)
+        ev = drill.read_json(os.path.join(self.run, "logs", "part6.json"))
+        self.assertNotIn("error", ev)
+        self.assertFalse(os.path.exists(os.path.join(cwd, "left.txt")))
+        self.assertEqual(drill.git(cwd, "rev-list", "--count", "HEAD"), "3")  # this run's commits only
+
+
 class TestPartSix(DrillBase):
     BOARD = [u"  \u25cf b-adopted   [ diff ] [ go ] [ > ]  "]
 
@@ -597,7 +632,8 @@ class TestClearCase(DrillBase):
                  "herdr": lambda *a, **kw: self.said.append(" ".join(a))}
         for name, fake in fakes.items():
             self.fake(drill, name, fake)
-        self.fake(cases, "orchestrator", lambda run: "w9:p1")
+        self.fresh = []
+        self.fake(cases, "orchestrator", lambda run, fresh=False: self.fresh.append(fresh) or "w9:p1")
         self.fake(cases, "SETTLE", 0)
         self.fake(cases, "LIMIT", 20)  # a case that never settles fails the test soon, not in 8 minutes
         self.fake(cases.time, "sleep", lambda s, real=time.sleep: real(0.02))
@@ -652,6 +688,17 @@ class TestClearCase(DrillBase):
         self.assertEqual((ev["carried"], ev["noted"], ev["heard"]), (True, True, True))
         self.assertEqual(ev["messages"], ["merge it"])  # none from before the /clear
         self.assertEqual(cases.judge_clear(ev)[0], "PASS", ev)
+
+    def test_played_again_it_starts_from_a_new_folder_and_orchestrator(self):
+        cases.play_clear(self.run)  # leaves greet.py merged into main
+        put(os.path.join(self.repo, "left.txt"), "of the first run\n")
+        self.transcript("s-orch", [{"type": "user", "message": {"content": "/oke:orchestrate"}}])
+        ev = cases.play_clear(self.run)
+        self.assertNotIn("error", ev)
+        self.assertEqual(cases.judge_clear(ev)[0], "PASS", ev)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "left.txt")))
+        self.assertEqual(drill.git(self.repo, "rev-list", "--count", "HEAD"), "2")  # the start and this run's greet
+        self.assertEqual(self.fresh, [False, True])  # the first one has seen b-clear
 
     def test_a_record_that_did_not_move_ends_the_case(self):
         self.carries = False

@@ -69,6 +69,14 @@ def folder(run, name):
     return os.path.join(run, "cases", name)
 
 
+def unused_folder(run, name):
+    """folder(run, name) with nothing there: what an earlier run in this run dir left of it is deleted first."""
+    cwd = folder(run, name)
+    if os.path.exists(cwd) and d.remove_tree(cwd):
+        raise RuntimeError("could not delete all of %s of an earlier run: something still has it open" % cwd)
+    return cwd
+
+
 def sessions(run):
     data = d.read_json(os.path.join(run, "home", "work.json"), {}) or {}
     return data.get("sessions") or {}
@@ -145,10 +153,7 @@ def play(run, case, orch_pane):
     """One case of part 5, from the session's start to its release. Returns its evidence."""
     name, system, typed, (answer, ship), want = case
     ev = {"name": name, "want": want, "started_at": time.time()}
-    cwd = folder(run, name)
-    # played before in this run dir: it starts from nothing again
-    if os.path.exists(cwd) and d.remove_tree(cwd):
-        raise RuntimeError("could not delete all of %s of an earlier run: something still has it open" % cwd)
+    cwd = unused_folder(run, name)
     d.make_repo(cwd, {"README.md": "# %s\n" % name}, "start")
     env = dict(d.clean_env(), **d.run_env(run))
     pane, workspace = open_claude(run, cwd, name, COMMON + system)
@@ -291,7 +296,9 @@ def play_clear(run):
     env = dict(d.clean_env(), **d.run_env(run))
     workspace = None
     try:
-        orchestrator(run)
+        # played before in this run dir: the orchestrator of then remembers the session of that name
+        orchestrator(run, os.path.exists(cwd))
+        unused_folder(run, CLEARED)
         d.make_repo(cwd, {"README.md": "# %s\n" % CLEARED}, "start")
         pane, workspace = open_claude(run, cwd, CLEARED, COMMON + CLEAR_STAND_IN)
         old = adopt(run, pane, CLEARED, CLEAR_NOTE).get("session")
@@ -388,6 +395,7 @@ def part_board(run):
     spaces = []
     try:
         d.start_server(run)
+        unused_folder(run, name)
         d.make_repo(cwd, {"a.txt": "one\n"}, "start")
         d.write(os.path.join(cwd, "before.txt"), "x\n")
         d.git(cwd, "add", "-A")
