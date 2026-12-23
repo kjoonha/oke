@@ -180,6 +180,39 @@ def caller(env, hook_input):
     return None, None
 
 
+CLEAR_FRESH = 60  # seconds: the SessionStart of a /clear follows its SessionEnd at once; a file older is not its
+
+
+def carry_clear(pid, sid):
+    """Move the work record of the session Claude Code process `pid` just cleared to its new id `sid`. bin/clear-end
+    kept the old id at SessionEnd; without that file, or with a stale or broken one, nothing changes."""
+    if not sid or not (pid or "").isdigit():
+        return
+    path = os.path.join(core.oke_home(), "clear", pid)
+    try:
+        fresh = _now() - os.path.getmtime(path) < CLEAR_FRESH
+        text = files.read_text(path)
+        os.remove(path)
+        old = json.loads(text)["session_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if not fresh or not isinstance(old, str) or not old:
+        return
+    import watch
+    with core.locked("work"):
+        data = load_work()
+        for name, record in data["sessions"].items():
+            if isinstance(record, dict) and record.get("session") == old:
+                break
+        else:
+            return
+        if record.get("undelivered") and not watch.pending(record):
+            record["undelivered"] = None  # it reached the session, whose new transcript is empty
+        record["session"] = sid
+        save_work(data)
+    log_release(name, [old])  # `oke decisions` still reads what was said before the /clear
+
+
 def row_live(row):
     """A background row is live by its state; an interactive row (state null) by its own status."""
     if row.get("kind") == "interactive":
