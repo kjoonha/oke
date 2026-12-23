@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ import hooks
 import launch
 import work
 from test_board import BoardBase
+from worktestutil import template
 
 NEW = u"\uc0c8 \ud30c\uc77c.txt"  # a Korean name with a space
 
@@ -24,17 +26,39 @@ class DiffBase(BoardBase):
 
     def setUp(self):
         super(DiffBase, self).setUp()
-        self.repo = self.git_repo("repo")
-        self.git(self.repo, "branch", "-M", "main")
-        self.git(self.repo, "config", "core.autocrlf", "false")
-        self.put(self.repo, "a.txt", "one\n")
-        self.put(self.repo, "gone.txt", "bye\n")
-        self.commit(self.repo, "start")
-        self.start = self.out_of(self.repo, "rev-parse", "HEAD")
-        self.wt = self.path("wt")
-        self.git(self.repo, "worktree", "add", "-b", "oke/alpha", self.wt)
+        self.repo, self.wt = self.path("repo"), self.path("wt")
+        self.start = self.copy_start(self.tmp)
         self.session(path=self.repo, repo=self.repo, cwd=self.wt, start_commit=self.start,
                      worktree={"path": self.wt, "branch": "oke/alpha", "base_branch": "main"})
+
+    def copy_start(self, into):
+        """`repo` and its worktree `wt` as every test begins, copied into the folder `into`; the start commit."""
+        def build(folder):
+            repo = os.path.join(folder, "repo")
+            os.makedirs(repo)
+            self.git(repo, "init", "-q")
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+            self.git(repo, "branch", "-M", "main")
+            self.git(repo, "config", "core.autocrlf", "false")
+            self.put(repo, "a.txt", "one\n")
+            self.put(repo, "gone.txt", "bye\n")
+            self.commit(repo, "start")
+            self.git(repo, "worktree", "add", "-b", "oke/alpha", os.path.join(folder, "wt"))
+            return self.out_of(repo, "rev-parse", "HEAD")
+        source, start = template("diff", build)
+        for name in ("repo", "wt"):
+            shutil.copytree(os.path.join(source, name), os.path.join(into, name))
+        # a worktree and its repository name each other by absolute path: point the copies at each other
+        for link in (("wt", ".git"), ("repo", ".git", "worktrees", "wt", "gitdir")):
+            path = os.path.join(into, *link)
+            with io.open(path, encoding="utf-8", newline="") as f:
+                text = f.read()
+            moved = text.replace(source.replace(os.sep, "/"), into.replace(os.sep, "/"))
+            self.assertNotEqual(moved, text, path)
+            with io.open(path, "r+", encoding="utf-8", newline="") as f:  # git hides wt/.git: "w" cannot open it
+                f.write(moved)
+                f.truncate()
+        return start
 
     def put(self, folder, name, text):
         with io.open(os.path.join(folder, name), "w", encoding="utf-8", newline="") as f:
@@ -47,12 +71,38 @@ class DiffBase(BoardBase):
     def out_of(self, folder, *args):
         return subprocess.check_output(["git"] + list(args), cwd=folder).decode("utf-8").strip()
 
+    def two_commits(self, wt):
+        self.put(wt, "a.txt", "one\ntwo\n")
+        self.commit(wt, "c1")
+        self.put(wt, "b.txt", "b\n")
+        self.commit(wt, "c2")
+
+    def copy_two_commits(self):
+        """two_commits(self.wt), copied: only what they add, so what a test did to the repository stays."""
+        def build(folder):
+            self.copy_start(folder)
+            self.two_commits(os.path.join(folder, "wt"))
+        source = template("work_on", build)[0]
+        git, made = os.path.join(self.repo, ".git"), os.path.join(source, "repo", ".git")
+        ref = os.path.join("refs", "heads", "oke", "alpha")
+        with io.open(os.path.join(git, ref), encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), self.start, "the copy is only right on top of the start commit")
+
+        def new_only(a, b):  # git's objects are read-only, and the ones already there are the same
+            if not os.path.exists(b):
+                shutil.copy2(a, b)
+        shutil.copytree(os.path.join(made, "objects"), os.path.join(git, "objects"), copy_function=new_only,
+                        dirs_exist_ok=True)
+        for name in (ref, os.path.join("logs", ref)):
+            shutil.copyfile(os.path.join(made, name), os.path.join(git, name))
+        shutil.copytree(os.path.join(made, "worktrees", "wt"), os.path.join(git, "worktrees", "wt"),
+                        ignore=shutil.ignore_patterns("gitdir"), dirs_exist_ok=True)
+        self.put(self.wt, "a.txt", "one\ntwo\n")
+        self.put(self.wt, "b.txt", "b\n")
+
     def work_on(self):
         """Two commits, then a change, a new file and a deletion not committed."""
-        self.put(self.wt, "a.txt", "one\ntwo\n")
-        self.commit(self.wt, "c1")
-        self.put(self.wt, "b.txt", "b\n")
-        self.commit(self.wt, "c2")
+        self.copy_two_commits()
         self.put(self.wt, "a.txt", "one\ntwo\nthree\n")
         self.put(self.wt, NEW, "n\n")
         os.remove(os.path.join(self.wt, "gone.txt"))
