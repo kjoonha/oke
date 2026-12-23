@@ -83,7 +83,11 @@ def outside_worktree(tool_name, tool_input, root, windows=None):
 
 def _holds(name):
     """Whether a popup of work session `name` is (still) held for the orchestrator."""
-    data = work.load_work()
+    try:
+        data = work.load_work()
+    except work.WorkError as e:  # the switches are unknown: release, keeping an answer already written
+        sys.stderr.write(u"oke hook: %s\n" % e)
+        return False
     return work.any_switch(data, name) and watch.watching(data)
 
 

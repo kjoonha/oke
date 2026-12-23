@@ -314,7 +314,7 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
                         core.write_json_atomic(seen_path(), {"session": session, "seen": seen})
                     said[0] = None
                     say(*lines)
-            except (core.LockError, OSError, ValueError) as e:
+            except (core.LockError, work.WorkError, OSError, ValueError) as e:
                 if said[0] != str(e):
                     say(u"watch: %s (the watch goes on)" % e)
                 said[0] = str(e)

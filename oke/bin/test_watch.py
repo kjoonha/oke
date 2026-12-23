@@ -369,6 +369,29 @@ class TestRun(WatchBase):
         self.assertEqual(lines[1], "a: idle (turn ended)")
         self.assertEqual(len(lines), 3)
 
+    def test_a_broken_work_file_is_one_line_and_the_watch_goes_on(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle")])
+        with open(work.work_path(), "rb") as f:
+            good = f.read()
+
+        def put(content):
+            with open(work.work_path(), "wb") as f:
+                f.write(content)
+        put(b"{")
+        out = io.StringIO()
+        loops = []
+
+        def sleep(_):
+            loops.append(1)
+            if len(loops) == 2:
+                put(good)
+        self.assertEqual(watch.run("s-o", out=out, sleep=sleep, owner_alive=lambda: len(loops) < 3), 0)
+        lines = out.getvalue().splitlines()
+        self.assertIn("work.json", lines[0])
+        self.assertIn("(the watch goes on)", lines[0])
+        self.assertEqual(lines[1], "a: idle (turn ended)")
+
     def test_a_slow_look_does_not_stale_the_heartbeat(self):
         # `claude agents` may take up to its timeout: the heartbeat goes on beside it
         self.session("a")

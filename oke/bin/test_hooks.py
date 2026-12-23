@@ -194,6 +194,23 @@ class TestAsk(HookBase):
             held.close_ask = real
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["answers"][u"어떤 색?"], "Red")
 
+    def test_a_work_file_broken_while_held_releases_and_keeps_a_late_answer(self):
+        env = self.session()
+        real = held.close_ask
+
+        def close(name, ask_id):
+            held.answer_ask(name, ask_id, {"answers": {u"어떤 색?": "Red", "Which toppings?": "Ham"}})
+            return real(name, ask_id)
+
+        def spoil():
+            with open(work.work_path(), "wb") as f:
+                f.write(b"{")
+        held.close_ask = close
+        self.addCleanup(setattr, held, "close_ask", real)
+        self.later(spoil)
+        out = self.quick(hooks.pre_tool_use, self.ask_input(), env)
+        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["answers"][u"어떤 색?"], "Red")
+
     def test_cli_hook_reads_and_writes_utf8(self):
         env = self.session()
         os.environ.update(env)
