@@ -8,6 +8,7 @@ import datetime
 import re
 import time
 
+import core
 import transcript
 import watch
 import work
@@ -42,7 +43,7 @@ def all_entries(since=None):
 
 def _rows():
     try:
-        return watch.agent_rows()
+        return work.agent_rows()
     except work.LookError:
         return []  # what runs is unknown: the record's own session id
 
@@ -61,7 +62,7 @@ def _entries(name, record, rows, read, only=False):
         read.add(sid)
         for m in transcript.messages_from(transcript.find(sid), work.ORCHESTRATOR_NAME):
             if m["at"] is not None:
-                out.append({"at": m["at"], "kind": "message", "about": _line(m["after"], last=True) or None,
+                out.append({"at": m["at"], "kind": "message", "about": core.last_line(m["after"])[:LINE_MAX] or None,
                             "text": m["text"], "release": False})
     return sorted(out, key=lambda e: e["at"])
 
@@ -104,16 +105,10 @@ def _parse_since(word, now):
     return (at if at.timestamp() <= now else datetime.datetime(today.year - 1, *rest)).timestamp()
 
 
-def _line(text, last=False):
-    """The first (`last`: the last) line of `text` that is not blank, cut to LINE_MAX, or ""."""
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    return lines[-1 if last else 0][:LINE_MAX] if lines else u""
-
-
 def _answer(entry):
     if entry["release"]:
         return u"left to you"
-    return _line(work.answer_text(entry))
+    return core.first_line(work.answer_text(entry))[:LINE_MAX]
 
 
 def text(found, cut=None):

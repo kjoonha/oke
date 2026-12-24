@@ -139,6 +139,11 @@ def memo_of(record):
     return record.get("memo") if isinstance(record.get("memo"), str) else None
 
 
+def on_off(on):
+    """A switch as the person reads and types it."""
+    return "on" if on else "off"
+
+
 def switch_of(data, name, which):
     record = (data.get("sessions") or {}).get(name)
     on = record.get(which) if isinstance(record, dict) else None
@@ -233,6 +238,14 @@ def row_live(row):
     return bool(runtime_bg.status_of(row))
 
 
+def agent_rows():
+    """The `claude agents --json --all` rows; LookError when they cannot be had."""
+    try:
+        return [r for r in runtime_bg.BgRuntime().rows() if isinstance(r, dict)]
+    except (runtime_herdr.HerdrError, ValueError) as e:
+        raise LookError("cannot list the sessions: claude agents failed (%s)" % e)
+
+
 def live_sessions():
     """Agents in herdr's shape: herdr's own (inside herdr) and the `claude agents --json --all` rows. LookError
     when either list cannot be had: a session missing from a failed look may well be running."""
@@ -242,12 +255,7 @@ def live_sessions():
             found.extend(runtime_herdr.list_agents())
         except (runtime_herdr.HerdrError, ValueError, AttributeError) as e:
             raise LookError("cannot tell which sessions run: herdr agent list failed (%s)" % e)
-    try:
-        found.extend(runtime_bg.as_agent(row) for row in runtime_bg.BgRuntime().rows()
-                     if isinstance(row, dict) and row_live(row))
-    except (runtime_herdr.HerdrError, ValueError) as e:
-        raise LookError("cannot tell which sessions run: claude agents failed (%s)" % e)
-    return found
+    return found + [runtime_bg.as_agent(row) for row in agent_rows() if row_live(row)]
 
 
 def alive(record, agents=None):
@@ -270,7 +278,7 @@ def orchestrate(env=None):
     sid = env.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
         raise WorkError("run this from inside a Claude Code session")
-    pane = env.get("HERDR_PANE_ID") if env.get("HERDR_ENV") == "1" or env.get("HERDR_PANE_ID") else None
+    pane = env.get("HERDR_PANE_ID") or None
     runtime = "herdr" if pane else "bg"
     with core.locked("work"):
         data = load_work()
@@ -280,7 +288,7 @@ def orchestrate(env=None):
         for n, record in data["sessions"].items():
             if isinstance(record, dict) and record.get("session") == sid:
                 raise WorkError("this session is OKe's work session %s: release it first (oke release %s)" % (n, n))
-        data["orchestrator"] = {"session": sid, "pane": pane or None, "runtime": runtime, "at": _now()}
+        data["orchestrator"] = {"session": sid, "pane": pane, "runtime": runtime, "at": _now()}
         save_work(data)
     return {"orchestrator": data["orchestrator"],
             "sessions": [dict([("name", n)] + [(w, switch_of(data, n, w)) for w in SWITCHES])

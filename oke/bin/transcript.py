@@ -237,9 +237,3 @@ def _seconds(stamp):
         return None
     m = re.match(r"\.(\d+)", stamp[19:])
     return whole + (float("0." + m.group(1)) if m else 0.0)
-
-
-def last_from(path, sender):
-    """(text, time in seconds) of the last message session `sender` sent this session, or (None, None)."""
-    got = read(path, sender)
-    return got["said"], got["said_at"]

@@ -173,10 +173,7 @@ def cmd_diff(args):
 
 def cmd_memo(args):
     if args.file:
-        try:
-            work.set_memo(args.name, read_file(args.file))
-        except (OSError, ValueError) as e:
-            return fail("cannot read %s: %s" % (args.file, e))
+        work.set_memo(args.name, read_file(args.file))
         return 0
     say(work.memo_of(work.get_session(work.load_work(), args.name)) or u"no memo")
     return 0
@@ -212,20 +209,20 @@ def say(text):
 
 
 def read_file(path):
-    """The UTF-8 text of `path`, a BOM (Notepad's) dropped; `-` is stdin, whatever the console's code page."""
-    if path == "-":
-        return sys.stdin.buffer.read().decode("utf-8-sig")
-    with io.open(path, encoding="utf-8-sig") as f:
-        return f.read()
+    """The UTF-8 text of `path`, a BOM (Notepad's) dropped; `-` is stdin, whatever the console's code page.
+    WorkError when it cannot be read."""
+    try:
+        if path == "-":
+            return sys.stdin.buffer.read().decode("utf-8-sig")
+        with io.open(path, encoding="utf-8-sig") as f:
+            return f.read()
+    except (OSError, ValueError) as e:
+        raise work.WorkError("cannot read %s: %s" % (path, e))
 
 
 def fail(text):
     sys.stderr.write(u"oke: %s\n" % text)
     return 1
-
-
-def on_off(on):
-    return "on" if on else "off"
 
 
 def cmd_switch(args):
@@ -240,7 +237,7 @@ def cmd_switch(args):
         else:
             work.get_session(data, name)
             values = [work.switch_of(data, name, w) for w in work.SWITCHES]
-        say(", ".join("%s %s" % (w, on_off(v)) for w, v in zip(work.SWITCHES, values)))
+        say(", ".join("%s %s" % (w, work.on_off(v)) for w, v in zip(work.SWITCHES, values)))
         return 0
     if len(words) != 2:
         return fail("use: switch <name> answer|ship on|off, or switch --default answer|ship on|off")
@@ -279,7 +276,7 @@ def cmd_sessions(args):
     if not rows:
         say("no work sessions")
     for r in rows:
-        say("%s  answer %s  ship %s  %s  %s" % (r["name"], on_off(r["answer"]), on_off(r["ship"]),
+        say("%s  answer %s  ship %s  %s  %s" % (r["name"], work.on_off(r["answer"]), work.on_off(r["ship"]),
                                                    {True: "running", False: "stopped", None: "unknown"}[r["alive"]],
                                                    r["request"] or ""))
     return 0
@@ -292,10 +289,7 @@ def cmd_hook(args):
 def cmd_start(args):
     request = args.request
     if args.request_file:
-        try:
-            request = read_file(args.request_file)
-        except (OSError, ValueError) as e:
-            return fail("cannot read %s: %s" % (args.request_file, e))
+        request = read_file(args.request_file)
     record = launch.start(args.name, request, path=args.path, worktree=args.worktree,
                           answer=None if args.answer is None else args.answer == "on",
                           ship=None if args.ship is None else args.ship == "on")
@@ -306,10 +300,7 @@ def cmd_start(args):
 def cmd_adopt(args):
     note = args.note
     if args.note_file:
-        try:
-            note = read_file(args.note_file)
-        except (OSError, ValueError) as e:
-            return fail("cannot read %s: %s" % (args.note_file, e))
+        note = read_file(args.note_file)
     got = adopt.adopt(args.name, note)
     if args.json:
         say(json.dumps(got, ensure_ascii=False))

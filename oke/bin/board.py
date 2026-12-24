@@ -10,6 +10,7 @@ import os
 import time
 
 import config
+import core
 import diff
 import held
 import runtime_herdr
@@ -18,18 +19,6 @@ import watch
 import work
 
 LINE_MAX = 80
-
-
-def _first_line(text):
-    for line in (text or u"").splitlines():
-        if line.strip():
-            return line.strip()[:LINE_MAX]
-    return u""
-
-
-def _last_line(text):
-    lines = [l.strip() for l in (text or u"").splitlines() if l.strip()]
-    return lines[-1][:LINE_MAX] if lines else u""
 
 
 def _ago(at, now):
@@ -48,7 +37,7 @@ def _held_line(ask):
 def _answer_line(e):
     """One line on the log entry of an answer to a held popup; one from before the log said what it was about
     (no `about`) names the answer alone."""
-    about, text = e.get("about"), _first_line(work.answer_text(e))
+    about, text = e.get("about"), core.first_line(work.answer_text(e))[:LINE_MAX]
     if e.get("release"):
         return u"left to you: %s" % about if about else u"released a held popup to you"
     if not about:
@@ -72,7 +61,7 @@ def _orchestrator_said(name, record, sent, sent_at):
     answered_at, answered = _last_answer(name, record)
     if answered is not None and (sent is None or (sent_at or 0) <= answered_at):
         return answered, float(answered_at)
-    return (_first_line(sent), float(sent_at) if sent_at is not None else None) if sent is not None else (None, None)
+    return (core.first_line(sent)[:LINE_MAX], float(sent_at) if sent_at is not None else None) if sent is not None else (None, None)
 
 
 def _group(data, name, status, asks, message=u""):
@@ -97,7 +86,7 @@ UNKNOWN = object()  # in place of the rows: the sessions could not be listed
 
 def _look():
     try:
-        return watch.agent_rows()
+        return work.agent_rows()
     except work.LookError:
         return UNKNOWN
 
@@ -131,7 +120,7 @@ def _row(data, name, rows):
     if undelivered and status != "stopped":
         group = "needs_you"
     return {"name": name, "state": status, "group": group, "waiting_for": waiting, "message": message,
-            "line": u"request not delivered" if undelivered else _last_line(message), "held": _held_line(asks[0]) if asks else None,
+            "line": u"request not delivered" if undelivered else core.last_line(message)[:LINE_MAX], "held": _held_line(asks[0]) if asks else None,
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
             "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
@@ -195,15 +184,11 @@ def band(session_id):
     return out
 
 
-def _on_off(on):
-    return "on" if on else "off"
-
-
 def text(b):
     h = b["header"]
     out = [u"orchestrator: %s (%s)   new sessions: answer %s, ship %s" % (
         h["orchestrator"], "watching" if h["watching"] else "not watching",
-        _on_off(h["defaults"]["answer"]), _on_off(h["defaults"]["ship"]))]
+        work.on_off(h["defaults"]["answer"]), work.on_off(h["defaults"]["ship"]))]
     if not b["rows"]:
         out.append(u"no work sessions")
     closed = [r["name"] for r in b["rows"] if r["group"] == "done"]
@@ -218,7 +203,7 @@ def text(b):
             extra += u"  [held: %s]" % r["held"]
         if r["orchestrator_said"]:
             extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
-        out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, _on_off(r["answer"]), _on_off(r["ship"]),
+        out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, work.on_off(r["answer"]), work.on_off(r["ship"]),
                                                       extra))
         if r["memo"]:
             out.append(u"    memo: " + r["memo"].replace(u"\n", u"\n" + u" " * 10))

@@ -106,15 +106,16 @@ class TestTranscript(WorkBase):
             peer("oke-orchestrator", u"계속해.", "2026-12-16T02:05:00.000Z"),
             assistant("m1", text("ok")),
         ])
-        body, at = transcript.last_from(path, "oke-orchestrator")
+        got = transcript.read(path, "oke-orchestrator")
+        body, at = got["said"], got["said_at"]
         self.assertEqual(body, u"계속해.")
         self.assertAlmostEqual(at, 1797386700.0, delta=1)
-        self.assertEqual(transcript.last_from(path, "nobody"), (None, None))
-        self.assertEqual(transcript.last_from(None, "oke-orchestrator"), (None, None))
+        self.assertIsNone(transcript.read(path, "nobody")["said"])
+        self.assertIsNone(transcript.read(None, "oke-orchestrator")["said"])
 
     def test_times_keep_their_fraction(self):
         path = self.write("s-1", [peer("oke-orchestrator", "a", "2026-12-16T02:05:00.250Z")])
-        self.assertAlmostEqual(transcript.last_from(path, "oke-orchestrator")[1] % 1, 0.25, places=3)
+        self.assertAlmostEqual(transcript.read(path, "oke-orchestrator")["said_at"] % 1, 0.25, places=3)
 
     def test_a_long_transcript_is_read_from_its_end(self):
         early = [assistant("m%d" % i, text("x" * 2000)) for i in range(2000)]  # some 4 MB

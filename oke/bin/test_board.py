@@ -340,12 +340,12 @@ class TestBand(BoardBase):
 
         def boom(*args, **kwargs):
             raise AssertionError("band listed the agents")
-        real, watch.agent_rows = watch.agent_rows, boom
+        real, work.agent_rows = work.agent_rows, boom
         try:
             self.assertEqual(board.band("s-a")["state"], "watching")
             self.assertEqual(board.band("s-o")["role"], "orchestrator")
         finally:
-            watch.agent_rows = real
+            work.agent_rows = real
 
     def test_band_cli(self):
         self.session("a")

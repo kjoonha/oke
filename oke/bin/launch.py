@@ -176,10 +176,6 @@ def start_commit(folder, base):
     return None
 
 
-def real(path):
-    return runtime_herdr.norm_path(path)
-
-
 def taken(data, name):
     if name in data["sessions"]:
         return True
@@ -234,13 +230,15 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     place = None
     had = {}  # what was there before this start: its branch, a checkout of it
 
-    started = [False]
+    started = False
     made_dirs = []  # folders this start's worktree brought with it
 
     def roll_back():
-        """Undo what this start made, so the same name can be tried again."""
+        """Undo what this start made, so the same name can be tried again. Returns what the error is to say of it: what
+        could not be undone, or ""."""
+        failed = []
         try:
-            if started[0]:
+            if started:
                 stop_and_wait(rt, name)  # a process left in the worktree would keep Windows from removing it
             tree = wt
             if tree is None and "checkout" in had:  # worktree_create failed: it may have made the worktree by then
@@ -253,13 +251,13 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                             rt.worktree_close(wid)
                         if tree.get("spare") and hasattr(rt, "close_spare"):
                             rt.close_spare(tree["spare"], top)
-                    except (HerdrError, OSError, ValueError):
-                        pass
+                    except (HerdrError, OSError, ValueError) as e:
+                        failed.append("its tab was not closed (%s)" % e)
                     if not had["checkout"]:  # a checkout this start reused is the user's: it stays
                         try:
                             runtime_herdr.git_worktree_remove(tree["path"], top)
-                        except (HerdrError, OSError):
-                            pass
+                        except (HerdrError, OSError) as e:
+                            failed.append("its worktree %s was not removed (%s)" % (tree["path"], e))
                         runtime_bg.remove_empty(made_dirs)
                 # only a branch this start made, and never one still checked out somewhere
                 if not had["branch"] and not any(on == tree["branch"] for _, on in runtime_herdr.worktree_list(top)):
@@ -267,8 +265,9 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             elif place and hasattr(rt, "close"):
                 try:
                     rt.close(place)
-                except (HerdrError, OSError, ValueError):
-                    pass
+                except (HerdrError, OSError, ValueError) as e:
+                    if getattr(e, "code", None) != "pane_not_found":  # stop_and_wait closed it already
+                        failed.append("its tab was not closed (%s)" % e)
             with core.locked("work"):
                 data = work.load_work()
                 mine = (data["sessions"].get(name) or {}).get("start") == token
@@ -282,8 +281,9 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                         os.remove(os.path.join(sdir, left))
                 if os.path.isdir(sdir) and not os.listdir(sdir):
                     os.rmdir(sdir)  # not empty: the log of an earlier session of this name, which stays
-        except Exception:
-            pass
+        except Exception as e:
+            failed.append("the name may still be taken (%s): `oke release %s` frees it" % (e, name))
+        return ". Cleaning up after it: " + "; ".join(failed) if failed else ""
 
     try:
         if worktree == "new" or (worktree == "auto" and top):
@@ -318,7 +318,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         load, switched_off = plugin_load(core.plugin_root(), cwd)
         # the orchestrator's messages are taken without a person's say, whatever the two sessions' permission modes
         # (a mode-class mismatch holds every peer message for a person otherwise)
-        session_settings = {"env": {"OKE_WORK": name, "OKE_HOME": home}, "crossSessionInbound": "accept"}
+        session_settings = dict(rt.settings, env={"OKE_WORK": name, "OKE_HOME": home}, crossSessionInbound="accept")
         if switched_off:
             session_settings["enabledPlugins"] = switched_off
         files.write_text_atomic(settings, json.dumps(session_settings, ensure_ascii=False, indent=2))
@@ -330,17 +330,15 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             argv += ["--permission-mode", mode]
         prompt = first_prompt(request, cwd, wt, sub)
     except Exception as e:
-        roll_back()
-        if isinstance(e, work.WorkError):
-            raise
-        raise work.WorkError("could not prepare %s: %s" % (name, e))
+        failed = roll_back()
+        raise work.WorkError((str(e) if isinstance(e, work.WorkError) else "could not prepare %s: %s" % (name, e)) + failed)
 
     box = {}
 
     def trusted():
         """The trust dialog is answered only when the pane sits in the session's own folder."""
         try:
-            return real(rt.place_cwd(place)) == real(cwd)
+            return runtime_herdr.norm_path(rt.place_cwd(place)) == runtime_herdr.norm_path(cwd)
         except (ValueError, HerdrError, TypeError, OSError):
             return False
 
@@ -373,7 +371,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                      u"%s" % (name, place, u"\n".join(shown), later))
 
     try:
-        started[0] = True
+        started = True
         try:
             got = rt.start(name, place, argv, prompt, trusted, save)
         except runtime_herdr.NotDelivered as e:
@@ -384,10 +382,8 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     except _Kept as e:
         raise work.WorkError(str(e))
     except Exception as e:
-        roll_back()
-        if isinstance(e, work.WorkError):
-            raise
-        raise work.WorkError("%s did not start: %s" % (name, e))
+        failed = roll_back()
+        raise work.WorkError((str(e) if isinstance(e, work.WorkError) else "%s did not start: %s" % (name, e)) + failed)
     return box["record"]
 
 
@@ -452,11 +448,8 @@ def find_live(record):
     """The running agent of `record`, or None; LookError when the live sessions cannot be listed. An adopted
     background session is known by its session id only: OKe did not name it, and a close removes what it finds."""
     if adopted_background(record):
-        try:
-            agents = runtime_bg.BgRuntime().agents()
-        except (HerdrError, ValueError) as e:
-            raise work.LookError("cannot tell which sessions run: claude agents failed (%s)" % e)
-        return next((a for a in agents if runtime_herdr.session_of(a) == record.get("session")), None)
+        return next((runtime_bg.as_agent(r) for r in work.agent_rows()
+                     if runtime_bg.status_of(r) and r.get("sessionId") == record.get("session")), None)
     for agent in work.live_sessions():
         if work.same_agent(record, agent):
             return agent

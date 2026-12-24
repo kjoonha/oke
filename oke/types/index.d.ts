@@ -78,7 +78,7 @@ export type BandInfo = {
   size: 'small' | 'medium' | 'large' | 'off'
   /** Who the band shows (`band_mascot`): one of hooks/band.ts's MASCOTS. */
   mascot: string
-  /** The colors of the board and of the band's line (`theme`): one of hooks/theme.ts's THEMES. */
+  /** The colors of the board and of the band's line (`theme`): one of hooks/theme.ts's ThemeName. */
   theme: string
 }
 
