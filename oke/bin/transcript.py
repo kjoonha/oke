@@ -162,11 +162,17 @@ def messages_from(path, sender):
     return out
 
 
+def _interruption(entry):
+    """Whether `entry` marks that the person interrupted the session."""
+    return entry.get("type") == "user" and any(t.lstrip().startswith(INTERRUPTED) for t in _texts(entry))
+
+
 def read(path, sender=None):
     """One pass from the end of the transcript: {"message": the text of the session's last assistant message that
     has any, its text blocks joined as written; "said", "said_at": the last message `sender` sent this session and
-    its time (seconds), or None}."""
-    out = {"message": u"", "said": None, "said_at": None}
+    its time (seconds), or None; "stopped_at": when the session stopped: the time of its last assistant entry (text
+    or tool call), or of a later interruption by the person, or None}."""
+    out = {"message": u"", "said": None, "said_at": None, "stopped_at": None}
     mid, parts, message_done = None, [], False
     for e in backwards(path, PEER_SCAN_MAX if sender else None):
         if not message_done and e.get("type") == "assistant":
@@ -180,6 +186,8 @@ def read(path, sender=None):
                     parts.extend(reversed(_texts(e)))
                 else:
                     message_done = True
+        if out["stopped_at"] is None and (e.get("type") == "assistant" or _interruption(e)):
+            out["stopped_at"] = _seconds(e.get("timestamp"))
         said = _peer_message(e, sender) if sender and out["said"] is None else None
         if said is not None:
             out["said"], out["said_at"] = said, _seconds(e.get("timestamp"))

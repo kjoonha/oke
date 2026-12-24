@@ -67,6 +67,25 @@ class TestTranscript(WorkBase):
         self.assertEqual(transcript.last_message(None), u"")
         self.assertEqual(transcript.last_message(self.path("missing.jsonl")), u"")
 
+    def test_stopped_at_is_the_last_assistant_entry(self):
+        def at(entry, minute):
+            return dict(entry, timestamp="2026-12-16T02:%02d:00.000Z" % minute)
+
+        def user(content):
+            return {"type": "user", "isSidechain": False, "message": {"role": "user", "content": content}}
+
+        base = 1797386400.0  # 2026-12-16T02:00:00Z
+        said = [at(assistant("m1", text("done?")), 1),
+                at(assistant("m1", {"type": "tool_use", "name": "Bash", "input": {}}), 2)]
+        later = [at(user([{"type": "tool_result", "content": "ok"}]), 3),
+                 at(user("<command-name>/model</command-name>"), 4),
+                 at(assistant("m2", text("a subagent"), isSidechain=True), 5)]
+        self.assertEqual(transcript.read(self.write("s-1", said + later))["stopped_at"], base + 120)
+        stop = at(user([text("[Request interrupted by user]")]), 6)
+        self.assertEqual(transcript.read(self.write("s-2", said + [stop]))["stopped_at"], base + 360)
+        self.assertIsNone(transcript.read(self.write("s-3", [at(user("hi"), 1)]))["stopped_at"])
+        self.assertIsNone(transcript.read(None)["stopped_at"])
+
     def test_the_last_message_from_a_peer(self):
         path = self.write("s-1", [
             peer("oke-orchestrator", "Approved.", "2026-12-16T02:01:00.000Z"),
