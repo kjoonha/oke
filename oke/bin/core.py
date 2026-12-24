@@ -70,6 +70,21 @@ def read_json(path, default):
         return default
 
 
+def text_lines(text):
+    """The lines of `text` that are not blank, stripped; [] when it is no text."""
+    return [l.strip() for l in text.splitlines() if l.strip()] if isinstance(text, str) else []
+
+
+def first_line(text):
+    """The first line of `text` that is not blank, or ""."""
+    return (text_lines(text) or [u""])[0]
+
+
+def last_line(text):
+    """The last line of `text` that is not blank, or ""."""
+    return (text_lines(text) or [u""])[-1]
+
+
 class LockError(Exception):
     pass
 

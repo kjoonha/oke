@@ -368,14 +368,14 @@ def leave(name):
     except work.LookError:
         row = None
     message = transcript.last_message(transcript.find(session_id(record, row)))
-    lines = [l.strip() for l in message.splitlines() if l.strip()]
-    if not lines:
+    asked = core.last_line(message)
+    if not asked:
         raise work.WorkError("%s has said nothing yet" % name)
     with core.locked("work"):
         data = work.load_work()
         work.get_session(data, name)["left"] = digest(message)
         work.save_work(data)
-    work.log_event(name, {"at": time.time(), "kind": "message", "about": lines[-1], "text": u"", "release": True})
+    work.log_event(name, {"at": time.time(), "kind": "message", "about": asked, "text": u"", "release": True})
 
 
 def look(name):
@@ -387,7 +387,7 @@ def look(name):
         shown = state_line(status_of(row))
     except work.LookError:
         row, shown = None, u"unknown"
-    switches = u", ".join(u"%s %s" % (w, "on" if work.switch_of(data, name, w) else "off") for w in work.SWITCHES)
+    switches = u", ".join(u"%s %s" % (w, work.on_off(work.switch_of(data, name, w))) for w in work.SWITCHES)
     lines = [u"%s: %s   %s" % (name, shown, switches)]
     if record.get("runtime") == "bg" and status_of(row) is not None:  # no tab of its own: the way in, for the user
         way = record.get("agent") or name

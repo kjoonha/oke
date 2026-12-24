@@ -225,10 +225,6 @@ def fail(text):
     return 1
 
 
-def on_off(on):
-    return "on" if on else "off"
-
-
 def cmd_switch(args):
     words = list(args.words)
     name = None if args.default else (words.pop(0) if words else None)
@@ -241,7 +237,7 @@ def cmd_switch(args):
         else:
             work.get_session(data, name)
             values = [work.switch_of(data, name, w) for w in work.SWITCHES]
-        say(", ".join("%s %s" % (w, on_off(v)) for w, v in zip(work.SWITCHES, values)))
+        say(", ".join("%s %s" % (w, work.on_off(v)) for w, v in zip(work.SWITCHES, values)))
         return 0
     if len(words) != 2:
         return fail("use: switch <name> answer|ship on|off, or switch --default answer|ship on|off")
@@ -280,7 +276,7 @@ def cmd_sessions(args):
     if not rows:
         say("no work sessions")
     for r in rows:
-        say("%s  answer %s  ship %s  %s  %s" % (r["name"], on_off(r["answer"]), on_off(r["ship"]),
+        say("%s  answer %s  ship %s  %s  %s" % (r["name"], work.on_off(r["answer"]), work.on_off(r["ship"]),
                                                    {True: "running", False: "stopped", None: "unknown"}[r["alive"]],
                                                    r["request"] or ""))
     return 0

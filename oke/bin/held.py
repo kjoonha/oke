@@ -60,12 +60,6 @@ ABOUT_MAX = 200
 PERMISSION_SUBJECT = ("command", "file_path", "notebook_path", "url", "path", "pattern")
 
 
-def _first_line(text):
-    """The first line of `text` that is not blank, or ""."""
-    lines = text.splitlines() if isinstance(text, str) else []
-    return next((l.strip() for l in lines if l.strip()), u"")
-
-
 def subjects(ask):
     """What the ask is about: a permission's tool and what it would run or touch, in one line; a question's
     questions, one line each."""
@@ -73,10 +67,10 @@ def subjects(ask):
     if ask.get("kind") == "permission":
         tool = payload.get("tool_name") or "a tool"
         given = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        what = next((l for l in (_first_line(given.get(k)) for k in PERMISSION_SUBJECT) if l), None)
+        what = next((l for l in (core.first_line(given.get(k)) for k in PERMISSION_SUBJECT) if l), None)
         return [u"%s: %s" % (tool, what) if what else u"%s wants permission" % tool]
     questions = payload.get("questions") if isinstance(payload.get("questions"), list) else []
-    lines = [_first_line(q.get("question")) for q in questions if isinstance(q, dict)]
+    lines = [core.first_line(q.get("question")) for q in questions if isinstance(q, dict)]
     return [l for l in lines if l] or [u"a question"]
 
 

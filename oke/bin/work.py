@@ -139,6 +139,11 @@ def memo_of(record):
     return record.get("memo") if isinstance(record.get("memo"), str) else None
 
 
+def on_off(on):
+    """A switch as the person reads and types it."""
+    return "on" if on else "off"
+
+
 def switch_of(data, name, which):
     record = (data.get("sessions") or {}).get(name)
     on = record.get(which) if isinstance(record, dict) else None
