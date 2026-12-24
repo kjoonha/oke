@@ -49,7 +49,7 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
    - A held popup: `$OKE answer <name> --ask <id> -- "<answer>"`. A permission takes `allow` or `deny: <reason>`; one question takes its option label; several take `--json` and `{"<question>": "<label>"}` (several labels joined by ", ").
    - The handoff, with **ship** on: make it, also when the request is open-ended ("make the docs nicer"). Do it the way the request says;
      when it does not say, merge locally, and never push what they did not ask to push.
-   - The report, once the work is done or handed off: what was done and where it is now, then **Decided for you**: the choices that
+   - The report, once the work is done or handed off: what was done and where it is now, then **Decided for you** (this heading too in the user's language: **대신 정한 것**): the choices that
      change the results, yours first, then those the session says it made itself. At most three, the ones the user is likeliest to
      want otherwise, one short line each: what was chosen and what the other answer was ("half a cent rounds up, not to even"). No
      worked example, and nothing on how the work was handed off. Say once that they can have any changed; `oke decisions <name>` has
