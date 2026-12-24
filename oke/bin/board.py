@@ -3,9 +3,11 @@
 A row shows what is there, judged by nothing else: the state and what it waits for as `claude agents` reports it
 (busy, idle, waiting; stopped when the session does not run; unknown when the sessions cannot be listed), the
 session's last message as it is (from its transcript), a held popup, the two switches, the orchestrator's last
-message to it (a message it sent, or an answer to a held popup, whichever came last) and how to go to it.
+message to it (a message it sent, or an answer to a held popup, whichever came last) and how to go to it. A row that
+needs the person also says since when (its transcript).
 """
 import os
+import time
 
 import config
 import diff
@@ -28,6 +30,15 @@ def _first_line(text):
 def _last_line(text):
     lines = [l.strip() for l in (text or u"").splitlines() if l.strip()]
     return lines[-1][:LINE_MAX] if lines else u""
+
+
+def _ago(at, now):
+    """How long ago `at` was, from `now` (both seconds since the epoch): 12s, 4m, 3h, 2d, as the pane writes it."""
+    s = int(max(0.0, now - at) + 0.5)
+    for unit, size in ((u"d", 86400), (u"h", 3600), (u"m", 60)):
+        if s >= size:
+            return u"%d%s" % (s // size, unit)
+    return u"%ds" % s
 
 
 def _held_line(ask):
@@ -124,6 +135,7 @@ def _row(data, name, rows):
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
             "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
+            "waiting_since": got["stopped_at"] if group == "needs_you" and not undelivered else None,
             "memo": work.memo_of(record), "diff": diff.available(record)}
 
 
@@ -200,6 +212,8 @@ def text(b):
             continue
         state = r["state"] + (u" (%s)" % r["waiting_for"] if r["waiting_for"] else u"")
         extra = u""
+        if r["waiting_since"] is not None:
+            extra += u"  waiting %s" % _ago(r["waiting_since"], time.time())
         if r["held"]:
             extra += u"  [held: %s]" % r["held"]
         if r["orchestrator_said"]:

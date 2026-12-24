@@ -4,6 +4,7 @@ import os
 import re
 import time
 import unittest
+from unittest import mock
 
 import adopt
 import board
@@ -126,6 +127,26 @@ class TestRows(BoardBase):
         self.assertIsNone(self.one("beta")["said_at"])
 
 
+    def test_how_long_it_has_waited_for_you(self):
+        said = [assistant("m1", text(u"Merge?"))]  # 2026-12-16T02:00:00Z
+        self.session("a", "idle", entries=said)
+        self.session("b", "busy", entries=said)
+        self.session("c", None, entries=said)
+        self.session("d", "idle")
+        self.session("e", "waiting", "permission prompt", entries=said)
+        got = dict((r["name"], r["waiting_since"]) for r in board.rows())
+        self.assertEqual(got, {"a": 1797386400.0, "b": None, "c": None, "d": None, "e": 1797386400.0})
+        self.orchestrate()
+        work.set_switch("a", "answer", True)
+        self.assertIsNone(self.one("a")["waiting_since"])  # the orchestrator's turn
+
+    def test_the_text_says_how_long(self):
+        self.session("a", "idle", entries=[assistant("m1", text(u"Merge?"))])
+        for later, said in ((12, "12s"), (4 * 60 + 5, "4m"), (3 * 3600, "3h"), (2 * 86400, "2d"), (-30, "0s")):
+            with mock.patch("board.time.time", return_value=1797386400.0 + later):
+                self.assertIn(u"ship off  waiting %s" % said, board.text(board.board()))
+
+
 class TestUndelivered(BoardBase):
     def test_needs_you_while_it_waits_at_a_dialog(self):
         # claude agents does not list it yet; herdr does
@@ -202,7 +223,7 @@ class TestHeader(BoardBase):
         self.assertEqual(self.cli("board"), 0)
         self.assertIn("orchestrator: none (not watching)   new sessions: answer off, ship off", self.out)
         # the last message as it is, every line
-        self.assertIn("alpha  idle  answer on  ship off\n    Design written.\n    \n    Shall I?", self.out)
+        self.assertRegex(self.out, "alpha  idle  answer on  ship off  waiting \\d+[smhd]\n    Design written.\n    \n    Shall I\\?")
 
 
     def test_a_question_left_to_the_person_needs_them_until_it_says_more(self):
