@@ -147,16 +147,14 @@ async function isOrchestrator($: any): Promise<boolean | null> {
   }
 }
 
-/** Take the orchestrator's name while registered; give it up once another session is. A rename lands once the
- * session is idle: one asked for and not landed yet is not asked again. */
-async function nameSession($: any, orchestrator: boolean): Promise<void> {
-  if (!where || orchestrator === await read($, named)) return
-  const want = orchestrator ? where.orchestrator_name : where.former_name
+/** Rename this session to `want`, then run `landed`. A rename lands once the session is idle: one asked for and not
+ * landed yet is not asked again. */
+async function rename($: any, want: string, landed: () => Promise<unknown>): Promise<void> {
   if (issued === want) return
   issued = want
   try {
     await $.command.run({ command: 'rename', args: want })
-    await update($, named, () => orchestrator)
+    await landed()
   } catch {
     // the session ends, or refused: the next tick asks again
   } finally {
@@ -164,22 +162,19 @@ async function nameSession($: any, orchestrator: boolean): Promise<void> {
   }
 }
 
+/** Take the orchestrator's name while registered; give it up once another session is. */
+async function nameSession($: any, orchestrator: boolean): Promise<void> {
+  if (!where || orchestrator === await read($, named)) return
+  await rename($, orchestrator ? where.orchestrator_name : where.former_name, () => update($, named, () => orchestrator))
+}
+
 /** An adopted work session takes the name OKe gave it, once for each adoption (the record's `started` tells them
- * apart: since the last, it may have been renamed, as the orchestrator or with /rename): as `nameSession`, one rename
- * pending at a time. */
+ * apart: since the last, it may have been renamed, as the orchestrator or with /rename). */
 async function nameWork($: any, info: BandInfo | null): Promise<void> {
   const want = info?.role === 'work' && info.adopted ? info.name : null
   const adoption = `${want} ${info?.started ?? ''}`
-  if (!want || adoption === await read($, workName) || issued === want) return
-  issued = want
-  try {
-    await $.command.run({ command: 'rename', args: want })
-    await update($, workName, () => adoption)
-  } catch {
-    // the session ends, or refused: the next tick asks again
-  } finally {
-    if (issued === want) issued = null
-  }
+  if (!want || adoption === await read($, workName)) return
+  await rename($, want, () => update($, workName, () => adoption))
 }
 
 /** Ask `oke band --json` for this session's band into the atom; while the last answer was no OKe session, only at
