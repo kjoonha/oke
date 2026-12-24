@@ -1244,6 +1244,9 @@ MCP = (u"%s\n  2 new MCP servers found in this project\n  Select any you wish to
        u"    [\u2714] repro-b\n       Enable selected\n\n  space to select \u00b7 esc to reject all\n" % RULE)
 TRUST = (u"%s\n Trust this folder?\n\n \u276f No, exit\n   Yes, I trust this folder\n\n"
          u" enter to confirm \u00b7 esc to cancel\n" % RULE)
+# in a worktree of a repository not trusted yet (2.1.358)
+TRUST_REPO = (u"%s\n Trust this repository?\n /r\n Opened from /w/r/oke-a\n\n \u276f No, exit\n"
+              u"   Yes, I trust this repository\n\n enter to confirm \u00b7 esc to cancel\n" % RULE)
 
 
 class TestNotDelivered(LaunchBase):
@@ -1356,6 +1359,25 @@ class TestHerdrPrompt(LaunchBase):
         self.transcript(u"do it")
         self.run_start([u"", INPUT])
         self.typed_once()
+
+    def test_the_trust_dialog_of_a_folder_and_of_a_worktrees_repository_are_answered(self):
+        self.transcript(u"do it")
+        for code in ("agent_not_ready", "timeout"):
+            for dialog in (TRUST, TRUST_REPO):
+                with self.subTest(code=code, dialog=dialog):
+                    if os.path.exists(self.herdr_dir):
+                        shutil.rmtree(self.herdr_dir)
+                    os.makedirs(self.herdr_dir)
+                    start = [{"stderr": json.dumps({"error": {"code": code, "message": "x"}}), "exit": 1}]
+                    # a timeout is looked at once more: is it the trust dialog
+                    self.run_start([dialog] * (2 if code == "timeout" else 1) + [INPUT], start=start, trusted=True)
+                    self.assertEqual([c[3:] for c in self.calls("agent", "send-keys")], [["down", "enter"]])
+                    self.assertEqual(len(self.calls("agent", "prompt")), 1)
+
+    def test_the_trust_dialog_of_a_repository_not_the_sessions_is_not_answered(self):
+        blocked = [{"stderr": json.dumps({"error": {"code": "agent_not_ready", "message": "blocked"}}), "exit": 1}]
+        self.assertIn("Trust this repository", self.not_delivered([TRUST_REPO], start=blocked, trusted=False))
+        self.assertEqual(self.calls("agent", "send-keys") + self.calls("agent", "prompt"), [])
 
     def test_a_dialog_after_the_trust_dialog_stays_the_users(self):
         blocked = [{"stderr": json.dumps({"error": {"code": "agent_not_ready", "message": "blocked"}}), "exit": 1}]

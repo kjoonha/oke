@@ -91,7 +91,8 @@ def herdr_text(*args):
     return out
 
 
-TRUST_MARKER = "trust this folder"
+# claude names the repository in a worktree of one not trusted yet (seen live, 2.1.358)
+TRUST_MARKERS = ("trust this folder", "trust this repository")
 DIALOG_TRIES = 5
 DIALOG_POLL = 1.0
 TAKEN_TRIES = 24  # looks, TAKEN_POLL apart, for the first prompt in the transcript before it counts as not delivered
@@ -215,17 +216,21 @@ def taken(claude_args, prompt):
     return any(start in "".join(t.split()) for t in transcript.typed_messages(transcript.find(sid)))
 
 
+def shows_trust(screen):
+    return any(marker in screen.lower() for marker in TRUST_MARKERS)
+
+
 def at_trust_dialog(agent):
-    """Whether the agent's screen shows the folder-trust dialog (False when it cannot be read)."""
+    """Whether the agent's screen shows the trust dialog (False when it cannot be read)."""
     try:
-        return TRUST_MARKER in herdr_text("agent", "read", agent, "--source", "visible", "--lines", "40").lower()
+        return shows_trust(herdr_text("agent", "read", agent, "--source", "visible", "--lines", "40"))
     except HerdrError:
         return False
 
 
 def startup_keys(screen, trusted):
     """Keys for a startup screen OKe may answer, or None."""
-    if TRUST_MARKER in screen.lower() and trusted():
+    if shows_trust(screen) and trusted():
         return ["down", "enter"]  # claude preselects "No, exit"
     return None
 
