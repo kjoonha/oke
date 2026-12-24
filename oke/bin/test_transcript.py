@@ -140,7 +140,8 @@ class TestTranscript(WorkBase):
         self.assertEqual(got["message"], "part one\n\npart two")
         self.assertEqual(got["said"], "Approved.")
         self.assertIsNotNone(got["said_at"])
-        self.assertEqual(transcript.read(None, "x"), {"message": u"", "said": None, "said_at": None})
+        self.assertEqual(transcript.read(None, "x"),
+                         {"message": u"", "said": None, "said_at": None, "stopped_at": None})
 
 def human(content, **extra):
     e = {"type": "user", "isSidechain": False, "origin": {"kind": "human"},
