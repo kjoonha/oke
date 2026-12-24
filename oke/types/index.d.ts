@@ -2,11 +2,12 @@
 export type BoardRow = {
   name: string
   /** As `claude agents` reports it: busy, idle, waiting; stopped when the session does not run; unknown when OKe
-   * could not list the sessions. */
-  state: 'busy' | 'idle' | 'waiting' | 'stopped' | 'unknown'
+   * could not list the sessions; queued when it has yet to start (`oke start --after`). */
+  state: 'busy' | 'idle' | 'waiting' | 'stopped' | 'unknown' | 'queued'
   /** Whose turn it is: needs_you (only the person will answer), orchestrator (a switch is on, the orchestrator
-   * watches and the session waits on it), working (busy), done (not running). The board groups by it. */
-  group: 'needs_you' | 'orchestrator' | 'working' | 'done'
+   * watches and the session waits on it), working (busy), queued (it starts once
+   * another's work is merged), done (not running). The board groups by it. */
+  group: 'needs_you' | 'orchestrator' | 'working' | 'queued' | 'done'
   /** What a waiting session waits for, as `claude agents` says it ("permission prompt", "input needed"...). */
   waiting_for: string | null
   /** The session's last message as it is (its transcript). */
@@ -33,6 +34,10 @@ export type BoardRow = {
   memo: string | null
   /** Whether `oke diff` can show what the session changed: OKe started it, in a git repository. */
   diff: boolean
+  /** The other sessions that changed the same files, and which (20 at most). */
+  overlaps: { name: string; files: string[] }[]
+  /** Tokens it used: written, read, and read from the cache; null when none. */
+  usage: { out: number; in: number; cached: number } | null
 }
 
 /** One file of `oke diff <name> --json` (bin/diff.py). */

@@ -72,6 +72,15 @@ In herdr-app, a session's tab does not take the focus, and it keeps running when
 
 When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr or herdr-app tab has its pane closed, and an adopted background session (`claude --bg`) is stopped and removed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
 
+### One after another
+
+"Once login-fix is merged, add the audit log in a separate session." The orchestrator queues it (`oke start audit-log --after login-fix`): nothing runs yet, and the board lists it under **WAITING FOR ANOTHER**. When all of login-fix's commits are in its local base branch, the orchestrator starts it, from that branch, so it builds on the merged work.
+
+- It needs an orchestrator that watches. login-fix must have a worktree OKe made: of an adopted session, or one outside git, OKe cannot tell when it is merged.
+- A squash merge, or a PR merged on the remote that you have not pulled, is not seen. Say "start audit-log now" (`oke start audit-log --now`); it works at any time.
+- If login-fix ends or is released without its merge, audit-log does not start by itself: the board moves it to **NEEDS YOU**. Start it now, or drop it with `oke release audit-log`.
+- A start that fails puts it back, under **NEEDS YOU**; the orchestrator does not try again by itself.
+
 ## Handing over a running session
 
 You may already be partway through work in a session you opened yourself, in a plain terminal, a herdr or herdr-app tab or the background (`claude --bg`). To have the orchestrator watch it, type this in that session:
@@ -157,11 +166,16 @@ A session released before this existed shows only its popup answers.
 - **NEEDS YOU**: the session waits and only you will answer it. Its switches are off, or its question is one that is always yours, or no orchestrator is watching, or the orchestrator did not answer in time. A session whose request `oke start` could not deliver is here too (its line says `request not delivered`).
 - **FOR THE ORCHESTRATOR**: the session waits, but a switch is on and the orchestrator watches, so it is the orchestrator's turn: a popup held for it, or a finished turn it will reply to.
 - **WORKING**: the session is busy and no popup is held for it. A session whose state cannot be told (the running sessions cannot be listed) is here too.
+- **WAITING FOR ANOTHER**: the session has not started yet; it does once another's work is merged ([One after another](#one-after-another)).
 - **DONE**: the session is not running. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
 Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you, and **>** to open it. A line under **NEEDS YOU** also shows, before its buttons, how long the session has been waiting for you (`12m`, `2h`). A second line gives the orchestrator's last word to it and how long ago.
 
 An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr or herdr-app tab, or the `claude attach <name>` line for a background session). One session is open at a time.
+
+**Same files**: when two sessions of one repository have both changed a file, committed or not, each row says so: `same files as csv-export: report.py`. Their merges may conflict there; whether the lines do is not judged. It goes away once one of them is merged. The list is up to half a minute old, and sessions that share one folder are left out.
+
+**Tokens**: an opened session shows what it used so far, its subagents and what came before a `/clear` included: `45k tokens written, 1.2M read (+23M from the cache)`. No price: that depends on your plan and the model.
 
 **Memo**: an opened session has a field for a note to yourself ("check the tests before merging"). Enter saves it, an emptied one is deleted, and a newline is typed as in Claude Code's own prompt. It stays in full in the opened session and shows as two lines at most under a closed one. `oke board`'s text shows all of it. No model is involved in writing it. The orchestrator can read it, and is told that it is no instruction. A memo goes with its session: `oke release` deletes it.
 

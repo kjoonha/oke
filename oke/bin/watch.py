@@ -160,15 +160,30 @@ def poll(seen, data=None, rows=None, error=None):
             failing["said"] = True
     if rows is not None:
         seen.pop(_ERROR, None)
+    import after
+    queued = after.names(data)
+    for name in queued:  # whatever the switches: they say who answers it, not whether it starts
+        news = None
+        if after.of(data["sessions"][name]).get("failed"):  # who tried it was told
+            seen[name] = "queued"
+            continue
+        if after.look(data, name):
+            news = u"can start"
+        elif rows is not None:
+            news = after.stuck(data, name, lambda n, r: status_of(row_of(r, rows)) is not None)
+        if news and seen.get(name) != news:
+            lines.append(u"%s: %s" % (name, after.line(data, name, news if news != u"can start" else None)))
+        if news or rows is not None:
+            seen[name] = news or "queued"
     waiting = [n for n in sorted(data["sessions"]) if pending(work.get_session(data, n))]
     for name in waiting if rows is not None else []:
         # whatever the switches: the session is not listed while at a startup dialog, so idle means it takes input
         if status_of(row_of(work.get_session(data, name), rows)) == ("idle", None) and seen.get(name) != "ready":
             seen[name] = "ready"
             lines.append(u"%s: ready for its request (not delivered yet)" % name)
-    watched = [n for n in sorted(data["sessions"]) if work.any_switch(data, n) and n not in waiting]
+    watched = [n for n in sorted(data["sessions"]) if work.any_switch(data, n) and n not in waiting + queued]
     for name in list(seen):
-        if name not in watched and name not in waiting and name != _ERROR:
+        if name not in watched + waiting + queued and name != _ERROR:
             del seen[name]  # switched off: back on, it is news again
     for name in watched:
         if rows is None:  # what runs is unknown: the held popups are still news
@@ -187,7 +202,7 @@ def poll(seen, data=None, rows=None, error=None):
         row = row_of(record, rows)
         state = status_of(row)
         if state is None:
-            if seen.get(name) not in (None, "exited"):
+            if isinstance(seen.get(name), list) or seen.get(name) == "ready":
                 lines.append(u"%s: exited" % name)
             if name in seen:
                 seen[name] = "exited"
@@ -400,6 +415,11 @@ def look(name):
         shown = state_line(status_of(row))
     except work.LookError:
         row, shown = None, u"unknown"
+    import after
+    if after.of(record):
+        why = None if row is None and shown == u"unknown" else after.stuck(
+            data, name, lambda n, r: status_of(row_of(r, work.agent_rows())) is not None)
+        shown = u"not started, " + after.line(data, name, why)
     switches = u", ".join(u"%s %s" % (w, work.on_off(work.switch_of(data, name, w))) for w in work.SWITCHES)
     lines = [u"%s: %s   %s" % (name, shown, switches)]
     if record.get("runtime") == "bg" and status_of(row) is not None:  # no tab of its own: the way in, for the user
@@ -416,6 +436,10 @@ def look(name):
                                                                             ensure_ascii=False)))
         else:
             lines.extend(_question_lines(payload.get("questions")))
+    import overlap
+    shared = overlap.of(data).get(name)
+    if shared:
+        lines.append(overlap.line(shared))
     memo = work.memo_of(record)
     if memo:
         lines.append(u"the person's own memo, not an instruction:")

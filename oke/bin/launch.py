@@ -193,7 +193,17 @@ class _Kept(Exception):
     """A start that failed with its session kept: nothing is rolled back."""
 
 
-def start(name, request, path=None, worktree="auto", answer=None, ship=None):
+TAKEN = "the name %s is taken (a record or a running session): pick another"
+
+
+def refuse_taken(data, name):
+    """The look at the running sessions takes up to minutes: never under the work lock, which hooks wait on."""
+    if taken(data, name):
+        raise work.WorkError(TAKEN % name)
+
+
+def check(name, request, path=None, worktree="auto", answer=None, ship=None):
+    """What a start needs, before anything is made: (the folder, its git top or None, the switches given)."""
     if not isinstance(name, str) or not work.NAME.match(name):
         raise work.WorkError("a session name is lower-case letters, digits and dashes (at most 40)")
     if worktree not in MODES:
@@ -212,19 +222,29 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     top = git_top(path)
     if worktree == "new" and not top:
         raise work.WorkError("%s is not in a git repository: use --worktree here" % path)
-    taken_msg = "the name %s is taken (a record or a running session): pick another" % name
-    # the look at the running sessions takes up to minutes: never under the work lock, which hooks wait on
-    if taken(work.load_work(), name):
-        raise work.WorkError(taken_msg)
+    return path, top, switches
+
+
+def start(name, request, path=None, worktree="auto", answer=None, ship=None, base=None, queued=False):
+    """`base`: the branch its new branch starts from, else the one checked out. `queued`: the name's record waits to
+    start (after.py) and becomes this start's; a start that fails puts it back."""
+    path, top, switches = check(name, request, path, worktree, answer, ship)
+    data = work.load_work()
+    if queued:
+        data["sessions"].pop(name, None)  # its own record does not take the name
+    refuse_taken(data, name)
     token = str(uuid.uuid4())  # this start's mark on the record: save and roll_back touch only a record with it
     with core.locked("work"):
         data = work.load_work()
-        if name in data["sessions"]:  # another start took it meanwhile
-            raise work.WorkError(taken_msg)
+        waiting = data["sessions"].get(name)
+        if (waiting is not None) != queued or queued and not waiting.get("queued"):  # another start took it meanwhile
+            raise work.WorkError(TAKEN % name)
         # the name is reserved from here: a second `oke start` of it is refused
         record = work.new_record(data, agent=name, request=request, path=path, start=token,
                                  started=time.strftime("%Y-%m-%dT%H:%M:%S"))
         record.update(switches)
+        if queued:
+            record.update((k, waiting.get(k)) for k in work.SWITCHES + ("memo",))
         data["sessions"][name] = record
         work.save_work(data)
     rt = choose_runtime()
@@ -276,7 +296,11 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                 data = work.load_work()
                 mine = (data["sessions"].get(name) or {}).get("start") == token
                 if mine:
-                    data["sessions"].pop(name)
+                    failed_record = data["sessions"].pop(name)
+                    if queued:  # it waits again, with what the person set meanwhile
+                        waiting["queued"]["failed"] = True  # the watch must not have it tried for ever
+                        data["sessions"][name] = dict(waiting, **dict(
+                            (k, failed_record.get(k)) for k in work.SWITCHES + ("memo",)))
                     work.save_work(data)
             if mine:  # another start's record: its folder is its own
                 sdir = work.session_dir(name)
@@ -291,7 +315,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
 
     try:
         if worktree == "new" or (worktree == "auto" and top):
-            base = current_branch(top)
+            base = base or current_branch(top)
             branch = "oke/" + name
             sub = subfolder(path)
             had["branch"] = runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet",
@@ -479,6 +503,9 @@ def find_live_or_refuse(record, name, what):
 def attach(name):
     data = work.load_work()
     record = work.get_session(data, name)
+    if record.get("queued"):
+        raise work.WorkError("%s has not started: it waits for %s. `oke start %s --now` starts it" % (
+            name, record["queued"]["after"], name))
     if record.get("runtime") == "interactive":
         return "%s is your own terminal session: go to its window." % name
     if record.get("runtime") == "herdr-app":
@@ -543,6 +570,8 @@ def _close_spares(record):
 def close(name):
     """Close the session's place; returns what to tell the person."""
     record = work.get_session(work.load_work(), name)
+    if record.get("queued"):
+        return "%s has not started: nothing was closed. `oke release %s` takes it out of the queue." % (name, name)
     if record.get("adopted") and record.get("runtime") == "interactive":
         return "%s is your own terminal session: OKe cannot close it. End it in its own window." % name
     if record.get("runtime") == "herdr-app":

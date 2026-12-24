@@ -20,7 +20,7 @@ FORMER_SWITCHES = {"before": "answer", "after": "ship"}  # their names until 1.x
 ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
 FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up
 RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "answer", "ship",
-                 "started", "memo", "start_commit", "span", "left", "undelivered")
+                 "started", "memo", "start_commit", "span", "left", "undelivered", "queued")
 
 
 class WorkError(Exception):
@@ -389,6 +389,8 @@ def log_release(name, ids, cleared=False):
     at = _now()
     mark = {"cleared": True} if cleared else {}
     lines = u"".join(json.dumps(dict({"at": at, "session": i}, **mark)) + u"\n" for i in dict.fromkeys(ids) if i)
+    if not lines:  # one that never started
+        return
     with core.locked("work"):
         os.makedirs(session_dir(name), exist_ok=True)
         with io.open(os.path.join(session_dir(name), "released.jsonl"), "a+b") as f:

@@ -7,8 +7,8 @@ type Run = { argv: readonly string[], init?: { stdin?: string } }
 
 const row = (name: string, state: string, more: Record<string, any> = {}) =>
   ({ name, state, group: GROUP_OF[state] ?? 'needs_you', waiting_for: null, message: '', line: '', held: null,
-     answer: false, ship: false, orchestrator_said: null, said_at: null, waiting_since: null, runtime: 'herdr', memo: null, diff: false, ...more })
-const GROUP_OF: Record<string, string> = { busy: 'working', unknown: 'working', stopped: 'done', idle: 'needs_you',
+     answer: false, ship: false, orchestrator_said: null, said_at: null, waiting_since: null, runtime: 'herdr', memo: null, diff: false, overlaps: [], usage: null, ...more })
+const GROUP_OF: Record<string, string> = { busy: 'working', unknown: 'working', stopped: 'done', idle: 'needs_you', queued: 'queued',
                                            waiting: 'needs_you' }
 const head = (more: Record<string, any> = {}) =>
   ({ diff_tool: 'board', orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'default', mascot: 'cat',
@@ -132,6 +132,33 @@ test('the board groups sessions by whose turn it is: needs you, for the orchestr
     expect((await textsOf(ui)).some(t => /^delta$/.test(t))).toBe(false)
     await ui.unmount()
   }
+})
+
+test('same files, tokens, and a session that waits for another', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [
+    row('alpha', 'busy', { overlaps: [{ name: 'beta', files: ['a.py', 'b.py', 'c.py'] }],
+                           usage: { out: 45300, in: 1200000, cached: 23000000 } }),
+    row('beta', 'queued', { line: 'starts once alpha is merged' }),
+    row('gamma', 'queued', { group: 'needs_you', line: 'zeta ended before its work was merged' }),
+  ] }
+  await opened($, on, runs)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  let texts = await textsOf(ui)
+  for (const t of ['WAITING FOR ANOTHER', 'starts once alpha is merged', 'same files as beta: a.py, b.py +1']) {
+    expect(texts).toContain(t)
+  }
+  expect(texts.some(t => /1 needs you · 1 working · 1 waiting for another/.test(t))).toBe(true)
+  expect(texts.some(t => /tokens written/.test(t))).toBe(false)  // only in an opened row
+  expect(await ui.find({ key: 'go-gamma' })).toBeFalsy()  // there is no session to go to
+  await ui.press({ key: 'open-alpha' })
+  texts = await textsOf(ui)
+  expect(texts).toContain('45k tokens written, 1.2M read (+23M from the cache)')
+  expect(texts).toContain('same files as beta: a.py, b.py +1')
+  await ui.press({ key: 'open-beta' })
+  expect(await ui.find({ key: 'go-beta' })).toBeFalsy()
+  expect(await ui.find({ key: 'answer-beta' })).toBeTruthy()  // its switches can be set before it starts
+  await ui.unmount()
 })
 
 test('an empty group is not drawn; an empty board says what to do', async ($, on) => {

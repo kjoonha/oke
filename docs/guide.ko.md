@@ -72,6 +72,15 @@ herdr-app에서는 세션 탭이 떠도 포커스가 옮겨 가지 않고, orche
 
 끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). 닫으면 무엇을 했는지 알려 준다. herdr에서는 세션 때문에 열린 저장소 workspace의 빈 셸도 닫는다. 그 셸에서 명령이 돌고 있거나 입력 중이면 남긴다. herdr나 herdr-app 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫고, 넘긴 백그라운드 세션(`claude --bg`)은 띄운 세션처럼 멈추고 지운다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
 
+### 차례로 하기
+
+"login-fix가 merge되면 따로 세션에서 감사 로그를 붙여 줘"라고 하면 orchestrator가 예약해 둔다(`oke start audit-log --after login-fix`). 아직 아무것도 돌지 않고, 보드의 **WAITING FOR ANOTHER**에 나온다. login-fix의 커밋이 모두 로컬 기준 브랜치에 들어가면 orchestrator가 그 브랜치에서 시작한다. 그래서 merge된 작업 위에서 일한다.
+
+- 지켜보는 orchestrator가 있어야 한다. login-fix에는 OKe가 만든 worktree가 있어야 한다. 넘겨받은 세션이나 git 밖의 세션은 언제 merge됐는지 OKe가 알 수 없다.
+- squash merge나, 원격에서 merge됐지만 아직 pull하지 않은 PR은 알아보지 못한다. "audit-log 지금 시작해"라고 한다(`oke start audit-log --now`). 언제든 쓸 수 있다.
+- login-fix가 merge 없이 끝나거나 놓아지면 audit-log는 저절로 시작하지 않고 **NEEDS YOU**로 옮겨진다. 지금 시작하거나 `oke release audit-log`로 뺀다.
+- 시작에 실패하면 **NEEDS YOU**에 다시 놓이고, orchestrator가 저절로 다시 시도하지는 않는다.
+
 ## 돌고 있는 세션 넘기기
 
 내가 직접 연 세션(일반 터미널, herdr나 herdr-app 탭, 백그라운드 `claude --bg`)에서 이미 일하던 중일 수 있다. orchestrator가 그 세션을 지켜보게 하려면 그 세션에서 이렇게 친다.
@@ -157,11 +166,16 @@ oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 �
 - **NEEDS YOU**: 세션이 기다리는데 내가 아니면 아무도 답하지 않는다. 스위치가 꺼졌거나, 늘 내 몫인 물음이거나, orchestrator가 지켜보지 않거나, orchestrator가 제때 답하지 못한 경우다. `oke start`가 요청을 전달하지 못한 세션도 여기 나온다(줄에 `request not delivered`라고 나온다).
 - **FOR THE ORCHESTRATOR**: 세션이 기다리지만 스위치가 켜져 있고 orchestrator가 지켜보고 있어서 orchestrator 차례다. orchestrator를 위해 붙잡아 둔 팝업, 또는 orchestrator가 답할 끝난 턴.
 - **WORKING**: 일하는 중(busy)이고 붙잡힌 팝업이 없다. 상태를 알 수 없는 세션(돌고 있는 세션 목록을 읽지 못할 때)도 여기 나온다.
+- **WAITING FOR ANOTHER**: 아직 시작하지 않은 세션. 다른 세션의 작업이 merge되면 시작한다([차례로 하기](#차례로-하기)).
 - **DONE**: 돌지 않는 세션. 평소에는 숨겨져 있다. 맨 아래 **show 2 closed**를 누르면 나오고 **hide closed**를 누르면 다시 숨는다.
 
 세션 하나는 한 줄이다. 스위치(**answer**, **ship**, 둘 다 꺼졌으면 **yours**), 마지막 줄이나 붙잡힌 팝업(권한이면 무엇을 실행하려는지까지, 예: `? Bash: npm install csv-stringify`), 그리고 버튼: diff가 있으면 **diff**, 나를 기다리는 세션에는 **go**, 모든 줄에 **>**(펼치기). **NEEDS YOU**의 줄에는 그 세션이 나를 얼마나 기다렸는지(`12m`, `2h`)가 버튼 앞에 함께 나온다. 그 아래 줄에 orchestrator가 마지막으로 한 말과 언제였는지가 나온다.
 
 펼친 세션은 메시지 전체, 무엇을 기다리는지, **auto-answer on / off**, **auto-ship on / off**, **go to session**(herdr나 herdr-app 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄)을 보여 준다. 한 번에 하나만 펼쳐진다.
+
+**같은 파일**: 한 저장소의 두 세션이 같은 파일을 바꿨으면(커밋했든 안 했든) 각 줄에 나온다: `same files as csv-export: report.py`. merge할 때 거기서 충돌할 수 있다는 뜻이고, 같은 줄을 고쳤는지까지는 보지 않는다. 한쪽이 merge되면 사라진다. 목록은 길어야 30초 전 것이고, 한 폴더를 같이 쓰는 세션끼리는 빠진다.
+
+**토큰**: 펼친 세션에는 지금까지 쓴 양이 나온다. 서브에이전트와 `/clear` 전의 것도 들어간다: `45k tokens written, 1.2M read (+23M from the cache)`. 금액은 요금제와 모델에 따라 달라서 보여 주지 않는다.
 
 **메모**: 펼친 세션에는 나에게 남기는 쪽지 칸이 있다("merge 전에 테스트 확인"). Enter로 저장하고, 비우고 저장하면 지워진다. 줄바꿈은 Claude Code 입력창에서 하던 대로 한다. 펼치면 전부 보이고, 접힌 줄에는 두 줄까지만 보인다. `oke board`의 글자 출력에도 전부 나온다. 적을 때 모델을 거치지 않는다. orchestrator는 읽을 수 있지만 지시로 받아들이지 않도록 되어 있다. 메모는 세션과 함께 간다. `oke release`를 하면 지워진다.
 

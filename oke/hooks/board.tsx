@@ -21,7 +21,7 @@ const TICK_MS = 10_000
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', watching: false, defaults: { answer: false, ship: false }, theme: 'default',
             mascot: 'cat', diff_tool: 'board' }, rows: [] }
-const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-5' })
+const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-6' })
 // whether this session took the orchestrator's name
 const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
 // the row shown open, and whether the switches of new sessions show
@@ -73,14 +73,29 @@ const DRAW_MAX = 100_000  // characters of `Code` one drawing takes (Claude Code
 const FILES_MAX = 300  // files listed of a diff: Claude Code refuses a drawing of more than 20000 parts
 const TOAST_MS = 8000
 const GROUPS = [['needs_you', 'NEEDS YOU'], ['orchestrator', 'FOR THE ORCHESTRATOR'], ['working', 'WORKING'],
-                ['done', 'DONE']] as const
-const COUNTED: Record<string, string> = { needs_you: 'needs you', orchestrator: 'for the orchestrator', working: 'working' }
+                ['queued', 'WAITING FOR ANOTHER'], ['done', 'DONE']] as const
+const COUNTED: Record<string, string> = { needs_you: 'needs you', orchestrator: 'for the orchestrator', working: 'working',
+                                          queued: 'waiting for another' }
 
 /** How long ago `at` (seconds since the epoch) was, from `now` (milliseconds): 12s, 4m, 3h, 2d. */
 function ago(at: number, now: number): string {
   const s = Math.max(0, Math.round(now / 1000 - at))
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86_400 ? `${Math.floor(s / 3600)}h`
     : `${Math.floor(s / 86_400)}d`
+}
+
+/** Which other sessions changed the same files: "same files as b: a.py, c.py +3; c: d.py". */
+function sameFiles(overlaps: BoardRow['overlaps']): string {
+  return 'same files as ' + overlaps.map(o =>
+    `${o.name}: ${o.files.slice(0, 2).join(', ')}${o.files.length > 2 ? ` +${o.files.length - 2}` : ''}`).join('; ')
+}
+
+/** A count of tokens: 950, 4.5k, 45k, 1.2M. */
+function tokens(n: number): string {
+  for (const [unit, size] of [['M', 1e6], ['k', 1e3]] as const) {
+    if (n >= size) return n < 10 * size ? `${(n / size).toFixed(1)}${unit}` : `${Math.floor(n / size)}${unit}`
+  }
+  return `${n}`
 }
 
 /** The Python that runs here, found once: python3, else python; null when neither does. */
@@ -497,7 +512,7 @@ export const register: Register = on => {
       }} />
     )
     const DOT: Record<string, [string, string | undefined]> = { needs_you: ['!', T.wait], orchestrator: ['~', T.accent],
-                                                               working: ['*', T.busy], done: ['-', T.dim] }
+                                                               working: ['*', T.busy], queued: ['.', T.dim], done: ['-', T.dim] }
     const session = (row: BoardRow) => {
       const isOpen = open === row.name
       const [mark, markInk] = DOT[row.group] ?? DOT.needs_you!
@@ -522,7 +537,7 @@ export const register: Register = on => {
         row.diff ? (
           <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
         ) : '',
-        row.group === 'needs_you' && !isOpen ? <Box key="go" marginLeft={1} flexShrink={0}>{go(row, 'go')}</Box> : '',
+        row.group === 'needs_you' && row.state !== 'queued' && !isOpen ? <Box key="go" marginLeft={1} flexShrink={0}>{go(row, 'go')}</Box> : '',
         <Box key="open" marginLeft={1} flexShrink={0}>
           <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
             onPress={() => void update($, opened, o => (o === row.name ? null : row.name))} />
@@ -557,6 +572,11 @@ export const register: Register = on => {
           {below && !isOpen ? (
             <Box paddingLeft={indent}>{ink(T.dim, `-> ${below}`, { wrap: 'truncate-end', dimColor: T.inverse })}</Box>
           ) : ''}
+          {row.overlaps?.length && !done ? (
+            <Box paddingLeft={isOpen ? 2 : indent}>
+              {ink(T.wait, sameFiles(row.overlaps), { wrap: isOpen ? 'wrap' : 'truncate-end' })}
+            </Box>
+          ) : ''}
           {row.memo && !isOpen ? (
             <Box paddingLeft={indent}>{ink(T.wait, `memo: ${row.memo}`, { wrap: 'wrap', maxLines: 2 })}</Box>
           ) : ''}
@@ -567,6 +587,8 @@ export const register: Register = on => {
               {row.message ? ink(T.ink, row.message, { wrap: 'wrap' }) : ''}
               {row.held ? ink(T.wait, `held: ${row.held}`, { wrap: 'truncate-end' }) : ''}
               {said ? ink(T.accent, said, { wrap: 'truncate-end' }) : ''}
+              {row.usage ? ink(T.dim, `${tokens(row.usage.out)} tokens written, ${tokens(row.usage.in)} read (+${
+                tokens(row.usage.cached)} from the cache)`, { dimColor: T.inverse, wrap: 'truncate-end' }) : ''}
               <Box marginTop={1}>
                 <Input key={`memo-${row.name}-${saves}`} label="memo" placeholder="a note to yourself" rows={3} submitLabel="save"
                   value={drafts.get(row.name) ?? row.memo ?? ''}
@@ -580,7 +602,7 @@ export const register: Register = on => {
                 <Button key={`ship-${row.name}`} label={`auto-ship ${onOff(row.ship)}`}
                   onPress={() => void act($, ['switch', row.name, 'ship', onOff(!row.ship)])} />
                 <Text> </Text>
-                {go(row, 'go to session')}
+                {row.state === 'queued' ? '' : go(row, 'go to session')}
               </Box>
             </Box>
           ) : ''}

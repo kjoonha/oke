@@ -44,7 +44,8 @@ wait: it costs a session, and its worktree lacks A's work.
 
 - B is a record with `queued`; nothing runs. It can start once A's commits are in A's **local** base branch, and B's
   worktree is then made from that branch. A squash merge, or one on the remote that was not pulled, cannot be seen.
-- `oke start B --now` starts it, whatever A does. A start that fails puts it back in the queue.
+- `oke start B --now` starts it, whatever A does. A start that fails puts it back, and the
+  watch does not announce it again: the orchestrator would try, and fail, for ever.
 - A ends without its merge, or is released: B never starts by itself; the board lists it under NEEDS YOU *(mine)*.
 
 ## 5. Tokens

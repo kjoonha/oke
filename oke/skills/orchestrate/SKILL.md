@@ -19,6 +19,8 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--answer on|off` / `--ship on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort. Keep every condition they set ("don't merge if ...") in the request, in their words. Do not write in the request that it should tell or message you when it is done: the watch does.
 
+When the user wants a job to begin only after another one ("once login-fix is merged, do ..."), add `--after <name>`: nothing runs until that session's work is merged into its local base branch, and the new session then starts from it. When the watch says `<name>: can start: <other> is merged`, run `$OKE start <name> --now`, whatever its switches, and tell the user in one line. When it says the other one ended or was released before its merge, start nothing: tell the user, who may want it started anyway (`--now`) or dropped (`$OKE release <name>`). A squash merge, or a merge on the remote that was not pulled, is not seen: when the user says it is merged, `--now` starts it. If that start fails, tell the user why; the watch does not announce it again.
+
 If `start` says the request was not delivered, the session is kept at a window only the user answers: tell them which and send nothing. When the watch says `<name>: ready for its request`, SendMessage the session the content of `$OKE_HOME/work/<name>/first-prompt.md` (the request with OKe's lines), whatever its switches.
 
 A session `start` made outside herdr and herdr-app runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line). When `look` prints no such line, `$OKE attach <name>` says where it is: a session they adopted from their own terminal is in its own window.
@@ -29,7 +31,7 @@ The user can hand you a session they opened themselves (`/oke:adopt <name>`, typ
 
 ## When a watch line arrives
 
-A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), or exited.
+A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), can start (Starting work), or exited.
 
 1. Look: `$OKE look <name>` shows its state, its held popups and its last message as it is. Read the user's request (`$OKE_HOME/work/<name>/request.md`, `~/.oke` when OKE_HOME is not set) and, as needed, the session's design and plan in its worktree.
 2. Act, as the user would, within the switches (`look` shows them: **answer** = everything up to the handoff, **ship** = the handoff and what follows).
@@ -64,6 +66,8 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
      - The work is done: do nothing. With **ship** on and the handoff not made, tell it to make it, as the user would.
      - You cannot tell what the user wanted, or whether it is done: send the session nothing, and tell the user so in one line.
 
+`look` may say `same files as <other>: ...`: both sessions changed those files, so the second merge may conflict. Before you make a handoff, know it: hand one off, then have the other take the base branch in and run its tests before its own. Do not stop or change work for it.
+
 ## Always the user's
 
 OKe shows the plainest of these to the user by itself: such a dialog is never held, the session just waits (`waiting (permission prompt)`, no held popup), and `answer` refuses to allow one. Tell the user in one line which session waits and for what. It reads the command and no more, so a script or an unusual command that does one of these comes to you: `--release` it.
@@ -85,7 +89,8 @@ The user sees them as **auto-answer** (`answer`: you answer the session up to it
 
 ```
 $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
-$OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off]
+$OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off] [--after OTHER]
+$OKE start <name> --now      $OKE orchestrate --stop
 $OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release   $OKE leave <name>
 $OKE attach <name>           $OKE close <name>           $OKE release <name>
 $OKE decisions [name] [--since WHEN] [--json]   $OKE memo <name>           $OKE diff <name> [--patch [--file F]]
