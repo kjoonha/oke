@@ -15,7 +15,6 @@ import time
 import core
 import held
 import runtime_bg
-import runtime_herdr
 import transcript
 import work
 
@@ -71,14 +70,6 @@ PROGRESS = runtime_bg.CLAUDE_TIMEOUT + 4 * INTERVAL
 OUTAGE = 180.0  # seconds the looks must have failed before that is news: a Claude Code update takes `claude` away a while
 BEGINNING = 60.0  # seconds a started session may sit idle before its first word: its first turn has yet to begin
 _ERROR = "\0error"  # the key in `seen` of failed looks: {"since": when they began, "said": whether it was announced}
-
-
-def agent_rows():
-    """The `claude agents --json --all` rows; work.LookError when they cannot be had."""
-    try:
-        return [r for r in runtime_bg.BgRuntime().rows() if isinstance(r, dict)]
-    except (runtime_herdr.HerdrError, ValueError) as e:
-        raise work.LookError("cannot list the sessions: claude agents failed (%s)" % e)
 
 
 def row_of(record, rows):
@@ -157,7 +148,7 @@ def poll(seen, data=None, rows=None, error=None):
     lines = []
     if rows is None and error is None:
         try:
-            rows = agent_rows()
+            rows = work.agent_rows()
         except work.LookError as e:
             error = e
     if rows is None:
@@ -314,7 +305,7 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
                     active = True
                     progress = time.time()
                     try:
-                        rows, error = agent_rows(), None
+                        rows, error = work.agent_rows(), None
                     except work.LookError as e:
                         rows, error = None, e
                     if rows is not None:
@@ -373,7 +364,7 @@ def leave(name):
     something new, and `oke decisions` lists it."""
     record = work.get_session(work.load_work(), name)
     try:
-        row = row_of(record, agent_rows())
+        row = row_of(record, work.agent_rows())
     except work.LookError:
         row = None
     message = transcript.last_message(transcript.find(session_id(record, row)))
@@ -392,7 +383,7 @@ def look(name):
     data = work.load_work()
     record = work.get_session(data, name)
     try:
-        row = row_of(record, agent_rows())
+        row = row_of(record, work.agent_rows())
         shown = state_line(status_of(row))
     except work.LookError:
         row, shown = None, u"unknown"

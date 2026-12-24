@@ -9,7 +9,6 @@ import time
 import core
 import files
 import launch
-import runtime_bg
 import runtime_herdr
 import transcript
 import work
@@ -68,11 +67,11 @@ def _in_background(sid):
     """Whether session `sid` is a `claude --bg` one, which has no terminal of its own: `claude agents` says so. Its
     HERDR_* variables are no sign either way: they are those of wherever it was started from."""
     try:
-        rows = runtime_bg.BgRuntime().rows()
-    except (runtime_herdr.HerdrError, ValueError) as e:
+        rows = work.agent_rows()
+    except work.LookError as e:
         raise work.WorkError("cannot tell whether this is a background session (%s): try again" % e)
     # a live row only: one stopped in the background may go on in a terminal under the same id
-    return any(isinstance(r, dict) and r.get("sessionId") == sid and r.get("kind") == "background" and work.row_live(r)
+    return any(r.get("sessionId") == sid and r.get("kind") == "background" and work.row_live(r)
                for r in rows)
 
 
@@ -169,7 +168,7 @@ def release_session(name):
     import watch
     record = work.get_session(work.load_work(), name)
     try:
-        row = watch.row_of(record, watch.agent_rows())
+        row = watch.row_of(record, work.agent_rows())
     except work.LookError:
         row = None  # what runs is unknown: the record's own session id
     let_go = work.released_sessions(name, cleared=False)

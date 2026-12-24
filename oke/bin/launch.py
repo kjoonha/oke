@@ -448,11 +448,8 @@ def find_live(record):
     """The running agent of `record`, or None; LookError when the live sessions cannot be listed. An adopted
     background session is known by its session id only: OKe did not name it, and a close removes what it finds."""
     if adopted_background(record):
-        try:
-            agents = runtime_bg.BgRuntime().agents()
-        except (HerdrError, ValueError) as e:
-            raise work.LookError("cannot tell which sessions run: claude agents failed (%s)" % e)
-        return next((a for a in agents if runtime_herdr.session_of(a) == record.get("session")), None)
+        return next((runtime_bg.as_agent(r) for r in work.agent_rows()
+                     if runtime_bg.status_of(r) and r.get("sessionId") == record.get("session")), None)
     for agent in work.live_sessions():
         if work.same_agent(record, agent):
             return agent

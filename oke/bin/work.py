@@ -233,6 +233,14 @@ def row_live(row):
     return bool(runtime_bg.status_of(row))
 
 
+def agent_rows():
+    """The `claude agents --json --all` rows; LookError when they cannot be had."""
+    try:
+        return [r for r in runtime_bg.BgRuntime().rows() if isinstance(r, dict)]
+    except (runtime_herdr.HerdrError, ValueError) as e:
+        raise LookError("cannot list the sessions: claude agents failed (%s)" % e)
+
+
 def live_sessions():
     """Agents in herdr's shape: herdr's own (inside herdr) and the `claude agents --json --all` rows. LookError
     when either list cannot be had: a session missing from a failed look may well be running."""
@@ -242,12 +250,7 @@ def live_sessions():
             found.extend(runtime_herdr.list_agents())
         except (runtime_herdr.HerdrError, ValueError, AttributeError) as e:
             raise LookError("cannot tell which sessions run: herdr agent list failed (%s)" % e)
-    try:
-        found.extend(runtime_bg.as_agent(row) for row in runtime_bg.BgRuntime().rows()
-                     if isinstance(row, dict) and row_live(row))
-    except (runtime_herdr.HerdrError, ValueError) as e:
-        raise LookError("cannot tell which sessions run: claude agents failed (%s)" % e)
-    return found
+    return found + [runtime_bg.as_agent(row) for row in agent_rows() if row_live(row)]
 
 
 def alive(record, agents=None):

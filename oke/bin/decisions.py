@@ -42,7 +42,7 @@ def all_entries(since=None):
 
 def _rows():
     try:
-        return watch.agent_rows()
+        return work.agent_rows()
     except work.LookError:
         return []  # what runs is unknown: the record's own session id
 

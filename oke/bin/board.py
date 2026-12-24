@@ -97,7 +97,7 @@ UNKNOWN = object()  # in place of the rows: the sessions could not be listed
 
 def _look():
     try:
-        return watch.agent_rows()
+        return work.agent_rows()
     except work.LookError:
         return UNKNOWN
 
