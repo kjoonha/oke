@@ -121,6 +121,8 @@ What you say in words goes before the switches. With both on, "if you make a cho
 - sending anything out that is not the handoff (the web, issues, comments, a deploy),
 - anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push).
 
+OKe checks this itself for permission requests, before the orchestrator sees them: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It reads the command as written, so what a script or an alias does inside is still the orchestrator's to judge. A session in a permission mode that does not ask (`bypassPermissions`), or a command you already allowed in your settings, raises no request, so there is nothing to check.
+
 For those, the orchestrator lets the session's own popup or dialog show and tells you in one line which session is waiting, quoting its question. Open the session (the board's **go to session**) and answer there.
 
 How it works: a session with a switch on holds its popup or permission dialog for a moment while the orchestrator is watching (at most 5 minutes, `ask_wait_seconds`). If you switch the session off, the popup shows to you at once; if the orchestrator stops watching, it shows within about half a minute.

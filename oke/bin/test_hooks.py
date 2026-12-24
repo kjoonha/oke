@@ -14,6 +14,7 @@ import adopt
 import board
 import core
 import decisions
+import guard
 import held
 import hooks
 import launch
@@ -342,8 +343,8 @@ class TestPermission(HookBase):
     def test_a_path_through_a_link_is_judged_where_it_lands(self):
         self.elsewhere()
         for value in (os.path.join(self.root, "link", "new", "a.txt"), os.path.join("link", "a.txt")):
-            self.assertTrue(hooks.outside_worktree("Write", {"file_path": value}, self.root), value)
-        self.assertTrue(hooks.outside_worktree("NotebookEdit", {"notebook_path": os.path.join("link", "n.ipynb")},
+            self.assertTrue(guard.outside_worktree("Write", {"file_path": value}, self.root), value)
+        self.assertTrue(guard.outside_worktree("NotebookEdit", {"notebook_path": os.path.join("link", "n.ipynb")},
                                                self.root))
 
     def test_a_link_whose_target_is_gone_is_still_outside(self):
@@ -351,7 +352,7 @@ class TestPermission(HookBase):
         os.makedirs(gone)
         self.folder_link(gone, os.path.join(self.root, "dangling"))
         os.rmdir(gone)
-        self.assertTrue(hooks.outside_worktree("Write", {"file_path": os.path.join("dangling", "a.txt")}, self.root))
+        self.assertTrue(guard.outside_worktree("Write", {"file_path": os.path.join("dangling", "a.txt")}, self.root))
 
     def test_a_linked_file_is_outside(self):
         target = self.path("secret.txt")
@@ -360,38 +361,38 @@ class TestPermission(HookBase):
             os.symlink(target, os.path.join(self.root, "f.txt"))
         except OSError:
             self.skipTest("no right to make a file symlink")
-        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "f.txt"}, self.root))
+        self.assertTrue(guard.outside_worktree("Edit", {"file_path": "f.txt"}, self.root))
 
     def test_a_link_whose_name_lower_would_change_is_still_outside(self):
         other = self.path("elsewhere")
         os.makedirs(other)
         name = u"\u212alink"  # KELVIN SIGN: str.lower() gives "k", which names no file on disk
         self.folder_link(other, os.path.join(self.root, name))
-        self.assertTrue(hooks.outside_worktree("Write", {"file_path": os.path.join(name, "a.txt")}, self.root))
+        self.assertTrue(guard.outside_worktree("Write", {"file_path": os.path.join(name, "a.txt")}, self.root))
 
     @unittest.skipIf(os.name == "nt", "a backslash separates folders on Windows")
     def test_a_link_with_a_backslash_in_its_name_is_still_outside(self):
         target = self.path("secret.txt")
         io.open(target, "w").close()
         os.symlink(target, os.path.join(self.root, "a\\b"))
-        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "a\\b"}, self.root))
+        self.assertTrue(guard.outside_worktree("Edit", {"file_path": "a\\b"}, self.root))
 
     def test_links_that_stay_in_the_worktree_stay_inside(self):
         real = os.path.join(self.root, "real")
         os.makedirs(real)
         self.folder_link(real, os.path.join(self.root, "alias"))
-        self.assertFalse(hooks.outside_worktree("Edit", {"file_path": os.path.join("alias", "a.txt")}, self.root))
+        self.assertFalse(guard.outside_worktree("Edit", {"file_path": os.path.join("alias", "a.txt")}, self.root))
         self.folder_link(self.root, self.path("wt-link"))  # the worktree itself recorded by a linked name
         linked = self.path("wt-link")
         for value in (os.path.join(linked, "a.txt"), "a.txt"):
-            self.assertFalse(hooks.outside_worktree("Edit", {"file_path": value}, linked), value)
+            self.assertFalse(guard.outside_worktree("Edit", {"file_path": value}, linked), value)
 
     @unittest.skipIf(os.name == "nt", "Windows drops `..` before it follows a link")
     def test_dot_dot_after_a_link_is_judged_where_it_lands(self):
         other = self.elsewhere()
         os.remove(os.path.join(self.root, "link"))
         os.symlink(os.path.join(other, "sub"), os.path.join(self.root, "link"))
-        self.assertTrue(hooks.outside_worktree("Write", {"file_path": "link/../a.txt"}, self.root))
+        self.assertTrue(guard.outside_worktree("Write", {"file_path": "link/../a.txt"}, self.root))
 
     def test_root_falls_back_to_cwd(self):
         env = self.session(worktree=None, cwd=self.root)
@@ -399,28 +400,28 @@ class TestPermission(HookBase):
         self.assertIsNone(self.quick(hooks.permission_request, self.perm_input("Write", file_path=outside), env))
 
     def test_a_home_path_is_outside(self):
-        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "~/.bashrc"}, "/home/me/wt", windows=False))
+        self.assertTrue(guard.outside_worktree("Edit", {"file_path": "~/.bashrc"}, "/home/me/wt", windows=False))
 
     def test_outside_worktree_windows_paths(self):
         root = "C:\\Users\\me\\repo\\.worktrees\\alpha"
         nt = dict(windows=True)
-        self.assertFalse(hooks.outside_worktree("Edit", {"file_path": "c:/users/ME/repo/.worktrees/alpha/a.py"},
+        self.assertFalse(guard.outside_worktree("Edit", {"file_path": "c:/users/ME/repo/.worktrees/alpha/a.py"},
                                                 root, **nt))
-        self.assertFalse(hooks.outside_worktree("Write", {"file_path": "/c/Users/me/repo/.worktrees/alpha/x/y"},
+        self.assertFalse(guard.outside_worktree("Write", {"file_path": "/c/Users/me/repo/.worktrees/alpha/x/y"},
                                                 root, **nt))
-        self.assertFalse(hooks.outside_worktree("Read", {"file_path": root}, root, **nt))
-        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "C:\\Users\\me\\repo\\a.py"}, root, **nt))
-        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": root + "-other\\a.py"}, root, **nt))
-        self.assertTrue(hooks.outside_worktree("NotebookEdit", {"notebook_path": "D:\\n.ipynb"}, root, **nt))
-        self.assertTrue(hooks.outside_worktree("Read", {"file_path": "C:\\Users\\me\\repo\\..\\x"}, root, **nt))
-        self.assertFalse(hooks.outside_worktree("Edit", {"file_path": "C:\\Users\\me\\repo\\.worktrees\\alpha\\..\\alpha\\b"},
+        self.assertFalse(guard.outside_worktree("Read", {"file_path": root}, root, **nt))
+        self.assertTrue(guard.outside_worktree("Edit", {"file_path": "C:\\Users\\me\\repo\\a.py"}, root, **nt))
+        self.assertTrue(guard.outside_worktree("Edit", {"file_path": root + "-other\\a.py"}, root, **nt))
+        self.assertTrue(guard.outside_worktree("NotebookEdit", {"notebook_path": "D:\\n.ipynb"}, root, **nt))
+        self.assertTrue(guard.outside_worktree("Read", {"file_path": "C:\\Users\\me\\repo\\..\\x"}, root, **nt))
+        self.assertFalse(guard.outside_worktree("Edit", {"file_path": "C:\\Users\\me\\repo\\.worktrees\\alpha\\..\\alpha\\b"},
                                                 root, **nt))
-        self.assertFalse(hooks.outside_worktree("Edit", {"file_path": "src\\a.py"}, root, **nt))
-        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "..\\..\\a.py"}, root, **nt))
-        self.assertFalse(hooks.outside_worktree("Bash", {"command": "rm -rf C:\\"}, root, **nt))
-        self.assertFalse(hooks.outside_worktree("Edit", {}, root, **nt))
-        self.assertTrue(hooks.outside_worktree("Edit", {"file_path": "/home/Me/a"}, "/home/me", windows=False))
-        self.assertFalse(hooks.outside_worktree("Edit", {"file_path": "/home/me/a"}, "/home/me", windows=False))
+        self.assertFalse(guard.outside_worktree("Edit", {"file_path": "src\\a.py"}, root, **nt))
+        self.assertTrue(guard.outside_worktree("Edit", {"file_path": "..\\..\\a.py"}, root, **nt))
+        self.assertFalse(guard.outside_worktree("Bash", {"command": "rm -rf C:\\"}, root, **nt))
+        self.assertFalse(guard.outside_worktree("Edit", {}, root, **nt))
+        self.assertTrue(guard.outside_worktree("Edit", {"file_path": "/home/Me/a"}, "/home/me", windows=False))
+        self.assertFalse(guard.outside_worktree("Edit", {"file_path": "/home/me/a"}, "/home/me", windows=False))
 
 
 class TestClear(WorkBase):

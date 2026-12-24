@@ -150,6 +150,15 @@ def switch_of(data, name, which):
     return on if isinstance(on, bool) else data["defaults"][which]
 
 
+def folder_of(data, name):
+    """The folder session `name` works in, which its permissions are not to reach out of: its worktree, else where it
+    runs; None when not known."""
+    record = (data.get("sessions") or {}).get(name)
+    record = record if isinstance(record, dict) else {}
+    tree = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
+    return tree.get("path") or record.get("cwd")
+
+
 def any_switch(data, name):
     """Whether the orchestrator acts for session `name` at all: a known session with a switch on."""
     if not isinstance((data.get("sessions") or {}).get(name), dict):
@@ -471,6 +480,18 @@ def _open_ask(name, ask):
     return found
 
 
+def _check_allow(name, ask, found):
+    """Refuse an allow of what is the person's (guard.reason). The hook holds no such dialog, but a switch may have
+    changed since."""
+    import guard
+    data, asked = load_work(), found.get("payload") or {}
+    why = guard.reason(asked.get("tool_name"), asked.get("tool_input"), folder_of(data, name),
+                       switch_of(data, name, "ship"))
+    if why:
+        raise WorkError("this permission is the user's (%s): nothing was sent. Show it to them: oke answer %s --ask %s "
+                        "--release" % (why, name, ask))
+
+
 def answer(name, ask, text, as_json=False):
     """Answer held ask `ask` of session `name`: a permission takes allow or deny[: message], a question its answer
     (several questions: a JSON object of question: answer)."""
@@ -478,6 +499,8 @@ def answer(name, ask, text, as_json=False):
     found = _open_ask(name, ask)
     if found.get("kind") == "permission":
         payload = _permission_answer(text)
+        if payload["behavior"] == "allow":
+            _check_allow(name, ask, found)
     else:
         payload = _question_answer(found, text, as_json)
     if not held.answer_ask(name, ask, payload):

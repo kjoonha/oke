@@ -9,25 +9,20 @@ the held folder; it sends nothing anywhere.
 """
 import json
 import os
-import posixpath
-import re
 import sys
 import time
 
 import config
 import core
 import diff
+import guard
 import held
-import runtime_herdr
 import watch
 import work
 
 ASK_WAIT_MAX = held.ASK_WAIT_MAX
 POLL = 0.25  # seconds between the hook's looks while it holds
 EVENTS = ("pre-tool-use", "permission-request", "session-start")
-PATH_KEYS = {"Edit": ("file_path",), "MultiEdit": ("file_path",), "Write": ("file_path",),
-             "NotebookEdit": ("notebook_path",), "Read": ("file_path", "path"),
-             "Glob": ("path",), "Grep": ("path",)}
 
 
 def read_input():
@@ -52,50 +47,6 @@ def write_output(obj):
     else:
         sys.stdout.write(data.decode("utf-8"))
         sys.stdout.flush()
-
-
-def _absolute(path, windows):
-    if path.startswith("~"):
-        return True  # a home path: never under the worktree (outside_worktree judges it as it is)
-    if windows:
-        return bool(re.match(r"^[a-z]:/", path)) or path.startswith("/")
-    return path.startswith("/")
-
-
-def _as_named(path, windows):
-    """`path` for the file system: unlike core.normalize_path it keeps the letters' case (str.lower() does not fold
-    case as the file system does) and, off Windows, a `\\` in a name."""
-    return core.native_path(path.replace("\\", "/"), True) if windows else path
-
-
-def outside_worktree(tool_name, tool_input, root, windows=None):
-    """Whether a file tool reaches outside `root`, by the path as written or by where its links (symlinks, junctions)
-    land; a relative path is read from `root`. Bash and other tools are the orchestrator's call."""
-    if windows is None:
-        windows = os.name == "nt"
-    if not root or not isinstance(tool_input, dict):
-        return False
-    base = posixpath.normpath(core.normalize_path(root, windows))
-    for key in PATH_KEYS.get(tool_name, ()):
-        value = tool_input.get(key)
-        if not isinstance(value, str) or not value.strip():
-            continue
-        p = core.normalize_path(value, windows)
-        if not _absolute(p, windows):
-            p = base.rstrip("/") + "/" + p
-        short = posixpath.normpath(p)
-        if short != base and not short.startswith(base.rstrip("/") + "/"):
-            return True
-        # links can be followed only on the system the paths belong to. Both readings: a tool may drop `..` before
-        # it opens the path, while the system follows a link first and then goes up (not on Windows).
-        if windows == (os.name == "nt"):
-            full = _as_named(value, windows)
-            if not _absolute(core.normalize_path(value, windows), windows):
-                full = _as_named(root, windows).rstrip("/") + "/" + full
-            real = runtime_herdr.norm_path(_as_named(root, windows))
-            if not all(runtime_herdr.path_inside(q, real) for q in (full, posixpath.normpath(full))):
-                return True
-    return False
 
 
 def _holds(name):
@@ -182,10 +133,9 @@ def permission_request(hook_input, env):
     if name is None:
         return None
     tool_input = hook_input.get("tool_input") if isinstance(hook_input.get("tool_input"), dict) else {}
-    record = (work.load_work().get("sessions") or {}).get(name) or {}
-    wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
-    if outside_worktree(tool, tool_input, wt.get("path") or record.get("cwd")):
-        return None
+    data = work.load_work()
+    if guard.reason(tool, tool_input, work.folder_of(data, name), work.switch_of(data, name, "ship")):
+        return None  # always the person's, or auto-ship is off and it ships
     answer = _hold(name, "permission", {"tool_name": tool, "tool_input": tool_input}, started)
     behavior = answer.get("behavior") if answer else None
     if behavior not in ("allow", "deny"):

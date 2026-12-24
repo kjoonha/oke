@@ -121,6 +121,8 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 - 인계가 아닌 외부 전송(웹, 이슈, 댓글, 배포)
 - 되돌릴 수 없는 일(discard, 커밋된 적 없는 파일 지우기, `reset --hard`, 강제 push)
 
+권한 요청이면 orchestrator에게 가기 전에 OKe가 직접 확인한다. worktree 밖을 건드리는 파일 도구, 그리고 `git push --force`, `git reset --hard`, `git clean -f`, worktree 밖의 `rm`, `npm install -g`, `npm publish`, `gh issue comment` 같은 셸 명령이다. auto-ship이 꺼져 있으면 `git push`와 `gh pr create`, `merge`도 내게 온다. 적힌 명령만 읽으므로, 스크립트나 alias 안에서 하는 일은 여전히 orchestrator가 판단한다. 묻지 않는 권한 모드(`bypassPermissions`)의 세션이나 내 설정에서 이미 허용한 명령은 요청 자체가 없어서 확인할 것이 없다.
+
 이런 것은 orchestrator가 세션의 팝업이나 대화상자를 그대로 띄우고, 어느 세션이 기다리는지 그 물음을 그대로 인용해 한 줄로 알려 준다. 보드의 **go to session**으로 세션을 열어 거기서 답한다.
 
 동작 방식: 스위치가 켜진 세션은 orchestrator가 지켜보는 동안 팝업이나 권한 대화상자를 잠시 붙잡아 둔다(최대 5분, `ask_wait_seconds`). 내가 스위치를 끄면 팝업이 바로 내게 뜨고, orchestrator가 지켜보기를 멈추면 30초 안팎으로 뜬다.
