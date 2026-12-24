@@ -1,4 +1,4 @@
-"""Writing files safely: whole or not at all, and owner-only. Shared by every part of OKe."""
+"""Writing files safely: whole or not at all. Shared by every part of OKe."""
 import io
 import os
 import threading
@@ -16,18 +16,15 @@ def replace_file(src, dst):
             time.sleep(0.05)
 
 
-def write_text_atomic(path, text, fsync=False, private=False):
+def write_text_atomic(path, text, fsync=False):
     """Write `text` (str, or bytes as they are) to `path` whole or not at all: through a temporary file beside it
     (named with the pid and the thread: two processes, or two threads, may write the same file), its folder made
-    when missing. `fsync`: on disk
-    before the swap. `private`: owner-only (write_private)."""
+    when missing. `fsync`: on disk before the swap."""
     folder = os.path.dirname(path)
     if folder and not os.path.isdir(folder):
         os.makedirs(folder, exist_ok=True)  # another writer may make it first
     tmp = "%s.%d-%d.tmp" % (path, os.getpid(), threading.get_ident())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o666)
-    if private:
-        os.chmod(tmp, 0o600)  # a stale temporary file kept its wider mode
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
     if isinstance(text, bytes):
         f = io.open(fd, "wb")
     else:
@@ -38,13 +35,6 @@ def write_text_atomic(path, text, fsync=False, private=False):
             f.flush()
             os.fsync(f.fileno())
     replace_file(tmp, path)
-
-
-def write_private(path, text):
-    """Write a file only its owner can read: it may hold the user's env tokens. Whole or not at all, like every
-    other write: claude reads these settings as it starts, and must never find one empty.
-    Windows ignores the mode; the user's profile folder already guards it there."""
-    write_text_atomic(path, text, private=True)
 
 
 READ_TRIES = 4

@@ -549,6 +549,7 @@ class HerdrRuntime(object):
     herdr pane id. Errors are HerdrError with herdr's own codes."""
 
     name = "herdr"
+    settings = {}  # nothing beyond what launch.py gives every session
 
     def start(self, name, place, argv, prompt, trusted, registered=lambda: None):
         return start_agent(name, place, argv, prompt, trusted, registered)

@@ -20,6 +20,8 @@ class FakeRuntime(object):
         self.calls = []
         self.cwd_of = cwd_of
 
+    settings = {}
+
     def worktree_create(self, repo, branch, label, start=None):
         self.calls.append(("worktree_create", repo, branch, label, start))
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
@@ -634,6 +636,20 @@ class TestStart(LaunchBase):
             launch.start("a", "r", path=repo)
         self.assertEqual(os.listdir(repo), [".git"])
 
+    def test_a_failed_bg_start_leaves_nothing_in_the_sessions_folder(self):
+        launch.choose_runtime = self._choose
+        bg = launch.runtime_bg
+
+        def refuse(args, cwd=None):
+            if args[:1] == ["agents"]:
+                return "[]"
+            raise bg.HerdrError("claude_failed", "boom")  # after OKe wrote the session's settings
+        self.addCleanup(setattr, bg, "run_claude", bg.run_claude)
+        bg.run_claude = refuse
+        with self.assertRaises(work.WorkError):
+            launch.start("a", "r", path=self.git_repo("r"))
+        self.assertFalse(os.path.exists(work.session_dir("a")))
+
     def test_a_failed_bg_start_keeps_the_folders_that_were_there(self):
         self.fail_bg_start()
         repo = self.git_repo("r")
@@ -803,10 +819,10 @@ class TestStart(LaunchBase):
         self.assertNotIn("--model", argv)
         self.assertNotIn("--effort", argv)
         self.assertEqual(rec["session"], "real")
-        merged = argv[argv.index("--settings") + 1]
-        self.assertTrue(merged.endswith("bg-settings.json"))
-        with open(merged) as f:
-            env = json.load(f)["env"]
+        with open(argv[argv.index("--settings") + 1]) as f:
+            settings = json.load(f)
+        env = settings["env"]
+        self.assertEqual((settings["worktree"], settings["crossSessionInbound"]), ({"bgIsolation": "none"}, "accept"))
         self.assertEqual((env["OKE_WORK"], env["OKE_HOME"]), ("a", self.home))
 
     def test_a_change_made_while_it_starts_stays(self):

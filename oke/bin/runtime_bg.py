@@ -13,7 +13,6 @@ import subprocess
 import time
 
 from core import child_env, claude_argv, git, read_json, run_timed, text_of, timed_out
-from files import write_private
 from runtime_herdr import HerdrError, git_worktree_add
 
 CLAUDE_TIMEOUT = 120  # seconds
@@ -35,11 +34,6 @@ def status_of(row):
     if state == "blocked":
         return "blocked"
     return {"busy": "working"}.get(row.get("status"), state)
-
-
-# Settings every bg session needs: no self-isolation into its own worktree (OKe already
-# picked the folder), and messages from other sessions taken without asking.
-BG_SETTINGS = {"worktree": {"bgIsolation": "none"}, "crossSessionInbound": "accept"}
 
 
 def run_claude(args, cwd=None):
@@ -124,25 +118,9 @@ def without_bypass(argv):
     return argv
 
 
-def with_bg_settings(argv):
-    """argv with BG_SETTINGS added: into OKe's own --settings file when there is one
-    (two --settings flags do not merge), else as a new --settings. The merged file goes beside
-    that one (the session's folder): every --settings OKe passes is a file."""
-    argv = list(argv)
-    if "--settings" in argv:
-        i = argv.index("--settings") + 1
-        with io.open(argv[i], encoding="utf-8") as f:
-            settings = json.load(f)
-        settings.update(BG_SETTINGS)
-        path = os.path.join(os.path.dirname(argv[i]), "bg-settings.json")
-        write_private(path, json.dumps(settings, ensure_ascii=False))
-        argv[i] = path
-        return argv
-    return argv + ["--settings", json.dumps(BG_SETTINGS)]
-
-
 class BgRuntime(object):
     name = "bg"
+    settings = {"worktree": {"bgIsolation": "none"}}  # no worktree of its own: OKe already picked the folder
 
     def rows(self):
         data = json.loads(run_claude(["agents", "--json", "--all"]) or "[]")
@@ -166,7 +144,7 @@ class BgRuntime(object):
         if "--name" in argv:  # --bg is given the name below
             i = argv.index("--name")
             del argv[i:i + 2]
-        argv = without_bypass(with_bg_settings(argv))
+        argv = without_bypass(argv)
         try:
             run_claude(["--bg", "--name", name] + argv + ["--", prompt], cwd=place)
             registered()

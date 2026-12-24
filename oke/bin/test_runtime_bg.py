@@ -84,11 +84,7 @@ class TestBgRuntime(BgBase):
         self.assertEqual(start[:3], ["--bg", "--name", "fix-a"])
         # `--` ends the options, a variadic one like --allowedTools included
         self.assertEqual(start[-2:], ["--", "- fix the bug"])
-        with io.open(start[start.index("--settings") + 1], encoding="utf-8") as f:
-            merged = json.load(f)
-        self.assertEqual(merged["env"], {"X": "1"})
-        self.assertEqual(merged["worktree"], {"bgIsolation": "none"})
-        self.assertEqual(merged["crossSessionInbound"], "accept")
+        self.assertEqual(start[start.index("--settings") + 1], own)
 
     def claude_json(self, projects):
         conf = self.path("conf")
