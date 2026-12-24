@@ -57,7 +57,7 @@ class TestMemo(BoardBase):
         self.session("beta", entries=[])
         self.write(u"check the tests\n\n둘째 줄", "alpha")
         self.assertEqual(self.cli("board"), 0, self.err)
-        self.assertIn(u"ship off\n    memo: check the tests\n          \n          둘째 줄\n    Done.\n", self.out)
+        self.assertRegex(self.out, u"ship off  waiting \\d+[smhd]\n    memo: check the tests\n          \n          둘째 줄\n    Done\\.\n")
         self.assertEqual(self.out.count("memo:"), 1)
 
     def test_the_boards_text_shows_it_without_a_last_message(self):
