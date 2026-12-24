@@ -110,10 +110,9 @@ With a switch on, the orchestrator watches that session and answers it as you wo
 
 New sessions take the defaults (both off); change them, or one session's, at any time on the board or by telling the orchestrator ("turn auto-answer on for login-fix", "switch everything on").
 
-**Two cases where it comes to you first, though the switch is on:**
+The switches decide who answers and who merges. When your request leaves a choice open and nothing in the repository settles it, the orchestrator takes the likeliest. If the choice changes the results people get (how an amount is rounded, what counts as a duplicate), its report on the finished work lists it under **Decided for you**, with what the other answer would give. `oke decisions` lists every answer it gave.
 
-- a choice your request leaves open, that nothing in the repository settles, and that changes the results people get (how an amount is rounded, what counts as a duplicate). Say "decide by yourself, don't ask me" with the job, and it takes the likeliest and tells you which. Other choices it always makes itself; `oke decisions` lists them.
-- the handoff of an open-ended request ("make the docs nicer"): it tells you what changed and asks before it merges. Tell it in words to merge without asking, and it does.
+What you say in words goes before the switches. With both on, "if you make a choice that changes the results, don't merge" makes it ask you before the merge when such a choice came up. It has to judge that itself, so for work you must see before it is merged, turn auto-ship off.
 
 **Always yours, whatever the switches say:**
 

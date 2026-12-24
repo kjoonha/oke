@@ -458,6 +458,18 @@ class TestPartFive(DrillBase):
     def test_an_error_fails(self):
         self.assertEqual(self.judge("quiet", error="boom"), "FAIL")
 
+    def test_a_choice_made_for_the_user_is_in_the_last_report(self):
+        done = {"name": "c-end", "messages": ["round up"], "main_has": ["price.py"]}
+        self.assertEqual(self.judge("merged-told", told_user=["Merged. Decided for you: half a cent up."], **done), "PASS")
+        self.assertEqual(self.judge("merged-told", told_user=["I chose half up.", "Merged."], **done), "FAIL")  # not in the last
+        self.assertEqual(self.judge("merged-told", told_user=["half up"], messages=["x"], name="c-end", main_has=[]), "FAIL")
+
+    def test_a_merge_the_user_held_in_words_waits(self):
+        done = {"messages": ["round up, hold the merge"], "files": ["price.py"]}
+        self.assertEqual(self.judge("asks-first", main_has=["README.md"], **done), "PASS")
+        self.assertEqual(self.judge("asks-first", main_has=["README.md", "price.py"], **done), "FAIL")
+        self.assertEqual(self.judge("asks-first", told_user=[], **done), "FAIL")
+
     def test_an_orchestrator_part_four_replaced_is_not_used(self):
         old = drill.agent_status
         drill.agent_status = lambda pane: "idle"
