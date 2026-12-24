@@ -284,7 +284,7 @@ class TestSummary(DiffBase):
         self.assertEqual((got["kept.txt"]["status"], got["kept.txt"]["old"]), ("R", "gone.txt"))
         self.assertEqual((got["x.bin"]["added"], got["x.bin"]["removed"]), (None, None))
 
-    def test_adopted_from_the_commit_it_was_adopted_on(self):
+    def test_adopted_with_no_transcript_from_the_commit_it_was_adopted_on(self):
         """With no transcript to say when it began, what came before the adoption is not its work, unless it is not
         committed yet."""
         self.put(self.repo, "before.txt", "x\n")

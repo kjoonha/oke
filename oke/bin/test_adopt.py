@@ -57,7 +57,7 @@ class AdoptTest(AdoptBase):
         self.assertTrue(r["adopted"])
         self.assertEqual((r["session"], r["agent"], r["request"]), ("sid-a", "a", "merge it"))
         self.assertEqual((r["path"], r["cwd"], r["repo"], r["worktree"]), (top, top, top, None))
-        # where its diff begins: the commit it was adopted on
+        # where its diff begins: HEAD now, with no transcript to say when it began
         self.assertEqual(r["start_commit"], subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo).decode().strip())
         self.assertEqual(r["runtime"], "interactive")
         self.assertFalse(r.get("pane"))

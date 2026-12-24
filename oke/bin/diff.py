@@ -53,7 +53,7 @@ def _worktree(record):
 
 def available(record):
     """Whether the session has a diff: it is in a git repository, and OKe knows where its work began (where OKe
-    started it, or the commit it was adopted on)."""
+    started it, or where an adopted session began)."""
     return bool(record.get("repo") and (record.get("start_commit") or _worktree(record).get("base_branch")))
 
 
