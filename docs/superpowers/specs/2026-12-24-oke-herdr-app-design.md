@@ -20,6 +20,7 @@ herdr-core (`hc`), not with the `herdr` command OKe knows.
 after the trust dialog too. The terminal's address is the record's `pane`, for `claude agents` gives these sessions no
 id; the label `oke.work=<name>` on the terminal guards against an address that is another's by now.
 
-**Checked live (2026-12-24).** The app 0.1.21 with core 0.1.23 on Linux (virtual display): tab, focus, parent closed,
-close. `oke start`, `look`, `attach` without a window and `close` with core 0.1.23 and claude 2.1.358 on Windows. Not
-checked: the board's button with the Windows app's window open.
+**Checked live (2026-12-24).** The app 0.1.21, core 0.1.23 and claude 2.1.358 on Windows, with a real orchestrator in a
+tab: start (the tab appears without the focus), attach, close by the orchestrator, and adopt, attach and close of a
+session opened in another tab. The app on Linux (virtual display, placeholder programs): the same, and the tab stays when
+the orchestrator's closes. Not checked: macOS, and a click on the board's **go** (it runs `oke attach`).
