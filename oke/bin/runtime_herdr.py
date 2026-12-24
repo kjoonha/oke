@@ -94,9 +94,7 @@ def herdr_text(*args):
 TRUST_MARKER = "trust this folder"
 DIALOG_TRIES = 5
 DIALOG_POLL = 1.0
-PROMPT_TRIES = 3  # looks for the first prompt on screen, typing it again after each miss but the last
-PROMPT_POLL = 3.0  # seconds claude gets to finish starting before the next look
-TAKEN_TRIES = 6  # looks, TAKEN_POLL apart, for the first prompt in the transcript before the screen decides
+TAKEN_TRIES = 24  # looks, TAKEN_POLL apart, for the first prompt in the transcript before it counts as not delivered
 TAKEN_POLL = 0.5
 INPUT_TRIES = 30  # looks, DIALOG_POLL apart, for the input box before the first prompt is given up
 START_TIMEOUT_MS = 90000
@@ -160,47 +158,13 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
     except HerdrError as e:
         if e.code not in ("agent_prompt_stalled", "timeout"):
             raise
-    info = herdr("agent", "get", agent).get("agent", {})
-    if info.get("agent_status") in ("idle", "done") and input_box(read_screen(agent)) is not None:
-        # Seen live: the prompt text sat in the input box with its Enter lost.
-        # Enter on an empty input does nothing, so one more is safe.
-        herdr("agent", "send-keys", agent, "enter")
-        try:
-            herdr("agent", "wait", agent, "--until", "working", "--until", "blocked", "--timeout", "20000")
-        except HerdrError as e:
-            if e.code != "timeout":
-                raise
-        info = herdr("agent", "get", agent).get("agent", {})
-    # Seen live: a prompt typed while claude was still starting vanished, while herdr
-    # already said working (the startup itself), so the session never had a first turn.
-    # Give claude time to finish starting, then type it again.
-    for attempt in range(PROMPT_TRIES):
-        if taken(claude_args, prompt) or prompt_seen(agent, prompt):
-            break
-        time.sleep(PROMPT_POLL)
-        if attempt == PROMPT_TRIES - 1 or prompt_seen(agent, prompt):
-            break  # it showed up late, or the last look
-        info = herdr("agent", "get", agent).get("agent", {})
-        if info.get("agent_status") not in ("idle", "done"):
-            continue  # still starting, or at a dialog: herdr refuses a prompt now; look again
-        if input_box(read_screen(agent)) is None:
-            continue
-        try:
-            herdr("agent", "prompt", agent, prompt,
-                  "--wait", "--until", "working", "--until", "blocked", "--timeout", "20000")
-        except HerdrError as e:
-            if e.code not in ("agent_prompt_stalled", "timeout", "agent_not_idle", "agent_blocked"):
-                raise
-        info = herdr("agent", "get", agent).get("agent", {})
+    # Typed once, into an input box: never typed again, and no Enter more. The user sees what is on screen instead.
     for attempt in range(TAKEN_TRIES):
+        if attempt:
+            time.sleep(TAKEN_POLL)
         if taken(claude_args, prompt):
-            return info
-        time.sleep(TAKEN_POLL)
-    count = prompt_count(agent, prompt)
-    screen = read_screen(agent)
-    if not count or still_typed(input_box(screen), prompt):
-        raise NotDelivered(screen)
-    return info
+            return herdr("agent", "get", agent).get("agent", {})
+    raise NotDelivered(read_screen(agent))
 
 
 def read_screen(agent):
@@ -228,13 +192,6 @@ def input_box(screen):
     return None
 
 
-def still_typed(box, prompt):
-    """Whether input box `box` still holds `prompt`, typed and not sent (claude folds a long paste)."""
-    if box is None:
-        return False
-    return "[Pastedtext" in "".join(box.split()) or "".join(prompt.split())[:40] in "".join(box.split())
-
-
 def wait_for_input(agent):
     """Return once the agent shows its input box; NotDelivered when it does not: nothing may be typed then."""
     for attempt in range(INPUT_TRIES):
@@ -256,26 +213,6 @@ def taken(claude_args, prompt):
     start = "".join(prompt.split())[:40]
     # in it, not at its beginning: claude keeps what herdr pastes inside a <pasted_content> tag
     return any(start in "".join(t.split()) for t in transcript.typed_messages(transcript.find(sid)))
-
-
-def prompt_count(agent, prompt):
-    """How often the start of `prompt` is on the agent's screen (typed or taken), or None
-    when the screen cannot be read."""
-    try:
-        screen = herdr_text("agent", "read", agent, "--source", "recent-unwrapped", "--lines", "400")
-    except HerdrError as e:
-        # herdr 0.9.5 reads no more than the visible screen while claude works on the alternate screen
-        screen = read_screen(agent) if e.code == "agent_not_idle" else ""
-        if not screen:
-            return None
-    return "".join(screen.split()).count("".join(prompt.split())[:40])
-
-
-def prompt_seen(agent, prompt):
-    """Whether the screen shows `prompt`. Unsure (the read failed) counts as seen: a second copy of the prompt is
-    worse than a retry missed."""
-    count = prompt_count(agent, prompt)
-    return count is None or count > 0
 
 
 def at_trust_dialog(agent):

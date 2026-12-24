@@ -1290,37 +1290,37 @@ class TestHerdrPrompt(LaunchBase):
                 f.write(json.dumps({"type": "user", "origin": {"kind": "human"},
                                     "message": {"role": "user", "content": text}}) + u"\n")
 
-    def test_a_prompt_in_the_transcript_is_delivered_whatever_the_screen_shows(self):
-        # seen live: claude on the alternate screen, at work on the prompt, whose first line had scrolled away
-        self.transcript(u'\n\n<pasted_content id="8fa1">\ndo it\n\nnow\n</pasted_content id="8fa1">')  # as claude keeps it
-        self.run_start([INPUT], [u"", None], prompt=u"do it\n\nnow")
-        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+    def test_a_prompt_in_the_transcript_is_delivered(self):
+        # as claude keeps it
+        self.transcript(u'\n\n<pasted_content id="8fa1">\ndo it\n\nnow\n</pasted_content id="8fa1">')
+        self.run_start([INPUT], prompt=u"do it\n\nnow")
+        self.typed_once()
 
-    def test_herdr_refusing_the_history_leaves_the_visible_screen_to_tell(self):
-        self.transcript()
-        self.run_start([INPUT, u"\u276f do it\n" + INPUT], [u"", None])
-        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+    def test_a_prompt_that_reaches_the_transcript_late_is_delivered(self):
+        looks = [False, False, True]
+        self.addCleanup(setattr, launch.runtime_herdr, "taken", launch.runtime_herdr.taken)
+        launch.runtime_herdr.taken = lambda argv, prompt: looks.pop(0)
+        self.run_start([INPUT])
+        self.assertEqual(looks, [])
+        self.typed_once()
 
-    def test_a_prompt_neither_on_screen_nor_in_the_transcript_is_not_delivered(self):
+    def test_a_prompt_not_in_the_transcript_is_not_delivered_and_not_typed_again(self):
         self.transcript(u"something else")
-        self.not_delivered([INPUT], [u"", None])
+        box = u"%s\n\u276f do it\n%s\n" % (RULE, RULE)
+        self.assertEqual(self.not_delivered([INPUT, box], status="idle"), box)
+        self.typed_once()
 
     def setUp(self):
         super(TestHerdrPrompt, self).setUp()
-        for name, value in (("DIALOG_POLL", 0), ("PROMPT_POLL", 0), ("INPUT_TRIES", 3), ("TAKEN_POLL", 0)):
+        for name, value in (("DIALOG_POLL", 0), ("INPUT_TRIES", 3), ("TAKEN_POLL", 0)):
             self.addCleanup(setattr, launch.runtime_herdr, name, getattr(launch.runtime_herdr, name, value))
             setattr(launch.runtime_herdr, name, value)
 
-    def run_start(self, screens, history, status="working", prompt=u"do it", start=None, trusted=False):
-        """start_agent on a fake herdr: `screens` are the visible ones in turn, `history` the scrollback (None: herdr
-        refuses it, as it does while claude works on the alternate screen)."""
+    def run_start(self, screens, status="working", prompt=u"do it", start=None, trusted=False):
+        """start_agent on a fake herdr: `screens` are the visible ones in turn."""
         ok = [{"stdout": self.OK}]
-        refused = {"stderr": json.dumps({"error": {"code": "agent_not_idle", "message": "cannot read 400 lines while a "
-                                                   "is working"}}), "exit": 1}
-        out = lambda texts: [refused if t is None else {"stdout": t} for t in texts]
         self.fake_herdr({"agent start": start or ok, "agent wait": ok, "agent prompt": ok, "agent send-keys": ok,
-                         "agent read a --source visible": out(screens),
-                         "agent read a --source recent-unwrapped": out(history),
+                         "agent read a --source visible": [{"stdout": t} for t in screens],
                          "agent get": [{"stdout": json.dumps({"result": {"agent": {"agent_status": status}}})}]})
         launch.runtime_herdr.start_agent("a", "w1:p1", ["--session-id", self.SID, "--name", "a"], prompt, trusted=lambda: trusted)
 
@@ -1328,6 +1328,10 @@ class TestHerdrPrompt(LaunchBase):
         with io.open(os.path.join(self.herdr_dir, "calls.log"), encoding="utf-8") as f:
             calls = [json.loads(l) for l in f if l.strip()]
         return [c for c in calls if c[:2] == list(verb)]
+
+    def typed_once(self):
+        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+        self.assertEqual(self.calls("agent", "send-keys"), [])
 
     def not_delivered(self, *a, **k):
         with self.assertRaises(launch.runtime_herdr.NotDelivered) as cm:
@@ -1339,36 +1343,29 @@ class TestHerdrPrompt(LaunchBase):
         # "--bogus" or "-x y" there reached the agent lookup, while "-x y" after --wait was "unknown option");
         # herdr has no `--` (it says "unknown option: --")
         prompt = u"--help is broken: fix it"
-        self.run_start([INPUT], [u"", prompt], prompt=prompt)
+        self.transcript(prompt)
+        self.run_start([INPUT], prompt=prompt)
         self.assertEqual([c[2:4] for c in self.calls("agent", "prompt")], [["a", prompt]])
 
     def test_nothing_is_typed_at_a_dialog_herdr_calls_idle(self):
         # seen live: herdr says idle at the MCP dialog, and typing there changed the selection
-        self.assertIn("new MCP servers", self.not_delivered([MCP], [u""], status="idle"))
+        self.assertIn("new MCP servers", self.not_delivered([MCP], status="idle"))
         self.assertEqual(self.calls("agent", "prompt") + self.calls("agent", "send-keys"), [])
 
     def test_the_prompt_waits_for_the_input_box(self):
-        self.run_start([u"", INPUT], [u"", u"do it"])
-        self.assertEqual(len(self.calls("agent", "prompt")), 1)
+        self.transcript(u"do it")
+        self.run_start([u"", INPUT])
+        self.typed_once()
 
     def test_a_dialog_after_the_trust_dialog_stays_the_users(self):
         blocked = [{"stderr": json.dumps({"error": {"code": "agent_not_ready", "message": "blocked"}}), "exit": 1}]
-        self.not_delivered([TRUST, MCP], [u""], status="idle", start=blocked, trusted=True)
+        self.not_delivered([TRUST, MCP], status="idle", start=blocked, trusted=True)
         self.assertEqual([c[3:] for c in self.calls("agent", "send-keys")], [["down", "enter"]])
         self.assertEqual(self.calls("agent", "prompt"), [])
 
     def test_a_dialog_that_comes_up_over_the_prompt_gets_no_enter_and_no_second_copy(self):
-        self.not_delivered([INPUT, MCP], [u""], status="idle")
-        self.assertEqual(len(self.calls("agent", "prompt")), 1)
-        self.assertEqual(self.calls("agent", "send-keys"), [])
-
-    def test_a_prompt_never_shown_is_not_delivered(self):
-        self.not_delivered([INPUT], [u""], status="idle")
-
-    def test_a_prompt_left_in_the_input_box_is_not_delivered(self):
-        for left in (u"do it", u"[Pasted text #1 +12 lines]"):
-            box = u"%s\n\u276f %s\n%s\n" % (RULE, left, RULE)
-            self.not_delivered([INPUT, box], [u"", box], status="idle")
+        self.assertIn("new MCP servers", self.not_delivered([INPUT, MCP], status="idle"))
+        self.typed_once()
 
 
 class TestCli(LaunchBase):
