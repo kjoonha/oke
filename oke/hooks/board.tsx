@@ -491,7 +491,7 @@ export const register: Register = on => {
 
     const go = (row: BoardRow, label: string) => (
       <Button key={`go-${row.name}`} label={label} onPress={async () => {
-        // herdr focuses its tab; a background session answers how to attach to it
+        // herdr or herdr-app focuses its tab; a background session answers how to attach to it
         const hint = await act($, ['attach', row.name])
         if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: TOAST_MS })
       }} />

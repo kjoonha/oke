@@ -15,10 +15,12 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE_CLAUDE = os.path.join(HERE, "fake", "claude.py")
 FAKE_HERDR = os.path.join(HERE, "fake", "herdr.py")
+FAKE_HC = os.path.join(HERE, "fake", "hc.py")
 tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
 
 CLEARED = ("HERDR_ENV", "HERDR_PANE_ID", "OKE_HERDR", "FAKE_HERDR_DIR", "FAKE_CLAUDE_DIR", "OKE_RUNTIME",
-           "OKE_CLAUDE", "OKE_WORK", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR")
+           "OKE_CLAUDE", "OKE_WORK", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "HC_TERMINAL_ID",
+           "HC_TERMINAL_SOCKET", "OKE_HC", "OKE_HERDR_APP", "FAKE_HC_DIR")
 
 
 def row(name, session, state="working", **extra):
@@ -100,6 +102,29 @@ class WorkBase(unittest.TestCase):
 
     def herdr_agents(self, agents):
         self.fake_herdr({"agent list": [{"stdout": json.dumps({"id": "x", "result": {"agents": agents}})}]})
+
+    def fake_app(self, terminals=None, **scenario):
+        """Run as in tab t1 of herdr-app's space s1; `terminals` and `scenario`: fake/hc.py."""
+        self.hc_dir = os.path.join(self.tmp, "fake-hc")
+        os.makedirs(self.hc_dir, exist_ok=True)
+        mine = {"t1": {"address": "t1", "state": "live", "cwd": "/w", "labels": {"herdr.space": "s1"}}}
+        for name, data in (("terminals.json", dict(mine, **(terminals or {}))), ("scenario.json", scenario)):
+            with io.open(os.path.join(self.hc_dir, name), "w", encoding="utf-8") as f:
+                f.write(json.dumps(data))
+        os.environ["FAKE_HC_DIR"] = self.hc_dir
+        os.environ["OKE_HC"] = os.environ["OKE_HERDR_APP"] = json.dumps([sys.executable, FAKE_HC])
+        os.environ["HC_TERMINAL_ID"] = "t1"
+
+    def hc_terminals(self):
+        with io.open(os.path.join(self.hc_dir, "terminals.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def hc_calls(self, verb=None):
+        path = os.path.join(self.hc_dir, "calls.log")
+        if not os.path.exists(path):
+            return []
+        with io.open(path, encoding="utf-8") as f:
+            return [c for c in map(json.loads, f) if verb in (None, c[0])]
 
     def path(self, name):
         return os.path.join(self.tmp, name)

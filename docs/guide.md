@@ -28,7 +28,7 @@ You need:
   ```
   claude plugin install superpowers@claude-plugins-official
   ```
-- [herdr](https://herdr.dev) 0.9.0 or later (optional). Without it, sessions run in the background.
+- [herdr](https://herdr.dev) 0.9.0 or later, or [herdr-app](https://github.com/herdrdev/herdr-app) (checked with 0.1.21 and herdr-core 0.1.23) (optional). Without them, sessions run in the background.
 
 Then install OKe:
 
@@ -65,15 +65,16 @@ Where the session runs:
 | Your orchestrator runs | The work session runs |
 |---|---|
 | inside herdr | in a new herdr tab (not focused), in the worktree's workspace. Worktrees go under `~/.herdr/worktrees/<repo>/`. |
-| outside herdr | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
+| inside [herdr-app](https://github.com/herdrdev/herdr-app) (the desktop app) | in a new tab of the orchestrator's space. Worktrees go under `<repo>/.claude/worktrees/`. |
+| outside both | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
 
-Inside herdr-app (the GUI), work sessions run as background sessions, not in herdr tabs. As in the "outside herdr" row, see them with `claude agents` and open one with `claude attach <name>`, in a new tab for example. They keep running when you close the orchestrator's tab. A session you opened in a tab yourself and handed over with `/oke:adopt` stays in that tab.
+In herdr-app, a session's tab does not take the focus, and it keeps running when you close the orchestrator's tab or the window. Closing the session's own tab ends it. Claude there gets the environment of your login, not of the orchestrator's shell: a `CLAUDE_CONFIG_DIR` you export only in a shell does not reach it. An `hc` terminal that the app does not show counts as outside herdr.
 
-When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr tab has its pane closed, and an adopted background session (`claude --bg`) is stopped and removed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
+When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr or herdr-app tab has its pane closed, and an adopted background session (`claude --bg`) is stopped and removed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
 
 ## Handing over a running session
 
-You may already be partway through work in a session you opened yourself, in a plain terminal, a herdr tab or the background (`claude --bg`). To have the orchestrator watch it, type this in that session:
+You may already be partway through work in a session you opened yourself, in a plain terminal, a herdr or herdr-app tab or the background (`claude --bg`). To have the orchestrator watch it, type this in that session:
 
 ```
 /oke:adopt login-fix keep the API the same
@@ -158,7 +159,7 @@ A session released before this existed shows only its popup answers.
 
 Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you, and **>** to open it. A line under **NEEDS YOU** also shows, before its buttons, how long the session has been waiting for you (`12m`, `2h`). A second line gives the orchestrator's last word to it and how long ago.
 
-An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr tab, or the `claude attach <name>` line for a background session). One session is open at a time.
+An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr or herdr-app tab, or the `claude attach <name>` line for a background session). One session is open at a time.
 
 **Memo**: an opened session has a field for a note to yourself ("check the tests before merging"). Enter saves it, an emptied one is deleted, and a newline is typed as in Claude Code's own prompt. It stays in full in the opened session and shows as two lines at most under a closed one. `oke board`'s text shows all of it. No model is involved in writing it. The orchestrator can read it, and is told that it is no instruction. A memo goes with its session: `oke release` deletes it.
 

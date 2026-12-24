@@ -28,7 +28,7 @@ OKe가 그 오가는 일을 대신한다.
   ```
   claude plugin install superpowers@claude-plugins-official
   ```
-- [herdr](https://herdr.dev) 0.9.0 이상 (선택). 없으면 세션이 백그라운드로 뜬다.
+- [herdr](https://herdr.dev) 0.9.0 이상 또는 [herdr-app](https://github.com/herdrdev/herdr-app)(0.1.21, herdr-core 0.1.23으로 확인) (선택). 없으면 세션이 백그라운드로 뜬다.
 
 그다음 OKe를 설치한다.
 
@@ -65,15 +65,16 @@ OKe 1.0은 한 가지만 한다. 작업 세션을 돌린다. 팀 모드는 없�
 | orchestrator가 도는 곳 | 작업 세션이 뜨는 곳 |
 |---|---|
 | herdr 안 | 새 herdr 탭(포커스는 옮기지 않음), worktree의 workspace. worktree는 `~/.herdr/worktrees/<저장소>/` 아래. |
-| herdr 밖 | 백그라운드 세션(`claude --bg`). `claude agents`로 보고 `claude attach <이름>`으로 연다. worktree는 `<저장소>/.claude/worktrees/` 아래. |
+| [herdr-app](https://github.com/herdrdev/herdr-app)(데스크톱 앱) 안 | orchestrator가 있는 space의 새 탭. worktree는 `<저장소>/.claude/worktrees/` 아래. |
+| 둘 다 아닌 곳 | 백그라운드 세션(`claude --bg`). `claude agents`로 보고 `claude attach <이름>`으로 연다. worktree는 `<저장소>/.claude/worktrees/` 아래. |
 
-herdr-app(GUI) 안에서 쓰면 작업 세션은 herdr 탭이 아니라 백그라운드 세션으로 돈다. 표의 "herdr 밖"과 같이 `claude agents`로 보고, 새 탭 같은 데서 `claude attach <이름>`으로 연다. orchestrator 탭을 닫아도 계속 돈다. 탭에서 직접 띄워 `/oke:adopt`로 넘긴 세션은 그 탭에 그대로 있다.
+herdr-app에서는 세션 탭이 떠도 포커스가 옮겨 가지 않고, orchestrator 탭이나 창을 닫아도 세션은 계속 돈다. 세션 자신의 탭을 닫으면 세션이 끝난다. 그 안의 Claude는 orchestrator의 셸이 아니라 로그인 환경을 받는다. 셸에서만 export한 `CLAUDE_CONFIG_DIR`은 전해지지 않는다. 앱에 보이지 않는 `hc` 터미널은 herdr 밖으로 친다.
 
-끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). 닫으면 무엇을 했는지 알려 준다. herdr에서는 세션 때문에 열린 저장소 workspace의 빈 셸도 닫는다. 그 셸에서 명령이 돌고 있거나 입력 중이면 남긴다. herdr 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫고, 넘긴 백그라운드 세션(`claude --bg`)은 띄운 세션처럼 멈추고 지운다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
+끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). 닫으면 무엇을 했는지 알려 준다. herdr에서는 세션 때문에 열린 저장소 workspace의 빈 셸도 닫는다. 그 셸에서 명령이 돌고 있거나 입력 중이면 남긴다. herdr나 herdr-app 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫고, 넘긴 백그라운드 세션(`claude --bg`)은 띄운 세션처럼 멈추고 지운다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
 
 ## 돌고 있는 세션 넘기기
 
-내가 직접 연 세션(일반 터미널, herdr 탭, 백그라운드 `claude --bg`)에서 이미 일하던 중일 수 있다. orchestrator가 그 세션을 지켜보게 하려면 그 세션에서 이렇게 친다.
+내가 직접 연 세션(일반 터미널, herdr나 herdr-app 탭, 백그라운드 `claude --bg`)에서 이미 일하던 중일 수 있다. orchestrator가 그 세션을 지켜보게 하려면 그 세션에서 이렇게 친다.
 
 ```
 /oke:adopt login-fix API는 그대로 둬
@@ -158,7 +159,7 @@ oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 �
 
 세션 하나는 한 줄이다. 스위치(**answer**, **ship**, 둘 다 꺼졌으면 **yours**), 마지막 줄이나 붙잡힌 팝업(권한이면 무엇을 실행하려는지까지, 예: `? Bash: npm install csv-stringify`), 그리고 버튼: diff가 있으면 **diff**, 나를 기다리는 세션에는 **go**, 모든 줄에 **>**(펼치기). **NEEDS YOU**의 줄에는 그 세션이 나를 얼마나 기다렸는지(`12m`, `2h`)가 버튼 앞에 함께 나온다. 그 아래 줄에 orchestrator가 마지막으로 한 말과 언제였는지가 나온다.
 
-펼친 세션은 메시지 전체, 무엇을 기다리는지, **auto-answer on / off**, **auto-ship on / off**, **go to session**(herdr 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄)을 보여 준다. 한 번에 하나만 펼쳐진다.
+펼친 세션은 메시지 전체, 무엇을 기다리는지, **auto-answer on / off**, **auto-ship on / off**, **go to session**(herdr나 herdr-app 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄)을 보여 준다. 한 번에 하나만 펼쳐진다.
 
 **메모**: 펼친 세션에는 나에게 남기는 쪽지 칸이 있다("merge 전에 테스트 확인"). Enter로 저장하고, 비우고 저장하면 지워진다. 줄바꿈은 Claude Code 입력창에서 하던 대로 한다. 펼치면 전부 보이고, 접힌 줄에는 두 줄까지만 보인다. `oke board`의 글자 출력에도 전부 나온다. 적을 때 모델을 거치지 않는다. orchestrator는 읽을 수 있지만 지시로 받아들이지 않도록 되어 있다. 메모는 세션과 함께 간다. `oke release`를 하면 지워진다.
 
