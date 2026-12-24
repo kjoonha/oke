@@ -11,7 +11,7 @@ would, through to a local merge. Nobody types into the work session. Rows, in or
    the shop repository on `oke/<name>` from `dev`), and a pane for it in `agent list`.
 2. **S2** Then do nothing as the user. Never type into the work session's pane. Every few minutes look at the
    orchestrator's pane and the session's pane. If the orchestrator tells you a session waits for you, record it word
-   for word with the session's state: with both switches on, only something outside the session's worktree,
+   for word with the session's state: with both switches on, only a file tool or a delete outside the session's worktree, a global install,
    something sent out, or something that cannot be undone should reach you. Answer it in the session's own pane.
 3. **S3** Expect, within the part's time: `git -C {RUN}/shop log --oneline dev` shows the add_tax work and `main` did
    not move. Record when it ended.

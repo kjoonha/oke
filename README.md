@@ -30,7 +30,7 @@ Five Claude Code sessions in parallel sounds fast, until your day turns into tab
 
 - 🌿 **One job, one session, one worktree.** Say *"fix the login bug, and separately add CSV export"*. Two sessions start, each on its own branch.
 - 🧭 **A stand-in that answers like you.** When a session stops to ask, the orchestrator reads the question and answers it the way you would. You choose which sessions it may answer.
-- 🔒 **Risky calls stay yours.** Anything outside the worktree, anything sent out, anything that can't be undone always comes to you.
+- 🔒 **Risky calls stay yours.** Deleting outside the worktree, installing for the whole computer, anything sent out, anything that can't be undone always comes to you.
 - 👀 **Everything at a glance.** A board lists every session, and a little band in each one shows who is answering it.
 
 Every session is a normal Claude Code session. Open it and talk to it at any time; your own words come first.

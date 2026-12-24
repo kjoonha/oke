@@ -20,7 +20,7 @@ FORMER_SWITCHES = {"before": "answer", "after": "ship"}  # their names until 1.x
 ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
 FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up
 RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "answer", "ship",
-                 "started", "memo", "start_commit", "span", "left", "undelivered")
+                 "started", "memo", "start_commit", "span", "left", "undelivered", "queued")
 
 
 class WorkError(Exception):
@@ -150,6 +150,27 @@ def switch_of(data, name, which):
     return on if isinstance(on, bool) else data["defaults"][which]
 
 
+def queued_of(record):
+    """What `oke start --after` noted of a session that has yet to start (after.py), or None. A start of it that was
+    cut off (its process is gone, its reservation is still there) counts as one that failed."""
+    record = record if isinstance(record, dict) else {}
+    if isinstance(record.get("queued"), dict):
+        return record["queued"]
+    waiting = record.get("waiting")
+    if record.get("start") and isinstance(waiting, dict) and not core.pid_alive(waiting.get("pid")):
+        return dict(((k, v) for k, v in waiting.items() if k != "pid"), failed=True)
+    return None
+
+
+def folder_of(data, name):
+    """The folder session `name` works in, which its permissions are not to reach out of: its worktree, else where it
+    runs; None when not known."""
+    record = (data.get("sessions") or {}).get(name)
+    record = record if isinstance(record, dict) else {}
+    tree = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
+    return tree.get("path") or record.get("cwd")
+
+
 def any_switch(data, name):
     """Whether the orchestrator acts for session `name` at all: a known session with a switch on."""
     if not isinstance((data.get("sessions") or {}).get(name), dict):
@@ -196,11 +217,22 @@ def caller(env, hook_input):
 CLEAR_FRESH = 60  # seconds: the SessionStart of a /clear follows its SessionEnd at once; a file older is not its
 
 
+CLEARED_KEPT = 10  # ids of its own an orchestrator's record keeps
+
+
+def orchestrator_ids(data):
+    """The orchestrator's session id, then those its /clears left behind; [] when there is no orchestrator."""
+    orch = data.get("orchestrator")
+    if not isinstance(orch, dict) or not orch.get("session"):
+        return []
+    return [orch["session"]] + (orch["cleared"] if isinstance(orch.get("cleared"), list) else [])
+
+
 def carry_clear(pid, sid, started_as=None):
     """Move the work record of the session Claude Code process `pid` just cleared to its new id `sid`. bin/clear-end
     kept the old id at SessionEnd; without that file, or with a stale or broken one, nothing changes. A session
-    released from `started_as` (its OKE_WORK) stays released under the new id. Returns the name and the record it
-    moved, else None."""
+    released from `started_as` (its OKE_WORK) stays released under the new id. The orchestrator stays the orchestrator
+    too. Returns the name and the record it moved (the name None: the orchestrator's), else None."""
     if not sid or not (pid or "").isdigit():
         return
     path = os.path.join(core.oke_home(), "clear", pid)
@@ -218,6 +250,12 @@ def carry_clear(pid, sid, started_as=None):
     import watch
     with core.locked("work"):
         data = load_work()
+        orch = data.get("orchestrator")
+        if isinstance(orch, dict) and orch.get("session") == old:
+            # the ids before: the watch that runs under one goes on under the new one
+            orch.update(session=sid, cleared=(orchestrator_ids(data)[1:] + [old])[-CLEARED_KEPT:])
+            save_work(data)
+            return None, orch
         for name, record in data["sessions"].items():
             if isinstance(record, dict) and record.get("session") == old:
                 break
@@ -288,11 +326,24 @@ def orchestrate(env=None):
         for n, record in data["sessions"].items():
             if isinstance(record, dict) and record.get("session") == sid:
                 raise WorkError("this session is OKe's work session %s: release it first (oke release %s)" % (n, n))
+        ids = orchestrator_ids(data)
         data["orchestrator"] = {"session": sid, "pane": pane, "runtime": runtime, "at": _now()}
+        if ids[:1] == [sid]:  # again in the same session: its watch may still have to follow a /clear
+            data["orchestrator"]["cleared"] = ids[1:]
         save_work(data)
     return {"orchestrator": data["orchestrator"],
             "sessions": [dict([("name", n)] + [(w, switch_of(data, n, w)) for w in SWITCHES])
                          for n in sorted(data["sessions"])]}
+
+
+def stop_orchestrating():
+    """End the orchestrator's role, whichever session has it; False when none has. Work sessions go on."""
+    with core.locked("work"):
+        data = load_work()
+        had = bool(data.get("orchestrator"))
+        data["orchestrator"] = None
+        save_work(data)
+    return had
 
 
 def log_event(name, entry):
@@ -350,6 +401,8 @@ def log_release(name, ids, cleared=False):
     at = _now()
     mark = {"cleared": True} if cleared else {}
     lines = u"".join(json.dumps(dict({"at": at, "session": i}, **mark)) + u"\n" for i in dict.fromkeys(ids) if i)
+    if not lines:  # one that never started
+        return
     with core.locked("work"):
         os.makedirs(session_dir(name), exist_ok=True)
         with io.open(os.path.join(session_dir(name), "released.jsonl"), "a+b") as f:
@@ -471,6 +524,18 @@ def _open_ask(name, ask):
     return found
 
 
+def _check_allow(name, ask, found):
+    """Refuse an allow of what is the person's (guard.reason). The hook holds no such dialog, but a switch may have
+    changed since."""
+    import guard
+    data, asked = load_work(), found.get("payload") or {}
+    why = guard.reason(asked.get("tool_name"), asked.get("tool_input"), folder_of(data, name),
+                       switch_of(data, name, "ship"))
+    if why:
+        raise WorkError("this permission is the user's (%s): nothing was sent. Show it to them: oke answer %s --ask %s "
+                        "--release" % (why, name, ask))
+
+
 def answer(name, ask, text, as_json=False):
     """Answer held ask `ask` of session `name`: a permission takes allow or deny[: message], a question its answer
     (several questions: a JSON object of question: answer)."""
@@ -478,6 +543,8 @@ def answer(name, ask, text, as_json=False):
     found = _open_ask(name, ask)
     if found.get("kind") == "permission":
         payload = _permission_answer(text)
+        if payload["behavior"] == "allow":
+            _check_allow(name, ask, found)
     else:
         payload = _question_answer(found, text, as_json)
     if not held.answer_ask(name, ask, payload):

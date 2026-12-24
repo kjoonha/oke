@@ -6,6 +6,7 @@ import os
 import sys
 
 import adopt
+import after
 import board
 import config
 import core
@@ -41,6 +42,8 @@ def build_parser():
     group = st.add_mutually_exclusive_group(required=True)
     group.add_argument("--request", metavar="TEXT")
     group.add_argument("--request-file", metavar="FILE")
+    group.add_argument("--now", action="store_true", help="start one that waits (--after), as it was given")
+    st.add_argument("--after", metavar="NAME", help="start it only once the work of this session is merged")
     st.add_argument("--path", metavar="P")
     st.add_argument("--worktree", choices=launch.MODES, default="auto")
     st.add_argument("--answer", choices=("on", "off"), help="auto-answer: the orchestrator answers the session up to its handoff (default: the default)")
@@ -61,8 +64,9 @@ def build_parser():
     rl = sub.add_parser("release", help="let a work session go: the orchestrator stops acting for it")
     rl.add_argument("name")
     rl.set_defaults(func=cmd_release)
-    sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator").set_defaults(
-        func=cmd_orchestrate)
+    oc = sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator")
+    oc.add_argument("--stop", action="store_true", help="end the role: no session is the orchestrator")
+    oc.set_defaults(func=cmd_orchestrate)
     an = sub.add_parser("answer", help="answer a work session's held popup, or release it to the person")
     an.add_argument("name")
     an.add_argument("--ask", metavar="ID", help="the held ask (oke look <name> shows it)")
@@ -117,6 +121,9 @@ def rest(args):
 
 
 def cmd_orchestrate(args):
+    if args.stop:
+        say("no session orchestrates now" if work.stop_orchestrating() else "no session was the orchestrator")
+        return 0
     got = work.orchestrate()
     # the plugin's monitor starts `oke watch` as /oke:orchestrate runs: say whether it beats for this session
     got["watching"] = watch.wait_watching(got["orchestrator"]["session"])
@@ -266,7 +273,8 @@ def cmd_sessions(args):
         record = work.get_session(data, name)
         rows.append({"name": name, "request": record.get("request"), "answer": work.switch_of(data, name, "answer"),
                      "ship": work.switch_of(data, name, "ship"), "alive": alive(record),
-                     "path": record.get("path"), "started": record.get("started")})
+                     "path": record.get("path"), "started": record.get("started"),
+                     "after": (after.of(record) or {}).get("after")})
     orch = {"alive": None if agents is None else work.orchestrator_alive(data, agents)}
     if args.json:
         say(json.dumps({"orchestrator": orch, "defaults": data["defaults"], "sessions": rows},
@@ -277,6 +285,7 @@ def cmd_sessions(args):
         say("no work sessions")
     for r in rows:
         say("%s  answer %s  ship %s  %s  %s" % (r["name"], work.on_off(r["answer"]), work.on_off(r["ship"]),
+                                                   "waits for " + r["after"] if r["after"] else
                                                    {True: "running", False: "stopped", None: "unknown"}[r["alive"]],
                                                    r["request"] or ""))
     return 0
@@ -287,13 +296,26 @@ def cmd_hook(args):
 
 
 def cmd_start(args):
+    if args.now:
+        if args.after or args.path or args.answer or args.ship or args.worktree != "auto":
+            return fail("--now starts it as it was given: it takes nothing else")
+        return started(args.name, after.start(args.name))
     request = args.request
     if args.request_file:
         request = read_file(args.request_file)
-    record = launch.start(args.name, request, path=args.path, worktree=args.worktree,
-                          answer=None if args.answer is None else args.answer == "on",
-                          ship=None if args.ship is None else args.ship == "on")
-    say("started %s%s" % (args.name, " in %s" % record["cwd"] if record.get("cwd") else ""))
+    how = dict(path=args.path, worktree=args.worktree, answer=None if args.answer is None else args.answer == "on",
+               ship=None if args.ship is None else args.ship == "on")
+    if not args.after:
+        return started(args.name, launch.start(args.name, request, **how))
+    record = after.add(args.name, request, args.after, **how)
+    if not after.of(record):
+        return started(args.name, record)
+    say("%s waits: it starts once the work of %s is merged" % (args.name, args.after))
+    return 0
+
+
+def started(name, record):
+    say("started %s%s" % (name, " in %s" % record["cwd"] if record.get("cwd") else ""))
     return 0
 
 

@@ -10,7 +10,7 @@ you would.
   and what follows: merge locally, push and open a PR, keep the branch).
 - A switch on: the orchestrator answers that phase for you, by a message to the session or on its popup.
 - Both off: the orchestrator does nothing for the session; you answer it in its own pane.
-- Always yours, switches or not: a permission outside the session's worktree, sending anything out that is not the
+- Always yours, switches or not: a file tool or a delete outside the session's worktree, a global install, sending anything out that is not the
   handoff, anything that cannot be undone. The orchestrator leaves those to you and tells you in one line.
 
 **Never run OKe's own commands** (`oke start`, `switch`, `answer`, `look`, `watch`, `close`): you ask the

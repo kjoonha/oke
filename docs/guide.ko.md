@@ -72,6 +72,15 @@ herdr-app에서는 세션 탭이 떠도 포커스가 옮겨 가지 않고, orche
 
 끝난 세션은 orchestrator에게 닫으라고 하면 된다(탭이나 백그라운드 세션). 닫으면 무엇을 했는지 알려 준다. herdr에서는 세션 때문에 열린 저장소 workspace의 빈 셸도 닫는다. 그 셸에서 명령이 돌고 있거나 입력 중이면 남긴다. herdr나 herdr-app 탭에서 넘긴 세션은 띄운 세션처럼 pane을 닫고, 넘긴 백그라운드 세션(`claude --bg`)은 띄운 세션처럼 멈추고 지운다. 일반 터미널에서 넘긴 세션은 멈추지 않고, OKe가 그렇다고 알려 준다. 그 창에서 직접 끝낸다. 어떤 세션이든 계속 돌게 두고 놓아 주려면 "X 그만 봐"라고 한다(`oke release <이름>`). worktree는 merge하거나 버릴 때 superpowers의 마무리 단계가 지운다.
 
+### 차례로 하기
+
+"login-fix가 merge되면 따로 세션에서 감사 로그를 붙여 줘"라고 하면 orchestrator가 예약해 둔다(`oke start audit-log --after login-fix`). 아직 아무것도 돌지 않고, 보드의 **WAITING FOR ANOTHER**에 나온다. login-fix의 커밋이 모두 로컬 기준 브랜치에 들어가면 orchestrator가 그 브랜치에서 시작한다. 그래서 merge된 작업 위에서 일한다.
+
+- 지켜보는 orchestrator가 있어야 한다. login-fix에는 OKe가 만든 worktree가 있어야 한다. 넘겨받은 세션이나 git 밖의 세션은 언제 merge됐는지 OKe가 알 수 없다.
+- squash merge나, 원격에서 merge됐지만 아직 pull하지 않은 PR은 알아보지 못한다. "audit-log 지금 시작해"라고 한다(`oke start audit-log --now`). 언제든 쓸 수 있다.
+- login-fix가 merge 없이 끝나거나 놓아지면 audit-log는 저절로 시작하지 않고 **NEEDS YOU**로 옮겨진다. 지금 시작하거나 `oke release audit-log`로 뺀다.
+- 시작에 실패하면 **NEEDS YOU**에 다시 놓이고, orchestrator가 저절로 다시 시도하지는 않는다.
+
 ## 돌고 있는 세션 넘기기
 
 내가 직접 연 세션(일반 터미널, herdr나 herdr-app 탭, 백그라운드 `claude --bg`)에서 이미 일하던 중일 수 있다. orchestrator가 그 세션을 지켜보게 하려면 그 세션에서 이렇게 친다.
@@ -84,7 +93,7 @@ herdr-app에서는 세션 탭이 떠도 포커스가 옮겨 가지 않고, orche
 
 - 이 일을 `oke-orchestrator`에 맡겼다는 말을 내 말로 세션에 전한다. 내 말이 먼저인 것은 그대로다.
 - orchestrator가 나처럼 판단하는 데 필요한 것을 `~/.oke/work/<이름>/`의 `request.md`에 적는다. 내 메모와, 그 세션에서 지금까지 내가 친 메시지 전부(슬래시 명령과 `!` 셸 줄은 빼고).
-- 세션은 있던 자리에 그대로 있다. worktree는 생기지 않는다. 경계는 그 폴더의 git 최상위, git 밖이면 그 폴더다. 그 밖의 권한 요청은 내 몫이다.
+- 세션은 있던 자리에 그대로 있다. worktree는 생기지 않는다. 경계는 그 폴더의 git 최상위, git 밖이면 그 폴더다. 그 밖의 권한 요청에는 [늘 내 몫인 것](#스위치-세션에-누가-답하나)과 같은 규칙이 적용된다.
 - 세션 이름이 `<이름>`으로 바뀐다. 스위치는 기본값(둘 다 꺼짐)으로 시작한다.
 - 세션이 따르던 흐름은 바꾸지 않는다.
 
@@ -117,9 +126,13 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 
 **스위치와 상관없이 늘 내가 답하는 것:**
 
-- worktree 밖을 건드리는 권한 요청(다른 폴더, 전역 설치, 설정 파일)
+- 파일 도구로 worktree 밖의 파일을 읽거나 바꾸는 일, 거기서 지우는 일, 컴퓨터 전체에 설치하는 일의 권한 요청
 - 인계가 아닌 외부 전송(웹, 이슈, 댓글, 배포)
 - 되돌릴 수 없는 일(discard, 커밋된 적 없는 파일 지우기, `reset --hard`, 강제 push)
+
+셸 명령으로 worktree 밖에 쓰는 일(`cp`, `mv`, `tee`, `>`)은 되돌릴 수 없는 것이 아니면 orchestrator가 판단한다.
+
+권한 요청이면 orchestrator에게 가기 전에 OKe가 직접 확인한다. worktree 밖을 건드리는 파일 도구, 그리고 `git push --force`, `git reset --hard`, `git clean -f`, worktree 밖의 `rm`, `npm install -g`, `npm publish`, `gh issue comment` 같은 셸 명령이다. auto-ship이 꺼져 있으면 `git push`와 `gh pr create`, `merge`도 내게 온다. 적힌 명령만 읽으므로, 스크립트나 alias 안에서 하는 일은 여전히 orchestrator가 판단한다. Claude Code가 묻는 것만 확인할 수 있다. `bypassPermissions` 모드, 내 설정에서 이미 허용한 명령, auto 모드가 스스로 통과시킨 명령은 요청 자체가 없다.
 
 이런 것은 orchestrator가 세션의 팝업이나 대화상자를 그대로 띄우고, 어느 세션이 기다리는지 그 물음을 그대로 인용해 한 줄로 알려 준다. 보드의 **go to session**으로 세션을 열어 거기서 답한다.
 
@@ -155,11 +168,16 @@ oke decisions --since "12-22 23:00"     그 시각부터 (12-22, 2026-12-22만 �
 - **NEEDS YOU**: 세션이 기다리는데 내가 아니면 아무도 답하지 않는다. 스위치가 꺼졌거나, 늘 내 몫인 물음이거나, orchestrator가 지켜보지 않거나, orchestrator가 제때 답하지 못한 경우다. `oke start`가 요청을 전달하지 못한 세션도 여기 나온다(줄에 `request not delivered`라고 나온다).
 - **FOR THE ORCHESTRATOR**: 세션이 기다리지만 스위치가 켜져 있고 orchestrator가 지켜보고 있어서 orchestrator 차례다. orchestrator를 위해 붙잡아 둔 팝업, 또는 orchestrator가 답할 끝난 턴.
 - **WORKING**: 일하는 중(busy)이고 붙잡힌 팝업이 없다. 상태를 알 수 없는 세션(돌고 있는 세션 목록을 읽지 못할 때)도 여기 나온다.
+- **WAITING FOR ANOTHER**: 아직 시작하지 않은 세션. 다른 세션의 작업이 merge되면 시작한다([차례로 하기](#차례로-하기)).
 - **DONE**: 돌지 않는 세션. 평소에는 숨겨져 있다. 맨 아래 **show 2 closed**를 누르면 나오고 **hide closed**를 누르면 다시 숨는다.
 
 세션 하나는 한 줄이다. 스위치(**answer**, **ship**, 둘 다 꺼졌으면 **yours**), 마지막 줄이나 붙잡힌 팝업(권한이면 무엇을 실행하려는지까지, 예: `? Bash: npm install csv-stringify`), 그리고 버튼: diff가 있으면 **diff**, 나를 기다리는 세션에는 **go**, 모든 줄에 **>**(펼치기). **NEEDS YOU**의 줄에는 그 세션이 나를 얼마나 기다렸는지(`12m`, `2h`)가 버튼 앞에 함께 나온다. 그 아래 줄에 orchestrator가 마지막으로 한 말과 언제였는지가 나온다.
 
 펼친 세션은 메시지 전체, 무엇을 기다리는지, **auto-answer on / off**, **auto-ship on / off**, **go to session**(herdr나 herdr-app 탭으로 가거나, 백그라운드 세션이면 `claude attach <이름>` 줄)을 보여 준다. 한 번에 하나만 펼쳐진다.
+
+**같은 파일**: 한 저장소의 두 세션이 같은 파일을 바꿨으면(커밋했든 안 했든) 각 줄에 나온다: `same files as csv-export: report.py`. merge할 때 거기서 충돌할 수 있다는 뜻이고, 같은 줄을 고쳤는지까지는 보지 않는다. 한쪽이 merge되면 사라진다. 목록은 길어야 30초 전 것이고, 한 폴더를 같이 쓰는 세션끼리는 빠진다.
+
+**토큰**: 펼친 세션에는 지금까지 쓴 양이 나온다. 서브에이전트와 `/clear` 전의 것도 들어간다: `45k tokens written, 1.2M read (+23M from the cache)`. 금액은 요금제와 모델에 따라 달라서 보여 주지 않는다.
 
 **메모**: 펼친 세션에는 나에게 남기는 쪽지 칸이 있다("merge 전에 테스트 확인"). Enter로 저장하고, 비우고 저장하면 지워진다. 줄바꿈은 Claude Code 입력창에서 하던 대로 한다. 펼치면 전부 보이고, 접힌 줄에는 두 줄까지만 보인다. `oke board`의 글자 출력에도 전부 나온다. 적을 때 모델을 거치지 않는다. orchestrator는 읽을 수 있지만 지시로 받아들이지 않도록 되어 있다. 메모는 세션과 함께 간다. `oke release`를 하면 지워진다.
 
@@ -178,7 +196,7 @@ OKe는 알림을 직접 보내지 않는다. 터미널, Claude Code, herdr가 �
 
 ## orchestrator
 
-`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어가고, 앞 세션은 `oke-orchestrator`라는 이름을 내놓는다. orchestrator에서 `/clear`를 하면 세션 id가 바뀌어 역할이 말없이 끝난다. `/clear` 뒤에는 `/oke:orchestrate`를 다시 친다. 감독자가 아니라 내 대리인이다.
+`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어가고, 앞 세션은 `oke-orchestrator`라는 이름을 내놓는다. `/clear`를 해도 역할은 이어진다. 대화가 비워진 세션에 OKe가 아직 orchestrator라는 것과 지침을 다시 읽으라는 것을 알려 준다(Claude Code 2.1.214 이상). 그만두게 하려면 그렇게 말한다(`oke orchestrate --stop`). 작업 세션은 계속 돌고, 대신 답하는 세션은 없어진다. 감독자가 아니라 내 대리인이다.
 
 사람에게 말하듯 말한다.
 
@@ -261,7 +279,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 | 증상 | 확인할 것 | 해결 |
 |---|---|---|
 | orchestrator가 세션에 아무것도 보내지 않는다 | 보드 줄이 **yours**이거나 밴드가 `☾ yours`면 두 스위치가 모두 꺼져 있다 | **auto-answer**나 **auto-ship**을 켠다 |
-| 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | orchestrator에서 `/clear`를 하면 역할이 끝난다(그 세션의 밴드는 사라지고, 작업 세션에는 `✗ no orchestrator watching`이 나온다). watch가 멈췄을 수도 있다 | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
+| 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | watch가 멈췄거나 역할이 끝났다(`oke orchestrate --stop`, 또는 2.1.214보다 낮은 Claude Code에서의 `/clear`) | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
 | 넘겨받은 세션에서 메시지가 승인을 기다리거나 사라진다 | 사용자 설정, 프로젝트의 `.claude/settings.json`과 `settings.local.json`, 관리 설정(managed settings)의 `crossSessionInbound` | 사용자 설정에 `"accept"`를 넣고, 프로젝트 파일의 `hold`나 `refuse`는 뺀다([돌고 있는 세션 넘기기](#돌고-있는-세션-넘기기) 참고). 관리 설정은 관리자가 바꿔야 한다 |
 | `/clear` 뒤로 세션이 orchestrator의 말대로 하지 않는다 | `/clear` 뒤에 OKe가 주는 안내가 닿지 않았다. Claude Code가 2.1.214보다 낮거나 `/clear` 훅이 돌지 못했다 | 넘긴 세션이면 `/oke:adopt <이름>`을 다시 친다. `oke start`로 만든 세션이면 직접 말해 준다 |
 | `/clear` 뒤로 넘겨받은 세션의 밴드가 사라졌다 | Claude Code가 2.1.214보다 낮거나 `/clear` 훅이 돌지 못했다 | 그 세션에서 `/oke:adopt <이름>`을 다시 친다 |

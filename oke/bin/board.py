@@ -9,13 +9,16 @@ needs the person also says since when (its transcript).
 import os
 import time
 
+import after
 import config
 import core
 import diff
 import held
+import overlap
 import runtime_app
 import runtime_herdr
 import transcript
+import usage
 import watch
 import work
 
@@ -67,7 +70,7 @@ def _orchestrator_said(name, record, sent, sent_at):
 
 def _group(data, name, status, asks, message=u""):
     """Whose turn it is: needs_you (only the person will answer), orchestrator (a switch is on, the watch runs and
-    the session waits on it: a held popup, or an ended turn), working (busy, no popup held), done (not running)."""
+    the session waits on it: a held popup, or an ended turn), working (busy, no popup held), done (not running). One that waits to start: _queued."""
     if status == "stopped":
         return "done"
     if asks:  # before busy: a session shows busy while its hook holds the popup
@@ -80,6 +83,17 @@ def _group(data, name, status, asks, message=u""):
     if status == "idle" and work.any_switch(data, name) and watch.watching(data):
         return "orchestrator"
     return "needs_you"  # a popup shown to the person, or an ended turn nobody else answers
+
+
+def _queued(data, name, rows):
+    """(group, one line) of a session that waits to start after another."""
+    why = after.stuck(data, name, lambda n, r: rows is UNKNOWN or watch.status_of(watch.row_of(r, rows)) is not None)
+    line = after.line(data, name, why)
+    if why:
+        return "needs_you", line
+    if not watch.watching(data):
+        return "needs_you", line + u", but no orchestrator watches"
+    return "orchestrator" if after.of(data["sessions"][name])["done"] else "queued", line
 
 
 UNKNOWN = object()  # in place of the rows: the sessions could not be listed
@@ -102,7 +116,7 @@ def _still_open(record, name):
         return True
 
 
-def _row(data, name, rows):
+def _row(data, name, rows, overlaps):
     record = work.get_session(data, name)
     agent = watch.row_of(record, rows) if rows is not UNKNOWN else None
     state = watch.status_of(agent) if rows is not UNKNOWN else None
@@ -115,11 +129,15 @@ def _row(data, name, rows):
     undelivered = watch.pending(record)
     if undelivered and status == "stopped" and _still_open(record, name):
         status, waiting = "waiting", "request not delivered"  # not listed while at a startup dialog
-    got = transcript.read(transcript.find(watch.session_id(record, agent)), work.ORCHESTRATOR_NAME)
+    sid = watch.session_id(record, agent)
+    got = transcript.read(transcript.find(sid), work.ORCHESTRATOR_NAME)
     message = got["message"]
     asks = held.pending_asks(name)
     said, said_at = _orchestrator_said(name, record, got["said"], got["said_at"])
     group = _group(data, name, status, asks, message)
+    if after.of(record):
+        status, waiting = "queued", None
+        group, message = _queued(data, name, rows)
     if undelivered and status != "stopped":
         group = "needs_you"
     return {"name": name, "state": status, "group": group, "waiting_for": waiting, "message": message,
@@ -128,13 +146,15 @@ def _row(data, name, rows):
             "adopted": record.get("adopted") is True,
             "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
             "waiting_since": got["stopped_at"] if group == "needs_you" and not undelivered else None,
-            "memo": work.memo_of(record), "diff": diff.available(record)}
+            "memo": work.memo_of(record), "diff": diff.available(record),
+            "overlaps": overlaps.get(name, []), "usage": usage.of(name, record, sid)}
 
 
 def rows(data=None, agents=None):
     data = work.load_work() if data is None else data
     agents = _look() if agents is None else agents
-    return [_row(data, name, agents) for name in sorted(data["sessions"])]
+    overlaps = overlap.of(data)
+    return [_row(data, name, agents, overlaps) for name in sorted(data["sessions"])]
 
 
 def header(data=None, agents=None):
@@ -208,6 +228,10 @@ def text(b):
             extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
         out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, work.on_off(r["answer"]), work.on_off(r["ship"]),
                                                       extra))
+        if r["overlaps"]:
+            out.append(u"    " + overlap.line(r["overlaps"]))
+        if r["usage"]:
+            out.append(u"    " + usage.line(r["usage"]))
         if r["memo"]:
             out.append(u"    memo: " + r["memo"].replace(u"\n", u"\n" + u" " * 10))
         out.extend(u"    " + line for line in r["message"].splitlines())  # the last message as it is

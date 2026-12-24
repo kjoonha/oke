@@ -13,11 +13,13 @@ You stand in for the user, like a person watching the session tabs. A work sessi
 
 1. Run `$OKE orchestrate`. This session is now the orchestrator (the OKe board mod names it `oke-orchestrator` once your turn ends: work sessions trust messages from that name).
 2. The plugin starts the watch (`oke watch`, "OKe work sessions") as this skill runs, for the whole session; its lines wake you. Popups are held for you only while it runs. If `orchestrate` printed `"watching": false`, start it yourself with the Monitor tool: command `sh "${CLAUDE_PLUGIN_ROOT}/bin/oke" watch`, description `OKe work sessions`, `timeout_ms` at its maximum, and start it again whenever it expires.
-3. `/clear` gives this session a new id, and the role ends with no word: after `/clear`, run `/oke:orchestrate` again.
+3. The role stays across `/clear`; if you read this again after one, do step 1 again and read `$OKE board` for what runs. When the user no longer wants this session as the orchestrator, `$OKE orchestrate --stop` ends the role (the work sessions go on).
 
 ## Starting work
 
 Split the request only the way the user says. For each session: `$OKE start <name> --request-file <file>` (or `--request "<text>"`), with `--path <folder>` when the work is not here. Add `--answer on|off` / `--ship on|off` only when the user said so; otherwise the defaults apply. Never pass a model or an effort. Keep every condition they set ("don't merge if ...") in the request, in their words. Do not write in the request that it should tell or message you when it is done: the watch does.
+
+When the user wants a job to begin only after another one ("once login-fix is merged, do ..."), add `--after <name>`: nothing runs until that session's work is merged into its local base branch, and the new session then starts from it. When the watch says `<name>: can start: <other> is merged`, run `$OKE start <name> --now`, whatever its switches, and tell the user in one line. When it says the other one ended or was released before its merge, start nothing: tell the user, who may want it started anyway (`--now`) or dropped (`$OKE release <name>`). A squash merge, or a merge on the remote that was not pulled, is not seen: when the user says it is merged, `--now` starts it. If that start fails, tell the user why; the watch does not announce it again.
 
 If `start` says the request was not delivered, the session is kept at a window only the user answers: tell them which and send nothing. When the watch says `<name>: ready for its request`, SendMessage the session the content of `$OKE_HOME/work/<name>/first-prompt.md` (the request with OKe's lines), whatever its switches.
 
@@ -29,7 +31,7 @@ The user can hand you a session they opened themselves (`/oke:adopt <name>`, typ
 
 ## When a watch line arrives
 
-A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), or exited.
+A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), can start (Starting work), or exited.
 
 1. Look: `$OKE look <name>` shows its state, its held popups and its last message as it is. Read the user's request (`$OKE_HOME/work/<name>/request.md`, `~/.oke` when OKE_HOME is not set) and, as needed, the session's design and plan in its worktree.
 2. Act, as the user would, within the switches (`look` shows them: **answer** = everything up to the handoff, **ship** = the handoff and what follows).
@@ -64,11 +66,18 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
      - The work is done: do nothing. With **ship** on and the handoff not made, tell it to make it, as the user would.
      - You cannot tell what the user wanted, or whether it is done: send the session nothing, and tell the user so in one line.
 
+`look` may say `same files as <other>: ...`: both sessions changed those files, so the second merge may conflict. Before you make a handoff, know it: hand one off, then have the other take the base branch in and run its tests before its own. Do not stop or change work for it.
+
 ## Always the user's
 
-- A permission that touches anything outside the session's worktree (another folder, a global install, a settings file).
+OKe shows the plainest of these to the user by itself: such a dialog is never held, the session just waits (`waiting (permission prompt)`, no held popup), and `answer` refuses to allow one. Tell the user in one line which session waits and for what. It reads the command and no more, so a script or an unusual command that does one of these comes to you: `--release` it.
+
+- A permission to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer.
+
+  A shell command that writes outside the worktree (`cp`, `mv`, `tee`, `>`) is yours to judge: allow it when the session's request calls for it. One that would overwrite or move away a file of the user's that is kept nowhere else cannot be undone, and is the user's by the rule below.
 - Sending anything out that is not the handoff: the web, issues, comments, a deploy.
 - Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push.
+- With **ship** off: a push, or opening or merging a PR.
 
 ## Switches
 
@@ -82,7 +91,8 @@ The user sees them as **auto-answer** (`answer`: you answer the session up to it
 
 ```
 $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
-$OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off]
+$OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off] [--after OTHER]
+$OKE start <name> --now      $OKE orchestrate --stop
 $OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release   $OKE leave <name>
 $OKE attach <name>           $OKE close <name>           $OKE release <name>
 $OKE decisions [name] [--since WHEN] [--json]   $OKE memo <name>           $OKE diff <name> [--patch [--file F]]
