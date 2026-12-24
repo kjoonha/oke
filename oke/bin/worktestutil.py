@@ -44,11 +44,19 @@ def template(key, build):
     return _templates[key]
 
 
-def _remove_templates():
+def remove_tree(path):
+    """Delete a test's folder. What a program still has open is left, and fails no test."""
     def writable(remove, path, _):
-        os.chmod(path, stat.S_IWRITE)  # git's objects are read-only, which keeps Windows from removing them
-        remove(path)
-    shutil.rmtree(_templates_root, onerror=writable)
+        try:
+            os.chmod(path, stat.S_IWRITE)  # git's objects are read-only, which keeps Windows from removing them
+            remove(path)
+        except OSError:
+            pass
+    shutil.rmtree(path, onerror=writable)
+
+
+def _remove_templates():
+    remove_tree(_templates_root)
 
 
 class WorkBase(unittest.TestCase):
@@ -75,7 +83,7 @@ class WorkBase(unittest.TestCase):
     def restore(self):
         os.environ.clear()
         os.environ.update(self._env)
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def fake_agents(self, rows):
         """What `claude agents --json --all` answers."""

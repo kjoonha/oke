@@ -34,6 +34,9 @@ def jsonl(items):
     return "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items)
 
 
+REMOVE_TREE = drill.remove_tree  # a test may fake drill's
+
+
 class DrillBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="oke-drill-test-")
@@ -56,7 +59,7 @@ class DrillBase(unittest.TestCase):
             os.environ["CLAUDE_CONFIG_DIR"] = self.old_conf
         subprocess.run(["git", "-C", os.path.join(self.run, "shop"), "worktree", "prune"],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        REMOVE_TREE(self.tmp)  # git's objects are read-only: a plain rmtree leaves them on Windows
 
     def results(self):
         return dict((cid, (status, evidence)) for cid, status, evidence in drill.checks(self.run))
