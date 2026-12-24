@@ -86,6 +86,19 @@ class TestTranscript(WorkBase):
         self.assertIsNone(transcript.read(self.write("s-3", [at(user("hi"), 1)]))["stopped_at"])
         self.assertIsNone(transcript.read(None)["stopped_at"])
 
+    def test_claude_codes_own_no_response_entry_does_not_restart_the_wait(self):
+        def synthetic(body, minute):
+            e = assistant("m%d" % minute, text(body), timestamp="2026-12-16T02:%02d:00.000Z" % minute)
+            e["message"]["model"] = "<synthetic>"
+            return e
+
+        base = 1797386400.0  # 2026-12-16T02:00:00Z
+        said = [assistant("m1", text("done?"))]
+        resumed = said + [synthetic("No response requested.", 7)]
+        self.assertEqual(transcript.read(self.write("s-1", resumed))["stopped_at"], base)
+        failed = said + [synthetic("API Error: overloaded", 8)]  # a turn that did stop
+        self.assertEqual(transcript.read(self.write("s-2", failed))["stopped_at"], base + 480)
+
     def test_the_last_message_from_a_peer(self):
         path = self.write("s-1", [
             peer("oke-orchestrator", "Approved.", "2026-12-16T02:01:00.000Z"),

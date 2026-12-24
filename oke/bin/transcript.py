@@ -167,6 +167,18 @@ def _interruption(entry):
     return entry.get("type") == "user" and any(t.lstrip().startswith(INTERRUPTED) for t in _texts(entry))
 
 
+# What Claude Code writes as an assistant entry of model "<synthetic>" when there was nothing to answer, such as on a
+# resume: the session said nothing, so it did not stop anew.
+NO_RESPONSE = "No response requested."
+
+
+def _stop(entry):
+    """Whether the session stopped at `entry`: an assistant entry of its own, or the person's interruption."""
+    if entry.get("type") != "assistant":
+        return _interruption(entry)
+    return not ((entry.get("message") or {}).get("model") == "<synthetic>" and _texts(entry) == [NO_RESPONSE])
+
+
 def read(path, sender=None):
     """One pass from the end of the transcript: {"message": the text of the session's last assistant message that
     has any, its text blocks joined as written; "said", "said_at": the last message `sender` sent this session and
@@ -186,7 +198,7 @@ def read(path, sender=None):
                     parts.extend(reversed(_texts(e)))
                 else:
                     message_done = True
-        if out["stopped_at"] is None and (e.get("type") == "assistant" or _interruption(e)):
+        if out["stopped_at"] is None and _stop(e):
             out["stopped_at"] = _seconds(e.get("timestamp"))
         said = _peer_message(e, sender) if sender and out["said"] is None else None
         if said is not None:
