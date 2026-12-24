@@ -156,7 +156,7 @@ A session released before this existed shows only its popup answers.
 - **WORKING**: the session is busy and no popup is held for it. A session whose state cannot be told (the running sessions cannot be listed) is here too.
 - **DONE**: the session is not running. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
-Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you, and **>** to open it. A second line gives the orchestrator's last word to it and how long ago.
+Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you, and **>** to open it. A line under **NEEDS YOU** also shows, before its buttons, how long the session has been waiting for you (`12m`, `2h`). A second line gives the orchestrator's last word to it and how long ago.
 
 An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr tab, or the `claude attach <name>` line for a background session). One session is open at a time.
 

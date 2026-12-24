@@ -7,7 +7,7 @@ type Run = { argv: readonly string[], init?: { stdin?: string } }
 
 const row = (name: string, state: string, more: Record<string, any> = {}) =>
   ({ name, state, group: GROUP_OF[state] ?? 'needs_you', waiting_for: null, message: '', line: '', held: null,
-     answer: false, ship: false, orchestrator_said: null, said_at: null, runtime: 'herdr', memo: null, diff: false, ...more })
+     answer: false, ship: false, orchestrator_said: null, said_at: null, waiting_since: null, runtime: 'herdr', memo: null, diff: false, ...more })
 const GROUP_OF: Record<string, string> = { busy: 'working', unknown: 'working', stopped: 'done', idle: 'needs_you',
                                            waiting: 'needs_you' }
 const head = (more: Record<string, any> = {}) =>
@@ -180,6 +180,26 @@ test('opening a row shows its whole message, the orchestrator\'s last word and i
   await ui.press({ key: 'open-beta' })
   expect(await ui.find({ key: 'answer-beta' })).toBeFalsy()
   await ui.unmount()
+})
+
+test('a session that needs you says how long it has waited, in a wide pane and a narrow one', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [] }
+  const clock = await opened($, on, runs)
+  boardNow = { header: head(), rows: [
+    row('beta', 'idle', { line: 'Merge?', waiting_since: clock.now() / 1000 - 12 * 60 }),
+    row('alpha', 'busy'),
+  ] }
+  await clock.advance(10_000)
+  for (const bodyColumns of [100, 50]) {
+    const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns }, surface: 'terminal' })
+    expect((await textsOf(ui)).filter(t => /^\d+[smhd]$/.test(t))).toEqual(['12m'])
+    expect(await ui.find({ key: 'go-beta' })).toBeTruthy()
+    await ui.press({ key: 'open-beta' })
+    expect((await textsOf(ui)).filter(t => /^\d+[smhd]$/.test(t))).toEqual(['12m'])
+    await ui.press({ key: 'open-beta' })
+    await ui.unmount()
+  }
 })
 
 test('the switch buttons flip with `oke switch`; go runs `oke attach` and shows its hint', async ($, on) => {

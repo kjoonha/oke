@@ -25,6 +25,9 @@ export type BoardRow = {
   orchestrator_said: string | null
   /** When it said it, in seconds since the epoch; null when unknown. */
   said_at: number | null
+  /** Since when a session that needs you has waited (its transcript: its last assistant entry, or a later
+   * interruption), in seconds since the epoch; null in every other group and when unknown. */
+  waiting_since: number | null
   runtime: string | null
   /** The person's own memo on the session, its lines as typed; null when there is none. */
   memo: string | null

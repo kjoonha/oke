@@ -1,7 +1,7 @@
 // OKe board mod: the /oke:board pane (`oke board --json`, every 10 s while the pane is open).
 // Sessions are grouped by whose turn it is (needs you, for the orchestrator, working,
 // done); each is one line (its switches, its last line or held popup, a button) and one more for the
-// orchestrator's last word to it; opened, a row shows its whole message and its buttons. `theme` in config.json
+// orchestrator's last word to it; a row that needs you also says how long it has waited; opened, a row shows its whole message and its buttons. `theme` in config.json
 // colors it (hooks/theme.ts). It raises no notification: the terminal, Claude Code and herdr
 // have their own. The mod also gives the
 // orchestrator's session the name the CLI says (`oke where --json`) while work.json registers it, and gives the
@@ -21,7 +21,7 @@ const TICK_MS = 10_000
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
   header: { orchestrator: 'none', watching: false, defaults: { answer: false, ship: false }, theme: 'default',
             mascot: 'cat', diff_tool: 'board' }, rows: [] }
-const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-4' })
+const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-5' })
 // whether this session took the orchestrator's name
 const named = atom({ plugin: 'oke', key: 'named' } as const, false, { shape: 'named-1' })
 // the row shown open, and whether the switches of new sessions show
@@ -521,6 +521,8 @@ export const register: Register = on => {
       const line = row.held
         ? ink(T.wait, `? ${row.held}`, { wrap: 'truncate-end', bold: T.inverse })
         : ink(row.group === 'needs_you' ? T.ink : T.dim, row.line || row.state, { wrap: 'truncate-end' })
+      const waited = row.waiting_since !== null
+        ? <Box marginLeft={1} flexShrink={0}>{ink(T.dim, ago(row.waiting_since, now), { dimColor: T.inverse })}</Box> : ''
       const buttons = [
         row.diff ? (
           <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
@@ -544,6 +546,7 @@ export const register: Register = on => {
               <Box flexDirection="row" paddingLeft={2}>
                 <Box flexDirection="row" marginRight={1} flexShrink={0}>{switches}</Box>
                 <Box flexGrow={1}>{line}</Box>
+                {waited}
               </Box>
             </Box>
           ) : (
@@ -552,6 +555,7 @@ export const register: Register = on => {
               <Box width={14} flexShrink={0}>{name}</Box>
               <Box width={16} flexShrink={0} flexDirection="row">{switches}</Box>
               <Box flexGrow={1}>{line}</Box>
+              {waited}
               {buttons}
             </Box>
           )}
