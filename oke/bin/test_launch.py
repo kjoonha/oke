@@ -718,6 +718,47 @@ class TestStart(LaunchBase):
         self.assertEqual(len(removes), 1)
         self.assertFalse(os.path.exists(os.path.join(repo, ".claude", "worktrees", "oke-a")))
 
+    def fail_start(self, repo, before=lambda: None):
+        """The error a start in `repo` says when its runtime fails; `before` runs just before it does."""
+        def boom(*a, **k):
+            before()
+            raise OSError("no herdr")
+        self.rt.start = boom
+        with self.assertRaises(work.WorkError) as c:
+            launch.start("a", "r", path=repo)
+        return str(c.exception)
+
+    def test_a_failed_start_that_could_not_free_its_name_says_so(self):
+        real = core.locked
+        self.addCleanup(setattr, core, "locked", real)
+
+        def busy(name, timeout=30):
+            raise core.LockError("lock work is held by another OKe process")
+        said = self.fail_start(self.git_repo("r"), lambda: setattr(core, "locked", busy))
+        core.locked = real
+        self.assertTrue(said.startswith("a did not start: no herdr"), said)
+        self.assertIn("lock work is held", said)
+        self.assertIn("oke release a", said)
+        self.assertEqual(self.cli("release", "a"), 0, self.err)  # what it says to do frees the name
+        self.assertNotIn("a", work.load_work()["sessions"])
+
+    def test_a_failed_start_names_the_worktree_it_could_not_remove(self):
+        def refuse(path, main=None):
+            raise launch.HerdrError("worktree_failed", "in use")
+        self.addCleanup(setattr, launch.runtime_herdr, "git_worktree_remove", launch.runtime_herdr.git_worktree_remove)
+        launch.runtime_herdr.git_worktree_remove = refuse
+        said = self.fail_start(self.git_repo("r"))
+        self.assertIn("oke-a", said)
+        self.assertIn("in use", said)
+        self.assertNotIn("a", work.load_work()["sessions"])  # the name is free all the same
+
+    def test_a_failed_start_whose_pane_is_gone_already_says_only_why_it_failed(self):
+        def gone(place):
+            raise launch.HerdrError("pane_not_found", "no such pane")
+        self.rt.close = gone
+        os.makedirs(self.path("x"))
+        self.assertEqual(self.fail_start(self.path("x")), "a did not start: no herdr")
+
     def test_a_failed_start_keeps_what_an_earlier_session_of_the_name_left(self):
         # a released session's folder holds what the orchestrator decided for it
         log = os.path.join(work.session_dir("a"), "log.jsonl")

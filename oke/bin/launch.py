@@ -238,7 +238,9 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     made_dirs = []  # folders this start's worktree brought with it
 
     def roll_back():
-        """Undo what this start made, so the same name can be tried again."""
+        """Undo what this start made, so the same name can be tried again. Returns what the error is to say of it: what
+        could not be undone, or ""."""
+        failed = []
         try:
             if started[0]:
                 stop_and_wait(rt, name)  # a process left in the worktree would keep Windows from removing it
@@ -253,13 +255,13 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                             rt.worktree_close(wid)
                         if tree.get("spare") and hasattr(rt, "close_spare"):
                             rt.close_spare(tree["spare"], top)
-                    except (HerdrError, OSError, ValueError):
-                        pass
+                    except (HerdrError, OSError, ValueError) as e:
+                        failed.append("its tab was not closed (%s)" % e)
                     if not had["checkout"]:  # a checkout this start reused is the user's: it stays
                         try:
                             runtime_herdr.git_worktree_remove(tree["path"], top)
-                        except (HerdrError, OSError):
-                            pass
+                        except (HerdrError, OSError) as e:
+                            failed.append("its worktree %s was not removed (%s)" % (tree["path"], e))
                         runtime_bg.remove_empty(made_dirs)
                 # only a branch this start made, and never one still checked out somewhere
                 if not had["branch"] and not any(on == tree["branch"] for _, on in runtime_herdr.worktree_list(top)):
@@ -267,8 +269,9 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             elif place and hasattr(rt, "close"):
                 try:
                     rt.close(place)
-                except (HerdrError, OSError, ValueError):
-                    pass
+                except (HerdrError, OSError, ValueError) as e:
+                    if getattr(e, "code", None) != "pane_not_found":  # stop_and_wait closed it already
+                        failed.append("its tab was not closed (%s)" % e)
             with core.locked("work"):
                 data = work.load_work()
                 mine = (data["sessions"].get(name) or {}).get("start") == token
@@ -282,8 +285,9 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                         os.remove(os.path.join(sdir, left))
                 if os.path.isdir(sdir) and not os.listdir(sdir):
                     os.rmdir(sdir)  # not empty: the log of an earlier session of this name, which stays
-        except Exception:
-            pass
+        except Exception as e:
+            failed.append("the name may still be taken (%s): `oke release %s` frees it" % (e, name))
+        return ". Cleaning up after it: " + "; ".join(failed) if failed else ""
 
     try:
         if worktree == "new" or (worktree == "auto" and top):
@@ -330,10 +334,8 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
             argv += ["--permission-mode", mode]
         prompt = first_prompt(request, cwd, wt, sub)
     except Exception as e:
-        roll_back()
-        if isinstance(e, work.WorkError):
-            raise
-        raise work.WorkError("could not prepare %s: %s" % (name, e))
+        failed = roll_back()
+        raise work.WorkError((str(e) if isinstance(e, work.WorkError) else "could not prepare %s: %s" % (name, e)) + failed)
 
     box = {}
 
@@ -384,10 +386,8 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     except _Kept as e:
         raise work.WorkError(str(e))
     except Exception as e:
-        roll_back()
-        if isinstance(e, work.WorkError):
-            raise
-        raise work.WorkError("%s did not start: %s" % (name, e))
+        failed = roll_back()
+        raise work.WorkError((str(e) if isinstance(e, work.WorkError) else "%s did not start: %s" % (name, e)) + failed)
     return box["record"]
 
 
