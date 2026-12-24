@@ -72,7 +72,9 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
 
 OKe shows the plainest of these to the user by itself: such a dialog is never held, the session just waits (`waiting (permission prompt)`, no held popup), and `answer` refuses to allow one. Tell the user in one line which session waits and for what. It reads the command and no more, so a script or an unusual command that does one of these comes to you: `--release` it.
 
-- A permission that touches anything outside the session's worktree (another folder, a global install, a settings file).
+- A permission to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer.
+
+  A shell command that writes outside the worktree (`cp`, `mv`, `tee`, `>`) is yours to judge: allow it when the session's request calls for it. One that would overwrite or move away a file of the user's that is kept nowhere else cannot be undone, and is the user's by the rule below.
 - Sending anything out that is not the handoff: the web, issues, comments, a deploy.
 - Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push.
 - With **ship** off: a push, or opening or merging a PR.

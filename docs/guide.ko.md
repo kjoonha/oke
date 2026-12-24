@@ -93,7 +93,7 @@ herdr-app에서는 세션 탭이 떠도 포커스가 옮겨 가지 않고, orche
 
 - 이 일을 `oke-orchestrator`에 맡겼다는 말을 내 말로 세션에 전한다. 내 말이 먼저인 것은 그대로다.
 - orchestrator가 나처럼 판단하는 데 필요한 것을 `~/.oke/work/<이름>/`의 `request.md`에 적는다. 내 메모와, 그 세션에서 지금까지 내가 친 메시지 전부(슬래시 명령과 `!` 셸 줄은 빼고).
-- 세션은 있던 자리에 그대로 있다. worktree는 생기지 않는다. 경계는 그 폴더의 git 최상위, git 밖이면 그 폴더다. 그 밖의 권한 요청은 내 몫이다.
+- 세션은 있던 자리에 그대로 있다. worktree는 생기지 않는다. 경계는 그 폴더의 git 최상위, git 밖이면 그 폴더다. 그 밖의 권한 요청에는 [늘 내 몫인 것](#스위치-세션에-누가-답하나)과 같은 규칙이 적용된다.
 - 세션 이름이 `<이름>`으로 바뀐다. 스위치는 기본값(둘 다 꺼짐)으로 시작한다.
 - 세션이 따르던 흐름은 바꾸지 않는다.
 
@@ -126,9 +126,11 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 
 **스위치와 상관없이 늘 내가 답하는 것:**
 
-- worktree 밖을 건드리는 권한 요청(다른 폴더, 전역 설치, 설정 파일)
+- 파일 도구로 worktree 밖의 파일을 읽거나 바꾸는 일, 거기서 지우는 일, 컴퓨터 전체에 설치하는 일의 권한 요청
 - 인계가 아닌 외부 전송(웹, 이슈, 댓글, 배포)
 - 되돌릴 수 없는 일(discard, 커밋된 적 없는 파일 지우기, `reset --hard`, 강제 push)
+
+셸 명령으로 worktree 밖에 쓰는 일(`cp`, `mv`, `tee`, `>`)은 되돌릴 수 없는 것이 아니면 orchestrator가 판단한다.
 
 권한 요청이면 orchestrator에게 가기 전에 OKe가 직접 확인한다. worktree 밖을 건드리는 파일 도구, 그리고 `git push --force`, `git reset --hard`, `git clean -f`, worktree 밖의 `rm`, `npm install -g`, `npm publish`, `gh issue comment` 같은 셸 명령이다. auto-ship이 꺼져 있으면 `git push`와 `gh pr create`, `merge`도 내게 온다. 적힌 명령만 읽으므로, 스크립트나 alias 안에서 하는 일은 여전히 orchestrator가 판단한다. Claude Code가 묻는 것만 확인할 수 있다. `bypassPermissions` 모드, 내 설정에서 이미 허용한 명령, auto 모드가 스스로 통과시킨 명령은 요청 자체가 없다.
 

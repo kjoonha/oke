@@ -93,7 +93,7 @@ The first word is the name; the rest is an optional note for the orchestrator. T
 
 - It says to the session, as your own words, that you delegated this work to `oke-orchestrator`. Your own words still come first.
 - It records what the orchestrator needs to judge as you would: your note, and every message you typed in the session so far (not slash commands or `!` shell lines), in `request.md` under `~/.oke/work/<name>/`.
-- The session stays where it is. It gets no worktree. Its boundary is the git top of its folder, or the folder when it is outside git; permission requests beyond it stay yours.
+- The session stays where it is. It gets no worktree. Its boundary is the git top of its folder, or the folder when it is outside git; permission requests beyond it follow [the same rules](#switches-who-answers-a-session) as any session's.
 - The session's name changes to `<name>`. Switches start at the defaults (both off).
 - It does not change the flow the session was in.
 
@@ -126,9 +126,11 @@ What you say in words goes before the switches. With both on, "if you make a cho
 
 **Always yours, whatever the switches say:**
 
-- a permission request that touches anything outside the session's worktree (another folder, a global install, a settings file),
+- a permission request to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer,
 - sending anything out that is not the handoff (the web, issues, comments, a deploy),
 - anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push).
+
+A shell command that writes outside the worktree (`cp`, `mv`, `tee`, `>`) is the orchestrator's to judge, unless it cannot be undone.
 
 OKe checks this itself for permission requests, before the orchestrator sees them: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It reads the command as written, so what a script or an alias does inside is still the orchestrator's to judge. It checks only what Claude Code asks: in `bypassPermissions`, for a command your settings already allow, or for one auto mode lets through by itself, there is no request to check.
 
