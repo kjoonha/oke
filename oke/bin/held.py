@@ -26,8 +26,7 @@ def held_dir(name):
 
 def _stamp():
     """An id that sorts in the order asks were made, even within one clock tick."""
-    now = time.time_ns() if hasattr(time, "time_ns") else int(time.time() * 1e9)
-    _last[0] = max(now, _last[0] + 1)
+    _last[0] = max(time.time_ns(), _last[0] + 1)
     return "%020d-%06x" % (_last[0], random.randrange(1 << 24))
 
 

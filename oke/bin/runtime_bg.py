@@ -1,5 +1,5 @@
 """Background-session runtime: work sessions as `claude --bg` sessions, for a terminal
-or host without herdr. Same methods as runtime_herdr.HerdrRuntime, and agent records
+or host without herdr. The methods of runtime_herdr.HerdrRuntime it is asked for, and agent records
 in herdr's shape, so launch.py does not know which runtime runs.
 
 Place: before a start it is the folder the agent starts in; after it, the session's
@@ -172,14 +172,6 @@ class BgRuntime(object):
         self.agent(name)  # running, or agent_not_found
         return "claude attach %s" % name
 
-    def place_cwd(self, place):
-        if os.path.isdir(place):
-            return place
-        for a in self.rows():
-            if a.get("id") == place:
-                return a.get("cwd") or ""
-        return ""
-
     def close(self, place):
         if os.path.isdir(place):
             return  # never started: nothing to close
@@ -226,6 +218,3 @@ class BgRuntime(object):
 
     def worktree_places(self, repo, path, own=()):
         return []  # no tabs or workspaces: the folder is all there is
-
-    def worktree_close(self, wid):
-        """Never asked: worktree_places finds nothing to close."""

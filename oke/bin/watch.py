@@ -290,13 +290,13 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     kept = core.read_json(seen_path(), {})
     seen = kept.get("seen") if isinstance(kept, dict) and kept.get("session") == session \
         and isinstance(kept.get("seen"), dict) else {}
-    progress = [0.0]  # when the loop last came round as the orchestrator: the thread beats only after it
-    said = [None]
-    active = [None]  # None: not yet the orchestrator; True: it is; False: it was, and was replaced
-    own_live, gone = [False], [0]
-    noted = [False]  # whether this watch wrote what it saw: the band counts the running sessions by it
+    progress = 0.0  # when the loop last came round as the orchestrator: the thread beats only after it
+    said = None
+    active = None  # None: not yet the orchestrator; True: it is; False: it was, and was replaced
+    own_live, gone = False, 0
+    noted = False  # whether this watch wrote what it saw: the band counts the running sessions by it
     written = json.dumps(seen, sort_keys=True)  # what watch-seen.json holds: a failed write is tried again
-    stop = start_beating(session, lambda: progress[0])
+    stop = start_beating(session, lambda: progress)
     try:
         while owner_alive():
             try:
@@ -304,24 +304,24 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
                 orch = data.get("orchestrator")
                 mine = isinstance(orch, dict) and orch.get("session") == session
                 if not mine:
-                    if active[0]:
+                    if active:
                         say(u"watch: this session is no longer the orchestrator: the watch waits")
-                        active[0] = False
-                    progress[0] = 0.0
+                        active = False
+                    progress = 0.0
                 else:
-                    if active[0] is None or not active[0]:
+                    if active is None or not active:
                         beat(session)
-                    active[0] = True
-                    progress[0] = time.time()
+                    active = True
+                    progress = time.time()
                     try:
                         rows, error = agent_rows(), None
                     except work.LookError as e:
                         rows, error = None, e
                     if rows is not None:
                         live = status_of(row_of({"session": session}, rows)) is not None
-                        own_live[0] = own_live[0] or live
-                        gone[0] = 0 if live or not own_live[0] else gone[0] + 1
-                        if gone[0] >= GONE_LOOKS:
+                        own_live = own_live or live
+                        gone = 0 if live or not own_live else gone + 1
+                        if gone >= GONE_LOOKS:
                             say(u"watch: the orchestrator's session no longer runs: the watch stops")
                             return 0
                     after = json.loads(json.dumps(seen))  # a look that fails midway leaves `seen` as it was
@@ -329,14 +329,14 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
                     say(*lines)  # said first: only what was said counts as announced
                     seen = after
                     now = json.dumps(seen, sort_keys=True)
-                    if now != written or (rows is not None and not noted[0]):
+                    if now != written or (rows is not None and not noted):
                         core.write_json_atomic(seen_path(), {"session": session, "seen": seen})
-                        written, noted[0] = now, noted[0] or rows is not None
-                    said[0] = None
+                        written, noted = now, noted or rows is not None
+                    said = None
             except (core.LockError, work.WorkError, OSError, ValueError) as e:
-                if said[0] != str(e):
+                if said != str(e):
                     say(u"watch: %s (the watch goes on)" % e)
-                said[0] = str(e)
+                said = str(e)
             sleep(interval)
         say(u"watch: the orchestrator's session ended: the watch stops")
         return 0

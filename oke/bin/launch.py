@@ -176,10 +176,6 @@ def start_commit(folder, base):
     return None
 
 
-def real(path):
-    return runtime_herdr.norm_path(path)
-
-
 def taken(data, name):
     if name in data["sessions"]:
         return True
@@ -234,7 +230,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     place = None
     had = {}  # what was there before this start: its branch, a checkout of it
 
-    started = [False]
+    started = False
     made_dirs = []  # folders this start's worktree brought with it
 
     def roll_back():
@@ -242,7 +238,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
         could not be undone, or ""."""
         failed = []
         try:
-            if started[0]:
+            if started:
                 stop_and_wait(rt, name)  # a process left in the worktree would keep Windows from removing it
             tree = wt
             if tree is None and "checkout" in had:  # worktree_create failed: it may have made the worktree by then
@@ -342,7 +338,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
     def trusted():
         """The trust dialog is answered only when the pane sits in the session's own folder."""
         try:
-            return real(rt.place_cwd(place)) == real(cwd)
+            return runtime_herdr.norm_path(rt.place_cwd(place)) == runtime_herdr.norm_path(cwd)
         except (ValueError, HerdrError, TypeError, OSError):
             return False
 
@@ -375,7 +371,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None):
                      u"%s" % (name, place, u"\n".join(shown), later))
 
     try:
-        started[0] = True
+        started = True
         try:
             got = rt.start(name, place, argv, prompt, trusted, save)
         except runtime_herdr.NotDelivered as e:

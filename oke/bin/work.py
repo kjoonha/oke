@@ -270,7 +270,7 @@ def orchestrate(env=None):
     sid = env.get("CLAUDE_CODE_SESSION_ID")
     if not sid:
         raise WorkError("run this from inside a Claude Code session")
-    pane = env.get("HERDR_PANE_ID") if env.get("HERDR_ENV") == "1" or env.get("HERDR_PANE_ID") else None
+    pane = env.get("HERDR_PANE_ID") or None
     runtime = "herdr" if pane else "bg"
     with core.locked("work"):
         data = load_work()
@@ -280,7 +280,7 @@ def orchestrate(env=None):
         for n, record in data["sessions"].items():
             if isinstance(record, dict) and record.get("session") == sid:
                 raise WorkError("this session is OKe's work session %s: release it first (oke release %s)" % (n, n))
-        data["orchestrator"] = {"session": sid, "pane": pane or None, "runtime": runtime, "at": _now()}
+        data["orchestrator"] = {"session": sid, "pane": pane, "runtime": runtime, "at": _now()}
         save_work(data)
     return {"orchestrator": data["orchestrator"],
             "sessions": [dict([("name", n)] + [(w, switch_of(data, n, w)) for w in SWITCHES])

@@ -152,9 +152,6 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
     # herdr's status is no proof: seen live, it says idle at the "new MCP servers" dialog
     wait_for_input(agent)
 
-    # a resumed session shows its earlier prompts: only a new copy counts as this one
-    shown = prompt_count(agent, prompt) or 0
-
     # Wait until the first turn starts: for a few seconds after a prompt herdr still
     # says idle, and a prompt typed then is lost.
     try:
@@ -178,10 +175,10 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
     # already said working (the startup itself), so the session never had a first turn.
     # Give claude time to finish starting, then type it again.
     for attempt in range(PROMPT_TRIES):
-        if taken(claude_args, prompt) or prompt_seen(agent, prompt, shown):
+        if taken(claude_args, prompt) or prompt_seen(agent, prompt):
             break
         time.sleep(PROMPT_POLL)
-        if attempt == PROMPT_TRIES - 1 or prompt_seen(agent, prompt, shown):
+        if attempt == PROMPT_TRIES - 1 or prompt_seen(agent, prompt):
             break  # it showed up late, or the last look
         info = herdr("agent", "get", agent).get("agent", {})
         if info.get("agent_status") not in ("idle", "done"):
@@ -201,7 +198,7 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
         time.sleep(TAKEN_POLL)
     count = prompt_count(agent, prompt)
     screen = read_screen(agent)
-    if count is None or count <= shown or still_typed(input_box(screen), prompt):
+    if not count or still_typed(input_box(screen), prompt):
         raise NotDelivered(screen)
     return info
 
@@ -274,12 +271,11 @@ def prompt_count(agent, prompt):
     return "".join(screen.split()).count("".join(prompt.split())[:40])
 
 
-def prompt_seen(agent, prompt, shown=0):
-    """Whether the screen shows `prompt` more often than the `shown` copies it had before
-    it was typed. Unsure (the read failed) counts as seen: a second copy of the prompt is
+def prompt_seen(agent, prompt):
+    """Whether the screen shows `prompt`. Unsure (the read failed) counts as seen: a second copy of the prompt is
     worse than a retry missed."""
     count = prompt_count(agent, prompt)
-    return count is None or count > shown
+    return count is None or count > 0
 
 
 def at_trust_dialog(agent):
