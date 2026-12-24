@@ -54,12 +54,12 @@ def owners_alive(pids):
 def watching(data=None):
     """Whether the registered orchestrator's watch beat within FRESH seconds."""
     data = work.load_work() if data is None else data
-    orch = data.get("orchestrator")
     hb = core.read_json(heartbeat_path(), {})
-    if not isinstance(orch, dict) or not isinstance(hb, dict) or not orch.get("session"):
+    if not isinstance(hb, dict):
         return False
     at = hb.get("at")
-    return (hb.get("session") == orch["session"] and isinstance(at, (int, float))
+    # also a beat from just before its /clear: the watch takes the new id at its next look
+    return (hb.get("session") in work.orchestrator_ids(data) and isinstance(at, (int, float))
             and 0 <= time.time() - at <= FRESH)
 
 
@@ -132,8 +132,8 @@ def pending(record):
 def watched_live(data):
     """How many sessions with a switch on ran at the watch's last look; all of them before its first."""
     names = [n for n in data["sessions"] if work.any_switch(data, n)]
-    kept, orch = core.read_json(seen_path(), {}), data.get("orchestrator")
-    if isinstance(kept, dict) and isinstance(orch, dict) and kept.get("session") == orch.get("session") \
+    kept = core.read_json(seen_path(), {})
+    if isinstance(kept, dict) and kept.get("session") in work.orchestrator_ids(data) \
             and isinstance(kept.get("seen"), dict):
         names = [n for n in names if isinstance(kept["seen"].get(n), list)]  # else "exited", or never seen running
     return len(names)
@@ -262,7 +262,7 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
     """The orchestrator's watch, for the whole of its Claude Code session (the plugin's monitor starts it as
     /oke:orchestrate runs). While `session` is the registered orchestrator it looks every `interval` seconds and
     prints each change, and a thread beats the heartbeat; before that, or once another session took over, it waits
-    and beats nothing. It stops when its session's process or its own parent is gone (`owner_alive`), when `claude agents` no longer
+    and beats nothing. After a /clear in the orchestrator it goes on under the new id. It stops when its session's process or its own parent is gone (`owner_alive`), when `claude agents` no longer
     lists the session, or at once when another watch holds its lock. An error in one look is one line;
     the watch goes on, and the next look finds that look's changes again. What it announced is kept (watch-seen.json),
     so a restart announces only what is new; while that cannot be written, a restart announces it again."""
@@ -279,7 +279,11 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
         say(u"watch: another watch already runs for this session")
         return 0
     kept = core.read_json(seen_path(), {})
-    seen = kept.get("seen") if isinstance(kept, dict) and kept.get("session") == session \
+    try:
+        ids = work.orchestrator_ids(work.load_work())
+    except work.WorkError:  # the first look says so
+        ids = []
+    seen = kept.get("seen") if isinstance(kept, dict) and kept.get("session") in (ids if session in ids else [session]) \
         and isinstance(kept.get("seen"), dict) else {}
     progress = 0.0  # when the loop last came round as the orchestrator: the thread beats only after it
     said = None
@@ -292,8 +296,17 @@ def run(session, out=None, sleep=time.sleep, interval=INTERVAL, owner_alive=None
         while owner_alive():
             try:
                 data = work.load_work()
-                orch = data.get("orchestrator")
-                mine = isinstance(orch, dict) and orch.get("session") == session
+                ids = work.orchestrator_ids(data)
+                if session in ids[1:]:  # a /clear gave the orchestrator a new id
+                    if not core.try_lock("watch-" + ids[0]):
+                        say(u"watch: another watch already runs for this session")
+                        return 0
+                    stop()
+                    core.unlock(lock)
+                    session, lock = ids[0], "watch-" + ids[0]
+                    stop = start_beating(session, lambda: progress)
+                    active, own_live, gone, written = None, False, 0, None
+                mine = ids[:1] == [session]
                 if not mine:
                     if active:
                         say(u"watch: this session is no longer the orchestrator: the watch waits")

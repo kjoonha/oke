@@ -121,7 +121,7 @@ orchestrator의 메시지가 넘겨받은 세션에 들어가는지는 Claude Co
 - 인계가 아닌 외부 전송(웹, 이슈, 댓글, 배포)
 - 되돌릴 수 없는 일(discard, 커밋된 적 없는 파일 지우기, `reset --hard`, 강제 push)
 
-권한 요청이면 orchestrator에게 가기 전에 OKe가 직접 확인한다. worktree 밖을 건드리는 파일 도구, 그리고 `git push --force`, `git reset --hard`, `git clean -f`, worktree 밖의 `rm`, `npm install -g`, `npm publish`, `gh issue comment` 같은 셸 명령이다. auto-ship이 꺼져 있으면 `git push`와 `gh pr create`, `merge`도 내게 온다. 적힌 명령만 읽으므로, 스크립트나 alias 안에서 하는 일은 여전히 orchestrator가 판단한다. 묻지 않는 권한 모드(`bypassPermissions`)의 세션이나 내 설정에서 이미 허용한 명령은 요청 자체가 없어서 확인할 것이 없다.
+권한 요청이면 orchestrator에게 가기 전에 OKe가 직접 확인한다. worktree 밖을 건드리는 파일 도구, 그리고 `git push --force`, `git reset --hard`, `git clean -f`, worktree 밖의 `rm`, `npm install -g`, `npm publish`, `gh issue comment` 같은 셸 명령이다. auto-ship이 꺼져 있으면 `git push`와 `gh pr create`, `merge`도 내게 온다. 적힌 명령만 읽으므로, 스크립트나 alias 안에서 하는 일은 여전히 orchestrator가 판단한다. Claude Code가 묻는 것만 확인할 수 있다. `bypassPermissions` 모드, 내 설정에서 이미 허용한 명령, auto 모드가 스스로 통과시킨 명령은 요청 자체가 없다.
 
 이런 것은 orchestrator가 세션의 팝업이나 대화상자를 그대로 띄우고, 어느 세션이 기다리는지 그 물음을 그대로 인용해 한 줄로 알려 준다. 보드의 **go to session**으로 세션을 열어 거기서 답한다.
 
@@ -180,7 +180,7 @@ OKe는 알림을 직접 보내지 않는다. 터미널, Claude Code, herdr가 �
 
 ## orchestrator
 
-`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어가고, 앞 세션은 `oke-orchestrator`라는 이름을 내놓는다. orchestrator에서 `/clear`를 하면 세션 id가 바뀌어 역할이 말없이 끝난다. `/clear` 뒤에는 `/oke:orchestrate`를 다시 친다. 감독자가 아니라 내 대리인이다.
+`/oke:orchestrate`를 친 세션이 orchestrator가 된다. 한 번에 하나다. 다른 세션에서 치면 그쪽으로 넘어가고, 앞 세션은 `oke-orchestrator`라는 이름을 내놓는다. `/clear`를 해도 역할은 이어진다. 대화가 비워진 세션에 OKe가 아직 orchestrator라는 것과 지침을 다시 읽으라는 것을 알려 준다(Claude Code 2.1.214 이상). 그만두게 하려면 그렇게 말한다(`oke orchestrate --stop`). 작업 세션은 계속 돌고, 대신 답하는 세션은 없어진다. 감독자가 아니라 내 대리인이다.
 
 사람에게 말하듯 말한다.
 
@@ -263,7 +263,7 @@ OKe는 `~/.oke/config.json`을 읽는다. 키는 모두 선택이고, 기본값�
 | 증상 | 확인할 것 | 해결 |
 |---|---|---|
 | orchestrator가 세션에 아무것도 보내지 않는다 | 보드 줄이 **yours**이거나 밴드가 `☾ yours`면 두 스위치가 모두 꺼져 있다 | **auto-answer**나 **auto-ship**을 켠다 |
-| 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | orchestrator에서 `/clear`를 하면 역할이 끝난다(그 세션의 밴드는 사라지고, 작업 세션에는 `✗ no orchestrator watching`이 나온다). watch가 멈췄을 수도 있다 | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
+| 밴드에 `✗ no orchestrator watching`이나 `✗ not watching`이 나온다 | watch가 멈췄거나 역할이 끝났다(`oke orchestrate --stop`, 또는 2.1.214보다 낮은 Claude Code에서의 `/clear`) | orchestrator로 쓸 세션에서 `/oke:orchestrate`를 다시 친다 |
 | 넘겨받은 세션에서 메시지가 승인을 기다리거나 사라진다 | 사용자 설정, 프로젝트의 `.claude/settings.json`과 `settings.local.json`, 관리 설정(managed settings)의 `crossSessionInbound` | 사용자 설정에 `"accept"`를 넣고, 프로젝트 파일의 `hold`나 `refuse`는 뺀다([돌고 있는 세션 넘기기](#돌고-있는-세션-넘기기) 참고). 관리 설정은 관리자가 바꿔야 한다 |
 | `/clear` 뒤로 세션이 orchestrator의 말대로 하지 않는다 | `/clear` 뒤에 OKe가 주는 안내가 닿지 않았다. Claude Code가 2.1.214보다 낮거나 `/clear` 훅이 돌지 못했다 | 넘긴 세션이면 `/oke:adopt <이름>`을 다시 친다. `oke start`로 만든 세션이면 직접 말해 준다 |
 | `/clear` 뒤로 넘겨받은 세션의 밴드가 사라졌다 | Claude Code가 2.1.214보다 낮거나 `/clear` 훅이 돌지 못했다 | 그 세션에서 `/oke:adopt <이름>`을 다시 친다 |

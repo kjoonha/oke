@@ -26,6 +26,9 @@ under the old id goes on under the new one, or, had Claude Code stopped it, a ne
 conversation lost the skill, so the session is told its role and to load the skill again before it acts. `/clear` was
 the only way to end the role: `oke orchestrate --stop` now does *(mine)*.
 
+**Checked live (2026-12-24, claude 2.1.358, Linux).** The monitor lives through `/clear`, the watch took the new id, and
+the next held popup woke the emptied session, which loaded the skill again and handed the popup back.
+
 ## 3. Sessions that change the same file
 
 The board and `oke look` say which other session changed the same files. Two sessions overlap in a file when both

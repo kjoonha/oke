@@ -473,10 +473,26 @@ class TestClear(WorkBase):
         self.put("a", "s-a")
         self.put("w1", "s-w1")
         self.assertIsNone(self.told(self.clear("s-nobody", "x1")))
-        self.assertIsNone(self.told(self.clear("s-o", "x2")))
         self.assertIsNone(self.told(self.start("s-a", source="resume")))
         adopt.release_session("w1")
         self.assertIsNone(self.told(self.clear("s-w1", "x3", OKE_WORK="w1")))
+
+    def test_the_orchestrator_stays_one_and_is_told(self):
+        self.put("a", "s-a", answer=True)
+        watch.beat("s-o")
+        out = self.clear("s-o", "o2")
+        self.assertIn("oke:orchestrate", self.told(out))
+        data = work.load_work()
+        self.assertEqual((data["orchestrator"]["session"], data["orchestrator"]["cleared"]), ("o2", ["s-o"]))
+        self.assertEqual(self.ids(), {"a": "s-a"})
+        self.assertTrue(watch.watching())  # the watch has yet to take the new id: no popup is let go meanwhile
+        self.clear("o2", "o3")
+        self.assertEqual(work.orchestrator_ids(work.load_work()), ["o3", "s-o", "o2"])
+        work.orchestrate({"CLAUDE_CODE_SESSION_ID": "o3"})  # the skill again: the watch can still follow
+        self.assertEqual(work.orchestrator_ids(work.load_work()), ["o3", "s-o", "o2"])
+        work.orchestrate({"CLAUDE_CODE_SESSION_ID": "other"})
+        self.assertEqual(work.orchestrator_ids(work.load_work()), ["other"])
+        self.assertIsNone(self.told(self.clear("o3", "o4")))
 
     def test_wrong_settings_are_still_told_beside_it(self):
         self.put("a", "one", adopted=True)
@@ -527,11 +543,10 @@ class TestClear(WorkBase):
 
     def test_what_is_not_a_work_session_changes_nothing(self):
         self.put("a", "s-a")
-        for sid in ("s-nobody", "s-o"):
-            self.clear(sid, "new")
-            self.assertEqual(self.ids(), {"a": "s-a"})
-            self.assertEqual(work.load_work()["orchestrator"]["session"], "s-o")
-            self.assertEqual(self.kept(), [])
+        self.clear("s-nobody", "new")
+        self.assertEqual(self.ids(), {"a": "s-a"})
+        self.assertEqual(work.load_work()["orchestrator"]["session"], "s-o")
+        self.assertEqual(self.kept(), [])
 
     def test_only_a_clear_moves_a_record(self):
         self.put("a", "old")

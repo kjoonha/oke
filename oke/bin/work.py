@@ -205,11 +205,22 @@ def caller(env, hook_input):
 CLEAR_FRESH = 60  # seconds: the SessionStart of a /clear follows its SessionEnd at once; a file older is not its
 
 
+CLEARED_KEPT = 10  # ids of its own an orchestrator's record keeps
+
+
+def orchestrator_ids(data):
+    """The orchestrator's session id, then those its /clears left behind; [] when there is no orchestrator."""
+    orch = data.get("orchestrator")
+    if not isinstance(orch, dict) or not orch.get("session"):
+        return []
+    return [orch["session"]] + (orch["cleared"] if isinstance(orch.get("cleared"), list) else [])
+
+
 def carry_clear(pid, sid, started_as=None):
     """Move the work record of the session Claude Code process `pid` just cleared to its new id `sid`. bin/clear-end
     kept the old id at SessionEnd; without that file, or with a stale or broken one, nothing changes. A session
-    released from `started_as` (its OKE_WORK) stays released under the new id. Returns the name and the record it
-    moved, else None."""
+    released from `started_as` (its OKE_WORK) stays released under the new id. The orchestrator stays the orchestrator
+    too. Returns the name and the record it moved (the name None: the orchestrator's), else None."""
     if not sid or not (pid or "").isdigit():
         return
     path = os.path.join(core.oke_home(), "clear", pid)
@@ -227,6 +238,12 @@ def carry_clear(pid, sid, started_as=None):
     import watch
     with core.locked("work"):
         data = load_work()
+        orch = data.get("orchestrator")
+        if isinstance(orch, dict) and orch.get("session") == old:
+            # the ids before: the watch that runs under one goes on under the new one
+            orch.update(session=sid, cleared=(orchestrator_ids(data)[1:] + [old])[-CLEARED_KEPT:])
+            save_work(data)
+            return None, orch
         for name, record in data["sessions"].items():
             if isinstance(record, dict) and record.get("session") == old:
                 break
@@ -297,11 +314,24 @@ def orchestrate(env=None):
         for n, record in data["sessions"].items():
             if isinstance(record, dict) and record.get("session") == sid:
                 raise WorkError("this session is OKe's work session %s: release it first (oke release %s)" % (n, n))
+        ids = orchestrator_ids(data)
         data["orchestrator"] = {"session": sid, "pane": pane, "runtime": runtime, "at": _now()}
+        if ids[:1] == [sid]:  # again in the same session: its watch may still have to follow a /clear
+            data["orchestrator"]["cleared"] = ids[1:]
         save_work(data)
     return {"orchestrator": data["orchestrator"],
             "sessions": [dict([("name", n)] + [(w, switch_of(data, n, w)) for w in SWITCHES])
                          for n in sorted(data["sessions"])]}
+
+
+def stop_orchestrating():
+    """End the orchestrator's role, whichever session has it; False when none has. Work sessions go on."""
+    with core.locked("work"):
+        data = load_work()
+        had = bool(data.get("orchestrator"))
+        data["orchestrator"] = None
+        save_work(data)
+    return had
 
 
 def log_event(name, entry):

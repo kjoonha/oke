@@ -61,8 +61,9 @@ def build_parser():
     rl = sub.add_parser("release", help="let a work session go: the orchestrator stops acting for it")
     rl.add_argument("name")
     rl.set_defaults(func=cmd_release)
-    sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator").set_defaults(
-        func=cmd_orchestrate)
+    oc = sub.add_parser("orchestrate", help="record this Claude Code session as the orchestrator")
+    oc.add_argument("--stop", action="store_true", help="end the role: no session is the orchestrator")
+    oc.set_defaults(func=cmd_orchestrate)
     an = sub.add_parser("answer", help="answer a work session's held popup, or release it to the person")
     an.add_argument("name")
     an.add_argument("--ask", metavar="ID", help="the held ask (oke look <name> shows it)")
@@ -117,6 +118,9 @@ def rest(args):
 
 
 def cmd_orchestrate(args):
+    if args.stop:
+        say("no session orchestrates now" if work.stop_orchestrating() else "no session was the orchestrator")
+        return 0
     got = work.orchestrate()
     # the plugin's monitor starts `oke watch` as /oke:orchestrate runs: say whether it beats for this session
     got["watching"] = watch.wait_watching(got["orchestrator"]["session"])

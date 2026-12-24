@@ -156,6 +156,13 @@ STILL_DELEGATED = (u"(OKe) This session is still the work session %s. Before thi
                    u"- Ask what you need to ask the way you would ask a person, and wait for the answer.")
 
 
+# The same for the orchestrator: the /clear took the skill's instructions too.
+STILL_ORCHESTRATOR = (u"(OKe) This session is still the user's OKe orchestrator, as before this /clear. The /clear took the "
+                      u"instructions for it out of the conversation: before you act on a line of the watch (\"OKe work "
+                      u"sessions\") or on anything about work sessions, load the skill oke:orchestrate again and follow it. "
+                      u"To give the role up, the user can say so: `oke orchestrate --stop`.")
+
+
 def session_start(hook_input, env):
     """Tell the person what is wrong with their settings. systemMessage: Claude Code shows nobody the stderr of a hook
     that went well. After /clear, the work record moves to the session's new id first, and the session is told what the
@@ -168,7 +175,9 @@ def session_start(hook_input, env):
             sys.stderr.write(u"oke hook: the session was not carried over /clear: %s\n" % e)
     wrong = config.problems()
     out = {"systemMessage": u"\n".join(wrong)} if wrong else {}
-    if moved:
+    if moved and moved[0] is None:
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": STILL_ORCHESTRATOR}
+    elif moved:
         name, record = moved
         wt = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
         out["hookSpecificOutput"] = {

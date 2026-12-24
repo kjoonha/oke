@@ -245,6 +245,48 @@ class TestRun(WatchBase):
         self.assertEqual(watch.run(session, out=out, sleep=sleep, owner_alive=lambda: owner[0]), 0)
         return out.getvalue().splitlines()
 
+    def test_goes_on_under_the_new_id_after_a_clear(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])
+        beats = []
+
+        def step(n):
+            if n == 1:
+                with core.locked("work"):
+                    data = work.load_work()
+                    data["orchestrator"] = {"session": "o2", "cleared": ["s-o"]}
+                    work.save_work(data)
+                self.fake_agents([live("a", "s-a", "idle"), live("o", "o2", "busy")])
+            if n == 2:
+                beats.append(core.read_json(watch.heartbeat_path(), {})["session"])
+                self.assertFalse(core.try_lock("watch-o2"))  # no second watch beside it
+                self.assertTrue(core.try_lock("watch-s-o"))
+                core.unlock("watch-s-o")
+                self.fake_agents([live("a", "s-a", "waiting", "x"), live("o", "o2", "busy")])
+            return n < 3
+        lines = self.run_watch(step)
+        self.assertEqual(lines[:2], ["a: idle (turn ended)", "a: waiting (x)"])  # nothing twice, nothing lost
+        self.assertEqual(beats, ["o2"])
+        self.assertEqual(core.read_json(watch.seen_path(), {})["session"], "o2")
+
+    def test_a_watch_started_anew_after_a_clear_says_nothing_twice(self):
+        self.session("a")
+        self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])
+        self.run_watch(lambda n: False)
+        with core.locked("work"):
+            data = work.load_work()
+            data["orchestrator"] = {"session": "o2", "cleared": ["s-o"]}
+            work.save_work(data)
+        self.assertNotIn("a: idle (turn ended)", self.run_watch(lambda n: False, session="o2"))
+
+    def test_the_role_ends_when_told_to(self):
+        self.session("a")
+        self.assertEqual(self.cli("orchestrate", "--stop"), 0, self.err)
+        self.assertIsNone(work.load_work()["orchestrator"])
+        self.assertIn("a", work.load_work()["sessions"])
+        self.assertEqual(self.cli("orchestrate", "--stop"), 0, self.err)
+        self.assertIn("no session was", self.out)
+
     def test_beats_and_waits_when_replaced_and_stops_with_its_session(self):
         self.session("a")
         self.fake_agents([live("a", "s-a", "idle"), live("o", "s-o", "busy")])

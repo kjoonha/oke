@@ -121,7 +121,7 @@ What you say in words goes before the switches. With both on, "if you make a cho
 - sending anything out that is not the handoff (the web, issues, comments, a deploy),
 - anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push).
 
-OKe checks this itself for permission requests, before the orchestrator sees them: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It reads the command as written, so what a script or an alias does inside is still the orchestrator's to judge. A session in a permission mode that does not ask (`bypassPermissions`), or a command you already allowed in your settings, raises no request, so there is nothing to check.
+OKe checks this itself for permission requests, before the orchestrator sees them: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It reads the command as written, so what a script or an alias does inside is still the orchestrator's to judge. It checks only what Claude Code asks: in `bypassPermissions`, for a command your settings already allow, or for one auto mode lets through by itself, there is no request to check.
 
 For those, the orchestrator lets the session's own popup or dialog show and tells you in one line which session is waiting, quoting its question. Open the session (the board's **go to session**) and answer there.
 
@@ -180,7 +180,7 @@ A background session you are not attached to has no terminal to notify you in. W
 
 ## The orchestrator
 
-`/oke:orchestrate` makes the current session the orchestrator. There is one at a time: typing it in another session moves the role there, and the old one gives up the name `oke-orchestrator`. `/clear` in the orchestrator ends its role without a word (the session gets a new id): run `/oke:orchestrate` again after it. It is your stand-in, not a supervisor.
+`/oke:orchestrate` makes the current session the orchestrator. There is one at a time: typing it in another session moves the role there, and the old one gives up the name `oke-orchestrator`. The role stays across `/clear`: OKe tells the emptied session that it still is the orchestrator and to read its instructions again (Claude Code 2.1.214 or later). To end it, say so (`oke orchestrate --stop`); the work sessions go on, and nobody answers them. It is your stand-in, not a supervisor.
 
 Talk to it as you would to a person:
 
@@ -263,7 +263,7 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 | Symptom | Check | Fix |
 |---|---|---|
 | The orchestrator sends a session nothing | Its row says **yours**, or its band `☾ yours`: both switches are off | Turn **auto-answer** or **auto-ship** on |
-| The band says `✗ no orchestrator watching` or `✗ not watching` | `/clear` in the orchestrator ends its role (its own band goes away, and work sessions show `✗ no orchestrator watching`), or the watch stopped | Run `/oke:orchestrate` again in the session you want as orchestrator |
+| The band says `✗ no orchestrator watching` or `✗ not watching` | The watch stopped, or the role ended (`oke orchestrate --stop`, or a `/clear` before Claude Code 2.1.214) | Run `/oke:orchestrate` again in the session you want as orchestrator |
 | Messages to an adopted session wait for your approval, or expire | `crossSessionInbound` in your user settings, the project's `.claude/settings.json` and `settings.local.json`, and any managed settings | Set `"accept"` in your user settings, and remove a `hold` or `refuse` from the project's files (see [Handing over a running session](#handing-over-a-running-session)). A managed setting is your administrator's to change |
 | After `/clear`, a session does not do what the orchestrator tells it | The note OKe gives it after `/clear` did not reach it: Claude Code before 2.1.214, or the `/clear` hooks did not run | Type `/oke:adopt <name>` in an adopted session again; in one `oke start` made, say it yourself |
 | After `/clear`, an adopted session's band is gone | Claude Code before 2.1.214, or the `/clear` hooks did not run | Type `/oke:adopt <name>` in it again |
