@@ -116,6 +116,19 @@ def typed_messages(path):
     return out
 
 
+def started_at(path):
+    """When the session began: the time (seconds) of its transcript's first entry that has one, or None."""
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                at = _seconds((_entry(line) or {}).get("timestamp"))
+                if at is not None:
+                    return at
+    except (OSError, TypeError):
+        pass
+    return None
+
+
 def _peer_message(entry, sender):
     """What session `sender` sent in `entry`, or None when it is no message of its."""
     origin = entry.get("origin")

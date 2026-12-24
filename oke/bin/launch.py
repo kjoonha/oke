@@ -153,6 +153,20 @@ def current_branch(repo):
     return runtime_herdr.git("-C", repo, "rev-parse", "HEAD")[1].strip()
 
 
+def commit_at(folder, when):
+    """The commit HEAD of the checkout `folder` was at, at `when` (seconds), by git's log of it (reflog): the oldest
+    one it has when all are later (a worktree or a clone made since); None without one."""
+    code, out, _ = runtime_herdr.git("-C", folder, "-c", "log.showSignature=false", "log", "-g", "--date=unix",
+                                     "--format=%H%x09%gd", "HEAD", "--")
+    commit = None
+    for line in out.splitlines() if code == 0 else ():  # newest first
+        commit, _, step = line.partition("\t")
+        at = step.rpartition("@{")[2].rstrip("}")
+        if at.isdigit() and int(at) <= when:
+            break
+    return commit
+
+
 def start_commit(folder, base):
     """The commit a session in `folder` starts from: where its branch left `base`, else HEAD; None without one."""
     for args in ((("merge-base", base, "HEAD"),) if base else ()) + (("rev-parse", "--verify", "HEAD"),):

@@ -2,18 +2,21 @@ import io
 import json
 import os
 import subprocess
+import time
 import unittest
+from unittest import mock
 
 import adopt
 import core
+import diff
 import launch
 import work
 from worktestutil import WorkBase, row
 
 
-class AdoptTest(WorkBase):
+class AdoptBase(WorkBase):
     def setUp(self):
-        super(AdoptTest, self).setUp()
+        super(AdoptBase, self).setUp()
         self.conf = self.path("claude-config")
         os.makedirs(self.conf)
         os.environ["CLAUDE_CONFIG_DIR"] = self.conf
@@ -45,6 +48,7 @@ class AdoptTest(WorkBase):
         data["sessions"][name] = work.new_record(data, agent=name, **fields)
         work.save_work(data)
 
+class AdoptTest(AdoptBase):
     def test_records_the_calling_session(self):
         got = self.adopt("a", "merge it")
         top = launch.git_top(self.repo)
@@ -469,6 +473,69 @@ class AdoptCommandTest(unittest.TestCase):
         self.assertIn(launch.DELEGATION, text)
         self.assertIn("$ARGUMENTS", text)
         self.assertIn("adopt <name> --note-file -", text)
+
+
+class StartCommitTest(AdoptBase):
+    """Where an adopted session's diff begins: where HEAD was when the session began."""
+
+    def commit(self, folder, when, name):
+        """Commit a file `name` at `when` (the reflog's time); the commit."""
+        with io.open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+            f.write(u"x\n")
+        self.git(folder, "add", "-A")
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "@%d +0000" % when}):
+            self.git(folder, "commit", "-q", "-m", name)
+        return self.head(folder)
+
+    def head(self, folder):
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=folder).decode().strip()
+
+    def began(self, when):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(when))
+        self.transcript("sid-a", [{"type": "summary"}, dict(self.human("go"), timestamp=stamp)])
+
+    def test_work_committed_before_the_adoption_is_in_it(self):
+        self.git(self.repo, "config", "log.showSignature", "true")
+        before = self.commit(self.repo, 2000000000, "earlier.txt")
+        self.began(2000000100)
+        self.commit(self.repo, 2000000200, "work.txt")
+        self.adopt()
+        self.assertEqual(self.record()["start_commit"], before)
+        self.assertEqual([f["path"] for f in diff.summary("a")["files"]], ["work.txt"])
+
+    def test_a_worktree_made_during_the_session(self):
+        made_on = self.head(self.repo)
+        self.began(2000000100)
+        wt = self.path("wt")
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": "@2000000200 +0000"}):
+            self.git(self.repo, "worktree", "add", "-q", "-b", "work", wt)
+        self.commit(wt, 2000000300, "work.txt")
+        self.adopt(cwd=wt)
+        self.assertEqual(self.record()["start_commit"], made_on)
+
+    def test_without_a_time_it_is_head_now(self):
+        self.commit(self.repo, 2000000000, "work.txt")
+        self.adopt()
+        self.assertEqual(self.record()["start_commit"], self.head(self.repo))
+
+    def test_adopting_again_moves_the_start_back_never_forward(self):
+        before = self.commit(self.repo, 2000000000, "earlier.txt")
+        self.commit(self.repo, 2000000200, "work.txt")
+        self.adopt()
+        self.began(2000000100)
+        self.adopt()
+        self.assertEqual(self.record()["start_commit"], before)
+        self.began(2000000300)
+        self.adopt()
+        self.assertEqual(self.record()["start_commit"], before)
+
+    def test_a_noted_commit_that_is_gone_is_kept(self):
+        self.adopt()
+        data = work.load_work()
+        data["sessions"]["a"]["start_commit"] = "1" * 40
+        work.save_work(data)
+        self.adopt()
+        self.assertEqual(self.record()["start_commit"], "1" * 40)
 
 
 if __name__ == "__main__":

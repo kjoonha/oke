@@ -91,6 +91,19 @@ def inbound(cwd):
     return got
 
 
+def _began_on(top, path):
+    """The commit HEAD was at in `top` when the session of transcript `path` began; HEAD now when that is not known."""
+    when = transcript.started_at(path)
+    then = launch.commit_at(top, when) if when is not None else None
+    return then or launch.start_commit(top, None)
+
+
+def _earlier(top, noted, now):
+    """Of the start noted before and the one found now, where both came from; `noted` when git cannot tell."""
+    code, out, _ = runtime_herdr.git("-C", top, "merge-base", noted, now) if now else (1, "", "")
+    return out.strip() if code == 0 and out.strip() else noted
+
+
 def adopt(name, note=None, env=None, cwd=None):
     env = os.environ if env is None else env
     sid = env.get("CLAUDE_CODE_SESSION_ID")
@@ -111,7 +124,9 @@ def adopt(name, note=None, env=None, cwd=None):
     _same_id_elsewhere(data, name, sid)
     seen = data["sessions"].get(name)
     replaced = _check_name(data, name, sid)  # outside the work lock: it looks at the running sessions
-    messages = transcript.typed_messages(transcript.find(sid))
+    path = transcript.find(sid)
+    messages = transcript.typed_messages(path)
+    began = _began_on(top, path) if top else None
     text = request_text(note, messages)
     background = _in_background(sid)
     pane = env.get("HERDR_PANE_ID")
@@ -124,8 +139,7 @@ def adopt(name, note=None, env=None, cwd=None):
         fields = dict(adopted=True, session=sid, agent=name, request=note or "(adopted)", path=boundary,
                       cwd=boundary, repo=top, worktree=None, runtime="bg" if background else "herdr" if herdr else "interactive",
                       started=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                      # where its diff begins: what it committed before is not known to be its work
-                      start_commit=launch.start_commit(top, None) if top else None)
+                      start_commit=began)  # where its diff begins
         if herdr:
             fields["pane"] = pane
         record = work.new_record(data, **fields)
@@ -134,7 +148,7 @@ def adopt(name, note=None, env=None, cwd=None):
                 if isinstance(seen.get(which), bool):
                     record[which] = seen[which]
             if seen.get("start_commit") and seen.get("repo") == top:
-                record["start_commit"] = seen["start_commit"]  # its diff still begins where it was first adopted
+                record["start_commit"] = _earlier(top, seen["start_commit"], began)  # never later than noted before
         if isinstance(seen, dict):
             record["memo"] = work.memo_of(seen)  # the person's own note on this name: also after a /clear (a new id)
         data["sessions"][name] = record

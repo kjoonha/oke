@@ -285,7 +285,8 @@ class TestSummary(DiffBase):
         self.assertEqual((got["x.bin"]["added"], got["x.bin"]["removed"]), (None, None))
 
     def test_adopted_from_the_commit_it_was_adopted_on(self):
-        """What came before the adoption is not its work, unless it is not committed yet."""
+        """With no transcript to say when it began, what came before the adoption is not its work, unless it is not
+        committed yet."""
         self.put(self.repo, "before.txt", "x\n")
         self.commit(self.repo, "before")
         self.put(self.repo, "a.txt", "one\nedited before\n")
