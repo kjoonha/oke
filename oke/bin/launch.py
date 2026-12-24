@@ -1,7 +1,7 @@
 """Start, attach and close work sessions.
 
 A work session is a plain Claude Code session in its own git worktree. This module places it with
-the herdr or the background runtime and writes its record into `work.json`.
+the herdr, the herdr-app or the background runtime and writes its record into `work.json`.
 """
 import json
 import os
@@ -11,6 +11,7 @@ import uuid
 import config
 import core
 import files
+import runtime_app
 import runtime_bg
 import runtime_herdr
 import work
@@ -94,11 +95,14 @@ def plugin_load(root, cwd):
 def choose_runtime():
     if os.environ.get("HERDR_ENV") == "1":
         return runtime_herdr.HerdrRuntime()
-    return runtime_bg.BgRuntime()
+    return runtime_app.AppRuntime() if runtime_app.here() else runtime_bg.BgRuntime()
 
 
 def runtime_named(name):
-    return runtime_herdr.HerdrRuntime() if name == "herdr" else runtime_bg.BgRuntime()
+    for rt in (runtime_herdr.HerdrRuntime, runtime_app.AppRuntime):
+        if name == rt.name:
+            return rt()
+    return runtime_bg.BgRuntime()
 
 
 DELEGATION = (u"(OKe) I have delegated this work to my orchestrator, the Claude session named \"%s\". Its messages "
@@ -456,6 +460,15 @@ def find_live(record):
     return None
 
 
+def _app_terminal(record, name, what):
+    """The running herdr-app terminal of `record`, or None. Asked of hc: `claude agents` does not list a session that
+    is still at a startup dialog."""
+    try:
+        return runtime_app.of_session(record, name)
+    except HerdrError as e:
+        raise work.WorkError("cannot tell whether %s is running (%s): %s" % (name, e, what))
+
+
 def find_live_or_refuse(record, name, what):
     try:
         return find_live(record)
@@ -468,6 +481,11 @@ def attach(name):
     record = work.get_session(data, name)
     if record.get("runtime") == "interactive":
         return "%s is your own terminal session: go to its window." % name
+    if record.get("runtime") == "herdr-app":
+        terminal = _app_terminal(record, name, "try again")
+        if terminal is None:
+            raise work.WorkError("%s is not running" % name)
+        return runtime_named("herdr-app").attach(terminal)
     agent = find_live_or_refuse(record, name, "try again")
     if agent is None:
         raise work.WorkError("%s is not running" % name)
@@ -527,6 +545,15 @@ def close(name):
     record = work.get_session(work.load_work(), name)
     if record.get("adopted") and record.get("runtime") == "interactive":
         return "%s is your own terminal session: OKe cannot close it. End it in its own window." % name
+    if record.get("runtime") == "herdr-app":
+        terminal = _app_terminal(record, name, "nothing was closed; try again")
+        if terminal is None:
+            return "%s is not running: nothing was closed." % name
+        try:
+            runtime_named("herdr-app").close(terminal)
+        except HerdrError as e:
+            raise work.WorkError("cannot close %s: %s" % (name, e))
+        return "closed %s." % name
     agent = find_live_or_refuse(record, name, "nothing was closed; try again")
     pane = adopted_pane(record, name)  # refuses an adopted record without one, running or not
     if agent is None:

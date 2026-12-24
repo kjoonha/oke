@@ -13,6 +13,7 @@ import config
 import core
 import diff
 import held
+import runtime_app
 import runtime_herdr
 import transcript
 import watch
@@ -91,9 +92,11 @@ def _look():
         return UNKNOWN
 
 
-def _in_herdr(name):
-    """Whether herdr still has an agent called `name`; True when it cannot tell."""
+def _still_open(record, name):
+    """Whether the terminal of session `name` is still there in herdr or herdr-app; True when that cannot be told."""
     try:
+        if record.get("runtime") == "herdr-app":
+            return runtime_app.of_session(record, name) is not None
         return any(a.get("name") == name for a in runtime_herdr.list_agents())
     except (runtime_herdr.HerdrError, ValueError, AttributeError):
         return True
@@ -110,7 +113,7 @@ def _row(data, name, rows):
     else:
         status, waiting = state
     undelivered = watch.pending(record)
-    if undelivered and status == "stopped" and _in_herdr(name):
+    if undelivered and status == "stopped" and _still_open(record, name):
         status, waiting = "waiting", "request not delivered"  # not listed while at a startup dialog
     got = transcript.read(transcript.find(watch.session_id(record, agent)), work.ORCHESTRATOR_NAME)
     message = got["message"]

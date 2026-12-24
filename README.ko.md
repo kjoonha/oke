@@ -45,7 +45,7 @@ claude plugin marketplace add kjoonha/oke
 claude plugin install oke@oke
 ```
 
-<sub>Claude Code 2.1.348 이상, Python 3.8 이상, git이 필요하다. [herdr](https://herdr.dev)는 선택이다. 있으면 세션마다 탭이 생기고, 없으면 세션은 백그라운드에서 돈다.</sub>
+<sub>Claude Code 2.1.348 이상, Python 3.8 이상, git이 필요하다. [herdr](https://herdr.dev)나 [herdr-app](https://github.com/herdrdev/herdr-app)은 선택이다. 있으면 세션마다 탭이 생기고, 없으면 세션은 백그라운드에서 돈다.</sub>
 
 그다음은 명령 세 개면 된다:
 

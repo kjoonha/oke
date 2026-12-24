@@ -9,6 +9,7 @@ import time
 import core
 import files
 import launch
+import runtime_app
 import runtime_herdr
 import transcript
 import work
@@ -130,17 +131,26 @@ def adopt(name, note=None, env=None, cwd=None):
     background = _in_background(sid)
     pane = env.get("HERDR_PANE_ID")
     herdr = not background and (env.get("HERDR_ENV") == "1" or bool(pane))
+    app = runtime_app.here(env) if not background and not herdr else None
+    if app:
+        try:
+            runtime_app.mark(app[0], name)
+        except runtime_herdr.HerdrError:
+            app = None  # `oke attach` and `oke close` could not find its tab: a terminal of the person's own
     with core.locked("work"):
         data = work.load_work()
         _same_id_elsewhere(data, name, sid)
         if data["sessions"].get(name) != seen:
             raise work.WorkError(_taken(name) + " (it changed meanwhile)")
         fields = dict(adopted=True, session=sid, agent=name, request=note or "(adopted)", path=boundary,
-                      cwd=boundary, repo=top, worktree=None, runtime="bg" if background else "herdr" if herdr else "interactive",
+                      cwd=boundary, repo=top, worktree=None,
+                      runtime="bg" if background else "herdr" if herdr else "herdr-app" if app else "interactive",
                       started=time.strftime("%Y-%m-%dT%H:%M:%S"),
                       start_commit=began)  # where its diff begins
         if herdr:
             fields["pane"] = pane
+        elif app:
+            fields["pane"] = app[0]
         record = work.new_record(data, **fields)
         if isinstance(seen, dict) and seen.get("session") == sid:
             for which in work.SWITCHES:
