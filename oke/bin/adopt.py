@@ -173,10 +173,12 @@ def adopt(name, note=None, env=None, cwd=None):
 def release_session(name):
     """Let the session go: its held popups show to the person, its record is deleted (files stay). Returns how
     many popups it released."""
+    import after
     import diff
     import held
     import watch
     record = work.get_session(work.load_work(), name)
+    after.look_last(name)
     try:
         row = watch.row_of(record, work.agent_rows())
     except work.LookError:
@@ -193,6 +195,7 @@ def release_session(name):
     with core.locked("work"):
         data = work.load_work()
         data["sessions"].pop(name, None)
+        after.let_go(data, name)
         work.save_work(data)
     return released
 

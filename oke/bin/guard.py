@@ -75,6 +75,16 @@ READS_SHELL = re.compile(r"(?:^|[\s;|&(/])(?:%s)(?=\s|$)" % "|".join(SHELLS))
 # started before a command, with options of their own: what follows them is the command
 WRAPPERS = ("command", "exec", "nohup", "time", "env", "nice", "timeout", "xargs", "stdbuf", "then", "do", "else", "if",
             "while", "until", "!", "{")
+# their options that take the next word
+WRAPPER_VALUE = {"env": ("-u", "--unset", "-C", "--chdir"), "nice": ("-n", "--adjustment"),
+                 "timeout": ("-s", "--signal", "-k", "--kill-after"), "stdbuf": ("-i", "-o", "-e"),
+                 "time": ("-f", "-o", "--format", "--output"), "exec": ("-a",),
+                 "xargs": ("-n", "-I", "-L", "-P", "-s", "-d", "-E", "-a", "--max-args", "--max-lines", "--max-procs",
+                           "--max-chars", "--delimiter", "--arg-file", "--process-slot-var")}
+GH_VALUE = ("-R", "--repo", "--hostname")
+NPM_VALUE = ("--prefix", "--workspace", "--filter", "--registry", "--tag", "--otp", "--access", "--cwd", "--dir", "-C")
+ESCAPED = re.compile(r"(?<!\\)((?:\\\\)*)\\([;()])")
+END = "\x02"  # what an escaped ; becomes: a word of the command (find's), not the end of it
 # git options that take the next word
 GIT_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path")
 REMOVE = ("rm", "rmdir", "unlink", "shred", "remove-item", "ri", "del", "erase", "rd")
@@ -96,6 +106,7 @@ def reason(tool, tool_input, root, ship=True):
 def _shell(text, root, ship, depth=0):
     if depth > 5:
         return None
+    text = ESCAPED.sub(lambda m: m.group(1) + (END if m.group(2) == ";" else "\x01"), text)
     def heredoc(m):  # the text it gives is no command, unless a shell reads it
         line = text[:m.start()].rsplit("\n", 1)[-1] + m.group(3)
         return m.group(0) if READS_SHELL.search(line) else m.group(3)
@@ -113,11 +124,41 @@ def _shell(text, root, ship, depth=0):
         if words[0] in ("cd", "pushd", "set-location"):
             here = _enter(here, [w for w in words[1:] if w != "--"])
             continue
-        if words[0] in SHELLS or words[0] == "eval":
-            inner = words[1:] if words[0] == "eval" else _after_c(words[1:])
-            why = _shell(" ".join(inner), root, ship, depth + 1) if inner else None
-        else:
-            why = _simple(words, root, here, ship, wrapped)
+        why = _judge(words, root, here, ship, wrapped, depth)
+        if why:
+            return why
+    return None
+
+
+def _judge(words, root, here, ship, wrapped, depth):
+    """The reason for one command, its wrappers taken off."""
+    if any(w in ("-C", "--chdir") for w in wrapped):
+        here = None  # env runs it elsewhere
+    if words[0] in SHELLS or words[0] == "eval":
+        inner = words[1:] if words[0] == "eval" else _after_c(words[1:])
+        return _shell(" ".join(inner), root, ship, depth + 1) if inner else None
+    if words[0] == "find":
+        return _find(words[1:], root, here, ship, depth)
+    return _simple(words, root, here, ship, wrapped)
+
+
+def _find(args, root, here, ship, depth):
+    """find deletes under the folders it starts from, and runs commands of its own."""
+    while args and args[0] in ("-L", "-H", "-P"):
+        args = args[1:]
+    n = next((i for i, a in enumerate(args) if a.startswith(("-", "!", "\x01"))), len(args))
+    starts, runs = args[:n] or ["."], []
+    for i, a in enumerate(args):
+        if a in ("-exec", "-execdir", "-ok", "-okdir"):
+            end = next((j for j in range(i + 1, len(args)) if args[j] in (END, "+")), len(args))
+            runs.append(_unwrap(args[i + 1:end]) + (a in ("-execdir", "-okdir"),))
+    if "-delete" in args or any(words and words[0] in REMOVE for words, _, _ in runs):
+        why = _remove(["-r"] + starts, root, here, False, whole=False)
+        if why:
+            return why
+    for words, wrapped, there in runs:
+        given = [w for w in words if "{}" not in w]  # what it finds is under the starts, judged above
+        why = _judge(given, root, None if there else here, ship, wrapped, depth) if given else None
         if why:
             return why
     return None
@@ -155,16 +196,19 @@ def _name(word):
 
 
 def _unwrap(words):
-    """(the command itself, its name without a folder; the wrappers taken off it)."""
+    """(the command itself, its name without a folder; the wrappers taken off it and their options)."""
     wrapped = []
     while words:
         if re.match(r"^\w+=", words[0]):
             words = words[1:]
         elif _name(words[0]) in WRAPPERS:
-            wrapped.append(_name(words[0]))
+            wrapper = _name(words[0])
+            wrapped.append(wrapper)
             words = words[1:]
-            while words and (words[0].startswith("-") or re.match(r"^\d+[smhd]?$", words[0])):
-                words = words[1:]
+            while words and (words[0].startswith("-") or re.match(r"^[\d.]+[smhd]?$", words[0])):
+                option = words[0].split("=", 1)[0]
+                wrapped.append(option)
+                words = words[2:] if words[0] in WRAPPER_VALUE.get(wrapper, ()) else words[1:]
         else:
             return [_name(words[0])] + words[1:], wrapped
     return [], wrapped
@@ -172,12 +216,28 @@ def _unwrap(words):
 
 def _after_c(words):
     """The command text of `sh -c text`."""
-    for i, word in enumerate(words):
-        if re.match(r"^-[a-z]*c$", word):
-            return words[i + 1:i + 2]
-        if not word.startswith("-"):
+    text = False
+    while words and words[0].startswith(("-", "+")):
+        word, words = words[0], words[1:]
+        if word == "--":
             break
-    return []
+        short = not word.startswith("--")
+        text = text or short and "c" in word
+        if word in ("--rcfile", "--init-file") or short and word[-1] in "oO":
+            words = words[1:]  # the option's value
+    return words[:1] if text else []
+
+
+def _drop(args, names):
+    """`args` without the options `names` and the value each takes."""
+    out, i = [], 0
+    while i < len(args):
+        if args[i] in names:
+            i += 1
+        elif args[i].split("=", 1)[0] not in names:
+            out.append(args[i])
+        i += 1
+    return out
 
 
 def _enter(here, words):
@@ -201,13 +261,12 @@ def _simple(words, root, here, ship, wrapped):
         return OUT
     if name in REMOVE:
         return _remove(args, root, here, "xargs" in wrapped)
-    if name == "find" and "-delete" in args or name == "find" and "rm" in args:
-        starts = [a for a in args if not a.startswith("-")][:1] or ["."]
-        return _remove(["-r"] + starts, root, here, False, whole=False)
     if name == "git":
-        return _git(args, ship)
+        return _git(args, ship, here)
     if name == "gh":
         return _gh(args, ship)
+    if name in ("npm", "pnpm", "yarn", "bun"):
+        args = _drop(args, NPM_VALUE)
     verbs = [a for a in args if not a.startswith("-")]
     verb = verbs[0] if verbs else ""
     if name in ("npm", "pnpm", "yarn", "bun"):
@@ -253,7 +312,7 @@ def _remove(args, root, here, fed, whole=True):
     return None
 
 
-def _git(args, ship):
+def _git(args, ship, here):
     while args and args[0].startswith("-"):
         args = args[2:] if args[0] in GIT_VALUE else args[1:]
     if not args:
@@ -273,7 +332,10 @@ def _git(args, ship):
     undone = {
         "reset": has("--hard"),
         "clean": (has("--force") or _short(options, "f")) and not (has("--dry-run") or _short(options, "n")),
-        "checkout": has("--force") or _short(options, "f") or bool(named) or "." in paths,
+        # a second name is a file, and so is a first one that is there: its changes go
+        "checkout": has("--force") or _short(options, "f") or bool(named) or "." in paths or not (
+            has("--track", "--orphan") or any(_short(options, o) for o in "bBt")) and (
+            len(paths) > 1 or bool(paths and here) and os.path.exists(os.path.join(here, paths[0]))),
         "switch": has("--force", "--discard-changes") or _short(options, "f"),
         "restore": not (has("--staged") or _short(options, "S")) or has("--worktree") or _short(options, "W"),
         "stash": paths[:1] in (["drop"], ["clear"]),
@@ -293,6 +355,7 @@ def _git(args, ship):
 
 
 def _gh(args, ship):
+    args = _drop(args, GH_VALUE)
     words = [a for a in args if not a.startswith("-")]
     what, verb = (words + ["", ""])[:2]
     if verb in ("list", "view", "status", "diff", "checks", "checkout", "clone", "watch", "download", ""):
@@ -302,8 +365,14 @@ def _gh(args, ship):
     if what in ("pr", "issue", "release", "repo", "gist", "secret", "variable", "workflow", "run", "label"):
         return SENT
     if what == "api":
-        method = next((args[i + 1].upper() for i, a in enumerate(args[:-1]) if a in ("-X", "--method")), None)
-        if method not in (None, "GET") or method is None and any(a in ("-f", "-F", "--field", "--raw-field", "--input")
-                                                                 for a in args):
+        method = None
+        for i, a in enumerate(args):  # -X GET, -XGET, --method GET, --method=GET
+            if a in ("-X", "--method"):
+                method = "".join(args[i + 1:i + 2]).upper()
+            elif a.startswith(("-X", "--method=")):
+                method = a[2:].upper() if a.startswith("-X") else a.split("=", 1)[1].upper()
+        fields = any(a.startswith(("-f", "-F")) or a.split("=", 1)[0] in ("--field", "--raw-field", "--input")
+                     for a in args)
+        if method not in (None, "GET") or method is None and fields:
             return SENT
     return None

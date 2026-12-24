@@ -23,14 +23,26 @@ ALWAYS = {
         "cat <<EOF | sh\ngit reset --hard\nEOF", "if true; then git reset --hard; fi", "timeout 5 git reset --hard",
         "echo 'it' isn't && git reset --hard", "rm -rf .", "rm -rf ./*", "rm -rf .git", "rm -rf \"$DIR\"",
         "ls | xargs rm -rf",
+        "env -u X git reset --hard", "timeout -s KILL 5 git reset --hard", "timeout -k 1s 1.5 git reset --hard",
+        "ls | xargs -n 1 -I X git reset --hard", "nice -n 5 git reset --hard",
+        "git checkout HEAD a.py", "git checkout main a.txt b.txt", "git checkout kept.txt",
+        "bash -o pipefail -c 'git reset --hard'", "bash -euo pipefail -c 'git reset --hard'",
+        "bash -c -- 'git reset --hard'", "bash --rcfile x -c 'git reset --hard'",
+        "find . -name x -exec git reset --hard \\;", "find . -exec sh -c 'git reset --hard' \\;",
     ],
     guard.OUT: [
         "rm -rf ~/", "rm -rf /", "rm ~/.bashrc", "rm -rf ../other", "rm -rf $HOME/x", "cd .. && rm -rf build",
         "cd $X && rm a", "sudo make install", "git config --global user.name x", "find / -name x -delete", "rm -rf /*",
+        "find . -exec rm -rf /etc +", "find . -name x -execdir rm -rf ../../x \\;", "find build /etc -delete",
+        "find / \\( -name a -o -name b \\) -delete", "find -L / -exec rm {} +", "env -C /tmp rm a.txt",
     ],
-    guard.GLOBAL: ["npm install -g x", "npm i --global x", "yarn global add x", "brew install jq", "apt-get install -y x"],
+    guard.GLOBAL: ["npm install -g x", "npm i --global x", "yarn global add x", "brew install jq", "apt-get install -y x",
+                   "npm --prefix x install -g y"],
     guard.SENT: ["npm publish", "gh issue comment 3 -b hi", "gh release create v1", "gh pr comment 3 -b x",
-                 "gh api repos/a/b/issues -f title=x", "gh api -X DELETE repos/a/b", "cargo publish"],
+                 "gh api repos/a/b/issues -f title=x", "gh api -X DELETE repos/a/b", "cargo publish",
+                 "gh api --method=DELETE repos/a/b", "gh api -XDELETE repos/a/b", "gh api x -fbody=hi",
+                 "gh api x --field=a=b", "gh api x --input=f", "gh --repo a/b issue comment 3", "gh -R a/b pr close 3",
+                 "npm --workspace x publish", "pnpm -w publish"],
 }
 FINE = [
     "npm test", "npm install csv", "git status", "git commit -m 'rm -rf / and git reset --hard'", "git push -u origin oke/a",
@@ -39,10 +51,19 @@ FINE = [
     "git branch -d x", "git merge oke/a", "git reset HEAD~1", "gh pr create --fill", "gh pr view 3", "gh api repos/a/b",
     "echo git push --force", "grep -rf pats .", "cd sub && rm -rf build", "git stash", "git worktree remove ../w",
     "git log --format='%h' > out.txt 2>&1", "find . -name '*.pyc' -delete", "git push --dry-run", "git config --global --get x",
+    "find . -name '*.o' -exec rm {} \\;", "find . \\( -name a -o -name b \\) -delete", "find . -exec grep x {} +",
+    "find src -type f -exec rm -f {} +", "git checkout -b x origin/main", "git checkout --track origin/x",
+    "gh api -X GET repos/a/b -f per_page=5", "gh -R a/b pr view 3", "timeout 5 npm test", "bash -o pipefail x.sh",
+    "sed 's/\\(a\\);/b/' a.txt", "env -u X npm test",
 ]
 
 
 class TestGuard(HookBase):
+    def setUp(self):
+        super(TestGuard, self).setUp()
+        with open(os.path.join(self.root, "kept.txt"), "w"):
+            pass  # a file, not a branch: checking it out drops its changes
+
     def why(self, command, ship=True, tool="Bash"):
         return guard.reason(tool, {"command": command}, self.root, ship)
 
@@ -62,7 +83,8 @@ class TestGuard(HookBase):
             self.assertIsNone(guard.reason("Bash", odd, self.root))
 
     def test_a_push_or_a_pr_with_ship_off(self):
-        for command in ("git push", "git push -u origin x", "gh pr create --fill", "gh pr merge 3"):
+        for command in ("git push", "git push -u origin x", "gh pr create --fill", "gh pr merge 3", "gh -R a/b pr merge 3",
+                        "gh --repo=a/b pr merge 3"):
             self.assertEqual(self.why(command, ship=False), guard.SHIP)
         self.assertIsNone(self.why("git commit -m x", ship=False))
 

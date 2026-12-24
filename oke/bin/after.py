@@ -1,8 +1,9 @@
 """Work sessions that start once another's work is merged (`oke start B --after A`). Python 3.8 or later.
 
 B is a record with `queued` ({"after": A, "worktree": its mode, "done": whether A's work was seen merged, "base": the
-branch it was merged into, "failed": whether its start did}); nothing of it runs. The watch sees the merge and says so, and the orchestrator starts B
-(`oke start B --now`): the watch itself starts nothing, for a start takes up to minutes.
+branch it was merged into, "failed": whether its start did, "gone": whether A was released before its merge}); nothing
+of it runs. The watch sees the merge and says so, and the orchestrator starts B (`oke start B --now`): the watch itself
+starts nothing, for a start takes up to minutes.
 """
 import diff
 import core
@@ -13,10 +14,7 @@ import work
 TIMEOUT = 10  # seconds for one git command of a look
 
 
-def of(record):
-    """The record's `queued`, or None for a session that is not waiting to start."""
-    queued = record.get("queued") if isinstance(record, dict) else None
-    return queued if isinstance(queued, dict) else None
+of = work.queued_of
 
 
 def names(data):
@@ -107,7 +105,7 @@ def look(data, name):
     if queued["done"]:
         return True
     first = data["sessions"].get(queued["after"])
-    if not isinstance(first, dict) or of(first):
+    if queued.get("gone") or not isinstance(first, dict) or of(first):
         return False
     branch = merged_into(first)
     if not branch:
@@ -127,6 +125,25 @@ def look(data, name):
     return True
 
 
+def _wait_for(data, first):
+    return [n for n in names(data) if of(data["sessions"][n])["after"] == first and not of(data["sessions"][n])["done"]]
+
+
+def look_last(first):
+    """Before session `first` is released: whether its work is merged can be seen only while its record is there."""
+    data = work.load_work()
+    for name in _wait_for(data, first):
+        if not of(data["sessions"][name]).get("gone"):
+            look(data, name)
+
+
+def let_go(data, first):
+    """Session `first` leaves `data`: those that still wait for it wait for no later session of its name."""
+    for name in _wait_for(data, first):
+        queued = data["sessions"][name].get("queued") or data["sessions"][name]["waiting"]
+        queued["gone"] = True
+
+
 def stuck(data, name, runs):
     """Why `name` will not start by itself, or None. `runs(name, record)`: whether that session runs."""
     queued = of(data["sessions"][name])
@@ -135,7 +152,7 @@ def stuck(data, name, runs):
         return u"its start failed: oke start %s --now tries again" % name
     if queued["done"]:
         return None
-    if not isinstance(first, dict):
+    if queued.get("gone") or not isinstance(first, dict):
         return u"%s was released before its work was merged" % queued["after"]
     if of(first) or first.get("start") or first.get("undelivered") or runs(queued["after"], first):
         return None

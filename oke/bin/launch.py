@@ -237,7 +237,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
     with core.locked("work"):
         data = work.load_work()
         waiting = data["sessions"].get(name)
-        if (waiting is not None) != queued or queued and not waiting.get("queued"):  # another start took it meanwhile
+        if (waiting is not None) != queued or queued and not work.queued_of(waiting):  # another start took it meanwhile
             raise work.WorkError(TAKEN % name)
         # the name is reserved from here: a second `oke start` of it is refused
         record = work.new_record(data, agent=name, request=request, path=path, start=token,
@@ -245,6 +245,10 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
         record.update(switches)
         if queued:
             record.update((k, waiting.get(k)) for k in work.SWITCHES + ("memo",))
+            waiting["queued"] = work.queued_of(waiting)
+            record["waiting"] = dict(waiting["queued"], pid=os.getpid())  # for a start that is cut off
+            for left in ("start", "waiting"):
+                waiting.pop(left, None)
         data["sessions"][name] = record
         work.save_work(data)
     rt = choose_runtime()
@@ -384,6 +388,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
             record.update(more)
             if final:
                 record.pop("start")
+                record.pop("waiting", None)
             work.save_work(data)
             box["record"] = record
         return True
@@ -503,9 +508,9 @@ def find_live_or_refuse(record, name, what):
 def attach(name):
     data = work.load_work()
     record = work.get_session(data, name)
-    if record.get("queued"):
+    if work.queued_of(record):
         raise work.WorkError("%s has not started: it waits for %s. `oke start %s --now` starts it" % (
-            name, record["queued"]["after"], name))
+            name, work.queued_of(record)["after"], name))
     if record.get("runtime") == "interactive":
         return "%s is your own terminal session: go to its window." % name
     if record.get("runtime") == "herdr-app":
@@ -570,7 +575,7 @@ def _close_spares(record):
 def close(name):
     """Close the session's place; returns what to tell the person."""
     record = work.get_session(work.load_work(), name)
-    if record.get("queued"):
+    if work.queued_of(record):
         return "%s has not started: nothing was closed. `oke release %s` takes it out of the queue." % (name, name)
     if record.get("adopted") and record.get("runtime") == "interactive":
         return "%s is your own terminal session: OKe cannot close it. End it in its own window." % name

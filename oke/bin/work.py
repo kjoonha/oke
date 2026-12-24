@@ -150,6 +150,18 @@ def switch_of(data, name, which):
     return on if isinstance(on, bool) else data["defaults"][which]
 
 
+def queued_of(record):
+    """What `oke start --after` noted of a session that has yet to start (after.py), or None. A start of it that was
+    cut off (its process is gone, its reservation is still there) counts as one that failed."""
+    record = record if isinstance(record, dict) else {}
+    if isinstance(record.get("queued"), dict):
+        return record["queued"]
+    waiting = record.get("waiting")
+    if record.get("start") and isinstance(waiting, dict) and not core.pid_alive(waiting.get("pid")):
+        return dict(((k, v) for k, v in waiting.items() if k != "pid"), failed=True)
+    return None
+
+
 def folder_of(data, name):
     """The folder session `name` works in, which its permissions are not to reach out of: its worktree, else where it
     runs; None when not known."""

@@ -2,6 +2,7 @@ import io
 import json
 import os
 import unittest
+from unittest import mock
 
 import adopt
 import after
@@ -198,6 +199,46 @@ class TestQueue(AfterBase):
         self.assertEqual(self.poll(), [])
         after.start("b")
         self.assertEqual(self.record("b")["worktree"]["base_branch"], "main")
+
+    def test_merged_and_released_before_a_look(self):
+        after.add("b", "do b", "a", self.repo)
+        self.commit()
+        self.merge()
+        adopt.release_session("a")
+        self.assertEqual(self.poll(), ["b: can start: a is merged"])
+        after.start("b")
+        self.assertEqual(self.record("b")["worktree"]["base_branch"], "main")
+
+    def test_a_later_session_of_the_name_is_not_waited_for(self):
+        after.add("b", "do b", "a", self.repo)
+        adopt.release_session("a")
+        self.fake_agents([])
+        after.add("a", "another", "b", self.repo)
+        self.assertEqual(self.poll(), ["b: a was released before its work was merged"])
+
+    def test_a_start_that_was_cut_off_waits_again(self):
+        after.add("b", "do b", "a", self.repo)
+
+        class Killed(BaseException):
+            pass
+
+        def killed(*a, **k):
+            with self.assertRaises(work.WorkError):  # it runs: a second start is refused
+                after.start("b")
+            self.assertEqual(self.poll(), [])
+            raise Killed()
+        real, self.rt.start = self.rt.start, killed
+        with self.assertRaises(Killed):
+            after.start("b")
+        self.rt.start = real
+        there = os.path.join(self.repo, ".claude", "worktrees", "oke-b")  # what it had made is taken, as each runtime does
+        self.rt.worktree_create = lambda *a, **k: {"id": "wt-b", "path": there, "place": "pane-wt"}
+        with mock.patch.object(core, "pid_alive", lambda pid: False):
+            self.assertEqual(self.on_board()[0], "needs_you")
+            self.assertIn("--now tries again", self.on_board()[2])
+            self.assertEqual(self.cli("start", "b", "--now"), 0, self.err)
+        b = self.record("b")
+        self.assertEqual((b["request"], b["queued"], "start" in b, "waiting" in b), ("do b", None, False, False))
 
     def test_a_failed_look_is_no_news(self):
         after.add("b", "do b", "a", self.repo)
