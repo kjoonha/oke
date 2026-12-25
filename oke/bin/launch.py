@@ -230,200 +230,227 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
     start (after.py) and becomes this start's; a start that fails puts it back. The record returned has `offer` when
     the user is to be asked now, once, whether auto-answer goes on (work.offer_due)."""
     path, top, switches = check(name, request, path, worktree, answer, ship)
-    data = work.load_work()
-    if queued:
-        data["sessions"].pop(name, None)  # its own record does not take the name
-    refuse_taken(data, name)
-    token = str(uuid.uuid4())  # this start's mark on the record: save and roll_back touch only a record with it
-    with core.locked("work"):
-        data = work.load_work()
-        waiting = data["sessions"].get(name)
-        if (waiting is not None) != queued or queued and not work.queued_of(waiting):  # another start took it meanwhile
-            raise work.WorkError(TAKEN % name)
-        # the name is reserved from here: a second `oke start` of it is refused
-        record = work.new_record(data, agent=name, request=request, path=path, start=token,
-                                 started=time.strftime("%Y-%m-%dT%H:%M:%S"))
-        record.update(switches)
-        if queued:
-            record.update((k, waiting.get(k)) for k in work.SWITCHES + ("memo",))
-            waiting["queued"] = work.queued_of(waiting)
-            switches = switches or waiting["queued"].get("given")
-            record["waiting"] = dict(waiting["queued"], pid=os.getpid())  # for a start that is cut off
-            for left in ("start", "waiting"):
-                waiting.pop(left, None)
-        data["sessions"][name] = record
-        work.save_work(data)
-    rt = choose_runtime()
-    wt = None
-    cwd = path
-    sub = ""  # the folder of the new worktree the request is for, "" for its top
-    place = None
-    had = {}  # what was there before this start: its branch, a checkout of it
-
-    started = False
-    made_dirs = []  # folders this start's worktree brought with it
-
-    def roll_back():
-        """Undo what this start made, so the same name can be tried again. Returns what the error is to say of it: what
-        could not be undone, or ""."""
-        failed = []
-        try:
-            if started:
-                stop_and_wait(rt, name)  # a process left in the worktree would keep Windows from removing it
-            tree = wt
-            if tree is None and "checkout" in had:  # worktree_create failed: it may have made the worktree by then
-                tree = {"branch": branch,
-                        "path": None if had["checkout"] else runtime_herdr.checkout_of(top, branch)}
-            if tree:
-                if tree["path"]:
-                    try:
-                        for wid in rt.worktree_places(top, tree["path"], own=[i for i in (tree.get("id"),) if i]):
-                            rt.worktree_close(wid)
-                        if tree.get("spare") and hasattr(rt, "close_spare"):
-                            rt.close_spare(tree["spare"], top)
-                    except (HerdrError, OSError, ValueError) as e:
-                        failed.append("its tab was not closed (%s)" % e)
-                    if not had["checkout"]:  # a checkout this start reused is the user's: it stays
-                        try:
-                            runtime_herdr.git_worktree_remove(tree["path"], top)
-                        except (HerdrError, OSError) as e:
-                            failed.append("its worktree %s was not removed (%s)" % (tree["path"], e))
-                        runtime_bg.remove_empty(made_dirs)
-                # only a branch this start made, and never one still checked out somewhere
-                if not had["branch"] and not any(on == tree["branch"] for _, on in runtime_herdr.worktree_list(top)):
-                    runtime_herdr.git("-C", top, "branch", "-D", tree["branch"])
-            elif place and hasattr(rt, "close"):
-                try:
-                    rt.close(place)
-                except (HerdrError, OSError, ValueError) as e:
-                    if getattr(e, "code", None) != "pane_not_found":  # stop_and_wait closed it already
-                        failed.append("its tab was not closed (%s)" % e)
-            with core.locked("work"):
-                data = work.load_work()
-                mine = (data["sessions"].get(name) or {}).get("start") == token
-                if mine:
-                    failed_record = data["sessions"].pop(name)
-                    if queued:  # it waits again, with what the person set meanwhile
-                        waiting["queued"]["failed"] = True  # the watch must not have it tried for ever
-                        data["sessions"][name] = dict(waiting, **dict(
-                            (k, failed_record.get(k)) for k in work.SWITCHES + ("memo",)))
-                    work.save_work(data)
-            if mine:  # another start's record: its folder is its own
-                sdir = work.session_dir(name)
-                for left in ("settings.json", "request.md"):
-                    if os.path.exists(os.path.join(sdir, left)):
-                        os.remove(os.path.join(sdir, left))
-                if os.path.isdir(sdir) and not os.listdir(sdir):
-                    os.rmdir(sdir)  # not empty: the log of an earlier session of this name, which stays
-        except Exception as e:
-            failed.append("the name may still be taken (%s): `oke release %s` frees it" % (e, name))
-        return ". Cleaning up after it: " + "; ".join(failed) if failed else ""
-
+    this = _Start(name, request, path, top, worktree, switches, base, queued)
+    this.reserve()
     try:
-        if worktree == "new" or (worktree == "auto" and top):
-            base = base or current_branch(top)
-            branch = "oke/" + name
-            sub = subfolder(path)
-            had["branch"] = runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet",
-                                              "refs/heads/" + branch)[0] != 1  # 1: not there. A look that failed: leave it
-            if sub and not worktree_would_have(top, sub, branch, base):
-                why = ("the branch %s, which is already there, does not have it. Use another name" % branch
-                       if had["branch"] else "nothing is committed there. Commit it first")
+        this.prepare()
+    except Exception as e:
+        raise this.failed(e, "could not prepare %s" % name)
+    try:
+        return this.run()
+    except _Kept as e:
+        raise work.WorkError(str(e))
+    except Exception as e:
+        raise this.failed(e, "%s did not start" % name)
+
+
+class _Start(object):
+    """One start of a session, in its steps: reserve its name, prepare its place and arguments, run it. When a step
+    after the first fails, roll_back undoes what they made."""
+
+    def __init__(self, name, request, path, top, worktree, switches, base, queued):
+        self.name, self.request, self.path, self.top, self.worktree = name, request, path, top, worktree
+        self.switches, self.base, self.queued = switches, base, queued
+        self.token = str(uuid.uuid4())  # this start's mark on the record: save and roll_back touch only a record with it
+        self.waiting = None  # the queued record it takes over
+        self.rt = None
+        self.wt = None
+        self.branch = None
+        self.cwd = path
+        self.sub = ""  # the folder of the new worktree the request is for, "" for its top
+        self.place = None
+        self.had = {}  # what was there before this start: its branch, a checkout of it
+        self.made_dirs = []  # folders this start's worktree brought with it
+        self.started = False
+
+    def reserve(self):
+        """Take the name: a second `oke start` of it is refused from here."""
+        data = work.load_work()
+        if self.queued:
+            data["sessions"].pop(self.name, None)  # its own record does not take the name
+        refuse_taken(data, self.name)
+        with core.locked("work"):
+            data = work.load_work()
+            self.waiting = data["sessions"].get(self.name)
+            if (self.waiting is not None) != self.queued or self.queued and not work.queued_of(self.waiting):
+                raise work.WorkError(TAKEN % self.name)  # another start took it meanwhile
+            record = work.new_record(data, agent=self.name, request=self.request, path=self.path, start=self.token,
+                                     started=time.strftime("%Y-%m-%dT%H:%M:%S"))
+            record.update(self.switches)
+            if self.queued:
+                record.update((k, self.waiting.get(k)) for k in work.SWITCHES + ("memo",))
+                self.waiting["queued"] = work.queued_of(self.waiting)
+                self.switches = self.switches or self.waiting["queued"].get("given")
+                record["waiting"] = dict(self.waiting["queued"], pid=os.getpid())  # for a start that is cut off
+                for left in ("start", "waiting"):
+                    self.waiting.pop(left, None)
+            data["sessions"][self.name] = record
+            work.save_work(data)
+        self.rt = choose_runtime()
+
+    def prepare(self):
+        """Its worktree, its place, and what its Claude is started with."""
+        if self.worktree == "new" or (self.worktree == "auto" and self.top):
+            self.base = self.base or current_branch(self.top)
+            self.branch = "oke/" + self.name
+            self.sub = subfolder(self.path)
+            code = runtime_herdr.git("-C", self.top, "rev-parse", "--verify", "--quiet", "refs/heads/" + self.branch)[0]
+            self.had["branch"] = code != 1  # 1: not there. A look that failed: leave it
+            if self.sub and not worktree_would_have(self.top, self.sub, self.branch, self.base):
+                why = ("the branch %s, which is already there, does not have it. Use another name" % self.branch
+                       if self.had["branch"] else "nothing is committed there. Commit it first")
                 raise work.WorkError("%s would not be in the session's worktree: %s, or use --worktree here"
-                                     % (path, why))
-            had["checkout"] = runtime_herdr.checkout_of(top, branch) is not None
-            made = rt.worktree_create(top, branch, name, start=base)
-            made_dirs = made.get("made_dirs") or []
-            wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": branch,
-                  "base_branch": base, "spare": made.get("spare"), "spare_terminal": made.get("spare_terminal")}
-            cwd = made["path"]  # the top, whatever folder was named: the repository's .claude/settings.json is there
-        if not superpowers_installed(cwd):  # asked of the folder the session starts in, which a worktree only now is
+                                     % (self.path, why))
+            self.had["checkout"] = runtime_herdr.checkout_of(self.top, self.branch) is not None
+            made = self.rt.worktree_create(self.top, self.branch, self.name, start=self.base)
+            self.made_dirs = made.get("made_dirs") or []
+            self.wt = {"id": made.get("id"), "path": made["path"], "place": made.get("place"), "branch": self.branch,
+                       "base_branch": self.base, "spare": made.get("spare"),
+                       "spare_terminal": made.get("spare_terminal")}
+            self.cwd = made["path"]  # the top, whatever folder was named: the repository's .claude/settings.json is there
+        if not superpowers_installed(self.cwd):  # asked of the folder the session starts in, which a worktree only now is
             raise work.WorkError("the superpowers plugin would not load where this session starts, and work sessions "
                                  "follow its workflow (another project's install does not count, a new worktree has "
                                  "only committed settings, and a folder's settings can switch it off). Install it "
                                  "for your user (%s) and see that no settings file disables it, then start again"
                                  % SUPERPOWERS_URL)
-        began = start_commit(cwd, wt and wt["base_branch"]) if top else None
-        sdir = work.session_dir(name)
-        place_info = {"name": name, "cwd": cwd, "git": bool(top)}
-        place = wt["place"] if wt and wt["place"] else rt.place_for_session(place_info)
+        self.began = start_commit(self.cwd, self.wt and self.wt["base_branch"]) if self.top else None
+        self.sdir = work.session_dir(self.name)
+        place_info = {"name": self.name, "cwd": self.cwd, "git": bool(self.top)}
+        self.place = self.wt["place"] if self.wt and self.wt["place"] else self.rt.place_for_session(place_info)
         home = core.oke_home()
-        settings = os.path.join(sdir, "settings.json")
-        load, switched_off = plugin_load(core.plugin_root(), cwd)
+        settings = os.path.join(self.sdir, "settings.json")
+        load, switched_off = plugin_load(core.plugin_root(), self.cwd)
         # the orchestrator's messages are taken without a person's say, whatever the two sessions' permission modes
         # (a mode-class mismatch holds every peer message for a person otherwise)
-        session_settings = dict(rt.settings, env={"OKE_WORK": name, "OKE_HOME": home}, crossSessionInbound="accept")
+        session_settings = dict(self.rt.settings, env={"OKE_WORK": self.name, "OKE_HOME": home},
+                                crossSessionInbound="accept")
         if switched_off:
             session_settings["enabledPlugins"] = switched_off
         files.write_text_atomic(settings, json.dumps(session_settings, ensure_ascii=False, indent=2))
-        files.write_text_atomic(os.path.join(sdir, "request.md"), request)
-        session = str(uuid.uuid4())
-        argv = ["--session-id", session, "--name", name, "--settings", settings] + load
+        files.write_text_atomic(os.path.join(self.sdir, "request.md"), self.request)
+        self.session = str(uuid.uuid4())
+        self.argv = ["--session-id", self.session, "--name", self.name, "--settings", settings] + load
         mode = config.load()["permission_mode"]
         if mode:
-            argv += ["--permission-mode", mode]
-        prompt = first_prompt(request, cwd, wt, sub)
-    except Exception as e:
-        failed = roll_back()
-        raise work.WorkError((str(e) if isinstance(e, work.WorkError) else "could not prepare %s: %s" % (name, e)) + failed)
+            self.argv += ["--permission-mode", mode]
+        self.prompt = first_prompt(self.request, self.cwd, self.wt, self.sub)
 
-    box = {}
+    def run(self):
+        """Start its Claude and return its record."""
+        self.started = True
+        try:
+            got = self.rt.start(self.name, self.place, self.argv, self.prompt, self.trusted, self.save)
+        except runtime_herdr.NotDelivered as e:
+            raise self.keep_undelivered(e.screen)
+        got = got if isinstance(got, dict) else {}
+        sid = runtime_herdr.session_of(got)
+        self.save(sid if isinstance(sid, str) and sid else None, final=True)
+        return self.record
 
-    def trusted():
+    def trusted(self):
         """The trust dialog is answered only when the pane sits in the session's own folder."""
         try:
-            return runtime_herdr.norm_path(rt.place_cwd(place)) == runtime_herdr.norm_path(cwd)
+            return runtime_herdr.norm_path(self.rt.place_cwd(self.place)) == runtime_herdr.norm_path(self.cwd)
         except (ValueError, HerdrError, TypeError, OSError):
             return False
 
-    def save(sid=None, final=False, **more):
-        """Fill in this start's reserved record, keeping what changed meanwhile (`oke switch`). The final save drops the reservation's token."""
+    def save(self, sid=None, final=False, **more):
+        """Fill in this start's reserved record, keeping what changed meanwhile (`oke switch`). The final save drops the
+        reservation's token."""
         with core.locked("work"):
             data = work.load_work()
-            record = data["sessions"].get(name)
-            if not isinstance(record, dict) or record.get("start") != token:
+            record = data["sessions"].get(self.name)
+            if not isinstance(record, dict) or record.get("start") != self.token:
                 raise work.WorkError("the record of %s is no longer this start's (another start took "
-                                     "the name)" % name)
-            record.update(agent=name, request=request, path=path, repo=top, worktree=wt, runtime=rt.name,
-                          session=sid or session, cwd=cwd, start_commit=began,
+                                     "the name)" % self.name)
+            record.update(agent=self.name, request=self.request, path=self.path, repo=self.top, worktree=self.wt,
+                          runtime=self.rt.name, session=sid or self.session, cwd=self.cwd, start_commit=self.began,
                           started=time.strftime("%Y-%m-%dT%H:%M:%S"))  # it runs from now: the checkout took its time
             record.update(more)
             if final:
                 record.pop("start")
                 record.pop("waiting", None)
             # not when the switches were said with the start, nor for one kept at a window (undelivered)
-            offer = final and not more and not switches and work.offer_due(data, os.environ.get("CLAUDE_CODE_SESSION_ID"))
+            offer = (final and not more and not self.switches
+                     and work.offer_due(data, os.environ.get("CLAUDE_CODE_SESSION_ID")))
             if offer:
                 data["offered"] = True
             work.save_work(data)
-            box["record"] = dict(record, offer=True) if offer else record
+            self.record = dict(record, offer=True) if offer else record
         return True
 
-    def keep_undelivered(screen):
+    def keep_undelivered(self, screen):
         """The window is the user's to answer: keep the session, worktree and record, and say what blocks."""
-        later = os.path.join(sdir, "first-prompt.md")
-        files.write_text_atomic(later, prompt)  # the request with OKe's own lines: what is still to be sent
-        save(final=True, undelivered=True)
+        later = os.path.join(self.sdir, "first-prompt.md")
+        files.write_text_atomic(later, self.prompt)  # the request with OKe's own lines: what is still to be sent
+        self.save(final=True, undelivered=True)
         shown = [line.rstrip() for line in screen.splitlines() if line.strip()][-20:]
         return _Kept(u"%s: the request was not delivered. Its window (pane %s) shows this, which is yours to answer:\n"
                      u"%s\nThe session, its worktree and its record are kept. Once the session takes input, send it "
-                     u"%s" % (name, place, u"\n".join(shown), later))
+                     u"%s" % (self.name, self.place, u"\n".join(shown), later))
 
-    try:
-        started = True
+    def failed(self, error, what):
+        """The error to raise for a step that failed, once what this start made is undone."""
+        said = str(error) if isinstance(error, work.WorkError) else "%s: %s" % (what, error)
+        return work.WorkError(said + self.roll_back())
+
+    def roll_back(self):
+        """Undo what this start made, so the same name can be tried again. Returns what the error is to say of it: what
+        could not be undone, or ""."""
+        failed = []
         try:
-            got = rt.start(name, place, argv, prompt, trusted, save)
-        except runtime_herdr.NotDelivered as e:
-            raise keep_undelivered(e.screen)
-        got = got if isinstance(got, dict) else {}
-        sid = runtime_herdr.session_of(got)
-        save(sid if isinstance(sid, str) and sid else None, final=True)
-    except _Kept as e:
-        raise work.WorkError(str(e))
-    except Exception as e:
-        failed = roll_back()
-        raise work.WorkError((str(e) if isinstance(e, work.WorkError) else "%s did not start: %s" % (name, e)) + failed)
-    return box["record"]
+            if self.started:
+                stop_and_wait(self.rt, self.name)  # a process left in the worktree would keep Windows from removing it
+            tree = self.wt
+            if tree is None and "checkout" in self.had:  # worktree_create failed: it may have made the worktree by then
+                tree = {"branch": self.branch,
+                        "path": None if self.had["checkout"] else runtime_herdr.checkout_of(self.top, self.branch)}
+            if tree:
+                if tree["path"]:
+                    try:
+                        for wid in self.rt.worktree_places(self.top, tree["path"], own=[i for i in (tree.get("id"),) if i]):
+                            self.rt.worktree_close(wid)
+                        if tree.get("spare") and hasattr(self.rt, "close_spare"):
+                            self.rt.close_spare(tree["spare"], self.top)
+                    except (HerdrError, OSError, ValueError) as e:
+                        failed.append("its tab was not closed (%s)" % e)
+                    if not self.had["checkout"]:  # a checkout this start reused is the user's: it stays
+                        try:
+                            runtime_herdr.git_worktree_remove(tree["path"], self.top)
+                        except (HerdrError, OSError) as e:
+                            failed.append("its worktree %s was not removed (%s)" % (tree["path"], e))
+                        runtime_bg.remove_empty(self.made_dirs)
+                # only a branch this start made, and never one still checked out somewhere
+                if not self.had["branch"] and not any(on == tree["branch"]
+                                                      for _, on in runtime_herdr.worktree_list(self.top)):
+                    runtime_herdr.git("-C", self.top, "branch", "-D", tree["branch"])
+            elif self.place and hasattr(self.rt, "close"):
+                try:
+                    self.rt.close(self.place)
+                except (HerdrError, OSError, ValueError) as e:
+                    if getattr(e, "code", None) != "pane_not_found":  # stop_and_wait closed it already
+                        failed.append("its tab was not closed (%s)" % e)
+            with core.locked("work"):
+                data = work.load_work()
+                mine = (data["sessions"].get(self.name) or {}).get("start") == self.token
+                if mine:
+                    failed_record = data["sessions"].pop(self.name)
+                    if self.queued:  # it waits again, with what the person set meanwhile
+                        self.waiting["queued"]["failed"] = True  # the watch must not have it tried for ever
+                        data["sessions"][self.name] = dict(self.waiting, **dict(
+                            (k, failed_record.get(k)) for k in work.SWITCHES + ("memo",)))
+                    work.save_work(data)
+            if mine:  # another start's record: its folder is its own
+                sdir = work.session_dir(self.name)
+                for left in ("settings.json", "request.md"):
+                    if os.path.exists(os.path.join(sdir, left)):
+                        os.remove(os.path.join(sdir, left))
+                if os.path.isdir(sdir) and not os.listdir(sdir):
+                    os.rmdir(sdir)  # not empty: the log of an earlier session of this name, which stays
+        except Exception as e:
+            failed.append("the name may still be taken (%s): `oke release %s` frees it" % (e, self.name))
+        return ". Cleaning up after it: " + "; ".join(failed) if failed else ""
 
 
 def way_in(name, record):
