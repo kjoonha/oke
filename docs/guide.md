@@ -251,6 +251,8 @@ A wrong setting never stops OKe: that setting alone keeps its default, and a fil
 
 ## Troubleshooting
 
+Start with `/oke:doctor` (`oke doctor`). It checks Claude Code's version, git, superpowers, `~/.oke` and your settings, whether a background session can start in this folder, and whether an orchestrator watches. Each `FAIL` comes with its fix. It changes nothing and starts no session.
+
 ### A button is missing
 
 | Symptom | Check | Fix |

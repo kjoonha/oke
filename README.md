@@ -47,6 +47,8 @@ claude plugin install oke@oke
 
 <sub>Needs Claude Code 2.1.348+, Python 3.8+ and git. [herdr](https://herdr.dev) or [herdr-app](https://github.com/herdrdev/herdr-app) is optional: with either, each session gets its own tab. Without them, sessions run in the background.</sub>
 
+Something not working? `/oke:doctor` checks the setup and says how to fix it.
+
 Then three commands are all you need:
 
 ### 1. `/oke:orchestrate`: hand off the work
