@@ -74,15 +74,20 @@ HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t
 READS_SHELL = re.compile(r"(?:^|[\s;|&(/])(?:%s)(?=\s|$)" % "|".join(SHELLS))
 # started before a command, with options of their own: what follows them is the command
 WRAPPERS = ("command", "exec", "nohup", "time", "env", "nice", "timeout", "xargs", "stdbuf", "then", "do", "else", "if",
-            "while", "until", "!", "{")
+            "while", "until", "!", "{", "builtin", "setsid", "ionice", "caffeinate", "chronic", "watch", "npx", "bunx")
 # their options that take the next word
 WRAPPER_VALUE = {"env": ("-u", "--unset", "-C", "--chdir"), "nice": ("-n", "--adjustment"),
                  "timeout": ("-s", "--signal", "-k", "--kill-after"), "stdbuf": ("-i", "-o", "-e"),
                  "time": ("-f", "-o", "--format", "--output"), "exec": ("-a",),
+                 "ionice": ("-c", "--class", "-n", "--classdata"), "caffeinate": ("-t", "-w"),
+                 "watch": ("-n", "--interval"), "npx": ("-p", "--package"),
                  "xargs": ("-n", "-I", "-L", "-P", "-s", "-d", "-E", "-a", "--max-args", "--max-lines", "--max-procs",
                            "--max-chars", "--delimiter", "--arg-file", "--process-slot-var")}
+SPLIT = {"env": ("-S", "--split-string"), "npx": ("-c", "--call")}  # whose value is the command
+PYTHON = re.compile(r"^(?:python[\d.]*|py)$")
 GH_VALUE = ("-R", "--repo", "--hostname")
 NPM_VALUE = ("--prefix", "--workspace", "--filter", "--registry", "--tag", "--otp", "--access", "--cwd", "--dir", "-C")
+SHORT_WORKSPACE = {"npm": ("-w",), "pnpm": ("-F",)}  # pnpm's -w takes no value
 ESCAPED = re.compile(r"(?<!\\)((?:\\\\)*)\\([;()])")
 END = "\x02"  # what an escaped ; becomes: a word of the command (find's), not the end of it
 # git options that take the next word
@@ -103,7 +108,8 @@ def reason(tool, tool_input, root, ship=True):
     return _shell(command, root, ship)
 
 
-def _shell(text, root, ship, depth=0):
+def _shell(text, root, ship, depth=0, start=""):
+    """`start`: the folder it runs in, None for one not known; else the worktree."""
     if depth > 5:
         return None
     text = ESCAPED.sub(lambda m: m.group(1) + (END if m.group(2) == ";" else "\x01"), text)
@@ -111,8 +117,15 @@ def _shell(text, root, ship, depth=0):
         line = text[:m.start()].rsplit("\n", 1)[-1] + m.group(3)
         return m.group(0) if READS_SHELL.search(line) else m.group(3)
     text = HEREDOC.sub(heredoc, text)
-    here = root  # the folder a relative path is read from; None once a `cd` went where the text does not say
-    for words in _commands(text):
+    here = root if start == "" else start  # the folder a relative path is read from; None once a `cd` went where the text does not say
+    before = []  # the command whose output the next one reads
+    for words, piped in _commands(text):
+        if piped == "<(" and (_unwrap(before)[0] or [""])[0] in SHELLS + ("source", "."):
+            why = _shell(_printed(_unwrap(words)[0]), root, ship, depth + 1, here)
+            if why:
+                return why
+        fed, name = before if piped is True else [], (_unwrap(words)[0] or [""])[0]
+        before = fed if piped is True and name in ("tee", "cat") else words  # they hand it on
         for word in words:  # a command inside a word: "$(...)" or `...`
             for inner in re.findall(r"\$\((.*)\)|`([^`]*)`", word, re.S):
                 why = _shell(inner[0] or inner[1], root, ship, depth + 1)
@@ -125,9 +138,26 @@ def _shell(text, root, ship, depth=0):
             here = _enter(here, [w for w in words[1:] if w != "--"])
             continue
         why = _judge(words, root, here, ship, wrapped, depth)
+        if not why and words[0] in SHELLS and _reads_input(words[1:]):
+            why = _shell(_printed(_unwrap(fed)[0]), root, ship, depth + 1, here)
         if why:
             return why
     return None
+
+
+def _printed(words):
+    """What `echo` or `printf` with these words prints, as far as the text shows, "" for another command."""
+    if words[:1] == ["echo"]:
+        words = words[1:]
+        while words and re.match(r"^-[neE]+$", words[0]):
+            words = words[1:]
+        text = " ".join(words)
+    elif words[:1] == ["printf"] and words[1:]:
+        given = " ".join(words[2:])
+        text = re.sub(r"%[sb]", lambda m: given, words[1], count=1) if re.search(r"%[sb]", words[1]) else words[1]
+    else:
+        return ""
+    return text.replace("\\n", "\n")
 
 
 def _judge(words, root, here, ship, wrapped, depth):
@@ -136,7 +166,7 @@ def _judge(words, root, here, ship, wrapped, depth):
         here = None  # env runs it elsewhere
     if words[0] in SHELLS or words[0] == "eval":
         inner = words[1:] if words[0] == "eval" else _after_c(words[1:])
-        return _shell(" ".join(inner), root, ship, depth + 1) if inner else None
+        return _shell(" ".join(inner), root, ship, depth + 1, here) if inner else None
     if words[0] == "find":
         return _find(words[1:], root, here, ship, depth)
     return _simple(words, root, here, ship, wrapped)
@@ -165,7 +195,8 @@ def _find(args, root, here, ship, depth):
 
 
 def _commands(text):
-    """The simple commands of a shell text, each a list of words with the quotes taken off."""
+    """The simple commands of a shell text: [(its words with the quotes taken off, whether it reads the output of the
+    one before; "<(" when that one reads its)]. The text of `bash <<< text` reads as `bash -c text`."""
     lexer = shlex.shlex(text.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars="();<>|&")
     lexer.commenters = ""
     lexer.whitespace_split = True
@@ -173,20 +204,32 @@ def _commands(text):
         tokens = list(lexer)
     except ValueError:  # an open quote: read it roughly rather than not at all
         tokens = re.findall(r"[;|&()]+|[^\s;|&()'\"]+", text.replace("\n", " ; "))
-    out, words, skip = [], [], False
+    out, words, skip, piped, given = [], [], None, False, None
+
+    def read():  # what a shell is given as its input is its commands
+        name = _unwrap(words)[0]
+        if given and name[:1] and name[0] in SHELLS and _reads_input(name[1:]):
+            return [name[0], "-c", given] + name[1:]  # what follows is only looked at for a $(...)
+        return ["echo", given] if given and name == ["cat"] else words
     for token in tokens:
-        if set(token) <= set("();|&"):
-            out.append(words)
-            words, skip = [], False
-        elif set(token) <= set("<>&"):
+        if not token:  # an empty argument, ""
+            if not skip:
+                words.append(token)
+            skip = None
+        elif set(token) <= set("<>&") and not set(token) <= set("&"):
             if words and words[-1].isdigit():
                 words.pop()  # the 2 of 2>
-            skip = True  # what follows is a file, not an argument
+            skip = token  # what follows is a file, not an argument
+        elif set(token) <= set("();<>|&"):  # <( and >( too: a command of its own
+            out.append((read(), piped))
+            words, piped, given = [], token if token == "<(" else token in ("|", "|&"), None
+            skip = token[-1] if token[-1] in "<>" else None  # `(...)>file`
         elif skip:
-            skip = False
+            given = token if skip == "<<<" else given
+            skip = None
         else:
             words.append(token)
-    return [w for w in out + [words] if w]
+    return [(w, p) for w, p in out + [(read(), piped)] if w]
 
 
 def _name(word):
@@ -208,10 +251,41 @@ def _unwrap(words):
             while words and (words[0].startswith("-") or re.match(r"^[\d.]+[smhd]?$", words[0])):
                 option = words[0].split("=", 1)[0]
                 wrapped.append(option)
+                split = SPLIT.get(wrapper, ())
+                if option in split or split and option.startswith(split[0]):
+                    if option in split:
+                        words = (words[0].split("=", 1)[1:] or words[1:2]) + words[1 if "=" in words[0] else 2:]
+                    else:  # -S'the command'
+                        words = [words[0][2:]] + words[1:]
+                    words = " ".join(words).split() if wrapper == "env" else ["sh", "-c"] + words[:1]
+                    break
                 words = words[2:] if words[0] in WRAPPER_VALUE.get(wrapper, ()) else words[1:]
+            if wrapper == "watch" and words:  # it hands its words to a shell
+                words = ["sh", "-c", " ".join(words)]
+        elif PYTHON.match(_name(words[0])) and _module(words[1:]):
+            words = _module(words[1:])
         else:
             return [_name(words[0])] + words[1:], wrapped
     return [], wrapped
+
+
+def _module(args):
+    """The command of python's `-m`, the module's own (pip, twine), [] when it runs none."""
+    while args and args[0].startswith("-") and args[0] not in ("-m", "-c", "-"):
+        args = args[2:] if args[0] in ("-W", "-X") else args[1:]
+    return args[1:] if args[:1] == ["-m"] else []
+
+
+def _reads_input(args):
+    """Whether a shell with these arguments takes its commands from its input: no -c text and no script, or -s."""
+    while args and args[0].startswith(("-", "+")) and args[0] != "--":
+        short = not args[0].startswith("--")
+        if short and "c" in args[0]:
+            return False
+        if short and "s" in args[0]:
+            return True
+        args = args[2:] if args[0] in ("--rcfile", "--init-file") or short and args[0][-1] in "oO" else args[1:]
+    return not args or args == ["--"]
 
 
 def _after_c(words):
@@ -263,20 +337,32 @@ def _simple(words, root, here, ship, wrapped):
         return _remove(args, root, here, "xargs" in wrapped)
     if name == "git":
         return _git(args, ship, here)
-    if name == "gh":
-        return _gh(args, ship)
+    if name in ("gh", "glab"):
+        return _gh(["pr" if a == "mr" else a for a in args], ship)
+    if name == "hub":
+        return (None if ship else SHIP) if args[:1] == ["pull-request"] else _git(args, ship, here)
     if name in ("npm", "pnpm", "yarn", "bun"):
-        args = _drop(args, NPM_VALUE)
+        args = _drop(args, NPM_VALUE + SHORT_WORKSPACE.get(name, ()))
     verbs = [a for a in args if not a.startswith("-")]
+    if name == "yarn" and verbs[:1] == ["workspace"]:
+        verbs = verbs[2:]
     verb = verbs[0] if verbs else ""
     if name in ("npm", "pnpm", "yarn", "bun"):
         if verb == "publish" or verbs[:2] == ["npm", "publish"]:
             return SENT
-        if verb == "global" or (verb in ("i", "install", "add", "remove", "rm", "uninstall", "update", "link")
-                                and ("--global" in args or "-g" in args)):
+        if verb == "global" or (verb in ("i", "install", "add", "remove", "rm", "un", "r", "uninstall", "update", "up", "link")
+                                and ("--global" in args or "-g" in args or "--location=global" in args
+                                     or ("--location", "global") in zip(args, args[1:]))):
             return GLOBAL
-    if (name, verb) in (("cargo", "publish"), ("twine", "upload"), ("gem", "push"), ("docker", "push"),
-                        ("poetry", "publish"), ("uv", "publish")):
+        if verb == "link" and name != "pnpm":
+            return GLOBAL  # it links into the folder of the global packages
+    if name in ("pip", "pip3") and verb == "install" and "--user" in args or (name, verb) in (
+            ("pipx", "install"), ("cargo", "install"), ("go", "install"), ("gem", "install")) or (
+            name == "uv" and verbs[:2] == ["tool", "install"]):
+        return GLOBAL
+    if (name, verb) in (("cargo", "publish"), ("twine", "upload"), ("gem", "push"), ("poetry", "publish"), ("uv", "publish")):
+        return SENT
+    if name in ("docker", "podman") and (verb == "push" or verbs[:2] in (["image", "push"], ["compose", "push"]) or "--push" in args):
         return SENT
     if name in ("brew", "apt", "apt-get", "dnf", "yum", "pacman", "apk", "choco", "winget", "scoop", "snap"):
         if name == "pacman" or verb in ("install", "remove", "uninstall", "upgrade", "purge", "add", "del"):
@@ -289,7 +375,7 @@ def _remove(args, root, here, fed, whole=True):
     outside or not readable from the text are the person's. `fed`: xargs gives it more paths than the text shows."""
     recursive = _short(args, "r") or _short(args, "R") or "--recursive" in args or any(
         a.lower() in ("-recurse", "/s") for a in args)
-    paths = [a for a in args if not a.startswith("-")]
+    paths = [a for a in args if a and not a.startswith("-")]
     if fed and recursive:
         return UNDONE
     for path in paths:
@@ -330,7 +416,8 @@ def _git(args, ship, here):
             return UNDONE
         return None if ship or has("--dry-run") or _short(options, "n") else SHIP
     undone = {
-        "reset": has("--hard"),
+        "reset": has("--hard", "--keep", "--merge"),
+        "tag": has("--delete") or _short(options, "d"),
         "clean": (has("--force") or _short(options, "f")) and not (has("--dry-run") or _short(options, "n")),
         # a second name is a file, and so is a first one that is there: its changes go
         "checkout": has("--force") or _short(options, "f") or bool(named) or "." in paths or not (
@@ -349,7 +436,8 @@ def _git(args, ship, here):
     }
     if undone.get(verb):
         return UNDONE
-    if verb == "config" and has("--global", "--system") and not has("--get", "--get-all", "--list") and len(paths) > 1:
+    if verb == "config" and has("--global", "--system") and not has("--get", "--get-all", "--list") and paths[:1] not in (
+            ["get"], ["list"]) and (len(paths) > 1 or has("--unset", "--unset-all", "--remove-section", "--rename-section")):
         return OUT
     return None
 

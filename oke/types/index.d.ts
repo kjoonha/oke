@@ -29,6 +29,10 @@ export type BoardRow = {
   /** Since when a session that needs you has waited (its transcript: its last assistant entry, or a later
    * interruption), in seconds since the epoch; null in every other group and when unknown. */
   waiting_since: number | null
+  /** What it asks its person: a dialog no hook holds. */
+  asks?: string[]
+  /** It ended in the middle of its work: `oke resume` goes on with it. */
+  cut_off?: boolean
   runtime: string | null
   /** The person's own memo on the session, its lines as typed; null when there is none. */
   memo: string | null
@@ -83,9 +87,13 @@ export type BandInfo = {
   size: 'small' | 'medium' | 'large' | 'off'
   /** Who the band shows (`band_mascot`): one of hooks/band.ts's MASCOTS. */
   mascot: string
-  /** The colors of the board and of the band's line (`theme`): one of hooks/theme.ts's ThemeName. */
+  /** The colors of the board and of the band's line (`theme`): auto, light or dark. */
   theme: string
 }
+
+/** The background the terminal has (null while nothing tells), the one Claude Code's own theme is made for, and whether
+ * the terminal itself ever told its own. */
+export type Seen = { terminal: 'light' | 'dark' | null; claude: 'light' | 'dark'; told: boolean }
 
 /** The board's top line: whether an orchestrator runs and watches, and the switches of new sessions. */
 export type BoardHeader = {
@@ -120,6 +128,10 @@ declare module 'claude-code' {
       band: Shaped<BandInfo | null>
       /** The adoption (name and time) the board mod last named this session for; null before. */
       workName: Shaped<string | null>
+      /** Whether what is behind the text is light or dark: in this session's terminal, and in Claude Code's theme. */
+      seen: Shaped<Seen>
+      /** What the board's pane was last opened with behind it; null before. */
+      paneBg: Shaped<string | null>
     }
   }
 }

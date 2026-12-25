@@ -3,6 +3,7 @@
 A work session is a plain Claude Code session in its own git worktree. This module places it with
 the herdr, the herdr-app or the background runtime and writes its record into `work.json`.
 """
+import glob
 import json
 import os
 import time
@@ -14,6 +15,7 @@ import files
 import runtime_app
 import runtime_bg
 import runtime_herdr
+import transcript
 import work
 from runtime_herdr import HerdrError
 
@@ -42,7 +44,7 @@ def settings_layers(cwd=None, fresh=False):
 
 def installed(name, cwd=None, own=False, fresh=False):
     """Claude Code's record of the installed plugins called `name`: [(key, install folder, enabled)], one per
-    install, from installed_plugins.json. Whether a plugin is enabled follows Claude Code's precedence of
+    install, from installed_plugins.json and the ones claude.ai synced here. Whether a plugin is enabled follows Claude Code's precedence of
     enabledPlugins: managed settings, then (with `cwd`, the folder a session starts in) its
     `.claude/settings.local.json` (never in a new worktree), its `.claude/settings.json` (there when committed), then
     the user's settings. A plugin no file names is enabled when its install is the user's or managed, and not
@@ -53,6 +55,9 @@ def installed(name, cwd=None, own=False, fresh=False):
     layers = [layer.get("enabledPlugins") for layer in settings_layers(cwd, fresh)]
     layers = [layer if isinstance(layer, dict) else {} for layer in layers]
     out = []
+    for key, folder in _synced(name):
+        said = next((layer[key] for layer in layers if isinstance(layer.get(key), bool)), None)
+        out.append((key, folder, said is not False, "synced"))
     for key, entries in sorted(plugins.items()) if isinstance(plugins, dict) else []:
         if key.split("@", 1)[0] != name:
             continue
@@ -68,6 +73,22 @@ def installed(name, cwd=None, own=False, fresh=False):
             on = said if said is not None else (scope in ("user", "managed") or cwd is None)
             out.append((key, e.get("installPath") if isinstance(e.get("installPath"), str) else None, on, scope))
     return out
+
+
+def _synced(name):
+    """[(key, folder)] of the plugins called `name` that claude.ai keeps on this machine for the account signed in:
+    plugins/synced/<organization>_<account>/<id>, in no record of installs (seen live, 2.1.358). They load like the
+    user's own."""
+    base = os.path.join(core.claude_config_dir(), "plugins", "synced")
+    account = core.user_json(runtime_bg.claude_json_path()).get("oauthAccount")
+    ids = [account.get(k) for k in ("organizationUuid", "accountUuid")] if isinstance(account, dict) else []
+    mine = "_".join(ids) if ids and all(isinstance(i, str) and i for i in ids) else None
+    found = []
+    for manifest in sorted(glob.glob(os.path.join(glob.escape(base), "*", "*", ".claude-plugin", "plugin.json"))):
+        folder = os.path.dirname(os.path.dirname(manifest))
+        if mine in (None, os.path.basename(os.path.dirname(folder))) and core.user_json(manifest).get("name") == name:
+            found.append((name + "@synced", folder))
+    return found
 
 
 def _repository(folder):
@@ -230,6 +251,9 @@ def check(name, request, path=None, worktree="auto", answer=None, ship=None):
     top = git_top(path)
     if worktree == "new" and not top:
         raise work.WorkError("%s is not in a git repository: use --worktree here" % path)
+    if top and worktree != "here" and runtime_herdr.git("-C", top, "rev-parse", "--verify", "--quiet", "HEAD")[0] == 1:
+        raise work.WorkError("%s has no commit yet, and a worktree starts from one: commit something first, or use "
+                             "--worktree here" % top)
     return path, top, switches
 
 
@@ -250,6 +274,31 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
         raise work.WorkError(str(e))
     except Exception as e:
         raise this.failed(e, "%s did not start" % name)
+
+
+def claude_args(rt, name, cwd, which):
+    """What claude is started with for session `name` in folder `cwd`, its settings file written: `which` (a new
+    session id, or the session to resume), then OKe's own."""
+    settings = os.path.join(work.session_dir(name), "settings.json")
+    load, switched_off = plugin_load(core.plugin_root(), cwd)
+    # the orchestrator's messages are taken without a person's say, whatever the two sessions' permission modes
+    # (a mode-class mismatch holds every peer message for a person otherwise)
+    session_settings = dict(rt.settings, env={"OKE_WORK": name, "OKE_HOME": core.oke_home()}, crossSessionInbound="accept")
+    if switched_off:
+        session_settings["enabledPlugins"] = switched_off
+    files.write_text_atomic(settings, json.dumps(session_settings, ensure_ascii=False, indent=2))
+    mode = config.load()["permission_mode"]
+    return which + ["--name", name, "--settings", settings] + load + (["--permission-mode", mode] if mode else [])
+
+
+def may_trust(rt, place, cwd):
+    """Whether OKe may answer the trust dialog at `place`: the user trusts the repository already (a new worktree of it
+    asks again), and the pane sits in the session's own folder `cwd`. Any other folder is theirs to trust."""
+    try:
+        return (runtime_herdr.norm_path(rt.place_cwd(place)) == runtime_herdr.norm_path(cwd)
+                and runtime_bg.trusted_by_claude(runtime_herdr.main_checkout(cwd) or cwd) is True)
+    except (ValueError, HerdrError, TypeError, OSError):
+        return False
 
 
 class _Start(object):
@@ -326,22 +375,9 @@ class _Start(object):
         self.sdir = work.session_dir(self.name)
         place_info = {"name": self.name, "cwd": self.cwd, "git": bool(self.top)}
         self.place = self.wt["place"] if self.wt and self.wt["place"] else self.rt.place_for_session(place_info)
-        home = core.oke_home()
-        settings = os.path.join(self.sdir, "settings.json")
-        load, switched_off = plugin_load(core.plugin_root(), self.cwd)
-        # the orchestrator's messages are taken without a person's say, whatever the two sessions' permission modes
-        # (a mode-class mismatch holds every peer message for a person otherwise)
-        session_settings = dict(self.rt.settings, env={"OKE_WORK": self.name, "OKE_HOME": home},
-                                crossSessionInbound="accept")
-        if switched_off:
-            session_settings["enabledPlugins"] = switched_off
-        files.write_text_atomic(settings, json.dumps(session_settings, ensure_ascii=False, indent=2))
         files.write_text_atomic(os.path.join(self.sdir, "request.md"), self.request)
         self.session = str(uuid.uuid4())
-        self.argv = ["--session-id", self.session, "--name", self.name, "--settings", settings] + load
-        mode = config.load()["permission_mode"]
-        if mode:
-            self.argv += ["--permission-mode", mode]
+        self.argv = claude_args(self.rt, self.name, self.cwd, ["--session-id", self.session])
         self.prompt = first_prompt(self.request, self.cwd, self.wt, self.sub)
 
     def run(self):
@@ -357,11 +393,7 @@ class _Start(object):
         return self.record
 
     def trusted(self):
-        """The trust dialog is answered only when the pane sits in the session's own folder."""
-        try:
-            return runtime_herdr.norm_path(self.rt.place_cwd(self.place)) == runtime_herdr.norm_path(self.cwd)
-        except (ValueError, HerdrError, TypeError, OSError):
-            return False
+        return may_trust(self.rt, self.place, self.cwd)
 
     def save(self, sid=None, final=False, **more):
         """Fill in this start's reserved record, keeping what changed meanwhile (`oke switch`). The final save drops the
@@ -394,9 +426,10 @@ class _Start(object):
         files.write_text_atomic(later, self.prompt)  # the request with OKe's own lines: what is still to be sent
         self.save(final=True, undelivered=True)
         shown = [line.rstrip() for line in screen.splitlines() if line.strip()][-20:]
+        pane = self.record.get("pane") or self.place  # herdr-app's place was only the folder
         return _Kept(u"%s: the request was not delivered. Its window (pane %s) shows this, which is yours to answer:\n"
                      u"%s\nThe session, its worktree and its record are kept. Once the session takes input, send it "
-                     u"%s" % (self.name, self.place, u"\n".join(shown), later))
+                     u"%s" % (self.name, pane, u"\n".join(shown), later))
 
     def failed(self, error, what):
         """The error to raise for a step that failed, once what this start made is undone."""
@@ -471,16 +504,16 @@ STOP_WAIT = 60.0  # seconds a stopped session gets to end before its worktree is
 STOP_POLL = 0.5
 
 
-def stop_and_wait(rt, name):
-    """Stop the session called `name`, if it runs, and wait until it no longer does (STOP_WAIT at most)."""
+def stop_and_wait(rt, name, sid=None):
+    """Stop the session called `name` (or with id `sid`), if it runs, and wait until it no longer does (STOP_WAIT at most)."""
     deadline = time.time() + STOP_WAIT
     try:
-        agent = find_live({"agent": name})
+        agent = find_live({"agent": name, "session": sid})
         if agent is not None:
             rt.close(agent.get("pane_id"))
         while agent is not None and time.time() < deadline:
             time.sleep(STOP_POLL)
-            agent = find_live({"agent": name})
+            agent = find_live({"agent": name, "session": sid})
     except (HerdrError, OSError, ValueError, work.WorkError):
         pass
 
@@ -563,11 +596,11 @@ def attach(name):
     if record.get("runtime") == "herdr-app":
         terminal = _app_terminal(record, name, "try again")
         if terminal is None:
-            raise work.WorkError("%s is not running" % name)
+            raise work.WorkError("%s is not running: `oke resume %s` opens it again" % (name, name))
         return runtime_named("herdr-app").attach(terminal)
     agent = find_live_or_refuse(record, name, "try again")
     if agent is None:
-        raise work.WorkError("%s is not running" % name)
+        raise work.WorkError("%s is not running: `oke resume %s` opens it again" % (name, name))
     if adopted_background(record):
         return "claude attach %s" % agent.get("pane_id")  # its id: the session's name may not be OKe's
     rt = runtime_named(record.get("runtime"))
@@ -619,35 +652,166 @@ def _close_spares(record):
     return closed, lines
 
 
-def close(name):
-    """Close the session's place; returns what to tell the person."""
+RESUME = (u"(OKe, %s) This session had ended and is open again, as it was: same worktree, same request. See where your "
+          u"work stands, then go on with it. Ask again what you were waiting for an answer to. What was refused stays "
+          u"refused.")
+
+
+def resume(name):
+    """Go on with work session `name`, whose Claude ended, as the same session in its folder. Returns its record."""
     record = work.get_session(work.load_work(), name)
+    sid, cwd = record.get("session"), record.get("cwd") or record.get("path")
+    if work.queued_of(record) or record.get("start"):
+        raise work.WorkError("%s has not started: there is nothing to go on with" % name)
+    if record.get("runtime") == "herdr-app" and _app_terminal(record, name, "try again") or find_live_or_refuse(
+            record, name, "try again"):
+        raise work.WorkError("%s is running: `oke attach %s` shows it" % (name, name))
+    if record.get("runtime") == "interactive":
+        raise work.WorkError("%s was your own terminal session: go on with it there, `cd \"%s\"`, then `claude --resume %s`"
+                             % (name, cwd, sid))
+    if not cwd or not os.path.isdir(cwd):
+        raise work.WorkError("the folder %s worked in is gone (%s): start a new session" % (name, cwd))
+    if not transcript.find(sid):
+        raise work.WorkError("Claude Code has no transcript of %s: start a new session" % name)
+    lock = "resume-" + name
+    if not core.try_lock(lock):
+        raise work.WorkError("%s is being resumed already" % name)
+    try:
+        return _resume(name, record, sid, cwd)
+    finally:
+        core.unlock(lock)
+
+
+RESUMED = ("agent", "runtime", "cwd", "closed", "undelivered", "adopted", "pane", "worktree")  # what a resume sets
+
+
+def _resume(name, record, sid, cwd):
+    rt, place, opened, main = choose_runtime(), None, {}, runtime_herdr.main_checkout(cwd) or cwd
+    # a background session goes on under its own name, which is not OKe's when it was adopted
+    adopted = record.get("adopted") if record.get("runtime") == rt.name == "bg" else None
+    fields = dict(zip(RESUMED, (name, rt.name, cwd, None, None, adopted, None, record.get("worktree"))))
+
+    def save(**more):
+        fields.update({k: v for k, v in more.items() if k == "pane"})
+        with core.locked("work"):
+            data = work.load_work()
+            now = data["sessions"].get(name)
+            if not isinstance(now, dict):
+                raise work.WorkError("%s was released meanwhile" % name)
+            now.update(fields, **more)
+            work.save_work(data)
+            return now
+    try:
+        tree = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
+        if tree.get("path") and hasattr(rt, "open_worktree") and runtime_herdr.norm_path(
+                tree["path"]) == runtime_herdr.norm_path(cwd):
+            opened = rt.open_worktree(main, cwd, name)
+            place = opened["place"]
+            fields["worktree"] = dict(tree, **{k: opened[k] for k in ("id", "place", "spare", "spare_terminal") if opened.get(k)})
+        else:
+            place = rt.place_for_session({"name": name, "cwd": cwd, "git": bool(record.get("repo"))})
+        argv = claude_args(rt, name, cwd, ["--resume", sid])
+        prompt = RESUME % time.strftime("%Y-%m-%d %H:%M:%S")
+        rt.start(name, place, argv, prompt, lambda: may_trust(rt, place, cwd), save)
+        if record.get("runtime") == "herdr-app":
+            runtime_app.close_bare_shell(record, name)
+        _close_left_shell(record, rt, place)
+        return save()
+    except runtime_herdr.NotDelivered as e:
+        save(undelivered=True)
+        _close_left_shell(record, rt, place)
+        shown = [line.rstrip() for line in e.screen.splitlines() if line.strip()][-20:]
+        raise work.WorkError(u"%s is open again, and its window shows this, which is yours to answer:\n%s\nOnce it takes "
+                             u"input, tell it to go on" % (name, u"\n".join(shown)))
+    except Exception as e:
+        with core.locked("work"):
+            data = work.load_work()
+            if name in data["sessions"]:  # as it was, but for what the person set meanwhile
+                now = data["sessions"][name]
+                for key in RESUMED:
+                    now.pop(key, None)
+                    if key in record:
+                        now[key] = record[key]
+                work.save_work(data)
+        stop_and_wait(rt, name, sid)
+        for end, what in ((getattr(rt, "close", None), (place,)), (getattr(rt, "close_spare", None), (opened.get("spare"), main))):
+            if what[0] and rt.name == "herdr":
+                try:
+                    end(*what)
+                except HerdrError:
+                    pass  # stop_and_wait closed it
+        raise e if isinstance(e, work.WorkError) else work.WorkError("%s was not resumed: %s" % (name, e))
+
+
+def close(name):
+    """Close the session's place, and clear away its worktree when its work is merged; returns what to tell the
+    person."""
+    import tidy  # it asks after.py, which imports this
+    record = work.get_session(work.load_work(), name)
+    before, closed = record.get("closed"), False
+    _mark_closed(name, record, True)  # first: the watch may look while it ends, and would call it cut off
+    try:
+        said, closed = _close(name, record)
+    finally:
+        if not closed:
+            _mark_closed(name, record, before)
+    return "\n".join([said] + tidy.after_close(name, record)) if closed else said
+
+
+def _mark_closed(name, record, value):
+    """Whether the session was ended on purpose: the board does not ask to go on with such a one."""
+    with core.locked("work"):
+        data = work.load_work()
+        now = data["sessions"].get(name)
+        if isinstance(now, dict) and now.get("session") == record.get("session") and now.get("closed") != value:
+            now["closed"] = value
+            work.save_work(data)
+
+
+def _close_left_shell(record, rt, now=None):
+    """Close the shell a herdr session ran in, which stays (or herdr opens again after a restart) when its Claude ends,
+    if it is idle. `now`: the pane the session is in. Returns whether it did."""
+    tree = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
+    place, path = tree.get("place"), tree.get("path")
+    if record.get("runtime") != "herdr" or not place or not path or place == now or not hasattr(rt, "clear_spare"):
+        return False
+    try:
+        return rt.clear_spare(place, path) == "closed"
+    except (HerdrError, OSError, ValueError, AttributeError):
+        return False
+
+
+def _close(name, record):
+    """(what to tell the person, whether the session no longer runs)."""
     if work.queued_of(record):
-        return "%s has not started: nothing was closed. `oke release %s` takes it out of the queue." % (name, name)
+        return "%s has not started: nothing was closed. `oke release %s` takes it out of the queue." % (name, name), False
     if record.get("adopted") and record.get("runtime") == "interactive":
-        return "%s is your own terminal session: OKe cannot close it. End it in its own window." % name
+        return "%s is your own terminal session: OKe cannot close it. End it in its own window." % name, False
     if record.get("runtime") == "herdr-app":
         terminal = _app_terminal(record, name, "nothing was closed; try again")
         if terminal is None:
-            return "%s is not running: nothing was closed." % name
+            left = runtime_app.close_bare_shell(record, name)
+            return "%s is not running: %s" % (name, "closed the empty shell left of it." if left
+                                              else "nothing was closed."), True
         try:
             runtime_named("herdr-app").close(terminal)
         except HerdrError as e:
             raise work.WorkError("cannot close %s: %s" % (name, e))
-        return "closed %s." % name
+        return "closed %s." % name, True
     agent = find_live_or_refuse(record, name, "nothing was closed; try again")
     pane = adopted_pane(record, name)  # refuses an adopted record without one, running or not
     if agent is None:
+        left = _close_left_shell(record, runtime_herdr.HerdrRuntime())
         closed, lines = _close_spares(record)
-        done = "closed the empty shell left in %s." % _main_of(record["repo"]) if closed else "nothing was closed."
-        return "\n".join(["%s is not running: %s" % (name, done)] + lines)
+        done = "closed the empty shell left of it." if left else "closed the empty shell left in %s." % _main_of(record["repo"]) if closed else "nothing was closed."
+        return "\n".join(["%s is not running: %s" % (name, done)] + lines), True
     place = agent.get("pane_id")
     if record.get("runtime") == "herdr":
         place = _herdr_pane(record, name)
         if place is None:
-            return "%s: its pane %s now holds another session: nothing was closed." % (name, pane)
+            return "%s: its pane %s now holds another session: nothing was closed." % (name, pane), False
     try:
         runtime_named(record.get("runtime")).close(place)
     except HerdrError as e:
         raise work.WorkError("cannot close %s: %s" % (name, e))
-    return "\n".join(["closed %s." % name] + _close_spares(record)[1])
+    return "\n".join(["closed %s." % name] + _close_spares(record)[1]), True

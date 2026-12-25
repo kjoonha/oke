@@ -1,9 +1,10 @@
-// OKe's themes, pure: the colors of the board pane and of the band's line, by `theme` in ~/.oke/config.json.
-// The structure of the board is one; a theme only colors it. `plain` uses no color at all (bold, dim and inverse),
-// and is what a terminal that shows no color gets whatever the setting says.
-import { mascotColor } from './band'
+// OKe's themes, pure: the colors of the board pane and of the band, by `theme` in ~/.oke/config.json: light, dark, or
+// auto, whichever the terminal's background is. The structure of the board is one; a theme only colors it. A terminal
+// that shows no color gets `plain` whatever the setting says: bold, dim and inverse.
 
-export type ThemeName = 'default' | 'claude' | 'mascot' | 'plain' | 'light'
+/** What is behind the text. */
+export type Shade = 'light' | 'dark'
+export type ThemeName = Shade | 'plain'
 
 export type Theme = {
   name: ThemeName
@@ -27,41 +28,30 @@ export type Theme = {
   inverse: boolean
   /** Whether the board's header shows the band's mascot. */
   mascot: boolean
-  /** The band's line, on the band's own background. */
+  /** The band's line and what is behind it. */
   bandInk?: string
+  bandBg?: string
 }
 
-const DEFAULT: Theme = {  // the board's colors before themes
-  name: 'default', bg: '#15141b', ink: '#f4f1ff', dim: '#8c88a3', section: '#8c88a3', busy: '#72f1b8',
-  wait: '#fede5d', stop: '#fe4450', accent: '#ff7edb', chipInk: '#15141b', chipOn: '#c9b8ff',
-  chipOffInk: '#c9c3e0', chipOff: '#3a3354', inverse: false, mascot: true, bandInk: '#f4f1ff',
+const DARK: Theme = {
+  name: 'dark', bg: '#161519', ink: '#f4f1ff', dim: '#8c88a3', section: '#8c88a3', busy: '#72f1b8',
+  wait: '#fede5d', stop: '#fe4450', accent: '#ff7edb', chipInk: '#161519', chipOn: '#c9b8ff',
+  chipOffInk: '#c9c3e0', chipOff: '#3a3354', inverse: false, mascot: true, bandInk: '#f4f1ff', bandBg: '#1e1433',
 }
 
-const CLAUDE: Theme = {  // one orange accent, the rest close to the terminal's own
-  name: 'claude', bg: '#1f1e1d', ink: '#ffffff', dim: '#8a8a8a', section: '#d97757', busy: '#4eba65',
-  wait: '#e5c07b', stop: '#e06c75', accent: '#d97757', chipInk: '#1a1a1a', chipOn: '#d97757',
-  chipOffInk: '#bbbbbb', chipOff: '#3a3a3a', inverse: false, mascot: true, bandInk: '#ffffff',
+const LIGHT: Theme = {
+  name: 'light', bg: '#ffffff', ink: '#1f1f1f', dim: '#6e6e6e', section: '#6e6e6e', busy: '#197a33',
+  wait: '#7d4b00', stop: '#c81919', accent: '#7a45d0', chipInk: '#ffffff', chipOn: '#7a45d0',
+  chipOffInk: '#555555', chipOff: '#e6e6e6', inverse: false, mascot: true, bandInk: '#1f1f1f', bandBg: '#ece6fb',
 }
 
 const PLAIN: Theme = { name: 'plain', bg: '', inverse: true, mascot: false }
 
-const LIGHT: Theme = {  // for a light terminal
-  name: 'light', bg: '#ffffff', ink: '#1f1f1f', dim: '#6e6e6e', section: '#8250df', busy: '#1a7f37',
-  wait: '#9a6700', stop: '#cf222e', accent: '#8250df', chipInk: '#ffffff', chipOn: '#8250df',
-  chipOffInk: '#555555', chipOff: '#e6e6e6', inverse: false, mascot: true, bandInk: '#ffffff',
-}
-
-/** The theme to draw with: `name` from the config (unknown: default), the band's mascot for the `mascot` theme's
- * accent, and plain wherever the terminal shows no color. */
-export function themeOf(name: string | undefined, mascot: string, colorless = false): Theme {
-  if (colorless || name === 'plain') return PLAIN
-  if (name === 'claude') return CLAUDE
-  if (name === 'light') return LIGHT
-  if (name === 'mascot') {
-    const own = mascotColor(mascot)
-    return { ...CLAUDE, name: 'mascot', bg: '#121212', accent: own, chipOn: own, section: own }
-  }
-  return DEFAULT
+/** The theme to draw with: `setting` from the config, `seen` the background the terminal has (null: nothing tells);
+ * plain wherever the terminal shows no color. */
+export function themeOf(setting: string | undefined, seen: Shade | null, colorless = false): Theme {
+  if (colorless) return PLAIN
+  return (setting === 'light' || setting === 'dark' ? setting : seen) === 'light' ? LIGHT : DARK
 }
 
 /** A `#rrggbb` as the number Raster cells take; the band's own background when there is none. */

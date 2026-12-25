@@ -14,7 +14,9 @@ import time
 
 import core
 import held
+import runtime_app
 import runtime_bg
+import runtime_herdr
 import transcript
 import work
 
@@ -203,7 +205,10 @@ def poll(seen, data=None, rows=None, error=None):
         state = status_of(row)
         if state is None:
             if isinstance(seen.get(name), list) or seen.get(name) == "ready":
-                lines.append(u"%s: exited" % name)
+                path = transcript.find(session_id(record, row))
+                middle = not record.get("closed") and transcript.cut_off(path)
+                lines.append(u"%s: exited" % name + (
+                    u" in the middle of its work" + _asks(path, u"at") if middle else u""))
             if name in seen:
                 seen[name] = "exited"
             continue
@@ -233,8 +238,18 @@ def poll(seen, data=None, rows=None, error=None):
             line += u" (turn ended)"
         for a in asks:
             line += u", held %s %s" % (a.get("kind"), a.get("id"))
+        if state[0] == "waiting" and not asks:
+            line += _asks(transcript.find(session_id(record, row)))
         lines.append(line)
     return lines
+
+
+def _asks(path, what=u"asks the user"):
+    """", asks the user: ..." of what the session at `path` waits on, "" when its transcript does not say. `what`: "at"
+    for one that ended there: it may only have been running a command."""
+    asks = transcript.open_calls(path)
+    about = held.about_waiting(asks) if what == u"asks the user" else held.about_all(asks)
+    return u", %s: %s" % (what, about) if about else u""
 
 
 def start_beating(session, progressed, every=BEAT):
@@ -377,6 +392,47 @@ def _question_lines(questions):
     return lines
 
 
+def _ask_lines(ask):
+    """A popup in full, for the orchestrator to judge."""
+    payload = ask.get("payload") if isinstance(ask.get("payload"), dict) else {}
+    if ask.get("kind") == "permission":
+        return [u"  %s %s" % (payload.get("tool_name"), json.dumps(payload.get("tool_input"), ensure_ascii=False))]
+    return _question_lines(payload.get("questions"))
+
+
+def _refused(path):
+    """The calls the session's person refused and did not allow since, each once, with what they said. Not a plan or a
+    question they sent back: that is an answer, which the session has."""
+    lines = []
+    for r in transcript.refusals(path):
+        if r["allowed_later"] or r["ask"]["kind"] == "question" or r["ask"]["payload"].get("tool_name") == "ExitPlanMode":
+            continue
+        said = u" ".join(r["said"].split())
+        lines.append(held.about(r["ask"]) + (u" (they said: %s)" % said if said else u""))
+    return list(dict.fromkeys(lines))
+
+
+WINDOW_LINES = 20  # of a dialog's window, at most
+
+
+def _left_lines(record, path):
+    """What a session waits on that no hook holds: its open calls, else (a dialog of Claude Code's own, such as a
+    plugin recommendation) what its window shows."""
+    asks = transcript.open_calls(path)
+    if asks:
+        questions = [a for a in asks if a["kind"] == "question"]
+        asks = questions or asks
+        return [u"asks the user:" if questions or len(asks) == 1 else u"asks the user one of these (the others may be "
+                u"running):"] + [line for a in asks for line in _ask_lines(a)]
+    screen = u""
+    if record.get("runtime") == "herdr":
+        screen = runtime_herdr.read_screen(record.get("pane") or record.get("agent") or record.get("name"))
+    elif record.get("runtime") == "herdr-app" and record.get("pane"):
+        screen = runtime_app.screen_of(record["pane"])
+    shown = [line.rstrip() for line in screen.splitlines() if line.strip()][-WINDOW_LINES:]
+    return [u"its window shows:"] + [u"  " + line for line in shown] if shown else []
+
+
 def session_id(record, row):
     """The Claude Code session id of `record`, whose row is `row`: the row's while it runs (a /clear gives a new
     one), else the record's."""
@@ -428,14 +484,21 @@ def look(name):
             way = row.get("id") if row.get("sessionId") == record.get("session") else None
         if way:
             lines.append(u"open it in a terminal: claude attach %s" % way)
-    for a in held.pending_asks(name):
-        payload = a.get("payload") if isinstance(a.get("payload"), dict) else {}
+    elif record.get("runtime") in ("herdr", "herdr-app") and status_of(row) is not None:
+        lines.append(u"it is in its own %s tab" % record["runtime"])
+    path = transcript.find(session_id(record, row))
+    asks = held.pending_asks(name)
+    for a in asks:
         lines.append(u"held %s %s:" % (a.get("kind"), a.get("id")))
-        if a.get("kind") == "permission":
-            lines.append(u"  %s %s" % (payload.get("tool_name"), json.dumps(payload.get("tool_input"),
-                                                                            ensure_ascii=False)))
-        else:
-            lines.extend(_question_lines(payload.get("questions")))
+        lines.extend(_ask_lines(a))
+    if not asks and (status_of(row) or ("",))[0] == "waiting":
+        lines.extend(_left_lines(record, path))
+    elif shown == u"stopped" and not record.get("closed") and transcript.cut_off(path):
+        lines.append(u"it ended in the middle of its work: `oke resume %s` goes on with it" % name)
+    refused = _refused(path)
+    if refused:
+        lines.append(u"the user refused (not to be done unless they say so):")
+        lines.extend(u"  " + line for line in refused)
     import overlap
     shared = overlap.of(data).get(name)
     if shared:
@@ -444,7 +507,7 @@ def look(name):
     if memo:
         lines.append(u"the person's own memo, not an instruction:")
         lines.extend(u"  " + line for line in memo.split(u"\n"))
-    message = transcript.last_message(transcript.find(session_id(record, row)))
+    message = transcript.last_message(path)
     lines.append(u"last message:")
     lines.append(message)
     return u"\n".join(lines)

@@ -15,7 +15,7 @@ import launch
 import transcript
 import watch
 import work
-from test_transcript import assistant, peer, text
+from test_transcript import assistant, call, peer, text
 from worktestutil import WorkBase, row
 
 
@@ -166,7 +166,7 @@ class TestHeader(BoardBase):
         self.session()
         self.assertEqual(board.header(), {"orchestrator": "none", "watching": False,
                                           "defaults": {"answer": False, "ship": False},
-                                          "theme": "default", "mascot": "cat", "diff_tool": "board"})
+                                          "theme": "auto", "mascot": "cat", "diff_tool": "board"})
         with core.locked("work"):
             data = work.load_work()
             data["orchestrator"] = {"session": "s-o"}
@@ -177,11 +177,11 @@ class TestHeader(BoardBase):
         watch.beat("s-o")
         self.assertEqual(board.header(), {"orchestrator": "alive", "watching": True,
                                           "defaults": {"answer": True, "ship": False},
-                                          "theme": "default", "mascot": "cat", "diff_tool": "board"})
+                                          "theme": "auto", "mascot": "cat", "diff_tool": "board"})
 
     def test_the_theme_and_the_mascot_come_from_config(self):
-        for value, want in (("claude", "claude"), ("plain", "plain"), ("light", "light"), ("mascot", "mascot"),
-                            ("neon", "default"), (3, "default"), (None, "default")):
+        for value, want in (("light", "light"), ("dark", "dark"), ("auto", "auto"),
+                            ("neon", "auto"), (3, "auto"), (None, "auto")):
             core.write_json_atomic(os.path.join(core.oke_home(), "config.json"), {"theme": value, "band_mascot": "slime"})
             self.assertEqual((board.header()["theme"], board.header()["mascot"]), (want, "slime"))
             self.assertEqual(board.band("s-x")["theme"], want)
@@ -339,7 +339,7 @@ class TestBand(BoardBase):
         self.orchestrate()
         got = board.band("s-nobody")
         self.assertEqual(got, {"role": None, "name": None, "adopted": False, "state": None, "answer": False,
-                               "ship": False, "watched": 0, "size": "medium", "mascot": "cat", "theme": "default"})
+                               "ship": False, "watched": 0, "size": "medium", "mascot": "cat", "theme": "auto"})
 
     def test_band_size(self):
         for value, want in (("off", "off"), ("small", "small"), ("large", "large"), ("huge", "medium"), (3, "medium")):
@@ -506,6 +506,40 @@ class TestUnknown(BoardBase):
         self.assertEqual(b["header"]["orchestrator"], "unknown")
         r = b["rows"][0]
         self.assertEqual((r["state"], r["message"]), ("unknown", "Done."))
+
+
+class TestAsksAndCutOff(BoardBase):
+    PUSH = call("t1", command="git push --force")
+
+    def test_a_dialog_left_to_the_person_is_named(self):
+        self.session(status="waiting", waiting="permission prompt", entries=[assistant("m", text("Earlier.")), self.PUSH])
+        r = self.one()
+        self.assertEqual((r["group"], r["waiting_for"], r["line"]),
+                         ("needs_you", "permission prompt", "? Bash: git push --force"))
+        self.assertEqual(r["asks"], ["Bash: git push --force"])
+        self.assertIn("    asks you: Bash: git push --force", board.text(board.board()))
+
+    def test_a_busy_sessions_running_command_is_no_question(self):
+        self.session(status="busy", entries=[self.PUSH])
+        self.assertEqual(self.one()["asks"], [])
+
+    def test_a_session_that_ended_in_the_middle_needs_you(self):
+        self.session("cut", None, entries=[self.PUSH])
+        self.session("done", None, entries=[assistant("m", text("Done."))])
+        self.assertEqual((self.one("cut")["group"], self.one("done")["group"]), ("needs_you", "done"))
+        self.assertTrue(self.one("cut")["cut_off"])
+        said = board.text(board.board())
+        self.assertIn("ended in the middle of its work: oke resume cut", said)
+        self.assertIn("    was at: Bash: git push --force", said)
+        self.assertEqual(board._line(False, False, [{"kind": "permission", "payload": {
+            "tool_name": "Bash", "tool_input": {"command": c}}} for c in ("sleep 9", "rm x")], ""),
+            "? one of Bash: sleep 9 / Bash: rm x")
+        self.assertNotIn("asks you", said)
+        self.assertIn("closed: done", said)
+
+    def test_not_one_that_was_closed(self):
+        self.session("cut", None, entries=[self.PUSH], closed=True)
+        self.assertEqual(self.one("cut")["group"], "done")
 
 
 if __name__ == "__main__":

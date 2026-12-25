@@ -44,7 +44,7 @@ class TestConfig(ConfigBase):
         self.assertEqual(config.problems(), [])
         for key, values in (("theme", config.THEMES), ("band_mascot", config.MASCOTS), ("band_size", config.BAND_SIZES),
                             ("diff_tool", config.TOOLS + (["code", "--diff", "{base}", "{commit}"],)),
-                            ("ask_wait_seconds", (0, 0.5, 300, 100000)), ("permission_mode", (None, "plan"))):
+                            ("ask_wait_seconds", (0, 0.5, 300, 100000)), ("permission_mode", (None, "plan", "auto", "default"))):
             for value in values:
                 self.put(json.dumps({key: value}))
                 self.assertEqual((config.load()[key], config.problems()), (value, []))
@@ -69,7 +69,7 @@ class TestConfig(ConfigBase):
 
     def test_a_wrong_value_falls_back_alone(self):
         for key, value in (("ask_wait_seconds", "5m"), ("ask_wait_seconds", True), ("ask_wait_seconds", -1),
-                           ("permission_mode", 3), ("band_size", "huge"), ("band_mascot", ["cat"]),
+                           ("permission_mode", 3), ("permission_mode", "yolo"), ("band_size", "huge"), ("band_mascot", ["cat"]),
                            ("theme", u"größer"), ("diff_tool", "git-gui"), ("diff_tool", []), ("diff_tool", ["x", 1])):
             self.put(json.dumps({key: value, "unrelated": 1}))
             self.assertEqual(config.load(), config.DEFAULTS)

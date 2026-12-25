@@ -30,7 +30,7 @@ Claude Code 세션 다섯 개를 나란히 돌리면 빠를 것 같다. 하루�
 
 - 🌿 **작업 하나에 세션 하나, worktree 하나.** *"로그인 버그 고치고, 따로 CSV 내보내기도 붙여"*라고 하면 세션 둘이 각자 브랜치에서 시작한다.
 - 🧭 **나처럼 답하는 대리인.** 세션이 멈춰 물으면 orchestrator가 물음을 읽고 내가 답했을 대로 답한다. 어느 세션에 답해도 되는지는 내가 정한다.
-- 🔒 **위험한 결정은 늘 내 몫.** worktree 밖에서 지우는 일, `npm install -g`처럼 컴퓨터 전체에 설치하는 일, force push 같은 명령은 OKe가 언제나 나에게 넘긴다. 나머지는 orchestrator가 나처럼 판단한다. 내가 부탁한 일은 진행하고, 부탁하지 않은 일이나 되돌릴 수 없는 일은 나에게 가져온다.
+- 🔒 **위험한 결정은 늘 내 몫.** 되돌릴 수 없거나 위험한 일은 나에게 가져오라고 orchestrator에게 지침으로 정해 두었다. force push, worktree 밖에서 지우는 일, 컴퓨터 전체에 설치하는 일이 그렇다. 나머지는 나처럼 판단한다. 내가 부탁한 일은 진행하고, 부탁하지 않은 일은 나에게 가져온다. orchestrator가 답하는 것은 Claude Code가 묻는 것뿐이다. auto 모드의 Claude Code는 [아무에게도 묻지 않고](docs/guide.md#what-is-always-yours) 명령을 실행할 수 있다.
 - 👀 **한눈에.** 보드에 모든 세션이 보이고, 세션마다 작은 밴드가 지금 누가 답하는지 알려준다.
 
 작업 세션은 평범한 Claude Code 세션이다. 언제든 열어서 직접 말할 수 있고, 내 말이 먼저다.
@@ -98,7 +98,7 @@ claude plugin install oke@oke
 ```json
 {
   "band_mascot": "rocket",
-  "theme": "light",
+  "theme": "dark",
   "diff_tool": "git gui"
 }
 ```
@@ -109,7 +109,7 @@ claude plugin install oke@oke
 | `permission_mode` | `null` | 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정 |
 | `band_size` | `"medium"` | 밴드 크기: `small`, `medium`, `large`, `off` |
 | `band_mascot` | `"cat"` | 밴드 마스코트 |
-| `theme` | `"default"` | 보드와 밴드의 색: `default`, `claude`, `mascot`, `plain`, `light` |
+| `theme` | `"auto"` | 보드와 밴드의 색: `auto`(터미널 배경에 맞춰 밝게 또는 어둡게), `light`, `dark` |
 | `diff_tool` | `"board"` | **diff**를 여는 곳: `board`, `gitk`, `git gui`, 또는 내 명령 |
 
 자세한 설명은 [가이드(영어)의 설정](docs/guide.md#configuration)에 있다. 잘못 적은 설정은 세션을 시작할 때 알려 준다.

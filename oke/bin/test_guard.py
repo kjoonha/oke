@@ -28,21 +28,40 @@ ALWAYS = {
         "git checkout HEAD a.py", "git checkout main a.txt b.txt", "git checkout kept.txt",
         "bash -o pipefail -c 'git reset --hard'", "bash -euo pipefail -c 'git reset --hard'",
         "bash -c -- 'git reset --hard'", "bash --rcfile x -c 'git reset --hard'",
+        "git reset --keep HEAD~2", "git reset --merge", "git tag -d v1", "git tag --delete v1", "hub push --force",
+        "bash <<< 'git reset --hard'", "sudo_x=1 bash -s <<<\"git reset --hard\"", "echo 'git reset --hard' | bash",
+        "printf 'git reset --hard' | sudo_x=1 sh -x", "diff <(git reset --hard) a.txt", "env -S 'git reset --hard'",
+        "env --split-string='git reset --hard'", "setsid git reset --hard", "ionice -c 3 git reset --hard",
+        "caffeinate -t 5 git reset --hard", "chronic git reset --hard", "watch -n 5 'git reset --hard'",
+        "(ls)>out.txt; git reset --hard", "bash -c 'git reset --hard' <<< y", "echo -e 'git reset --hard' | bash",
+        "echo -n 'git reset --hard' | bash -s", "printf '%s\\n' 'git reset --hard' | bash", "env -S'git reset --hard'",
+        "printf 'git reset --hard\\n' | bash", "echo 'git reset --hard' | tee x | bash", "git reset --hard ''",
+        "bash -s \"$(git reset --hard)\" <<< ls", "bash -s arg <<< 'git reset --hard'",
+        "bash -- <<< 'git reset --hard'", "cat <<< 'git reset --hard' | bash", "watch 'npm test; git reset --hard'",
+        "bash <(echo git reset --hard)", "npx -c 'npm test && git reset --hard'",
         "find . -name x -exec git reset --hard \\;", "find . -exec sh -c 'git reset --hard' \\;",
     ],
     guard.OUT: [
+        "cd .. && watch rm x", "cd .. && npx -c 'rm x'", "cd .. && bash -c 'rm x'",
+        "cd .. && echo 'rm x' | bash", "cd .. && bash <(echo rm x)",
         "rm -rf ~/", "rm -rf /", "rm ~/.bashrc", "rm -rf ../other", "rm -rf $HOME/x", "cd .. && rm -rf build",
         "cd $X && rm a", "sudo make install", "git config --global user.name x", "find / -name x -delete", "rm -rf /*",
         "find . -exec rm -rf /etc +", "find . -name x -execdir rm -rf ../../x \\;", "find build /etc -delete",
         "find / \\( -name a -o -name b \\) -delete", "find -L / -exec rm {} +", "env -C /tmp rm a.txt",
+        "builtin cd ..; rm x", "git config --global --unset user.name", "git config --system --remove-section x",
     ],
     guard.GLOBAL: ["npm install -g x", "npm i --global x", "yarn global add x", "brew install jq", "apt-get install -y x",
-                   "npm --prefix x install -g y"],
+                   "npm --prefix x install -g y", "npm install --location=global x", "npm i --location global x", "npm link",
+                   "pip install --user x", "python3 -m pip install --user x", "pipx install x", "uv tool install x",
+                   "npm un -g x", "cargo install ripgrep", "go install x@latest", "gem install x", "pnpm link --global"],
     guard.SENT: ["npm publish", "gh issue comment 3 -b hi", "gh release create v1", "gh pr comment 3 -b x",
                  "gh api repos/a/b/issues -f title=x", "gh api -X DELETE repos/a/b", "cargo publish",
                  "gh api --method=DELETE repos/a/b", "gh api -XDELETE repos/a/b", "gh api x -fbody=hi",
                  "gh api x --field=a=b", "gh api x --input=f", "gh --repo a/b issue comment 3", "gh -R a/b pr close 3",
-                 "npm --workspace x publish", "pnpm -w publish"],
+                 "npx npm publish", "npx -y npm publish",
+                 "python -m twine upload dist/*", "docker image push x", "npx -c 'npm publish'", "npm -w pkg publish", "yarn workspace a publish",
+                 "docker compose push", "python -u -m twine upload x", "bash -c 'npm publish' <<< \"$TOK\"", "docker build --push .", "podman push x",
+                 "glab mr note 3 -m hi", "glab issue create", "glab api -X POST x", "npm --workspace x publish", "pnpm -w publish"],
 }
 FINE = [
     "npm test", "npm install csv", "git status", "git commit -m 'rm -rf / and git reset --hard'", "git push -u origin oke/a",
@@ -54,6 +73,12 @@ FINE = [
     "find . -name '*.o' -exec rm {} \\;", "find . \\( -name a -o -name b \\) -delete", "find . -exec grep x {} +",
     "find src -type f -exec rm -f {} +", "git checkout -b x origin/main", "git checkout --track origin/x",
     "gh api -X GET repos/a/b -f per_page=5", "gh -R a/b pr view 3", "timeout 5 npm test", "bash -o pipefail x.sh",
+    "pip install x", "python -m pytest", "python -m pip install -r requirements.txt", "echo hi | cat", "git tag v1",
+    "echo \"\"", "grep -r '' .", "rm -f ''", "git commit --allow-empty-message -m ''", "bash <<< ''", "bash x.sh <<< 'git reset --hard'",
+    "echo 'rm -rf /' | bash check.sh", "git config get --global user.name", "bash <<< 'npm test'", "docker build .", "docker image ls", "npx eslint .", "watch -n 5 npm test", "glab mr view 3",
+    "git reset --soft HEAD~1", "go build ./...", "cargo build", "uv pip install x", "diff <(sort a) <(sort b)",
+    "npm run link", "npm install --location=project x", "echo git reset --hard | cat", "echo 'npm test' | bash",
+    "pnpm link ../x", "git config --global --get-all x", "cat x.sh | grep -c rm", "hub status", "echo rm -rf / > bash",
     "sed 's/\\(a\\);/b/' a.txt", "env -u X npm test",
 ]
 
@@ -84,7 +109,7 @@ class TestGuard(HookBase):
 
     def test_a_push_or_a_pr_with_ship_off(self):
         for command in ("git push", "git push -u origin x", "gh pr create --fill", "gh pr merge 3", "gh -R a/b pr merge 3",
-                        "gh --repo=a/b pr merge 3"):
+                        "gh --repo=a/b pr merge 3", "glab mr create --fill", "glab mr merge 3", "hub pull-request -m x"):
             self.assertEqual(self.why(command, ship=False), guard.SHIP)
         self.assertIsNone(self.why("git commit -m x", ship=False))
 

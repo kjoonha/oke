@@ -11,15 +11,15 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { BandInfo, BoardHeader, BoardRow, DiffView } from '../types'
-import { BAND_BG, bandLine, type BandSize, cellsOf, framesOf } from './band'
-import { hexOf, type Theme, themeOf } from './theme'
+import type { BandInfo, BoardHeader, BoardRow, DiffView, Seen } from '../types'
+import { bandLine, BG, type BandSize, cellsOf, framesOf } from './band'
+import { hexOf, type Shade, type Theme, themeOf } from './theme'
 
 const PANE = 'oke-board'
 const TICK_MS = 10_000
 
 const EMPTY: { header: BoardHeader, rows: BoardRow[] } = {
-  header: { orchestrator: 'none', watching: false, defaults: { answer: false, ship: false }, theme: 'default',
+  header: { orchestrator: 'none', watching: false, defaults: { answer: false, ship: false }, theme: 'auto',
             mascot: 'cat', diff_tool: 'board' }, rows: [] }
 const work = atom({ plugin: 'oke', key: 'work' } as const, EMPTY, { shape: 'work-6' })
 // whether this session took the orchestrator's name
@@ -36,6 +36,11 @@ const diffView = atom({ plugin: 'oke', key: 'diff' } as const, null as DiffView 
 const memoSaves = atom({ plugin: 'oke', key: 'memoSaves' } as const, 0, { shape: 'memo-saves-1' })
 // this session's band at the last ask
 const band = atom({ plugin: 'oke', key: 'band' } as const, null as BandInfo | null, { shape: 'band-1' })
+// the background this session's terminal has (null while nothing tells), and the one Claude Code's own theme is made
+// for: it draws the memo field's text and a diff's lines in that theme's colors, whatever is behind them
+const seen = atom({ plugin: 'oke', key: 'seen' } as const, { terminal: null, claude: 'dark', told: false } as Seen, { shape: 'seen-3' })
+// what the pane was opened with
+const paneBg = atom({ plugin: 'oke', key: 'paneBg' } as const, null as string | null, { shape: 'pane-bg-1' })
 // the name this session took as an adopted work session
 const workName = atom({ plugin: 'oke', key: 'workName' } as const, null as string | null, { shape: 'work-name-1' })
 
@@ -56,10 +61,15 @@ let asking = false
 let outside = false
 let skipped = 0
 let adopting = false
+let asked = false  // the terminal was asked for its background
+let ticks = 0
+let missed = 0  // asks since its last answer
+const TERMINAL_EVERY = 6  // ticks between two asks: the terminal's colors seldom change
+const TERMINAL_AGAIN = 5  // but after an ask without an answer the next tick asks, this many times: Claude Code may have read it
 const OUTSIDE_EVERY = 6
-// the band as last drawn, for the blits: its site (null while nothing is drawn), size and mascot
+// the band as last drawn, for the blits: its site (null while nothing is drawn), size, mascot and background
 let bandId: string | null = null
-let drawn: { mascot: string, size: BandSize } | null = null
+let drawn: { mascot: string, size: BandSize, background: number } | null = null
 let busy = false
 let frame = 0
 let colorless = false  // the terminal shows no color (command.run's presentation says): the board draws plain
@@ -113,12 +123,12 @@ async function findPython($: any): Promise<string | null> {
 }
 
 /** Run `oke.py <args>`, `stdin` on its standard input: its exit code, stdout and stderr. */
-async function okeRun($: any, args: string[], stdin?: string): Promise<{ ok: boolean, stdout: string, err: string }> {
+async function okeRun($: any, args: string[], stdin?: string, timeoutMs = 120_000): Promise<{ ok: boolean, stdout: string, err: string }> {
   const py = await findPython($)
   if (!py) return { ok: false, stdout: '', err: 'no python' }
   try {
     const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args],
-      { timeoutMs: 120_000, ...(stdin === undefined ? {} : { stdin }) })
+      { timeoutMs, ...(stdin === undefined ? {} : { stdin }) })
     return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim().replace(/^oke: /, '') }
   } catch (e) {
     return { ok: false, stdout: '', err: String(e) }
@@ -192,6 +202,42 @@ async function nameWork($: any, info: BandInfo | null): Promise<void> {
   await rename($, want, () => update($, workName, () => adoption))
 }
 
+/** Learn whether the terminal is light or dark: what it answers itself, else what it said before, else Claude Code's
+ * theme (dark unless the person chose another, whatever the terminal is: so it comes last). */
+async function askTerminal($: any, theme?: string): Promise<void> {
+  asked = true
+  let own: Shade | null = null
+  try {
+    const name = String((await $.config.list()).find((row: any) => row.key === 'theme')?.value ?? '')
+    own = name.startsWith('light') ? 'light' : name.startsWith('dark') ? 'dark' : null  // auto: as the terminal
+  } catch {
+    // no /config here: nothing tells
+  }
+  // the theme is said by the band and by the board, whichever is there
+  const setting = theme ?? (await read($, band))?.theme ?? (await read($, work)).header.theme
+  if (own && (setting === 'light' || setting === 'dark')) {
+    if (own !== (await read($, seen)).claude) await update($, seen, s => ({ ...s, claude: own! }))
+    return
+  }
+  const r = await okeRun($, ['terminal', '--json'], undefined, 10_000)
+  const said: Shade | null = r.ok ? lastJson(r.stdout)?.background ?? null : null
+  missed = said ? 0 : missed + 1
+  const was = await read($, seen)
+  const told = was.told || said !== null
+  const terminal = said ?? (told ? was.terminal : own)
+  const claude = own ?? terminal ?? 'dark'
+  if (terminal !== was.terminal || claude !== was.claude || told !== was.told) await update($, seen, () => ({ terminal, claude, told }))
+}
+
+/** Open the pane, or give the open one its theme's background: only an open sets it. */
+async function openPane($: any, again = false): Promise<void> {
+  const { bg } = themeOf((await read($, work)).header.theme, (await read($, seen)).terminal, colorless)
+  if (again && (!shown || bg === await read($, paneBg))) return
+  await update($, paneBg, () => bg)
+  if (again && !shown) return  // closed meanwhile
+  await $.ui.open({ id: PANE, title: 'OKe board', ...(bg ? { backgroundColor: bg } : {}) })
+}
+
 /** Ask `oke band --json` for this session's band into the atom; while the last answer was no OKe session, only at
  * every OUTSIDE_EVERY-th call. */
 async function askBand($: any): Promise<void> {
@@ -206,6 +252,7 @@ async function askBand($: any): Promise<void> {
     const b = r.ok ? lastJson(r.stdout) : null
     const info: BandInfo | null = b && typeof b === 'object' && 'role' in b ? b : null
     outside = !info?.role && !adopting  // a failure counts as outside too: python missing stays missing
+    if (info?.role && info.size !== 'off' && !asked) await askTerminal($, info.theme)  // before the band first shows
     // unchanged, the band is not drawn again (a draw starts its sprite over)
     if (JSON.stringify(info) !== JSON.stringify(await read($, band))) await update($, band, () => info)
     void nameWork($, info)  // never wait here: a rename lands once the session is idle
@@ -237,7 +284,8 @@ async function lookAfter($: any): Promise<void> {
 
 /** Run an oke command from a button, then look again; a failure goes to a toast. */
 async function act($: any, args: string[]): Promise<string> {
-  const r = await okeRun($, args)
+  // a resume waits until the session took its prompt, minutes on a slow start; cut off, it could not undo itself
+  const r = await okeRun($, args, undefined, args[0] === 'resume' ? 480_000 : undefined)
   if (!r.ok) $.ui.toast(`OKe: ${r.err || `oke ${args[0]} failed`}`, { timeoutMs: TOAST_MS })
   await lookAfter($)
   return r.stdout.trim()
@@ -294,7 +342,12 @@ export const register: Register = on => {
       void askBand($)  // never wait here either: the naming and the looks go on as before
       const orchestrator = await isOrchestrator($)
       if (orchestrator !== null) void nameSession($, orchestrator)  // never wait here: the looks go on meanwhile
-      if (shown) await look($)
+      ticks += 1
+      if ((shown || bandId) && (missed ? missed <= TERMINAL_AGAIN || (await read($, seen)).told && ticks % TERMINAL_EVERY === 0 : ticks % TERMINAL_EVERY === 0)) await askTerminal($)
+      if (shown) {
+        await look($)
+        await openPane($, true)
+      }
     })
     // the sprite bobs every 400 ms while a turn runs, at half speed while not
     $.clock.every(400, () => {
@@ -303,7 +356,7 @@ export const register: Register = on => {
       if (!busy && frame % 2) return
       const frames = framesOf(drawn.mascot, drawn.size)
       const at = Math.floor(busy ? frame : frame / 2) % frames.length
-      void $.ui.blit({ requestId: bandId, key: 'oke-band', cells: cellsOf(frames[at]!, drawn.mascot) })
+      void $.ui.blit({ requestId: bandId, key: 'oke-band', cells: cellsOf(frames[at]!, drawn.mascot, drawn.background) })
         .catch(() => {})  // the band is gone meanwhile: the next draw sets it again
     })
     return r
@@ -340,19 +393,20 @@ export const register: Register = on => {
       return next(e)
     }
     const { Box, Text, Raster } = $.ui.resolve(e) as any
-    const ink = themeOf(info.theme, info.mascot, colorless).bandInk
-    const line = <Text color={ink} wrap="truncate-end">{bandLine(info)}</Text>
+    const T = themeOf(info.theme, (await read($, seen)).terminal, colorless)
+    const line = <Text color={T.bandInk} wrap="truncate-end">{bandLine(info)}</Text>
     busy = e.props.isWorking
     // no Raster here: the line alone, and the terminal's band, if one is drawn too, keeps its blits
     if (e.surface !== 'terminal' || !Raster) return line
-    drawn = { mascot: info.mascot, size: info.size }
+    const background = hexOf(T.bandBg ?? '', BG)
+    drawn = { mascot: info.mascot, size: info.size, background }
     bandId = e.requestId
     const frames = framesOf(info.mascot, info.size)
     const sprite = frames[0]
     return (
-      <Box flexDirection="row" backgroundColor={BAND_BG}>
+      <Box flexDirection="row" {...(T.bandBg ? { backgroundColor: T.bandBg } : {})}>
         <Raster key="oke-band" columns={sprite[0]!.length} rows={sprite.length / 2}
-          cells={cellsOf(frames[0]!, info.mascot)} />
+          cells={cellsOf(frames[0]!, info.mascot, background)} />
         <Box marginLeft={1}>{line}</Box>
       </Box>
     )
@@ -360,12 +414,12 @@ export const register: Register = on => {
 
   // /oke:board is the plugin's command (commands/board.md): with the mod loaded it opens the pane
   on('command.run', { command: 'oke:board' }, async ($, e: any) => {
-    shown = true
     await update($, diffView, () => null)
     colorless = e?.presentation?.isColorless === true
-    await look($)
-    const theme = themeOf((await read($, work)).header.theme, (await read($, work)).header.mascot, colorless)
-    await $.ui.open({ id: PANE, title: 'OKe board', ...(theme.bg ? { backgroundColor: theme.bg } : {}) })
+    await look($)  // the theme first: the terminal is asked only for auto
+    await askTerminal($)
+    shown = true
+    await openPane($)
     return { text: 'OKe board opened.' }
   })
 
@@ -380,7 +434,10 @@ export const register: Register = on => {
     const { header, rows } = await read($, work)
     const open = await read($, opened)
     const saves = await read($, memoSaves)
-    const T: Theme = themeOf(header.theme, header.mascot, colorless)
+    const { terminal, claude } = await read($, seen)
+    const T: Theme = themeOf(header.theme, terminal, colorless)
+    // behind what Claude Code draws in its own theme, when that is not the board's
+    const behind = !T.inverse && claude !== T.name ? { backgroundColor: themeOf(claude, null).bg } : {}
     const now = await $.clock.now()
     // no wider than MAX_WIDTH: on a wide pane the buttons stay beside the text, not at the far edge
     const cols = Number((e.props as any)?.bodyColumns) || MAX_WIDTH + 2
@@ -389,10 +446,16 @@ export const register: Register = on => {
     // a cell of color: a switch that is on, the orchestrator's state; plain: inverse
     const chip = (key: string, label: string, lit: boolean, bg?: string) => T.inverse
       ? <Text key={key} inverse={lit} bold={lit} dimColor={!lit}>{lit ? ` ${label} ` : `(${label})`}</Text>
-      : <Text key={key} color={lit ? T.chipInk : T.chipOffInk} backgroundColor={bg ?? (lit ? T.chipOn : T.chipOff)}
+      : <Text key={key} color={lit || bg ? T.chipInk : T.chipOffInk} backgroundColor={bg ?? (lit ? T.chipOn : T.chipOff)}
           bold={lit}>{` ${label} `}</Text>
     const ink = (color: string | undefined, text: string, more: Record<string, any> = {}) =>
       <Text color={T.inverse ? undefined : color} {...more}>{text}</Text>
+
+    // a terminal draws a button's label in its own text color, which on a light terminal cannot be read on the theme's
+    // dark background (seen live): so the label is a Text in the theme's ink there. Other surfaces have native buttons
+    const inked = !T.inverse && e.surface === 'terminal'
+    const bare = inked ? { plain: true as const } : {}
+    const face = (label: string) => inked ? <Text color={T.ink}>{`[ ${label} ]`}</Text> : label
 
     const view = await read($, diffView)
     if (view) {
@@ -414,13 +477,13 @@ export const register: Register = on => {
               </Box>
               <Box marginLeft={1} flexShrink={0}>{ink(T.dim, f.added === null ? 'binary' : `+${f.added} -${f.removed}`, { dimColor: T.inverse })}</Box>
               <Box marginLeft={1} flexShrink={0}>
-                <Button key={`file-${f.path}`} label={p ? 'v' : '>'} onPress={() => void (p
+                <Button key={`file-${f.path}`} {...bare} onPress={() => void (p
                   ? update($, diffView, v => v && { ...v, open: Object.fromEntries(Object.entries(v.open).filter(([k]) => k !== f.path)) })
-                  : openFiles($, view, f.path))} />
+                  : openFiles($, view, f.path))}>{face(p ? 'v' : '>')}</Button>
               </Box>
             </Box>
             {p && !fits ? ink(T.wait, '  too much to draw at once: close a file above') : ''}
-            {p && fits && p.patch ? <Code source={p.patch} format="diff" path={f.path} /> : ''}
+            {p && fits && p.patch ? <Box key={`code-${f.path}`} {...behind}><Code source={p.patch} format="diff" path={f.path} /></Box> : ''}
             {p && !p.patch && !p.cut ? ink(T.dim, '  nothing to show as lines', { dimColor: T.inverse }) : ''}
             {p && fits && p.cut ? ink(T.wait, '  more lines left out: too long to draw here') : ''}
           </Box>
@@ -435,11 +498,11 @@ export const register: Register = on => {
             </Box>
             {files.length ? (
               <Box marginLeft={1} flexShrink={0}>
-                <Button key="diff-all" label={allOpen ? 'close all' : 'open all'} onPress={() => void (allOpen
-                  ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))} />
+                <Button key="diff-all" {...bare} onPress={() => void (allOpen
+                  ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))}>{face(allOpen ? 'close all' : 'open all')}</Button>
               </Box>
             ) : ''}
-            <Box marginLeft={1} flexShrink={0}><Button key="diff-back" label="back" onPress={() => void update($, diffView, () => null)} /></Box>
+            <Box marginLeft={1} flexShrink={0}><Button key="diff-back" {...bare} onPress={() => void update($, diffView, () => null)}>{face('back')}</Button></Box>
           </Box>
           {view.summary ? ink(T.dim, `everything since ${view.summary.base.slice(0, 8)}, as one commit`, { dimColor: T.inverse }) : ''}
           {memo ? ink(T.wait, `memo: ${memo}`, { wrap: 'wrap' }) : ''}
@@ -466,26 +529,26 @@ export const register: Register = on => {
     const sprite = framesOf(header.mascot, 'small')[0]!
     const mascot = T.mascot && e.surface === 'terminal' && Raster
       ? <Box marginRight={1} flexShrink={0}><Raster key="oke-board-mascot" columns={sprite[0]!.length} rows={sprite.length / 2}
-          cells={cellsOf(sprite, header.mascot, hexOf(T.bg, BAND_BG))} /></Box> : ''
+          cells={cellsOf(sprite, header.mascot, hexOf(T.bg, BG))} /></Box> : ''
     const top = (
       <Box flexDirection="row">
         {mascot}
         <Box flexDirection="row" flexGrow={1} flexWrap="wrap">
           {chip('orch', orch, watching, watching ? T.busy : header.orchestrator === 'none' ? T.stop : T.wait)}
           <Box flexGrow={1} width={0}>{ink(T.dim, counts ? `  ${counts}` : '', { dimColor: T.inverse, wrap: 'truncate-end' })}</Box>
-          <Button key="defaults" label={`new: ${onOff(d.answer)}/${onOff(d.ship)}`}
-            onPress={() => void update($, showDefaults, v => !v)} />
+          <Button key="defaults" {...bare}
+            onPress={() => void update($, showDefaults, v => !v)}>{face(`new: ${onOff(d.answer)}/${onOff(d.ship)}`)}</Button>
         </Box>
       </Box>
     )
     const defaults = showing ? (
       <Box flexDirection="row" marginTop={1} flexWrap="wrap">
         {ink(T.dim, 'new sessions start with:  ', { dimColor: T.inverse })}
-        <Button key="default-answer" label={`auto-answer: ${onOff(d.answer)}`}
-          onPress={() => void act($, ['switch', '--default', 'answer', onOff(!d.answer)])} />
+        <Button key="default-answer" {...bare}
+          onPress={() => void act($, ['switch', '--default', 'answer', onOff(!d.answer)])}>{face(`auto-answer: ${onOff(d.answer)}`)}</Button>
         <Text> </Text>
-        <Button key="default-ship" label={`auto-ship: ${onOff(d.ship)}`}
-          onPress={() => void act($, ['switch', '--default', 'ship', onOff(!d.ship)])} />
+        <Button key="default-ship" {...bare}
+          onPress={() => void act($, ['switch', '--default', 'ship', onOff(!d.ship)])}>{face(`auto-ship: ${onOff(d.ship)}`)}</Button>
       </Box>
     ) : ''
     if (!rows.length) {
@@ -504,12 +567,17 @@ export const register: Register = on => {
       )
     }
 
-    const go = (row: BoardRow, label: string) => (
-      <Button key={`go-${row.name}`} label={label} onPress={async () => {
+    const go = (row: BoardRow, label: string) => row.cut_off ? (
+      <Button key={`resume-${row.name}`} {...bare} onPress={async () => {
+        $.ui.toast(`OKe: opening ${row.name} again`, { timeoutMs: TOAST_MS })
+        await act($, ['resume', row.name])
+      }}>{face('resume')}</Button>
+    ) : (
+      <Button key={`go-${row.name}`} {...bare} onPress={async () => {
         // herdr or herdr-app focuses its tab; a background session answers how to attach to it
         const hint = await act($, ['attach', row.name])
         if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: TOAST_MS })
-      }} />
+      }}>{face(label)}</Button>
     )
     const DOT: Record<string, [string, string | undefined]> = { needs_you: ['!', T.wait], orchestrator: ['~', T.accent],
                                                                working: ['*', T.busy], queued: ['.', T.dim], done: ['-', T.dim] }
@@ -534,13 +602,13 @@ export const register: Register = on => {
       const waited = row.waiting_since !== null
         ? <Box marginLeft={1} flexShrink={0}>{ink(T.dim, ago(row.waiting_since, now), { dimColor: T.inverse })}</Box> : ''
       const buttons = [
-        row.diff ? (
-          <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
+        row.diff && !(row.cut_off && !isOpen) ? (  // resume takes its room
+          <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} {...bare} onPress={() => void openDiff($, row.name)}>{face('diff')}</Button></Box>
         ) : '',
         row.group === 'needs_you' && row.state !== 'queued' && !isOpen ? <Box key="go" marginLeft={1} flexShrink={0}>{go(row, 'go')}</Box> : '',
         <Box key="open" marginLeft={1} flexShrink={0}>
-          <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
-            onPress={() => void update($, opened, o => (o === row.name ? null : row.name))} />
+          <Button key={`open-${row.name}`} {...bare}
+            onPress={() => void update($, opened, o => (o === row.name ? null : row.name))}>{face(isOpen ? 'v' : '>')}</Button>
         </Box>,
       ]
       const indent = narrow ? 2 : 32  // under the line's text
@@ -585,22 +653,23 @@ export const register: Register = on => {
               {row.state === 'waiting' && row.waiting_for
                 ? ink(T.wait, `waiting (${row.waiting_for})`, { bold: T.inverse }) : ''}
               {row.message ? ink(T.ink, row.message, { wrap: 'wrap' }) : ''}
+              {row.asks?.length ? ink(T.wait, `${row.cut_off ? 'was at' : 'asks'}: ${row.asks.join(' / ')}`, { wrap: 'wrap' }) : ''}
               {row.held ? ink(T.wait, `held: ${row.held}`, { wrap: 'truncate-end' }) : ''}
               {said ? ink(T.accent, said, { wrap: 'truncate-end' }) : ''}
               {row.usage ? ink(T.dim, `${tokens(row.usage.out)} tokens written, ${tokens(row.usage.in)} read (+${
                 tokens(row.usage.cached)} from the cache)`, { dimColor: T.inverse, wrap: 'truncate-end' }) : ''}
-              <Box marginTop={1}>
+              <Box key="memo-behind" marginTop={1} {...behind}>
                 <Input key={`memo-${row.name}-${saves}`} label="memo" placeholder="a note to yourself" rows={3} submitLabel="save"
                   value={drafts.get(row.name) ?? row.memo ?? ''}
                   onInput={(text: string) => void drafts.set(row.name, text)}
                   onSubmit={(text: string) => void saveMemo($, row.name, text)} />
               </Box>
               <Box flexDirection="row" marginTop={1} flexWrap="wrap">
-                <Button key={`answer-${row.name}`} label={`auto-answer ${onOff(row.answer)}`}
-                  onPress={() => void act($, ['switch', row.name, 'answer', onOff(!row.answer)])} />
+                <Button key={`answer-${row.name}`} {...bare}
+                  onPress={() => void act($, ['switch', row.name, 'answer', onOff(!row.answer)])}>{face(`auto-answer ${onOff(row.answer)}`)}</Button>
                 <Text> </Text>
-                <Button key={`ship-${row.name}`} label={`auto-ship ${onOff(row.ship)}`}
-                  onPress={() => void act($, ['switch', row.name, 'ship', onOff(!row.ship)])} />
+                <Button key={`ship-${row.name}`} {...bare}
+                  onPress={() => void act($, ['switch', row.name, 'ship', onOff(!row.ship)])}>{face(`auto-ship ${onOff(row.ship)}`)}</Button>
                 <Text> </Text>
                 {row.state === 'queued' ? '' : go(row, 'go to session')}
               </Box>
@@ -624,7 +693,7 @@ export const register: Register = on => {
     })
     return <Box flexDirection="column" paddingX={1} width={width + 2}>{top}{defaults}{sections}{closed ? (
       <Box marginTop={1}>
-        <Button key="closed" label={closedToo ? 'hide closed' : `show ${closed} closed`} onPress={() => void update($, showClosed, v => !v)} />
+        <Button key="closed" {...bare} onPress={() => void update($, showClosed, v => !v)}>{face(closedToo ? 'hide closed' : `show ${closed} closed`)}</Button>
       </Box>
     ) : ''}</Box>
   })

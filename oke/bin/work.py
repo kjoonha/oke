@@ -14,13 +14,13 @@ import files
 import runtime_bg
 import runtime_herdr
 
-NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 SWITCHES = ("answer", "ship")  # answer: the orchestrator answers a session up to its handoff; ship: the handoff
 FORMER_SWITCHES = {"before": "answer", "after": "ship"}  # their names until 1.x, still read from work.json
 ORCHESTRATOR_NAME = "oke-orchestrator"  # what work sessions know the orchestrator by; the board mod names it so
 FORMER_NAME = "former-oke-orchestrator"  # what a replaced orchestrator takes, giving the name up
 RECORD_FIELDS = ("request", "path", "repo", "worktree", "runtime", "session", "cwd", "answer", "ship",
-                 "started", "memo", "start_commit", "span", "left", "undelivered", "queued")
+                 "started", "memo", "start_commit", "span", "left", "undelivered", "queued", "closed")
 
 
 class WorkError(Exception):

@@ -66,9 +66,17 @@ Where the session runs:
 | inside [herdr-app](https://github.com/herdrdev/herdr-app) (the desktop app) | in a new tab of the orchestrator's space. Worktrees go under `<repo>/.claude/worktrees/`. |
 | outside both | as a background session (`claude --bg`). See them with `claude agents`, open one with `claude attach <name>`. Worktrees go under `<repo>/.claude/worktrees/`. |
 
+Claude Code asks once whether you trust a folder. OKe answers that for a new worktree only when you already trust its repository; for a repository you never opened Claude in, the question is yours: the start says so, and a background session does not start until you do.
+
 In herdr-app, a session's tab does not take the focus, and it keeps running when you close the orchestrator's tab or the window. Closing the session's own tab ends it. Claude there gets the environment of your login, not of the orchestrator's shell: a `CLAUDE_CONFIG_DIR` you export only in a shell does not reach it. An `hc` terminal that the app does not show counts as outside herdr.
 
-When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr or herdr-app tab has its pane closed, and an adopted background session (`claude --bg`) is stopped and removed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`). superpowers' own finishing step removes the worktree when you merge or discard.
+When a session is done, ask the orchestrator to close it (its tab or background session). The close says what it did. In herdr it also closes the empty shell of a repository workspace opened for a session, unless a command is running or half typed in it. An adopted session in a herdr or herdr-app tab has its pane closed, and an adopted background session (`claude --bg`) is stopped and removed, as for a started one. An adopted session in a plain terminal is not stopped: OKe says so, and you end it in its own window. To let any session go and keep it running, say "stop watching X" (`oke release <name>`).
+
+Once a session's work is merged into the branch it started from, closing it also removes the worktree and the branch OKe made for it; **diff** still shows what it changed. They stay when anything would be lost: a commit that is not merged, a file in no commit, an ignored file that is not a cache (`.env`; `node_modules` and the like are caches), or another session that works there. The close says why.
+
+### A session that ended in the middle
+
+A crash, a restart of herdr or of the computer can end a session in the middle of its work. The board keeps it under **NEEDS YOU**, with `ended in the middle of its work`. **resume** there, or `oke resume <name>`, opens the same session again in its worktree, with its conversation, and tells it to go on. What it was waiting to ask, it asks again. It opens where you run it: a herdr or herdr-app tab, or the background. One closed with `oke close` is not listed there, and can be resumed too, as long as its worktree is there. An adopted session of a plain terminal is resumed in that terminal (`claude --resume`).
 
 ### One after another
 
@@ -122,19 +130,23 @@ The switches decide who answers and who merges. When your request leaves a choic
 
 What you say in words goes before the switches. With both on, "if you make a choice that changes the results, don't merge" makes it ask you before the merge when such a choice came up. It has to judge that itself, so for work you must see before it is merged, turn auto-ship off.
 
-**Always yours, whatever the switches say:**
+### What is always yours
+
+With a switch on, the orchestrator decides what it answers itself and what it brings to you. Its instructions say that these are yours, whatever the switches say:
 
 - a permission request to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer,
-- anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push, destroying a server or a database),
+- anything that cannot be undone, or whose damage cannot be put right (discard, deleting files never committed, `reset --hard`, a force push, destroying a server or a database),
 - with auto-ship off, a push and opening or merging a PR.
 
 **What the orchestrator judges.** Everything else that acts outside the worktree: a deploy, an upload, a remote shell, a connected (MCP) tool, a shell command that writes outside (`cp`, `mv`, `tee`, `>`). What your request or the plan you approved calls for goes ahead. An ordinary step that changes nothing outside does too. What you did not ask for, or what it cannot tell, comes to you.
 
-**Which part is code.** OKe checks permission requests itself, before the orchestrator sees them, and always shows you these: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It knows a fixed set of commands and reads them as written, so for any other command, and for what a script or an alias does inside, you rely on the orchestrator's judgment, which can be wrong. `oke decisions` lists what it allowed.
+**Which part is code.** The instructions decide; code only backs them up. When Claude Code asks for a permission, OKe reads the request before the orchestrator sees it and shows you the plainest ones itself: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `pip install --user`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It knows a fixed set of commands and reads them as written, so for any other command, and for what a script or an alias does inside, you rely on the orchestrator's judgment, which can be wrong. `oke decisions` lists what it allowed.
 
-Both see only what Claude Code asks. In `bypassPermissions`, for a command your settings already allow, or for one auto mode lets through by itself, there is no request to check.
+**What nobody is asked about.** The orchestrator and OKe both see only what Claude Code asks. In `bypassPermissions`, for a command your settings already allow, and for one that auto mode lets through by itself, there is no request: the command runs, a force push included, and neither you nor the orchestrator is asked. If you want to be asked, set [`permission_mode`](#configuration) to `manual` or `acceptEdits`, and keep such commands out of your allow list. For work that must not reach a remote, say so in the request.
 
-For those, the orchestrator lets the session's own popup or dialog show and tells you in one line which session is waiting, quoting its question. Open the session (the board's **go to session**) and answer there.
+**What you refused stays refused.** When you say no to a session's permission dialog, `oke look` and `oke decisions` show it, and the orchestrator does not ask the session for it again unless you say so.
+
+For what is yours, the orchestrator lets the session's own popup or dialog show and tells you in one line which session is waiting, quoting its question. Open the session (the board's **go to session**) and answer there.
 
 How it works: a session with a switch on holds its popup or permission dialog for a moment while the orchestrator is watching (at most 5 minutes, `ask_wait_seconds`). If you switch the session off, the popup shows to you at once; if the orchestrator stops watching, it shows within about half a minute.
 
@@ -146,7 +158,8 @@ How it works: a session with a switch on holds its popup or permission dialog fo
 12-20 14:02  permission  Bash: npm install csv-stringify -> allow
 12-20 14:10  question    Which CSV encoding? -> UTF-8 with BOM
 12-20 14:25  message     Approach A or B? -> Go with A.
-12-20 14:31  permission  Bash: git push --force -> left to you
+12-20 14:31  permission  Bash: terraform destroy -> left to you
+12-20 14:33  permission  Bash: git push --force -> you refused it: not on this branch
 ```
 
 The messages are read from the session's transcripts, the ones from before a `/clear` too. If you used the name before, only the session that has it now is listed. `--json` gives the whole answers.
@@ -154,7 +167,7 @@ The messages are read from the session's transcripts, the ones from before a `/c
 `oke decisions` with no name lists every session's decisions, released ones included, oldest first, each line with its session's name. `--since` shows only from that time on, with a name too. After a night:
 
 ```
-oke decisions --since 8h                the last 8 hours (30m: minutes)
+oke decisions --since 8h                the last 8 hours (30m: minutes, 2d: days)
 oke decisions --since 23:00             since the latest 23:00 that has passed
 oke decisions --since "12-22 23:00"     since then (12-22 or 2026-12-22 alone: from midnight)
 ```
@@ -165,13 +178,13 @@ A session released before this existed shows only its popup answers.
 
 `/oke:board` opens a pane that groups the work sessions by whose turn it is:
 
-- **NEEDS YOU**: the session waits and only you will answer it. Its switches are off, or its question is one that is always yours, or no orchestrator is watching, or the orchestrator did not answer in time. A session whose request `oke start` could not deliver is here too (its line says `request not delivered`).
+- **NEEDS YOU**: the session waits and only you will answer it. Its switches are off, or its question is one that is always yours, or no orchestrator is watching, or the orchestrator did not answer in time. The line says what it asks (`? Bash: git push --force`). A session that [ended in the middle](#a-session-that-ended-in-the-middle), and one whose request `oke start` could not deliver, are here too (the line of that one says `request not delivered`).
 - **FOR THE ORCHESTRATOR**: the session waits, but a switch is on and the orchestrator watches, so it is the orchestrator's turn: a popup held for it, or a finished turn it will reply to.
 - **WORKING**: the session is busy and no popup is held for it. A session whose state cannot be told (the running sessions cannot be listed) is here too.
 - **WAITING FOR ANOTHER**: the session has not started yet; it does once another's work is merged ([One after another](#one-after-another)).
-- **DONE**: the session is not running. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
+- **DONE**: the session is not running, and it was closed with `oke close` or had finished its turn. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
-Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you, and **>** to open it. A line under **NEEDS YOU** also shows, before its buttons, how long the session has been waiting for you (`12m`, `2h`). A second line gives the orchestrator's last word to it and how long ago.
+Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you (**resume** on one that ended in the middle), and **>** to open it. A line under **NEEDS YOU** also shows, before its buttons, how long the session has been waiting for you (`12m`, `2h`). A second line gives the orchestrator's last word to it and how long ago.
 
 An opened session shows its whole message, what it waits for, and **auto-answer on / off**, **auto-ship on / off** and **go to session** (its herdr or herdr-app tab, or the `claude attach <name>` line for a background session). One session is open at a time.
 
@@ -233,16 +246,16 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
   "permission_mode": null,
   "band_size": "medium",
   "band_mascot": "cat",
-  "theme": "default",
+  "theme": "auto",
   "diff_tool": "board"
 }
 ```
 
 - `ask_wait_seconds`: how long a session holds its popup for the orchestrator before showing it to you. 300 seconds at most; a larger value is capped.
-- `permission_mode`: the permission mode work sessions start in. `null` leaves it to your Claude Code settings. A background session (`claude --bg`) is not started in `bypassPermissions`: when that is set here, OKe starts it in `dontAsk`, which refuses what is not already allowed instead of asking.
+- `permission_mode`: the permission mode work sessions start in. `manual` (it asks for each command), `acceptEdits`, `auto`, `dontAsk`, `plan` or `bypassPermissions`; `null` leaves it to your Claude Code settings. A background session (`claude --bg`) is not started in `bypassPermissions`: when that is set here, OKe starts it in `dontAsk`, which refuses what is not already allowed instead of asking.
 - `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
 - `band_mascot`: one of the names in [The band](#the-band). An unknown name shows the cat.
-- `theme`: the colors of the board and of the band's line. `default`, `claude` (one orange accent), `mascot` (the band mascot's color), `plain` (no color: bold, dim and inverse only) or `light` (for a light terminal). An unknown name is `default`; a terminal that shows no color (`NO_COLOR`, `--no-color`) always gets `plain`.
+- `theme`: the colors of the board and of the band. `light`, `dark` or `auto`: light on a light terminal and dark on a dark one. For `auto` OKe asks the terminal for its background, again every minute while the board or the band shows, so they follow when you switch. When the terminal does not answer (on Windows, for one), OKe goes by Claude Code's own theme (`/theme`), and is dark when that says nothing. The memo field and the lines of a diff are drawn in Claude Code's theme; where that is the other one, they get a background of their own. An unknown name is `auto`. A terminal that shows no color (`NO_COLOR`, `--no-color`) gets no color: bold, dim and inverse.
 - `diff_tool`: what **diff** opens. `board` shows it on the board. `gitk` shows it as one commit. `git gui` has no view of a commit, so it opens a throwaway copy where everything is staged: a commit or a revert there does not reach the session. A list is a command of your own, run in the session's folder, with `{base}` and `{commit}` filled in: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. When the program does not start, or ends at once with an error, the board shows the diff and says why. It does the same for `gitk` and `git gui` where Claude Code runs with no screen to show a window on (over SSH, as a Windows service); a command of your own is run there without that check. An unknown value is `board`.
 
 A wrong setting never stops OKe: that setting alone keeps its default, and a file that is not JSON leaves them all at their defaults. What is wrong is said as a Claude Code session starts or resumes, and when you run an `oke` command in a terminal.
@@ -285,7 +298,7 @@ Start with `/oke:doctor` (`oke doctor`). It checks Claude Code's version, git, s
 | Messages to an adopted session wait for your approval, or expire | `crossSessionInbound` in your user settings, the project's `.claude/settings.json` and `settings.local.json`, and any managed settings | Set `"accept"` in your user settings, and remove a `hold` or `refuse` from the project's files (see [Handing over a running session](#handing-over-a-running-session)). A managed setting is your administrator's to change |
 | After `/clear`, a session does not do what the orchestrator tells it | The note OKe gives it after `/clear` did not reach it: Claude Code before 2.1.214, or the `/clear` hooks did not run | Type `/oke:adopt <name>` in an adopted session again; in one `oke start` made, say it yourself |
 | After `/clear`, an adopted session's band is gone | Claude Code before 2.1.214, or the `/clear` hooks did not run | Type `/oke:adopt <name>` in it again |
-| The session is under **DONE** (**show … closed** at the bottom of the board) | It is not running | Open or resume it. To start the work anew, use another name. `oke release <name>` frees the name (and deletes its memo) but leaves the branch `oke/<name>` and its worktree, and a new session of that name takes them up again: in herdr it goes on in them; in the background the start fails while the old worktree folder is there |
+| The session is under **DONE** (**show … closed** at the bottom of the board) | It is not running | `oke resume <name>` goes on with it. To start the work anew, use another name. `oke release <name>` frees the name (and deletes its memo) but leaves the branch `oke/<name>` and its worktree, and a new session of that name goes on in them |
 | A popup showed to you instead of being answered | A popup is held for at most `ask_wait_seconds`, only while a switch is on and the watch runs. Some are [always yours](#switches-who-answers-a-session) | Answer it in the session. `oke decisions <name>` lists only the ones the orchestrator itself handed back |
 | The orchestrator cannot answer any popup | Whether its Bash runs sandboxed without write access to `~/.oke` | Let it write to `~/.oke` |
 

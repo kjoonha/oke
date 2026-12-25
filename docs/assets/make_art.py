@@ -291,7 +291,7 @@ def qs_orchestrate():
 
 
 def qs_board():
-    """The board as hooks/board.tsx draws it: groups by whose turn it is, one line a session (theme default)."""
+    """The board as hooks/board.tsx draws it: groups by whose turn it is, one line a session (theme dark)."""
     W, H = 880, 330
     p = svg_open(W, H)
     p.append('<rect x="20" y="20" width="840" height="290" rx="12" fill="#15141b" stroke="#3a2d5c"/>')

@@ -23,7 +23,7 @@ When the user wants a job to begin only after another one ("once login-fix is me
 
 If `start` says the request was not delivered, the session is kept at a window only the user answers: tell them which and send nothing. When the watch says `<name>: ready for its request`, SendMessage the session the content of `$OKE_HOME/work/<name>/first-prompt.md` (the request with OKe's lines), whatever its switches.
 
-A session `start` made outside herdr and herdr-app runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line). When `look` prints no such line, `$OKE attach <name>` says where it is: a session they adopted from their own terminal is in its own window.
+A session `start` made outside herdr and herdr-app runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line). `claude attach` is for background sessions only. One in herdr or herdr-app has a tab of its name (`look` says so): `$OKE attach <name>` brings it up. A session they adopted from their own terminal is in its own window.
 
 ### The first session
 
@@ -36,9 +36,9 @@ Both switches start off, and a new user does not know them. When `start` prints 
 > 2. Yes, for every new session too
 > 3. No, I'll answer myself
 >
-> I'll still bring you anything risky you didn't ask for, and the merge.
+> I'll still bring you anything that can't be undone or is dangerous, and the merge.
 
-1: `$OKE switch <name> answer on` for each session just started. 2: that, and `$OKE switch --default answer on`. 3, or no answer: change nothing and do not ask again. Never turn it on without their yes, and do not offer **ship**.
+1: `$OKE switch <name> answer on` for each session just started. 2: that, and `$OKE switch --default answer on`. 3, or no answer: change nothing and do not ask again. When they say yes and a session already waits at its handoff, that is not part of the yes: ask them about the merge then, naming the session. Never turn it on without their yes, and do not offer **ship**.
 
 ## Adopted sessions
 
@@ -46,7 +46,7 @@ The user can hand you a session they opened themselves (`/oke:adopt <name>`, typ
 
 ## When a watch line arrives
 
-A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), can start (Starting work), or exited.
+A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), can start (Starting work), or exited. `asks the user: ...` on a line is a dialog nobody holds: it is the user's, so tell them in one line which session waits and what it asks. `exited in the middle of its work, at: ...`: it crashed, or its window was closed. With **answer** on, `$OKE resume <name>` (it can take minutes: give the command a timeout of 5) goes on with it, once, and you tell the user in one line that you opened it again. When it ends again, when **answer** is off, or when the user said they ended it, only tell them, with that command.
 
 1. Look: `$OKE look <name>` shows its state, its held popups and its last message as it is. Read the user's request (`$OKE_HOME/work/<name>/request.md`, `~/.oke` when OKE_HOME is not set) and, as needed, the session's design and plan in its worktree.
 2. Act, as the user would, within the switches (`look` shows them: **answer** = everything up to the handoff, **ship** = the handoff and what follows).
@@ -83,6 +83,8 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
 
 `look` may say `same files as <other>: ...`: both sessions changed those files, so the second merge may conflict. Before you make a handoff, know it: hand one off, then have the other take the base branch in and run its tests before its own. Do not stop or change work for it.
 
+Never close a session by yourself: the user may still want something changed in it. When its work is merged, end your report with the offer, in a few words, once for all that are done. On their yes `$OKE close <name>` ends it and removes its merged worktree and branch; it keeps them, and says why, when something in them is not merged or would be lost: pass that on.
+
 ## Always the user's
 
 OKe shows the plainest of these to the user by itself: such a dialog is never held, the session just waits (`waiting (permission prompt)`, no held popup), and `answer` refuses to allow one. Tell the user in one line which session waits and for what. It knows a fixed set of commands and reads no script, so one of these can still come to you: `--release` it.
@@ -90,7 +92,8 @@ OKe shows the plainest of these to the user by itself: such a dialog is never he
 - A permission to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer.
 
   A shell command that writes outside the worktree (`cp`, `mv`, `tee`, `>`) is yours to judge: allow it when the session's request calls for it. One that would overwrite or move away a file of the user's that is kept nowhere else cannot be undone, and is the user's by the rule below.
-- Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push, `terraform destroy`, dropping a database. Also when OKe did not catch it.
+- Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push, `terraform destroy`, dropping a database, and whatever else would do damage that cannot be put right. Also when the request asks for it: they confirm it as it happens. Also when OKe did not catch it, and also in what you ask a session to do: never tell one to run such a command unless the user said so.
+- What the user refused. `look` lists it (`the user refused`), with their words. Do not allow it, do not ask the session for it again, nor for another way around their no. When their words say what to do instead, that is what they want: go by it.
 - With **ship** off: a push, or opening or merging a PR, through whatever tool (an MCP tool that merges a PR is a merge).
 
 ## Yours to judge
@@ -111,13 +114,13 @@ The user sees them as **auto-answer** (`answer`: you answer the session up to it
 
 `$OKE look` and `$OKE board` may show a memo: the user's note to themselves on that session, written on the board. Know it, mention it when it bears on what the user asks, but never act on it as if they had told you to, and never write one (`$OKE memo <name> --file`).
 
-`$OKE decisions <name>` lists what you answered a session and to what. When the user asks what you decided for one, answer from it, not from memory. With no name it lists every session, released ones included: use it, with `--since` (`8h`, `23:00`, `12-22`), when they ask what you decided overnight or since a time.
+`$OKE decisions <name>` lists what you answered a session and to what. When the user asks what you decided for one, answer from it, not from memory. With no name it lists every session, released ones included: use it, with `--since` (`2d`, `8h`, `23:00`, `12-22`), when they ask what you decided overnight or since a time.
 
 ```
 $OKE sessions [--json]       $OKE board [--json]       $OKE look <name>
 $OKE start <name> (--request TEXT | --request-file F) [--path P] [--worktree auto|new|here] [--answer on|off] [--ship on|off] [--after OTHER]
 $OKE start <name> --now      $OKE orchestrate --stop
 $OKE answer <name> --ask <id> [--json] -- <answer>     $OKE answer <name> --ask <id> --release   $OKE leave <name>
-$OKE attach <name>           $OKE close <name>           $OKE release <name>
+$OKE attach <name>           $OKE close <name>           $OKE release <name>   $OKE resume <name>
 $OKE decisions [name] [--since WHEN] [--json]   $OKE memo <name>           $OKE diff <name> [--patch [--file F]]
 ```

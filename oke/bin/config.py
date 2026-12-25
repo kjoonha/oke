@@ -7,11 +7,13 @@ import files
 
 BAND_SIZES = ("small", "medium", "large", "off")
 # hooks/theme.ts colors them
-THEMES = ("default", "claude", "mascot", "plain", "light")
+THEMES = ("auto", "light", "dark")
 # hooks/band.ts draws them
 MASCOTS = ("cat", "slime", "ghost", "bunny", "heart", "star", "moon", "coffee",
            "campfire", "rocket", "tulip", "sprout", "crown", "house", "umbrella", "icecream",
            "bell", "raincloud", "note", "robot", "gift", "tree", "mushroom")
+# what `claude --permission-mode` takes ("default" is an older name of manual): any other ends a session as it starts
+PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "manual", "plan")
 TOOLS = ("board", "gitk", "git gui")
 
 DEFAULTS = {
@@ -19,7 +21,7 @@ DEFAULTS = {
     "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
     "band_size": "medium",  # how much of the screen the board band takes
     "band_mascot": "cat",  # who the band shows
-    "theme": "default",  # the colors of the board and the band's line
+    "theme": "auto",  # the colors of the board and the band; auto: as light or dark as the terminal
     "diff_tool": "board",  # what shows a session's diff: one of TOOLS, or a list with {base} and {commit}
 }
 
@@ -36,7 +38,8 @@ def _one_of(names):
 CHECKS = {
     "ask_wait_seconds": (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0,
                          "a number of seconds"),
-    "permission_mode": (lambda v: v is None or _text(v), "a permission mode of Claude Code, or null"),
+    "permission_mode": (lambda v: v is None or _one_of(PERMISSION_MODES)[0](v),
+                        "one of %s, or null" % ", ".join(PERMISSION_MODES)),
     "band_size": _one_of(BAND_SIZES),
     "band_mascot": _one_of(MASCOTS),
     "theme": _one_of(THEMES),

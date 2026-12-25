@@ -22,6 +22,7 @@ HC_TIMEOUT = 60  # seconds
 START_TIMEOUT = 90  # seconds a started claude gets to take its first prompt
 START_POLL = 1.0
 DIALOG_LOOKS = 10  # looks in a row at a dialog OKe may not answer before the start gives up on it
+SHELLS = ("sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "pwsh", "powershell", "cmd")
 WORK_LABEL = "oke.work"  # on each terminal OKe started or adopted: its session's name
 
 
@@ -89,9 +90,9 @@ def mark(address, name):
     hc("label", address, "%s=%s" % (WORK_LABEL, name))
 
 
-def of_session(record, name):
+def of_session(record, name, shell=False):
     """The address of the running terminal of `record`, None when it ended or is another session's now (an address may
-    be given out again). HerdrError when hc cannot tell."""
+    be given out again). HerdrError when hc cannot tell. `shell`: of the bare shell left in its place instead."""
     address = record.get("pane")
     if not address:
         return None
@@ -102,7 +103,35 @@ def of_session(record, name):
             return None
         raise
     mine = terminal.get("state") == "live" and labels_of(terminal).get(WORK_LABEL) == (record.get("agent") or name)
-    return address if mine else None
+    return address if mine and is_shell(terminal) == shell else None
+
+
+def is_shell(terminal):
+    """Whether a terminal is a shell with no Claude Code in it. After herdr-core restarts it opens one, with the labels,
+    where a session was (seen live); an adopted session's was a shell all along, and there hc knows its status."""
+    argv = terminal.get("argv")
+    return bool(argv) and _program(argv[0]) in SHELLS and not terminal.get("status")
+
+
+def _program(program):
+    return os.path.basename(program.replace("\\", "/")).lower().split(".")[0].lstrip("-")
+
+
+def close_bare_shell(record, name):
+    """Close the shell left where the session of `record` was, when nothing runs or is typed in it. Returns whether it
+    did."""
+    if record.get("adopted"):
+        return False  # the user's own shell, from before the session
+    try:
+        address = of_session(record, name, shell=True)
+        terminal = hc("get", address) if address else {}
+        if (not address or (terminal.get("foreground") or {}).get("pid") != terminal.get("pid")
+                or not runtime_herdr.at_prompt(screen_of(address))):
+            return False
+        AppRuntime().close(address)
+        return True
+    except HerdrError:
+        return False
 
 
 class AppRuntime(BgRuntime):

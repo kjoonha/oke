@@ -177,7 +177,7 @@ export const MASCOTS: Record<Mascot, Record<BandSize, Frames>> = {
   },
 }
 
-const BG = 0x1e1433  // the band's background: empty pixels take it, and so does the Box behind the line
+export const BG = 0x1e1433  // behind a sprite: empty pixels take it
 const PALETTE: Record<string, number> = {
   '.': BG, k: 0x241838, w: 0xffffff, m: 0xff7aa8, o: 0xffa13d, y: 0xffe066, g: 0x6fd08c,
   t: 0xd39a5c, b: 0x7a4a2b, s: 0xf6e7c8, v: 0x2de2e6,
@@ -195,14 +195,22 @@ const BODY: Record<Mascot, number> = {
 export function framesOf(mascot: string, size: BandSize): Frames {
   return (MASCOTS[mascot as Mascot] ?? MASCOTS[DEFAULT_MASCOT])[size]
 }
+// the colors too pale for a light background, there
+const ON_LIGHT: Record<string, number> = { ...PALETTE, w: 0xb9bdd6, s: 0xe3c48a, y: 0xf2b705, g: 0x3fae62, m: 0xf0578c, v: 0x0fb5ba }
+const BODY_ON_LIGHT: Partial<Record<Mascot, number>> = {
+  slime: 0x5dba48, ghost: 0xa7abe0, bunny: 0xd3b29c, star: 0xf0b400, moon: 0xe0ad1f, coffee: 0x9aa0bd, icecream: 0xf77fb0,
+  bell: 0xeaa800, raincloud: 0x94a7c0, note: 0x6c6fc4,
+}
 
 /** `frame` as Raster cells (RasterProps: base64 of [codePoint, fg, bg] u32 words): ▀ with the top pixel as its
  * foreground, the bottom as its background; `c` takes the mascot's own color (an unknown mascot: the default's). */
 export function cellsOf(frame: string[], mascot: string, background: number = BG): string {
-  const body = BODY[mascot as Mascot] ?? BODY[DEFAULT_MASCOT]
+  const light = (background >> 16) + ((background >> 8) & 255) + (background & 255) > 3 * 128
+  const palette = light ? ON_LIGHT : PALETTE
+  const body = (light ? BODY_ON_LIGHT[mascot as Mascot] : undefined) ?? BODY[mascot as Mascot] ?? BODY[DEFAULT_MASCOT]
   const width = frame[0]?.length ?? 0
   const rows = Math.floor(frame.length / 2)
-  const color = (ch: string | undefined) => (ch === '.' || ch === undefined ? background : ch === 'c' ? body : PALETTE[ch]) ?? background
+  const color = (ch: string | undefined) => (ch === '.' || ch === undefined ? background : ch === 'c' ? body : palette[ch]) ?? background
   const words = new Uint32Array(width * rows * 3)
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < width; col++) {
@@ -211,13 +219,6 @@ export function cellsOf(frame: string[], mascot: string, background: number = BG
   }
   return (new Uint8Array(words.buffer) as any).toBase64()
 }
-
-/** A mascot's own color as `#rrggbb` (an unknown mascot: the default's): the `mascot` theme's accent. */
-export function mascotColor(mascot: string): string {
-  return `#${(BODY[mascot as Mascot] ?? BODY[DEFAULT_MASCOT]).toString(16).padStart(6, '0')}`
-}
-
-export const BAND_BG = `#${BG.toString(16).padStart(6, '0')}`
 
 /** The line beside the sprite: whether the orchestrator watches this session, or how many it watches. */
 export function bandLine(info: BandInfo): string {

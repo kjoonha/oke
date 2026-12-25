@@ -15,6 +15,7 @@ import diff
 import doctor
 import hooks
 import launch
+import termbg
 import watch
 import work
 
@@ -58,6 +59,7 @@ def build_parser():
     ad.add_argument("--json", action="store_true")
     ad.set_defaults(func=cmd_adopt)
     for word, text, func in (("attach", "show a work session", cmd_attach),
+                             ("resume", "go on with a work session that ended", cmd_resume),
                              ("close", "close a work session's place", cmd_close)):
         p = sub.add_parser(word, help=text)
         p.add_argument("name")
@@ -100,7 +102,7 @@ def build_parser():
     mm.set_defaults(func=cmd_memo)
     dc = sub.add_parser("decisions", help="what the orchestrator answered a work session, and to what")
     dc.add_argument("name", nargs="?", help="without it: every session, released ones included")
-    dc.add_argument("--since", metavar="WHEN", help="8h, 30m, 23:00, 12-22 or 2026-12-22, a date also with a time")
+    dc.add_argument("--since", metavar="WHEN", help="2d, 8h, 30m, 23:00, 12-22 or 2026-12-22, a date also with a time")
     dc.add_argument("--json", action="store_true")
     dc.set_defaults(func=cmd_decisions)
     dr = sub.add_parser("doctor", help="whether what OKe needs is there, and how to put right what is not")
@@ -108,6 +110,9 @@ def build_parser():
     wh = sub.add_parser("where", help="where OKe keeps its files")
     wh.add_argument("--json", action="store_true")
     wh.set_defaults(func=cmd_where)
+    tm = sub.add_parser("terminal", help="whether this terminal's background is light or dark")
+    tm.add_argument("--json", action="store_true")
+    tm.set_defaults(func=cmd_terminal)
     bd = sub.add_parser("board", help="one row per work session: its state, last message and switches")
     bd.add_argument("--json", action="store_true")
     bd.set_defaults(func=cmd_board)
@@ -207,6 +212,11 @@ def cmd_where(args):
              "former_name": work.FORMER_NAME}
     say(json.dumps(paths) if args.json else "\n".join("%s: %s" % kv for kv in sorted(paths.items())))
     return 0
+
+
+def cmd_terminal(args):
+    b = termbg.background()
+    say(json.dumps({"background": b}) if args.json else b or "unknown")
 
 
 def cmd_band(args):
@@ -355,6 +365,15 @@ def cmd_attach(args):
     hint = launch.attach(args.name)
     if hint:
         say(hint)
+    return 0
+
+
+def cmd_resume(args):
+    record = launch.resume(args.name)
+    say("resumed %s in %s" % (args.name, record["cwd"]))
+    way = launch.way_in(args.name, record)
+    if way:
+        say(way)
     return 0
 
 

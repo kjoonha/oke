@@ -24,9 +24,9 @@ def peer(name, body, ts="2026-12-16T02:10:00.000Z"):
             "message": {"role": "user", "content": "<cross-session-message>%s</cross-session-message>" % body}}
 
 
-class TestTranscript(WorkBase):
+class TranscriptBase(WorkBase):
     def setUp(self):
-        super(TestTranscript, self).setUp()
+        super(TranscriptBase, self).setUp()
         self.conf = self.path("claude-config")
         os.environ["CLAUDE_CONFIG_DIR"] = self.conf
 
@@ -39,6 +39,8 @@ class TestTranscript(WorkBase):
                 f.write((e if isinstance(e, str) else json.dumps(e, ensure_ascii=False)) + u"\n")
         return path
 
+
+class TestTranscript(TranscriptBase):
     def test_find_by_session_id_in_any_project(self):
         path = self.write("s-1", [], project="C--elsewhere")
         self.assertEqual(os.path.normcase(transcript.find("s-1")), os.path.normcase(path))
@@ -223,6 +225,102 @@ class TypedMessagesTest(WorkBase):
     def test_missing_file(self):
         self.assertEqual(transcript.typed_messages(None), [])
         self.assertEqual(transcript.typed_messages(self.path("nope.jsonl")), [])
+
+
+REFUSED = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
+           "new_string was NOT written to the file). ")
+STOP = "STOP what you are doing and wait for the user to tell you how to proceed."
+
+
+def call(uid, name="Bash", ts="2026-12-16T02:00:00.000Z", mid="m-call", **given):
+    return assistant(mid, {"type": "tool_use", "id": uid, "name": name, "input": given}, timestamp=ts)
+
+
+def result(uid, content="ok", error=False, ts="2026-12-16T02:01:00.000Z"):
+    return {"type": "user", "isSidechain": False, "timestamp": ts, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": uid, "content": content, "is_error": error}]}}
+
+
+def typed(t):
+    return {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": t}}
+
+
+class TestCalls(TranscriptBase):
+    """What a session waits on, what its person refused, and whether it was cut off: read from its transcript."""
+
+    def test_open_calls_are_the_last_messages_calls_without_a_result(self):
+        for entries, want in (
+                ([call("t1", command="ls"), result("t1"), call("t2", mid="m2", command="git push --force")],
+                 ["git push --force"]),
+                # two calls of one message: the first ran, the second waits
+                ([call("t1", command="ls"), call("t2", command="rm x"), result("t1")], ["rm x"]),
+                ([call("t1", command="ls"), result("t1")], []),
+                ([call("t1", command="ls"), typed("stop that")], []),
+                ([call("t1", command="old"), assistant("m2", text("Done."))], []),
+                ([], [])):
+            path = self.write("s-1", entries + [{"type": "last-prompt"}, "not json"])
+            self.assertEqual([c["payload"]["tool_input"]["command"] for c in transcript.open_calls(path)], want)
+        self.assertEqual(transcript.open_calls(None), [])
+
+    def test_an_open_question_has_the_shape_of_a_held_one(self):
+        path = self.write("s-1", [call("t1", "AskUserQuestion", questions=[{"question": "Coffee?"}])])
+        self.assertEqual(transcript.open_calls(path),
+                         [{"kind": "question", "payload": {"questions": [{"question": "Coffee?"}]}}])
+
+    def test_what_the_person_refused(self):
+        path = self.write("s-1", [
+            call("t1", command="git push --force"), result("t1", REFUSED + STOP, True),
+            call("t2", command="rm -rf ../x"),
+            result("t2", [{"type": "text", "text": REFUSED + "To tell you how to proceed, the user said:\nkeep it"}], True),
+            call("t3", command="false"), result("t3", "Exit code 1", True),
+            call("t4", command="x"), result("t4", "Permission for this action was denied by the Claude Code auto mode "
+                                                  "classifier.", True)])
+        got = transcript.refusals(path)
+        self.assertEqual([(r["ask"]["payload"]["tool_input"]["command"], r["said"]) for r in got],
+                         [("git push --force", ""), ("rm -rf ../x", "keep it")])
+        self.assertEqual(got[0]["at"], 1797386460.0)
+
+    def test_a_call_the_person_allowed_later_is_no_longer_refused(self):
+        again = [call("t1", command="a"), result("t1", REFUSED + STOP, True), call("t2", command="a")]
+        self.assertEqual(len(transcript.refusals(self.write("s-1", again))), 1)
+        path = self.write("s-1", again + [result("t2")])
+        self.assertEqual([r["allowed_later"] for r in transcript.refusals(path)], [True])
+
+    def test_the_same_command_under_another_description_is_the_same_call(self):
+        path = self.write("s-1", [call("t1", command="npm publish", description="Publish"), result("t1", REFUSED + STOP, True),
+                                  call("t2", command="npm publish", description="Publish it"), result("t2")])
+        self.assertEqual([r["allowed_later"] for r in transcript.refusals(path)], [True])
+
+    def test_a_subagents_dialog_is_what_the_subagent_asks(self):
+        path = self.write("s-1", [call("t1", "Agent", prompt="long")])
+        folder = os.path.join(path[:-len(".jsonl")], "subagents")
+        os.makedirs(folder)
+        with io.open(os.path.join(folder, "agent-1.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(dict(call("s1", command="rm x"), isSidechain=True)))
+        self.assertEqual([c["payload"]["tool_input"] for c in transcript.open_calls(path)], [{"command": "rm x"}])
+
+    def test_entries_of_an_odd_shape_are_passed_over(self):
+        for odd in ({"message": "x"}, {"message": []}, {"message": {"content": 3}},
+                    {"message": {"content": [{"type": "tool_result", "tool_use_id": []}, {"type": "tool_use", "id": {}}]}}):
+            for kind in ("user", "assistant"):
+                path = self.write("s-1", [call("t1", command="ls"), dict(odd, type=kind)])
+                transcript.open_calls(path), transcript.cut_off(path), transcript.refusals(path)
+
+    def test_cut_off(self):
+        exit_typed = typed("<command-name>/exit</command-name>")
+        for entries, want in (
+                ([typed("go"), assistant("m", text("Done."))], False),
+                ([typed("go"), assistant("m", text("Done.")), exit_typed], False),
+                ([typed("go")], True),
+                ([typed("go"), assistant("m", text("API Error: 529"), isApiErrorMessage=True)], True),
+                ([typed("go"), call("t1", command="ls")], True),
+                ([typed("go"), call("t1", command="ls"), result("t1")], True),
+                ([assistant("m", text("Done.")), peer("oke-orchestrator", "go on")], True),
+                ([call("t1", command="x"), result("t1", REFUSED + STOP, True)], False),
+                ([call("t1", command="x"), result("t1", REFUSED + STOP, True),
+                  typed("[Request interrupted by user for tool use]")], False),
+                ([], False)):
+            self.assertEqual(transcript.cut_off(self.write("s-1", entries)), want, entries)
 
 
 if __name__ == "__main__":

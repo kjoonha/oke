@@ -93,7 +93,7 @@ class TestWork(WorkBase):
 
     def test_name_pattern(self):
         self.assertTrue(work.NAME.match("fix-a1"))
-        for bad in ("", "-a", "A", "a_b", "a" * 41):
+        for bad in ("", "-a", "A", "a_b", "a" * 41, "a-"):
             self.assertFalse(work.NAME.match(bad), bad)
 
     def test_same_agent_ignores_reused_pane(self):

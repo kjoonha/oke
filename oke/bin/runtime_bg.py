@@ -9,14 +9,17 @@ short id (claude agents --json: "id"). Errors reuse HerdrError and its codes
 import io
 import json
 import os
+import re
 import subprocess
 import time
 
-from core import child_env, claude_argv, git, read_json, run_timed, text_of, timed_out
-from runtime_herdr import HerdrError, git_worktree_add
+from core import child_env, claude_argv, claude_config_dir, git, read_json, run_timed, text_of, timed_out
+from runtime_herdr import HerdrError, checkout_of, git_worktree_add
 
 CLAUDE_TIMEOUT = 120  # seconds
 START_POLLS = 30      # seconds a new session gets to show up in `claude agents`
+STALE_POLLS = 5
+STARTED = re.compile(r"backgrounded\W+(\w+)")  # `claude --bg` names the short id of what it started
 # bg state -> herdr agent_status. failed, stopped and unknown states count as gone.
 STATUS = {"working": "working", "blocked": "blocked", "done": "idle"}
 
@@ -144,16 +147,25 @@ class BgRuntime(object):
         if "--name" in argv:  # --bg is given the name below
             i = argv.index("--name")
             del argv[i:i + 2]
-        argv = without_bypass(argv)
+        argv, kept = ["--name", name] + without_bypass(argv), False
+        if "--resume" in argv:
+            sid = argv[argv.index("--resume") + 1]
+            if any(r.get("sessionId") == sid for r in self.rows()):
+                argv, kept = ["--resume", sid], True  # it kept its options; given any, claude starts a copy instead (seen live)
         try:
-            run_claude(["--bg", "--name", name] + argv + ["--", prompt], cwd=place)
+            said = STARTED.search(run_claude(["--bg"] + argv + ["--", prompt], cwd=place))
             registered()
-            for _ in range(START_POLLS):
-                try:
-                    return self.agent(name)
-                except HerdrError as e:
-                    if e.code != "agent_not_found":
-                        raise
+            job = said.group(1) if said else None
+            for n in range(START_POLLS):
+                rows = self.rows()
+                for row in rows:
+                    # by its id too: a session that was adopted has another name in Claude Code
+                    if (row.get("name") == name or job and row.get("id") == job) and status_of(row):
+                        return as_agent(row)
+                # a resumed one's row may still say how it ended before
+                if n >= (STALE_POLLS if kept else 0) and job and any(
+                        r.get("id") == job and r.get("state") == "failed" for r in rows):
+                    raise HerdrError("agent_not_ready", self.failure(job))
                 time.sleep(1)
             raise HerdrError("agent_not_ready", "%s did not show up in claude agents" % name)
         except HerdrError as e:
@@ -161,11 +173,22 @@ class BgRuntime(object):
                 # the user's own folder (a repository) is theirs to trust: OKe answers no dialog for them. Named is
                 # the repository: OKe removes the worktree of a failed start, and trust in the one covers the other
                 folder = repository_of(place) or place
-                raise HerdrError(e.code, "%s. Claude Code has not trusted %s yet, and a background session "
+                said = "" if "not trusted" in e.message else e.message.replace(place, folder).rstrip(".") + ". "
+                raise HerdrError(e.code, "%sClaude Code has not trusted %s yet, and a background session "
                                  "cannot answer its trust dialog. To trust it: in a terminal, `cd \"%s\"`, run "
                                  "`claude`, choose \"Yes, I trust this folder\", then `/exit`; then start it "
-                                 "again" % (e.message.replace(place, folder), folder, folder))
+                                 "again" % (said, folder, folder))
             raise
+
+    def failure(self, job):
+        """Why background session `job` ended as it started; its row goes."""
+        state = read_json(os.path.join(claude_config_dir(), "jobs", job, "state.json"), None)
+        why = state.get("detail") if isinstance(state, dict) else None
+        try:
+            run_claude(["rm", job])
+        except HerdrError:
+            pass  # only a row in the user's list
+        return "claude ended as it started: %s" % (why or "it left no reason")
 
     def attach(self, name):
         """A person attaches with `claude attach <name>`; a script cannot do it for them."""
@@ -188,7 +211,11 @@ class BgRuntime(object):
 
     def worktree_create(self, repo, branch, label, start=None):
         """A worktree inside the repository: a folder in a trusted folder is trusted,
-        so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD)."""
+        so `claude --bg` starts there (measured). A new branch starts at `start` (else HEAD); a worktree already
+        there on `branch` (a released session's) is reused, as in herdr."""
+        there = checkout_of(repo, branch)
+        if there:
+            return {"id": there, "path": there, "place": there, "made_dirs": []}
         path = os.path.join(repo, ".claude", "worktrees", "oke-" + label)
         # git makes the folders above the worktree too: the ones that were not there go again with a failed start
         parents = os.path.dirname(path), os.path.dirname(os.path.dirname(path))

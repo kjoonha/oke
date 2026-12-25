@@ -30,7 +30,7 @@ Five Claude Code sessions in parallel sounds fast, until your day turns into tab
 
 - 🌿 **One job, one session, one worktree.** Say *"fix the login bug, and separately add CSV export"*. Two sessions start, each on its own branch.
 - 🧭 **A stand-in that answers like you.** When a session stops to ask, the orchestrator reads the question and answers it the way you would. You choose which sessions it may answer.
-- 🔒 **Risky calls stay yours.** OKe always hands you deletes outside the worktree, global installs such as `npm install -g`, and commands like a force push. For the rest, the orchestrator judges as you would: what you asked for goes ahead, and what you didn't ask for, or can't be undone, comes to you.
+- 🔒 **Risky calls stay yours.** The orchestrator is told to bring you whatever can't be undone or is dangerous: a force push, a delete outside the worktree, an install for the whole computer. It judges the rest as you would: what you asked for goes ahead, what you didn't comes to you. It answers what Claude Code asks; in auto mode, Claude Code may run a command [without asking anyone](docs/guide.md#what-is-always-yours).
 - 👀 **Everything at a glance.** A board lists every session, and a little band in each one shows who is answering it.
 
 Every session is a normal Claude Code session. Open it and talk to it at any time; your own words come first.
@@ -98,7 +98,7 @@ Settings live in one file, `~/.oke/config.json`. Create it if it is not there, a
 ```json
 {
   "band_mascot": "rocket",
-  "theme": "light",
+  "theme": "dark",
   "diff_tool": "git gui"
 }
 ```
@@ -109,7 +109,7 @@ Settings live in one file, `~/.oke/config.json`. Create it if it is not there, a
 | `permission_mode` | `null` | the permission mode work sessions start in; `null` follows your Claude Code settings |
 | `band_size` | `"medium"` | the band's size: `small`, `medium`, `large`, `off` |
 | `band_mascot` | `"cat"` | the band's mascot |
-| `theme` | `"default"` | the colors of the board and the band: `default`, `claude`, `mascot`, `plain`, `light` |
+| `theme` | `"auto"` | the colors of the board and the band: `auto` (light or dark, as your terminal is), `light`, `dark` |
 | `diff_tool` | `"board"` | where **diff** opens: `board`, `gitk`, `git gui`, or a command of your own |
 
 [Configuration](docs/guide.md#configuration) in the guide has the details. A setting OKe cannot use is pointed out as a session starts.
