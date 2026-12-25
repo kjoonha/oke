@@ -178,6 +178,13 @@ def any_switch(data, name):
     return any(switch_of(data, name, which) for which in SWITCHES)
 
 
+def offer_due(data, sid):
+    """Whether the user of orchestrator session `sid` is still to be asked, once, if it should answer their sessions:
+    never asked before, and no switch was turned on by themselves."""
+    return bool(not data.get("offered") and sid and sid in orchestrator_ids(data) and not any(data["defaults"].values())
+                and not any(any_switch(data, n) for n in data["sessions"]))
+
+
 def same_agent(record, agent):
     """Pane ids come back after a herdr restart and herdr may not know a fresh
     session yet, so only the OKe name or an equal known session identify an agent."""

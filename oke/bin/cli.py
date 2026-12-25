@@ -314,8 +314,17 @@ def cmd_start(args):
     return 0
 
 
+OFFER = ("their first session: auto-answer is off, so nobody answers it but the user. Ask them now, once, whether you should "
+         "(\"The first session\" in the orchestrate skill). You are not told this again")
+
+
 def started(name, record):
     say("started %s%s" % (name, " in %s" % record["cwd"] if record.get("cwd") else ""))
+    way = launch.way_in(name, record)
+    if way:
+        say(way)
+    if record.get("offer"):
+        say(OFFER)
     return 0
 
 

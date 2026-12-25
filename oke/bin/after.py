@@ -1,7 +1,7 @@
 """Work sessions that start once another's work is merged (`oke start B --after A`). Python 3.8 or later.
 
 B is a record with `queued` ({"after": A, "worktree": its mode, "done": whether A's work was seen merged, "base": the
-branch it was merged into, "failed": whether its start did, "gone": whether A was released before its merge}); nothing
+branch it was merged into, "given": whether a switch was said with it, "failed": whether its start did, "gone": whether A was released before its merge}); nothing
 of it runs. The watch sees the merge and says so, and the orchestrator starts B (`oke start B --now`): the watch itself
 starts nothing, for a start takes up to minutes.
 """
@@ -82,7 +82,8 @@ def add(name, request, first, path=None, worktree="auto", answer=None, ship=None
         if name in data["sessions"]:
             raise work.WorkError(launch.TAKEN % name)
         record = work.new_record(data, agent=name, request=request, path=path,
-                                 queued={"after": first, "worktree": worktree, "done": False, "base": None})
+                                 queued={"after": first, "worktree": worktree, "done": False, "base": None,
+                                         "given": bool(switches)})
         record.update(switches)
         data["sessions"][name] = record
         work.save_work(data)

@@ -30,7 +30,7 @@ Five Claude Code sessions in parallel sounds fast, until your day turns into tab
 
 - 🌿 **One job, one session, one worktree.** Say *"fix the login bug, and separately add CSV export"*. Two sessions start, each on its own branch.
 - 🧭 **A stand-in that answers like you.** When a session stops to ask, the orchestrator reads the question and answers it the way you would. You choose which sessions it may answer.
-- 🔒 **Risky calls stay yours.** Deleting outside the worktree, installing for the whole computer, anything sent out, anything that can't be undone always comes to you.
+- 🔒 **Risky calls stay yours.** OKe always hands you deletes outside the worktree, global installs and commands like a force push. For the rest, the orchestrator judges as you would: what you asked for goes ahead, and what you didn't ask for, or can't be undone, comes to you.
 - 👀 **Everything at a glance.** A board lists every session, and a little band in each one shows who is answering it.
 
 Every session is a normal Claude Code session. Open it and talk to it at any time; your own words come first.
@@ -71,7 +71,7 @@ Each job gets its own Claude Code session and its own worktree, on a new branch 
 
 Sessions are grouped by whose turn it is: **needs you** on top, then the ones the orchestrator is answering, then the ones at work. One line each; open one for its whole message.
 
-Two switches decide what the orchestrator does for each session. **auto-answer** on: it answers the session as you would, from the approach and the plan to questions along the way. **auto-ship** on: it also handles the finish: merge, or push and open a PR. Both start off, so nothing happens until you turn one on. **go** takes you straight to the session. Pick the board's colors with `"theme"` in `~/.oke/config.json`.
+Two switches decide what the orchestrator does for each session. **auto-answer** on: it answers the session as you would, from the approach and the plan to questions along the way. **auto-ship** on: it also handles the finish: merge, or push and open a PR. Both start off. After your first session starts, the orchestrator asks once whether it should answer for you. **go** takes you straight to the session. Pick the board's colors with `"theme"` in `~/.oke/config.json`.
 
 ### 3. `/oke:adopt`: hand over a session you already started
 

@@ -227,7 +227,8 @@ def check(name, request, path=None, worktree="auto", answer=None, ship=None):
 
 def start(name, request, path=None, worktree="auto", answer=None, ship=None, base=None, queued=False):
     """`base`: the branch its new branch starts from, else the one checked out. `queued`: the name's record waits to
-    start (after.py) and becomes this start's; a start that fails puts it back."""
+    start (after.py) and becomes this start's; a start that fails puts it back. The record returned has `offer` when
+    the user is to be asked now, once, whether auto-answer goes on (work.offer_due)."""
     path, top, switches = check(name, request, path, worktree, answer, ship)
     data = work.load_work()
     if queued:
@@ -246,6 +247,7 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
         if queued:
             record.update((k, waiting.get(k)) for k in work.SWITCHES + ("memo",))
             waiting["queued"] = work.queued_of(waiting)
+            switches = switches or waiting["queued"].get("given")
             record["waiting"] = dict(waiting["queued"], pid=os.getpid())  # for a start that is cut off
             for left in ("start", "waiting"):
                 waiting.pop(left, None)
@@ -389,8 +391,12 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
             if final:
                 record.pop("start")
                 record.pop("waiting", None)
+            # not when the switches were said with the start, nor for one kept at a window (undelivered)
+            offer = final and not more and not switches and work.offer_due(data, os.environ.get("CLAUDE_CODE_SESSION_ID"))
+            if offer:
+                data["offered"] = True
             work.save_work(data)
-            box["record"] = record
+            box["record"] = dict(record, offer=True) if offer else record
         return True
 
     def keep_undelivered(screen):
@@ -418,6 +424,12 @@ def start(name, request, path=None, worktree="auto", answer=None, ship=None, bas
         failed = roll_back()
         raise work.WorkError((str(e) if isinstance(e, work.WorkError) else "%s did not start: %s" % (name, e)) + failed)
     return box["record"]
+
+
+def way_in(name, record):
+    """Where the person finds a session just started, None when not known."""
+    return {"bg": "it runs in the background; open it any time: claude attach %s" % name,
+            "herdr": "it is in a new herdr tab", "herdr-app": "it is in a new herdr-app tab"}.get(record.get("runtime"))
 
 
 STOP_WAIT = 60.0  # seconds a stopped session gets to end before its worktree is removed anyway

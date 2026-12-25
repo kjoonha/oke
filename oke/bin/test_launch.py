@@ -890,6 +890,80 @@ class TestStart(LaunchBase):
             launch.start("c", "r", path=self.git_repo("r3"), answer="yes")
 
 
+class TestOffer(LaunchBase):
+    """auto-answer is offered once, to the user of the orchestrator that made the first start."""
+
+    def setUp(self):
+        super(TestOffer, self).setUp()
+        self.repo = self.git_repo("r")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-o"
+        work.orchestrate()
+
+    def offers(self, name, *more):
+        self.assertEqual(self.cli("start", name, "--request", "r", "--path", self.repo, *more), 0, self.err)
+        return "auto-answer" in self.out
+
+    def test_the_first_start_offers_and_no_later_one(self):
+        self.assertTrue(self.offers("a"))
+        self.assertNotIn("offer", work.load_work()["sessions"]["a"])
+        self.assertFalse(self.offers("b"))
+
+    def test_not_where_the_user_chose_already(self):
+        self.assertFalse(self.offers("a", "--answer", "off"))
+        self.assertFalse(self.offers("b", "--ship", "on"))
+        self.assertFalse(self.offers("c"))  # b has a switch on
+        work.set_switch("b", "ship", False)
+        work.set_switch(None, "answer", True)
+        self.assertFalse(self.offers("d"))
+        work.set_switch(None, "answer", False)
+        work.set_switch("d", "answer", False)
+        self.assertTrue(self.offers("e"))  # none of these used the offer up
+
+    def test_only_the_orchestrator_is_told(self):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-other"
+        self.assertFalse(self.offers("a"))
+        del os.environ["CLAUDE_CODE_SESSION_ID"]
+        self.assertFalse(self.offers("b"))
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s-o"
+        self.assertTrue(self.offers("c"))
+
+    def test_a_failed_start_does_not_use_it_up(self):
+        good = self.rt.start
+
+        def boom(*a, **k):
+            a[-1]()
+            raise OSError("no")
+        self.rt.start = boom
+        self.assertEqual(self.cli("start", "a", "--request", "r", "--path", self.repo), 1)
+        self.rt.start = good
+        self.assertTrue(self.offers("a"))
+
+    def test_two_starts_at_once_offer_once(self):
+        good, said = self.rt.start, []
+
+        def first(*a, **k):
+            self.rt.start = good
+            said.append(launch.start("b", "r", path=self.repo).get("offer"))
+            return good(*a, **k)
+        self.rt.start = first
+        said.append(launch.start("a", "r", path=self.repo).get("offer"))
+        self.assertEqual(said, [True, None])
+
+    def test_a_queued_one_offers_as_it_starts(self):
+        launch.start("a", "r", path=self.repo, answer=False)
+        self.assertFalse(self.offers("b", "--after", "a"))
+        self.assertFalse(self.offers("c", "--after", "a", "--answer", "off"))
+        self.assertEqual(self.cli("start", "c", "--now"), 0, self.err)
+        self.assertNotIn("auto-answer", self.out)
+        self.assertEqual(self.cli("start", "b", "--now"), 0, self.err)
+        self.assertIn("auto-answer", self.out)
+
+    def test_the_way_in(self):
+        for runtime, way in (("bg", "claude attach a"), ("herdr", "new herdr tab"), ("herdr-app", "new herdr-app tab")):
+            self.assertIn(way, launch.way_in("a", {"runtime": runtime}))
+        self.assertIsNone(launch.way_in("a", {"runtime": "fake"}))
+
+
 class TestFailedLook(LaunchBase):
     def blind(self):
         os.environ["OKE_CLAUDE"] = json.dumps(["no-such-program-oke"])

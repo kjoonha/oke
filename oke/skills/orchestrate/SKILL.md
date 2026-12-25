@@ -25,6 +25,21 @@ If `start` says the request was not delivered, the session is kept at a window o
 
 A session `start` made outside herdr and herdr-app runs in the background, with no tab. Whenever you tell the user to answer or talk to one (also when you start it with a switch off), give them the way in: `claude attach <name>` in a terminal (`look` prints the line). When `look` prints no such line, `$OKE attach <name>` says where it is: a session they adopted from their own terminal is in its own window.
 
+### The first session
+
+Both switches start off, and a new user does not know them. When `start` prints that this is their first session, ask them once, in their language, after everything they asked for is started (one question for all of it). Do not wait for the answer before anything else: the sessions already work.
+
+> Started login-fix on branch oke/login-fix. Open it any time: `claude attach login-fix`
+>
+> It will stop to ask things: which approach, whether the plan is fine. Shall I answer those for you?
+> 1. Yes, for login-fix
+> 2. Yes, for every new session too
+> 3. No, I'll answer myself
+>
+> I'll still bring you anything risky you didn't ask for, and the merge.
+
+1: `$OKE switch <name> answer on` for each session just started. 2: that, and `$OKE switch --default answer on`. 3, or no answer: change nothing and do not ask again. Never turn it on without their yes, and do not offer **ship**.
+
 ## Adopted sessions
 
 The user can hand you a session they opened themselves (`/oke:adopt <name>`, typed in it). It is a work session like the others, with differences: it has no worktree of OKe's (its boundary is its git top, or its folder), and its `request.md` holds the user's note and the messages they typed in it before. Read those to judge as the user would. Stop acting for a session when the user says to stop watching it or takes it back: `$OKE release <name>` (it keeps running; held popups show to the user at once). `$OKE close <name>` on an adopted terminal session stops nothing and prints why: tell the user that line.
@@ -70,14 +85,23 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
 
 ## Always the user's
 
-OKe shows the plainest of these to the user by itself: such a dialog is never held, the session just waits (`waiting (permission prompt)`, no held popup), and `answer` refuses to allow one. Tell the user in one line which session waits and for what. It reads the command and no more, so a script or an unusual command that does one of these comes to you: `--release` it.
+OKe shows the plainest of these to the user by itself: such a dialog is never held, the session just waits (`waiting (permission prompt)`, no held popup), and `answer` refuses to allow one. Tell the user in one line which session waits and for what. It knows a fixed set of commands and reads no script, so one of these can still come to you: `--release` it.
 
 - A permission to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer.
 
   A shell command that writes outside the worktree (`cp`, `mv`, `tee`, `>`) is yours to judge: allow it when the session's request calls for it. One that would overwrite or move away a file of the user's that is kept nowhere else cannot be undone, and is the user's by the rule below.
-- Sending anything out that is not the handoff: the web, issues, comments, a deploy.
-- Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push.
-- With **ship** off: a push, or opening or merging a PR.
+- Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push, `terraform destroy`, dropping a database. Also when OKe did not catch it.
+- With **ship** off: a push, or opening or merging a PR, through whatever tool (an MCP tool that merges a PR is a merge).
+
+## Yours to judge
+
+What acts outside the worktree and is not on that list: a deploy, an upload, a comment on an issue, a remote shell, an MCP tool that writes. OKe sends some of these to the user itself; the rest it holds for you. Ask yourself:
+
+1. Did the user's request, or the plan they approved, call for this? Allow it. A step the session thought of by itself is not called for, also when it is useful.
+2. Is it an ordinary step of that work that changes nothing outside: reading an issue, a script named `release` that only builds? Allow it. When the name does not tell what a script does, read the script first.
+3. Otherwise, or when you still cannot tell: `--release` it, and tell the user in one line which session waits and for what.
+
+A secret or a file of the user's going to a place the request does not name is never called for.
 
 ## Switches
 
