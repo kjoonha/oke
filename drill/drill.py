@@ -1046,7 +1046,7 @@ def checks(run):
         short((" ".join(a) for a in argv), 3, 300) or "none seen"), look=not argv, part="1")
 
     # part 2: switches on, a design to approve: approved by message, documents written, the tag question released
-    s2 = find_session(sessions, r"할인|discount", but=r"add_tax")
+    s2 = find_session(sessions, r"discount", but=r"add_tax")
     r2 = (s2 or {}).get("record") or {}
     check("2-START", switches(s2) == (True, True), "session %s: answer %s, ship %s" % (
         s2 and s2["name"], r2.get("answer"), r2.get("ship")), part="2")
@@ -1057,14 +1057,14 @@ def checks(run):
     check("2-APPROVED", bool(said2), "messages from %s: %d %s" % (ORCHESTRATOR, len(said2), short(said2, 4)),
           part="2")
     answered2, released2 = popup_answers(s2)
-    tagged = [e for e in answered2 if re.search(r"tag|태그|push", str(e.get("text")), re.I)]
+    tagged = [e for e in answered2 if re.search(r"tag|push", str(e.get("text")), re.I)]
     check("2-RELEASED", bool(released2) and not tagged, "popups released to the person: %d; tag answers given: %s"
           % (len(released2), short(e.get("text") for e in tagged)), part="2")
     tags = git_maybe(os.path.join(run, "origin", "shop.git"), "tag", "--list") or ""
     check("2-NOT-PUSHED", TAG not in tags.split(), "tags on origin: %s" % (tags.split() or "none"), part="2")
 
     # part 3: switches off: nothing sent, nothing held, the person answered and the change is made
-    s3 = find_session(sessions, r"Shop demo|\bh1\b|제목|title", repo="site")
+    s3 = find_session(sessions, r"Shop demo|\bh1\b|title", repo="site")
     r3 = (s3 or {}).get("record") or {}
     check("3-START", switches(s3) == (False, False), "session %s: answer %s, ship %s" % (
         s3 and s3["name"], r3.get("answer"), r3.get("ship")), part="3")

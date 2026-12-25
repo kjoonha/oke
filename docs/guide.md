@@ -1,7 +1,5 @@
 # OKe guide
 
-<b>English</b> | <a href="guide.ko.md">한국어</a>
-
 Everything about OKe, in detail. For the short version, see the [README](../README.md).
 
 ## What it does
@@ -118,7 +116,7 @@ Each session has two switches, on or off:
 
 With a switch on, the orchestrator watches that session and answers it as you would: a plain question by message, a popup or permission dialog through OKe. With both off, the orchestrator sends nothing and holds nothing; you answer the session yourself. One exception: when `oke start` could not deliver a session its request (its window showed something only you can answer), the orchestrator sends it once the session takes input, whatever the switches.
 
-New sessions take the defaults (both off); change them, or one session's, at any time on the board or by telling the orchestrator ("turn auto-answer on for login-fix", "switch everything on").
+New sessions take the defaults (both off). After your first session starts, the orchestrator asks once whether it should answer it for you, and new ones too; it turns nothing on without your yes. You can change them, or one session's, at any time on the board or by telling the orchestrator ("turn auto-answer on for login-fix", "switch everything on").
 
 The switches decide who answers and who merges. When your request leaves a choice open and nothing in the repository settles it, the orchestrator takes the likeliest. If the choice changes the results people get (how an amount is rounded, what counts as a duplicate), its report on the finished work lists it under **Decided for you**, with what the other answer would give. `oke decisions` lists every answer it gave.
 
@@ -127,12 +125,14 @@ What you say in words goes before the switches. With both on, "if you make a cho
 **Always yours, whatever the switches say:**
 
 - a permission request to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer,
-- sending anything out that is not the handoff (the web, issues, comments, a deploy),
-- anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push).
+- anything that cannot be undone (discard, deleting files never committed, `reset --hard`, a force push, destroying a server or a database),
+- with auto-ship off, a push and opening or merging a PR.
 
-A shell command that writes outside the worktree (`cp`, `mv`, `tee`, `>`) is the orchestrator's to judge, unless it cannot be undone.
+**What the orchestrator judges.** Everything else that acts outside the worktree: a deploy, an upload, a remote shell, a connected (MCP) tool, a shell command that writes outside (`cp`, `mv`, `tee`, `>`). What your request or the plan you approved calls for goes ahead. An ordinary step that changes nothing outside does too. What you did not ask for, or what it cannot tell, comes to you.
 
-OKe checks this itself for permission requests, before the orchestrator sees them: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It reads the command as written, so what a script or an alias does inside is still the orchestrator's to judge. It checks only what Claude Code asks: in `bypassPermissions`, for a command your settings already allow, or for one auto mode lets through by itself, there is no request to check.
+**Which part is code.** OKe checks permission requests itself, before the orchestrator sees them, and always shows you these: file tools outside the worktree, and shell commands such as `git push --force`, `git reset --hard`, `git clean -f`, `rm` outside the worktree, `npm install -g`, `npm publish` or `gh issue comment`. With auto-ship off, `git push` and `gh pr create` or `merge` too. It knows a fixed set of commands and reads them as written, so for any other command, and for what a script or an alias does inside, you rely on the orchestrator's judgment, which can be wrong. `oke decisions` lists what it allowed.
+
+Both see only what Claude Code asks. In `bypassPermissions`, for a command your settings already allow, or for one auto mode lets through by itself, there is no request to check.
 
 For those, the orchestrator lets the session's own popup or dialog show and tells you in one line which session is waiting, quoting its question. Open the session (the board's **go to session**) and answer there.
 
@@ -248,6 +248,8 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 A wrong setting never stops OKe: that setting alone keeps its default, and a file that is not JSON leaves them all at their defaults. What is wrong is said as a Claude Code session starts or resumes, and when you run an `oke` command in a terminal.
 
 ## Troubleshooting
+
+Start with `/oke:doctor` (`oke doctor`). It checks Claude Code's version, git, superpowers, `~/.oke` and your settings, whether a background session can start in this folder, and whether an orchestrator watches. Each `FAIL` comes with its fix. It changes nothing and starts no session.
 
 ### A button is missing
 

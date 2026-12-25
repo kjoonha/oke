@@ -30,7 +30,7 @@ Claude Code 세션 다섯 개를 나란히 돌리면 빠를 것 같다. 하루�
 
 - 🌿 **작업 하나에 세션 하나, worktree 하나.** *"로그인 버그 고치고, 따로 CSV 내보내기도 붙여"*라고 하면 세션 둘이 각자 브랜치에서 시작한다.
 - 🧭 **나처럼 답하는 대리인.** 세션이 멈춰 물으면 orchestrator가 물음을 읽고 내가 답했을 대로 답한다. 어느 세션에 답해도 되는지는 내가 정한다.
-- 🔒 **위험한 결정은 늘 내 몫.** worktree 밖에서 지우는 일, 컴퓨터 전체에 설치하는 일, 밖으로 내보내는 일, 되돌릴 수 없는 일은 언제나 나에게 온다.
+- 🔒 **위험한 결정은 늘 내 몫.** worktree 밖에서 지우는 일, `npm install -g`처럼 컴퓨터 전체에 설치하는 일, force push 같은 명령은 OKe가 언제나 나에게 넘긴다. 나머지는 orchestrator가 나처럼 판단한다. 내가 부탁한 일은 진행하고, 부탁하지 않은 일이나 되돌릴 수 없는 일은 나에게 가져온다.
 - 👀 **한눈에.** 보드에 모든 세션이 보이고, 세션마다 작은 밴드가 지금 누가 답하는지 알려준다.
 
 작업 세션은 평범한 Claude Code 세션이다. 언제든 열어서 직접 말할 수 있고, 내 말이 먼저다.
@@ -46,6 +46,8 @@ claude plugin install oke@oke
 ```
 
 <sub>Claude Code 2.1.348 이상, Python 3.8 이상, git이 필요하다. [herdr](https://herdr.dev)나 [herdr-app](https://github.com/herdrdev/herdr-app)은 선택이다. 있으면 세션마다 탭이 생기고, 없으면 세션은 백그라운드에서 돈다.</sub>
+
+무언가 안 되면 `/oke:doctor`를 입력한다. 설정을 점검하고 고치는 법을 알려 준다.
 
 그다음은 명령 세 개면 된다:
 
@@ -71,7 +73,7 @@ claude plugin install oke@oke
 
 세션을 "지금 누구 차례인가"로 묶는다. **나를 기다리는 세션**이 맨 위, 그다음 orchestrator가 답하는 중인 세션, 일하는 중인 세션. 세션마다 한 줄이고, 펼치면 메시지 전체가 보인다.
 
-스위치 두 개가 orchestrator가 그 세션에 무엇을 대신할지 정한다. **auto-answer**를 켜면 접근 방식과 계획부터 중간에 생긴 물음까지, 내가 했을 대로 답한다. **auto-ship**을 켜면 마무리까지 맡는다. merge, 또는 push하고 PR 열기. 둘 다 꺼진 채로 시작하니, 하나를 켜기 전까지는 아무 일도 하지 않는다. **go**를 누르면 그 세션으로 바로 간다. 보드 색은 `~/.oke/config.json`의 `"theme"`으로 고른다.
+스위치 두 개가 orchestrator가 그 세션에 무엇을 대신할지 정한다. **auto-answer**를 켜면 접근 방식과 계획부터 중간에 생긴 물음까지, 내가 했을 대로 답한다. **auto-ship**을 켜면 마무리까지 맡는다. merge, 또는 push하고 PR 열기. 둘 다 꺼진 채로 시작한다. 첫 세션이 뜨면 orchestrator가 대신 답해도 될지 한 번 묻는다. **go**를 누르면 그 세션으로 바로 간다. 보드 색은 `~/.oke/config.json`의 `"theme"`으로 고른다.
 
 ### 3. `/oke:adopt`: 이미 시작한 세션 넘기기
 
@@ -110,16 +112,16 @@ claude plugin install oke@oke
 | `theme` | `"default"` | 보드와 밴드의 색: `default`, `claude`, `mascot`, `plain`, `light` |
 | `diff_tool` | `"board"` | **diff**를 여는 곳: `board`, `gitk`, `git gui`, 또는 내 명령 |
 
-자세한 설명은 [가이드의 설정](docs/guide.ko.md#설정)에 있다. 잘못 적은 설정은 세션을 시작할 때 알려 준다.
+자세한 설명은 [가이드(영어)의 설정](docs/guide.md#configuration)에 있다. 잘못 적은 설정은 세션을 시작할 때 알려 준다.
 
 ## 📖 더 보기
 
 | | |
 |---|---|
-| [세션 띄우기](docs/guide.ko.md#세션-띄우기) | 세션이 어디서 도는지, worktree, 닫기 |
-| [돌고 있는 세션 넘기기](docs/guide.ko.md#돌고-있는-세션-넘기기) | `/oke:adopt` |
-| [스위치](docs/guide.ko.md#스위치-세션에-누가-답하나) | orchestrator가 답해도 되는 것, 늘 내 몫인 것 |
-| [보드](docs/guide.ko.md#보드) · [밴드](docs/guide.ko.md#밴드) | 한눈에 보기 |
-| [설정](docs/guide.ko.md#설정) · [개인정보와 비용](docs/guide.ko.md#개인정보와-비용) | 나머지 |
+| [세션 띄우기](docs/guide.md#starting-sessions) | 세션이 어디서 도는지, worktree, 닫기 |
+| [돌고 있는 세션 넘기기](docs/guide.md#handing-over-a-running-session) | `/oke:adopt` |
+| [스위치](docs/guide.md#switches-who-answers-a-session) | orchestrator가 답해도 되는 것, 늘 내 몫인 것 |
+| [보드](docs/guide.md#the-board) · [밴드](docs/guide.md#the-band) | 한눈에 보기 |
+| [설정](docs/guide.md#configuration) · [개인정보와 비용](docs/guide.md#privacy-and-cost) | 나머지 |
 
 OKe는 내 컴퓨터에서 돈다. 서버도 데몬도 없다. 세션마다 내 Claude 계정으로 평소처럼 과금되니, 세션이 많을수록 비용도 늘어난다.

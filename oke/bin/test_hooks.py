@@ -22,7 +22,7 @@ import watch
 import work
 from worktestutil import WorkBase, row
 
-QUESTIONS = [{"question": u"어떤 색?", "header": "Color", "multiSelect": False,
+QUESTIONS = [{"question": u"Welche Farbe für Knöpfe?", "header": "Color", "multiSelect": False,
               "options": [{"label": "Blue", "description": "b"}, {"label": "Red", "description": "r"}]},
              {"question": "Which toppings?", "header": "Top", "multiSelect": True,
               "options": [{"label": "Cheese", "description": "c"}, {"label": "Ham", "description": "h"}]}]
@@ -94,7 +94,7 @@ class TestAsk(HookBase):
 
     def test_either_switch_holds(self):
         env = self.session(answer=False, ship=True)
-        self.answer_later("alpha", {"answers": {u"어떤 색?": "Red", "Which toppings?": "Ham"}})
+        self.answer_later("alpha", {"answers": {u"Welche Farbe für Knöpfe?": "Red", "Which toppings?": "Ham"}})
         self.assertIsNotNone(hooks.pre_tool_use(self.ask_input(), env))
 
     def test_passes_without_a_watch(self):
@@ -115,12 +115,12 @@ class TestAsk(HookBase):
 
     def test_answered_returns_updated_input(self):
         env = self.session()
-        self.answer_later("alpha", {"answers": {u"어떤 색?": "Blue", "Which toppings?": ["Cheese", "Ham"]}})
+        self.answer_later("alpha", {"answers": {u"Welche Farbe für Knöpfe?": "Blue", "Which toppings?": ["Cheese", "Ham"]}})
         out = hooks.pre_tool_use(self.ask_input(), env)
         self.assertEqual(out, {"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "allow",
             "updatedInput": {"questions": QUESTIONS,
-                             "answers": {u"어떤 색?": "Blue", "Which toppings?": "Cheese, Ham"}}}})
+                             "answers": {u"Welche Farbe für Knöpfe?": "Blue", "Which toppings?": "Cheese, Ham"}}}})
         self.assertEqual(os.listdir(held.held_dir("alpha")), [])  # closed: nothing left
 
     def test_the_held_record_has_the_whole_question(self):
@@ -193,7 +193,7 @@ class TestAsk(HookBase):
         real = held.close_ask
 
         def close(name, ask_id):
-            held.answer_ask(name, ask_id, {"answers": {u"어떤 색?": "Red", "Which toppings?": "Ham"}})
+            held.answer_ask(name, ask_id, {"answers": {u"Welche Farbe für Knöpfe?": "Red", "Which toppings?": "Ham"}})
             return real(name, ask_id)
         self.config(ask_wait_seconds=0.2)
         held.close_ask = close
@@ -201,14 +201,14 @@ class TestAsk(HookBase):
             out = hooks.pre_tool_use(self.ask_input(), env)
         finally:
             held.close_ask = real
-        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["answers"][u"어떤 색?"], "Red")
+        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["answers"][u"Welche Farbe für Knöpfe?"], "Red")
 
     def test_a_work_file_broken_while_held_releases_and_keeps_a_late_answer(self):
         env = self.session()
         real = held.close_ask
 
         def close(name, ask_id):
-            held.answer_ask(name, ask_id, {"answers": {u"어떤 색?": "Red", "Which toppings?": "Ham"}})
+            held.answer_ask(name, ask_id, {"answers": {u"Welche Farbe für Knöpfe?": "Red", "Which toppings?": "Ham"}})
             return real(name, ask_id)
 
         def spoil():
@@ -218,12 +218,12 @@ class TestAsk(HookBase):
         self.addCleanup(setattr, held, "close_ask", real)
         self.later(spoil)
         out = self.quick(hooks.pre_tool_use, self.ask_input(), env)
-        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["answers"][u"어떤 색?"], "Red")
+        self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["answers"][u"Welche Farbe für Knöpfe?"], "Red")
 
     def test_cli_hook_reads_and_writes_utf8(self):
         env = self.session()
         os.environ.update(env)
-        self.answer_later("alpha", {"answers": {u"어떤 색?": u"보라색"}})
+        self.answer_later("alpha", {"answers": {u"Welche Farbe für Knöpfe?": u"Grün, 緑"}})
         raw = json.dumps(self.ask_input(), ensure_ascii=False).encode("utf-8")
         stdin, stdout = sys.stdin, sys.stdout
         out = io.BytesIO()
@@ -238,7 +238,7 @@ class TestAsk(HookBase):
             sys.stdin, sys.stdout = stdin, stdout
         self.assertEqual(code, 0)
         got = json.loads(out.getvalue().decode("utf-8"))
-        self.assertEqual(got["hookSpecificOutput"]["updatedInput"]["answers"], {u"어떤 색?": u"보라색"})
+        self.assertEqual(got["hookSpecificOutput"]["updatedInput"]["answers"], {u"Welche Farbe für Knöpfe?": u"Grün, 緑"})
 
     def test_cli_hook_without_buffers(self):
         os.environ["OKE_WORK"] = "nobody"
@@ -442,7 +442,7 @@ class TestClear(WorkBase):
             env["CLAUDE_PID"] = pid
         script = os.path.join(os.path.dirname(os.path.abspath(hooks.__file__)), "clear-end")
         data = json.dumps({"hook_event_name": "SessionEnd", "reason": "clear", "session_id": sid,
-                           "cwd": u"C:\\작업"}, ensure_ascii=False).encode("utf-8")
+                           "cwd": u"C:\\Übung"}, ensure_ascii=False).encode("utf-8")
         got = subprocess.run([shutil.which("sh"), script], input=data, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)
         self.assertEqual((got.returncode, got.stdout, got.stderr), (0, b"", b""))

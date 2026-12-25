@@ -1,6 +1,6 @@
 # OKe memo: the person's own note on a session
 
-Agreed in conversation on 2026-12-20 ("맞아. 전부 진행해"); the screen is `docs/reports/2026-12-20-memo-diff-prototype.html`.
+Agreed in conversation on 2026-12-20 ("That's right. Go ahead with all of it"); the screen is `docs/reports/2026-12-20-memo-diff-prototype.html`.
 
 ## Why
 

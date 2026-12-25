@@ -23,6 +23,9 @@ import watch
 import work
 
 LINE_MAX = 80
+# the pane's headings (hooks/board.tsx: GROUPS), in its order; `done` is one line at the end
+HEADINGS = (("needs_you", u"NEEDS YOU"), ("orchestrator", u"FOR THE ORCHESTRATOR"), ("working", u"WORKING"),
+            ("queued", u"WAITING FOR ANOTHER"))
 
 
 def _ago(at, now):
@@ -213,28 +216,36 @@ def text(b):
         h["orchestrator"], "watching" if h["watching"] else "not watching",
         work.on_off(h["defaults"]["answer"]), work.on_off(h["defaults"]["ship"]))]
     if not b["rows"]:
-        out.append(u"no work sessions")
+        out.append(u"No work sessions yet. Type /oke:orchestrate and say what you want done, or type /oke:adopt <name> in a "
+                   u"session you already have.")
     closed = [r["name"] for r in b["rows"] if r["group"] == "done"]
-    for r in b["rows"]:
-        if r["group"] == "done":
-            continue
-        state = r["state"] + (u" (%s)" % r["waiting_for"] if r["waiting_for"] else u"")
-        extra = u""
-        if r["waiting_since"] is not None:
-            extra += u"  waiting %s" % _ago(r["waiting_since"], time.time())
-        if r["held"]:
-            extra += u"  [held: %s]" % r["held"]
-        if r["orchestrator_said"]:
-            extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
-        out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, work.on_off(r["answer"]), work.on_off(r["ship"]),
-                                                      extra))
-        if r["overlaps"]:
-            out.append(u"    " + overlap.line(r["overlaps"]))
-        if r["usage"]:
-            out.append(u"    " + usage.line(r["usage"]))
-        if r["memo"]:
-            out.append(u"    memo: " + r["memo"].replace(u"\n", u"\n" + u" " * 10))
-        out.extend(u"    " + line for line in r["message"].splitlines())  # the last message as it is
+    for group, heading in HEADINGS:
+        mine = [r for r in b["rows"] if r["group"] == group]
+        if mine:
+            out += [u"", heading] + [line for r in mine for line in _row_text(r)]
     if closed:
-        out.append(u"closed: %s" % u", ".join(closed))
+        out += [u"", u"closed: %s" % u", ".join(closed)]
     return u"\n".join(out)
+
+
+def _row_text(r):
+    """The lines of one session on the text board."""
+    out = []
+    state = r["state"] + (u" (%s)" % r["waiting_for"] if r["waiting_for"] else u"")
+    extra = u""
+    if r["waiting_since"] is not None:
+        extra += u"  waiting %s" % _ago(r["waiting_since"], time.time())
+    if r["held"]:
+        extra += u"  [held: %s]" % r["held"]
+    if r["orchestrator_said"]:
+        extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
+    out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, work.on_off(r["answer"]), work.on_off(r["ship"]),
+                                                  extra))
+    if r["overlaps"]:
+        out.append(u"    " + overlap.line(r["overlaps"]))
+    if r["usage"]:
+        out.append(u"    " + usage.line(r["usage"]))
+    if r["memo"]:
+        out.append(u"    memo: " + r["memo"].replace(u"\n", u"\n" + u" " * 10))
+    out.extend(u"    " + line for line in r["message"].splitlines())  # the last message as it is
+    return out

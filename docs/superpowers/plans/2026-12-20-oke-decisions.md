@@ -62,7 +62,7 @@ def test_the_log_says_what_was_answered(self):
     self.cli("answer", "alpha", "--ask", b, "--release")
     first, second = log_lines("alpha")
     self.assertEqual((first["kind"], first["about"], first["text"]), ("permission", "Bash: npm i x", "allow"))
-    self.assertEqual((second["kind"], second["about"], second["release"]), ("question", u"어떤 색?", True))
+    self.assertEqual((second["kind"], second["about"], second["release"]), ("question", u"Which color?", True))
 
 # test_board.py, TestOneRead: the orchestrator's last word, one log entry at a time
 def test_the_last_answer_says_what_it_was_about(self):

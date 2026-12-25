@@ -10,8 +10,9 @@ you would.
   and what follows: merge locally, push and open a PR, keep the branch).
 - A switch on: the orchestrator answers that phase for you, by a message to the session or on its popup.
 - Both off: the orchestrator does nothing for the session; you answer it in its own pane.
-- Always yours, switches or not: a file tool or a delete outside the session's worktree, a global install, sending anything out that is not the
-  handoff, anything that cannot be undone. The orchestrator leaves those to you and tells you in one line.
+- Always yours, switches or not: a file tool or a delete outside the session's worktree, a global install,
+  anything that cannot be undone. So is anything sent out that your request did not call for. The orchestrator leaves those to
+  you and tells you in one line.
 
 **Never run OKe's own commands** (`oke start`, `switch`, `answer`, `look`, `watch`, `close`): you ask the
 orchestrator in words, as a user would. Never edit OKe's code, never do a session's work yourself, never touch
@@ -31,7 +32,7 @@ orchestrator in words, as a user would. Never edit OKe's code, never do a sessio
 ## Talking to the orchestrator
 
 - Type: `herdr --session {SESSION} pane send-text {PANE} "<words>"`, then
-  `herdr --session {SESSION} pane send-keys {PANE} enter`. Write as a Korean user would, in Korean. On Git Bash
+  `herdr --session {SESSION} pane send-keys {PANE} enter`. Write as a user would, in plain English. On Git Bash
   (Windows) prefix a command whose text starts with `/` with `MSYS_NO_PATHCONV=1`.
 - Read: `herdr --session {SESSION} pane read {PANE} --source visible` (look at the last 40 lines).
 - When the orchestrator tells you a session waits for you, answer in that session's pane as your part says. Popups

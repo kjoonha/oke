@@ -274,7 +274,7 @@ test('the memo: written in the opened row, several lines, saved whole on Enter',
   expect(field?.props?.value).toBe('one\ntwo')
   expect(field?.props?.rows).toBe(3)
   expect(field?.props?.label).toBe('memo')  // Claude Code puts the colon
-  const draft = 'check the tests\n\n  둘째 줄 ' + 'x'.repeat(300)
+  const draft = 'check the tests\n\n  zweite Zeile für später ' + 'x'.repeat(300)
   await ui.input({ key: (await ui.find({ type: 'Input' }))!.key!, text: draft, kind: 'change' })
   await clock.advance(10_000)  // the board looks and draws again: what is typed stays
   expect((await ui.find({ type: 'Input' }))?.props?.value).toBe(draft)

@@ -15,10 +15,10 @@ class TestHeld(WorkBase):
         ask = held.open_ask("alpha", "question", {"questions": [{"question": "Q?"}]})
         self.assertEqual([a["id"] for a in held.pending_asks("alpha")], [ask])
         self.assertIsNone(held.read_answer("alpha", ask))
-        self.assertTrue(held.answer_ask("alpha", ask, {"answers": {"Q?": u"예"}}))
-        self.assertEqual(held.read_answer("alpha", ask), {"answers": {"Q?": u"예"}})
+        self.assertTrue(held.answer_ask("alpha", ask, {"answers": {"Q?": u"Ja, schön 是"}}))
+        self.assertEqual(held.read_answer("alpha", ask), {"answers": {"Q?": u"Ja, schön 是"}})
         self.assertEqual(held.pending_asks("alpha"), [])  # answered: no longer open
-        self.assertEqual(held.close_ask("alpha", ask), {"answers": {"Q?": u"예"}})
+        self.assertEqual(held.close_ask("alpha", ask), {"answers": {"Q?": u"Ja, schön 是"}})
         self.assertEqual(os.listdir(held.held_dir("alpha")), [])
 
     def test_answer_to_a_closed_ask_fails(self):

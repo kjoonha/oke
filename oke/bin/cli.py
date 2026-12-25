@@ -12,6 +12,7 @@ import config
 import core
 import decisions
 import diff
+import doctor
 import hooks
 import launch
 import watch
@@ -102,6 +103,8 @@ def build_parser():
     dc.add_argument("--since", metavar="WHEN", help="8h, 30m, 23:00, 12-22 or 2026-12-22, a date also with a time")
     dc.add_argument("--json", action="store_true")
     dc.set_defaults(func=cmd_decisions)
+    dr = sub.add_parser("doctor", help="whether what OKe needs is there, and how to put right what is not")
+    dr.set_defaults(func=cmd_doctor)
     wh = sub.add_parser("where", help="where OKe keeps its files")
     wh.add_argument("--json", action="store_true")
     wh.set_defaults(func=cmd_where)
@@ -191,6 +194,12 @@ def cmd_decisions(args):
     found = decisions.all_entries(cut) if args.name is None else decisions.entries(args.name, cut)
     say(json.dumps(found, ensure_ascii=False) if args.json else decisions.text(found, cut))
     return 0
+
+
+def cmd_doctor(args):
+    found = doctor.checks()
+    say(doctor.text(found))
+    return 1 if any(level == "FAIL" for level, _, _ in found) else 0
 
 
 def cmd_where(args):
@@ -314,8 +323,17 @@ def cmd_start(args):
     return 0
 
 
+OFFER = ("their first session: auto-answer is off, so nobody answers it but the user. Ask them now, once, whether you should "
+         "(\"The first session\" in the orchestrate skill). You are not told this again")
+
+
 def started(name, record):
     say("started %s%s" % (name, " in %s" % record["cwd"] if record.get("cwd") else ""))
+    way = launch.way_in(name, record)
+    if way:
+        say(way)
+    if record.get("offer"):
+        say(OFFER)
     return 0
 
 

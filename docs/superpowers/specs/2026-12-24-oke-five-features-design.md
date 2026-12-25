@@ -1,6 +1,6 @@
 # OKe: a guard on risky commands, the orchestrator across `/clear`, overlaps, a queue, tokens
 
-Date: 2026-12-24. Status: the user picked all five from a list ("1~5 모두 진행"); the calls marked *(mine)* were made
+Date: 2026-12-24. Status: the user picked all five from a list ("Proceed with all of 1~5"); the calls marked *(mine)* were made
 while building.
 
 ## 1. Risky commands go to the person, by code

@@ -71,13 +71,13 @@ class TestAnswer(HookBase):
         self.session()
         a = held.open_ask("alpha", "question", {"questions": QUESTIONS[:1]})
         self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--", "Blue"), 0, self.err)
-        self.assertEqual(held.read_answer("alpha", a), {"answers": {u"어떤 색?": "Blue"}})
+        self.assertEqual(held.read_answer("alpha", a), {"answers": {u"Welche Farbe für Knöpfe?": "Blue"}})
         b = held.open_ask("alpha", "question", {"questions": QUESTIONS})
         self.assertEqual(self.cli("answer", "alpha", "--ask", b, "--", "Blue"), 1)
         self.assertIn("--json", self.err)
         self.assertIsNone(held.read_answer("alpha", b))
         self.cli("answer", "alpha", "--ask", b, "--json", "--",
-                 json.dumps({u"어떤 색?": "Red", "Which toppings?": ["Ham", "Cheese"]}, ensure_ascii=False))
+                 json.dumps({u"Welche Farbe für Knöpfe?": "Red", "Which toppings?": ["Ham", "Cheese"]}, ensure_ascii=False))
         self.assertEqual(held.read_answer("alpha", b)["answers"]["Which toppings?"], "Ham, Cheese")
         p = held.open_ask("alpha", "permission", {})
         self.cli("answer", "alpha", "--ask", p, "--", "deny: no way")
@@ -93,7 +93,7 @@ class TestAnswer(HookBase):
         self.session()
         a = held.open_ask("alpha", "question", {"questions": QUESTIONS[:1]})
         self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--", "--", "keep", "--json"), 0, self.err)
-        self.assertEqual(held.read_answer("alpha", a), {"answers": {u"어떤 색?": "-- keep --json"}})
+        self.assertEqual(held.read_answer("alpha", a), {"answers": {u"Welche Farbe für Knöpfe?": "-- keep --json"}})
 
     def test_an_answer_to_an_ask_of_a_gone_hook_fails(self):
         self.session()
@@ -156,7 +156,7 @@ class TestAnswer(HookBase):
         self.session()
         a = held.open_ask("alpha", "question", {"questions": QUESTIONS})
         self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--json", "--",
-                                  json.dumps({u"어떤 색?": "Blue"}, ensure_ascii=False)), 1)
+                                  json.dumps({u"Welche Farbe für Knöpfe?": "Blue"}, ensure_ascii=False)), 1)
         self.assertIn("Which toppings?", self.err)
         self.assertIn("every question", self.err)
         self.assertIsNone(held.read_answer("alpha", a))
@@ -166,7 +166,7 @@ class TestAnswer(HookBase):
         a = held.open_ask("alpha", "question", {"questions": QUESTIONS})
         self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--json", "--", json.dumps({"Nope": "x"})), 1)
         self.assertIn("Which toppings?", self.err)
-        for bad in ({u"어떤 색?": None, "Which toppings?": "Ham"}, {u"어떤 색?": "Red", "Which toppings?": ["Ham", None]}):
+        for bad in ({u"Welche Farbe für Knöpfe?": None, "Which toppings?": "Ham"}, {u"Welche Farbe für Knöpfe?": "Red", "Which toppings?": ["Ham", None]}):
             self.assertEqual(self.cli("answer", "alpha", "--ask", a, "--json", "--",
                                       json.dumps(bad, ensure_ascii=False)), 1)
             self.assertIn("null", self.err)
@@ -181,7 +181,7 @@ class TestAnswer(HookBase):
                 asks = held.pending_asks("alpha")
                 if asks:
                     self.cli("answer", "alpha", "--ask", asks[0]["id"], "--json", "--",
-                             json.dumps({u"어떤 색?": "Blue", "Which toppings?": "Cheese, Ham"}, ensure_ascii=False))
+                             json.dumps({u"Welche Farbe für Knöpfe?": "Blue", "Which toppings?": "Cheese, Ham"}, ensure_ascii=False))
                     return
                 time.sleep(0.05)
         t = threading.Thread(target=run)
