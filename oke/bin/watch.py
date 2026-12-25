@@ -207,7 +207,8 @@ def poll(seen, data=None, rows=None, error=None):
             if isinstance(seen.get(name), list) or seen.get(name) == "ready":
                 path = transcript.find(session_id(record, row))
                 middle = not record.get("closed") and transcript.cut_off(path)
-                lines.append(u"%s: exited" % name + (u" in the middle of its work" + _asks(path) if middle else u""))
+                lines.append(u"%s: exited" % name + (
+                    u" in the middle of its work" + _asks(path, u"at") if middle else u""))
             if name in seen:
                 seen[name] = "exited"
             continue
@@ -243,10 +244,12 @@ def poll(seen, data=None, rows=None, error=None):
     return lines
 
 
-def _asks(path):
-    """", asks the user: ..." of what the session at `path` waits on, "" when its transcript does not say."""
-    about = held.about_all(transcript.open_calls(path))
-    return u", asks the user: %s" % about if about else u""
+def _asks(path, what=u"asks the user"):
+    """", asks the user: ..." of what the session at `path` waits on, "" when its transcript does not say. `what`: "at"
+    for one that ended there: it may only have been running a command."""
+    asks = transcript.open_calls(path)
+    about = held.about_waiting(asks) if what == u"asks the user" else held.about_all(asks)
+    return u", %s: %s" % (what, about) if about else u""
 
 
 def start_beating(session, progressed, every=BEAT):
@@ -397,6 +400,18 @@ def _ask_lines(ask):
     return _question_lines(payload.get("questions"))
 
 
+def _refused(path):
+    """The calls the session's person refused and did not allow since, each once, with what they said. Not a plan or a
+    question they sent back: that is an answer, which the session has."""
+    lines = []
+    for r in transcript.refusals(path):
+        if r["allowed_later"] or r["ask"]["kind"] == "question" or r["ask"]["payload"].get("tool_name") == "ExitPlanMode":
+            continue
+        said = u" ".join(r["said"].split())
+        lines.append(held.about(r["ask"]) + (u" (they said: %s)" % said if said else u""))
+    return list(dict.fromkeys(lines))
+
+
 WINDOW_LINES = 20  # of a dialog's window, at most
 
 
@@ -405,7 +420,10 @@ def _left_lines(record, path):
     plugin recommendation) what its window shows."""
     asks = transcript.open_calls(path)
     if asks:
-        return [u"asks the user:"] + [line for a in asks for line in _ask_lines(a)]
+        questions = [a for a in asks if a["kind"] == "question"]
+        asks = questions or asks
+        return [u"asks the user:" if questions or len(asks) == 1 else u"asks the user one of these (the others may be "
+                u"running):"] + [line for a in asks for line in _ask_lines(a)]
     screen = u""
     if record.get("runtime") == "herdr":
         screen = runtime_herdr.read_screen(record.get("pane") or record.get("agent") or record.get("name"))
@@ -475,12 +493,12 @@ def look(name):
         lines.extend(_ask_lines(a))
     if not asks and (status_of(row) or ("",))[0] == "waiting":
         lines.extend(_left_lines(record, path))
-    elif row is None and shown == u"stopped" and not record.get("closed") and transcript.cut_off(path):
+    elif shown == u"stopped" and not record.get("closed") and transcript.cut_off(path):
         lines.append(u"it ended in the middle of its work: `oke resume %s` goes on with it" % name)
-    refused = [r["ask"] for r in transcript.refusals(path) if not r["allowed_later"]]
+    refused = _refused(path)
     if refused:
         lines.append(u"the user refused (not to be done unless they say so):")
-        lines.extend(u"  " + about for about in dict.fromkeys(held.about(a) for a in refused))
+        lines.extend(u"  " + line for line in refused)
     import overlap
     shared = overlap.of(data).get(name)
     if shared:

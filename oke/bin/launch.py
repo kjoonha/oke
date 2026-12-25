@@ -426,9 +426,10 @@ class _Start(object):
         files.write_text_atomic(later, self.prompt)  # the request with OKe's own lines: what is still to be sent
         self.save(final=True, undelivered=True)
         shown = [line.rstrip() for line in screen.splitlines() if line.strip()][-20:]
+        pane = self.record.get("pane") or self.place  # herdr-app's place was only the folder
         return _Kept(u"%s: the request was not delivered. Its window (pane %s) shows this, which is yours to answer:\n"
                      u"%s\nThe session, its worktree and its record are kept. Once the session takes input, send it "
-                     u"%s" % (self.name, self.place, u"\n".join(shown), later))
+                     u"%s" % (self.name, pane, u"\n".join(shown), later))
 
     def failed(self, error, what):
         """The error to raise for a step that failed, once what this start made is undone."""
@@ -503,16 +504,16 @@ STOP_WAIT = 60.0  # seconds a stopped session gets to end before its worktree is
 STOP_POLL = 0.5
 
 
-def stop_and_wait(rt, name):
-    """Stop the session called `name`, if it runs, and wait until it no longer does (STOP_WAIT at most)."""
+def stop_and_wait(rt, name, sid=None):
+    """Stop the session called `name` (or with id `sid`), if it runs, and wait until it no longer does (STOP_WAIT at most)."""
     deadline = time.time() + STOP_WAIT
     try:
-        agent = find_live({"agent": name})
+        agent = find_live({"agent": name, "session": sid})
         if agent is not None:
             rt.close(agent.get("pane_id"))
         while agent is not None and time.time() < deadline:
             time.sleep(STOP_POLL)
-            agent = find_live({"agent": name})
+            agent = find_live({"agent": name, "session": sid})
     except (HerdrError, OSError, ValueError, work.WorkError):
         pass
 
@@ -681,26 +682,39 @@ def resume(name):
         core.unlock(lock)
 
 
-RESUMED = ("agent", "runtime", "cwd", "closed", "undelivered", "adopted")  # what a resume sets of a record
+RESUMED = ("agent", "runtime", "cwd", "closed", "undelivered", "adopted", "pane", "worktree")  # what a resume sets
 
 
 def _resume(name, record, sid, cwd):
-    rt, place = choose_runtime(), None
+    rt, place, opened = choose_runtime(), None, {}
+    # a background session goes on under its own name, which is not OKe's when it was adopted
+    adopted = record.get("adopted") if record.get("runtime") == rt.name == "bg" else None
+    fields = dict(zip(RESUMED, (name, rt.name, cwd, None, None, adopted, None, record.get("worktree"))))
 
     def save(**more):
+        fields.update({k: v for k, v in more.items() if k == "pane"})
         with core.locked("work"):
             data = work.load_work()
             now = data["sessions"].get(name)
             if not isinstance(now, dict):
                 raise work.WorkError("%s was released meanwhile" % name)
-            now.update(dict(zip(RESUMED, (name, rt.name, cwd, None, None, None)), **more))
+            now.update(fields, **more)
             work.save_work(data)
             return now
     try:
-        place = rt.place_for_session({"name": name, "cwd": cwd, "git": bool(record.get("repo"))})
+        tree = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
+        if tree.get("path") and hasattr(rt, "open_worktree") and runtime_herdr.norm_path(
+                tree["path"]) == runtime_herdr.norm_path(cwd):
+            opened = rt.open_worktree(runtime_herdr.main_checkout(cwd) or cwd, cwd, name)
+            place = opened["place"]
+            fields["worktree"] = dict(tree, **{k: opened[k] for k in ("id", "spare", "spare_terminal") if opened.get(k)})
+        else:
+            place = rt.place_for_session({"name": name, "cwd": cwd, "git": bool(record.get("repo"))})
         argv = claude_args(rt, name, cwd, ["--resume", sid])
         prompt = RESUME % time.strftime("%Y-%m-%d %H:%M:%S")
         rt.start(name, place, argv, prompt, lambda: may_trust(rt, place, cwd), save)
+        if record.get("runtime") == "herdr-app":
+            runtime_app.close_bare_shell(record, name)
         return save()
     except runtime_herdr.NotDelivered as e:
         save(undelivered=True)
@@ -712,17 +726,18 @@ def _resume(name, record, sid, cwd):
             data = work.load_work()
             if name in data["sessions"]:  # as it was, but for what the person set meanwhile
                 now = data["sessions"][name]
-                for key in RESUMED + ("pane",):
+                for key in RESUMED:
                     now.pop(key, None)
                     if key in record:
                         now[key] = record[key]
                 work.save_work(data)
-        stop_and_wait(rt, name)
-        if place and rt.name == "herdr":
-            try:
-                rt.close(place)
-            except HerdrError:
-                pass  # stop_and_wait closed it
+        stop_and_wait(rt, name, sid)
+        for end, what in ((getattr(rt, "close", None), (place,)), (getattr(rt, "close_spare", None), (opened.get("spare"), cwd))):
+            if what[0] and rt.name == "herdr":
+                try:
+                    end(*what)
+                except HerdrError:
+                    pass  # stop_and_wait closed it
         raise e if isinstance(e, work.WorkError) else work.WorkError("%s was not resumed: %s" % (name, e))
 
 
@@ -731,16 +746,24 @@ def close(name):
     person."""
     import tidy  # it asks after.py, which imports this
     record = work.get_session(work.load_work(), name)
-    said, closed = _close(name, record)
-    if not closed:
-        return said
+    before, closed = record.get("closed"), False
+    _mark_closed(name, record, True)  # first: the watch may look while it ends, and would call it cut off
+    try:
+        said, closed = _close(name, record)
+    finally:
+        if not closed:
+            _mark_closed(name, record, before)
+    return "\n".join([said] + tidy.after_close(name, record)) if closed else said
+
+
+def _mark_closed(name, record, value):
+    """Whether the session was ended on purpose: the board does not ask to go on with such a one."""
     with core.locked("work"):
         data = work.load_work()
         now = data["sessions"].get(name)
-        if isinstance(now, dict) and now.get("session") == record.get("session"):
-            now["closed"] = True  # ended on purpose: the board does not ask to go on with it
+        if isinstance(now, dict) and now.get("session") == record.get("session") and now.get("closed") != value:
+            now["closed"] = value
             work.save_work(data)
-    return "\n".join([said] + tidy.after_close(name, record))
 
 
 def _close(name, record):
@@ -752,7 +775,9 @@ def _close(name, record):
     if record.get("runtime") == "herdr-app":
         terminal = _app_terminal(record, name, "nothing was closed; try again")
         if terminal is None:
-            return "%s is not running: nothing was closed." % name, True
+            left = runtime_app.close_bare_shell(record, name)
+            return "%s is not running: %s" % (name, "closed the empty shell left of it." if left
+                                              else "nothing was closed."), True
         try:
             runtime_named("herdr-app").close(terminal)
         except HerdrError as e:

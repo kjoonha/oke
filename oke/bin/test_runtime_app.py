@@ -92,7 +92,7 @@ class StartTest(AppBase):
         # claude agents does not list it yet, and it can still be seen, shown and closed
         self.assertEqual([r["state"] for r in board.rows()], ["waiting"])
         self.assertEqual(launch.attach("a"), "")
-        self.assertEqual(launch.close("a"), "closed a.")
+        self.assertIn("closed a.", launch.close("a"))
         self.assertNotIn("t100", self.hc_terminals())
 
     def test_claude_that_ends_at_once_leaves_nothing(self):
@@ -177,6 +177,37 @@ class AdoptTest(AppBase):
         self.fake_app({"t2": {"address": "t2", "state": "live", "labels": {}}})
         self.adopt(terminal="t2")
         self.assertEqual(self.record()["runtime"], "interactive")
+
+
+class BareShellTest(AppBase):
+    """After herdr-core restarts it opens a shell where a session was, with the session's label (seen live)."""
+
+    def shell(self, screen="$ ", **fields):
+        t = self.mine()["t7"]
+        t.update(argv=["/bin/bash"], pid=5, foreground={"argv": ["/bin/bash"], "name": "bash", "pid": 5}, status=None)
+        t.update(fields)
+        self.fake_app({"t7": t}, script=[{"screen": screen}])
+        self.put(cwd="/w")
+
+    def test_the_session_does_not_run_in_it(self):
+        self.shell()
+        self.assertIsNone(runtime_app.of_session(self.record(), "a"))
+        self.shell(status={"app": "claude-code", "state": "done"})  # adopted: started in the shell
+        self.assertEqual(runtime_app.of_session(self.record(), "a"), "t7")
+
+    def test_a_close_takes_an_idle_one_and_leaves_a_used_one(self):
+        self.shell(screen="$ make\nbuilding", foreground={"argv": ["make"], "name": "make", "pid": 9})
+        self.assertEqual(launch.close("a"), "a is not running: nothing was closed.")
+        self.assertIn("t7", self.hc_terminals())
+        self.shell()
+        self.assertEqual(launch.close("a"), "a is not running: closed the empty shell left of it.")
+        self.assertNotIn("t7", self.hc_terminals())
+
+    def test_an_undelivered_start_names_the_terminal(self):
+        self.fake_app(script=[TRUST])
+        with self.assertRaises(work.WorkError) as e:
+            launch.start("a", "r", path=self.git_repo("repo"))
+        self.assertIn("(pane t100)", str(e.exception))
 
 
 if __name__ == "__main__":

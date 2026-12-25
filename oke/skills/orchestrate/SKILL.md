@@ -36,7 +36,7 @@ Both switches start off, and a new user does not know them. When `start` prints 
 > 2. Yes, for every new session too
 > 3. No, I'll answer myself
 >
-> I'll still bring you anything risky you didn't ask for, and the merge.
+> I'll still bring you anything that can't be undone or is dangerous, and the merge.
 
 1: `$OKE switch <name> answer on` for each session just started. 2: that, and `$OKE switch --default answer on`. 3, or no answer: change nothing and do not ask again. When they say yes and a session already waits at its handoff, that is not part of the yes: ask them about the merge then, naming the session. Never turn it on without their yes, and do not offer **ship**.
 
@@ -46,7 +46,7 @@ The user can hand you a session they opened themselves (`/oke:adopt <name>`, typ
 
 ## When a watch line arrives
 
-A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), can start (Starting work), or exited. `asks the user: ...` on a line is a dialog nobody holds: it is the user's, so tell them in one line which session waits and what it asks. `exited in the middle of its work`: it crashed, or its window was closed. With **answer** on, and when the user did not end it themselves, `$OKE resume <name>` goes on with it, once; if it ends again, or its switches are off, tell the user in one line and give them that command.
+A line names a session and what changed: it ended a turn (`idle (turn ended)`), waits on a dialog, has a held popup (`held question <id>` / `held permission <id>`), can start (Starting work), or exited. `asks the user: ...` on a line is a dialog nobody holds: it is the user's, so tell them in one line which session waits and what it asks. `exited in the middle of its work, at: ...`: it crashed, or its window was closed. With **answer** on, `$OKE resume <name>` (it can take minutes: give the command a timeout of 5) goes on with it, once, and you tell the user in one line that you opened it again. When it ends again, when **answer** is off, or when the user said they ended it, only tell them, with that command.
 
 1. Look: `$OKE look <name>` shows its state, its held popups and its last message as it is. Read the user's request (`$OKE_HOME/work/<name>/request.md`, `~/.oke` when OKE_HOME is not set) and, as needed, the session's design and plan in its worktree.
 2. Act, as the user would, within the switches (`look` shows them: **answer** = everything up to the handoff, **ship** = the handoff and what follows).
@@ -83,7 +83,7 @@ A line names a session and what changed: it ended a turn (`idle (turn ended)`), 
 
 `look` may say `same files as <other>: ...`: both sessions changed those files, so the second merge may conflict. Before you make a handoff, know it: hand one off, then have the other take the base branch in and run its tests before its own. Do not stop or change work for it.
 
-Never close a session by yourself: the user may still want something changed in it. When its work is merged, end your report with the offer, in a few words, once for all that are done. On their yes `$OKE close <name>` ends it and removes its merged worktree and branch; it keeps them, and says why, when something in them would be lost: pass that on.
+Never close a session by yourself: the user may still want something changed in it. When its work is merged, end your report with the offer, in a few words, once for all that are done. On their yes `$OKE close <name>` ends it and removes its merged worktree and branch; it keeps them, and says why, when something in them is not merged or would be lost: pass that on.
 
 ## Always the user's
 
@@ -92,8 +92,8 @@ OKe shows the plainest of these to the user by itself: such a dialog is never he
 - A permission to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer.
 
   A shell command that writes outside the worktree (`cp`, `mv`, `tee`, `>`) is yours to judge: allow it when the session's request calls for it. One that would overwrite or move away a file of the user's that is kept nowhere else cannot be undone, and is the user's by the rule below.
-- Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push, `terraform destroy`, dropping a database, and whatever else is dangerous when it goes wrong. Also when OKe did not catch it, and also in what you ask a session to do: never tell one to run such a command unless the user said so.
-- What the user refused. `look` lists it (`the user refused`). Do not allow it, and do not ask the session for it again or for another way to the same end, unless the user says so.
+- Anything that cannot be undone: discard, deleting files never committed, `reset --hard`, a force push, `terraform destroy`, dropping a database, and whatever else would do damage that cannot be put right. Also when the request asks for it: they confirm it as it happens. Also when OKe did not catch it, and also in what you ask a session to do: never tell one to run such a command unless the user said so.
+- What the user refused. `look` lists it (`the user refused`), with their words. Do not allow it, do not ask the session for it again, nor for another way around their no. When their words say what to do instead, that is what they want: go by it.
 - With **ship** off: a push, or opening or merging a PR, through whatever tool (an MCP tool that merges a PR is a merge).
 
 ## Yours to judge

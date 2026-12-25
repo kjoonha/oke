@@ -84,6 +84,14 @@ def about_all(asks):
     return u" / ".join(about(a) for a in asks)[:ABOUT_MAX] or None
 
 
+def about_waiting(asks):
+    """What a session waits on, in one line, None for nothing: its question, else its calls. Of several calls it may be
+    at the dialog of any: the others may be running."""
+    questions = [a for a in asks if a["kind"] == "question"]
+    said = about_all(questions or asks)
+    return u"one of " + said if said and not questions and len(asks) > 1 else said
+
+
 def _stale(ask):
     """An ask no hook waits on: its hook process, or the one that started it, is gone (Esc kills the hook before it
     closes the ask; on Windows `sh bin/oke` stays as python's parent and may be the one killed), or it is older than

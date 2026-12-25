@@ -30,10 +30,10 @@ BLOCK = 1 << 16  # bytes read at a time, from the end
 PEER_SCAN_MAX = 8 << 20  # bytes a search for a peer's message reads back at most: older than that is stale news
 
 
-def backwards(path, limit=None):
+def backwards(path, limit=None, sidechain=False):
     """The transcript's entries (dicts), last first, read from the end of the file in blocks; a line that is no JSON
     and a subagent's (sidechain) entry are skipped. Nothing when it cannot be read. `limit`: stop after reading
-    about that many bytes."""
+    about that many bytes. `sidechain`: `path` is a subagent's own transcript, whose entries are all marked so."""
     if not path:
         return
     try:
@@ -56,23 +56,31 @@ def backwards(path, limit=None):
             lines = (chunk + rest).split(b"\n")
             rest = lines.pop(0)  # maybe the end of a line that started before this block
             for line in reversed(lines):
-                e = _entry(line)
+                e = _entry(line, sidechain)
                 if e is not None:
                     yield e
         if pos == 0:
-            e = _entry(rest)
+            e = _entry(rest, sidechain)
             if e is not None:
                 yield e
 
 
-def _entry(line):
+def _entry(line, sidechain=False):
+    """The entry in `line`, None when it is none or a subagent's. Its message is a dict and its content text or a list,
+    whatever the line says."""
     if not line.strip():
         return None
     try:
         e = json.loads(line.decode("utf-8", "replace"))
     except ValueError:
         return None
-    return e if isinstance(e, dict) and not e.get("isSidechain") else None
+    if not isinstance(e, dict) or e.get("isSidechain") and not sidechain:
+        return None
+    if "message" in e and not isinstance(e["message"], dict):
+        e["message"] = {}
+    if e.get("message") and not isinstance(e["message"].get("content"), (str, list, type(None))):
+        e["message"]["content"] = None
+    return e
 
 
 def _texts(entry):
@@ -226,7 +234,9 @@ def answered(path):
 
 def _blocks(entry, kind):
     content = (entry.get("message") or {}).get("content")
-    return [b for b in content if isinstance(b, dict) and b.get("type") == kind] if isinstance(content, list) else []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == kind
+            and isinstance(b.get("tool_use_id" if kind == "tool_result" else "id"), (str, type(None)))
+            ] if isinstance(content, list) else []
 
 
 def _ask(call):
@@ -248,21 +258,44 @@ def _is_word(entry):
 
 def open_calls(path):
     """The tool calls of the session's last message that have no result, in its order, as held popups (_ask): what a
-    waiting session waits on, or what an ended one was in the middle of."""
+    waiting session waits on (one of them; the others may be running), or what an ended one was in the middle of. For
+    a subagent at a call of its own, that call."""
+    out = []
+    for at, call in _open(path):
+        inside = _open_inside(path, at) if call.get("name") in ("Agent", "Task") else []
+        out.extend(c for c in inside or [call] if c not in out)
+    return [_ask(c) for c in out]
+
+
+def _open(path, sidechain=False):
+    """[(when it was made, the call)] of the last message's calls without a result."""
     out, have, mid = [], set(), None
-    for e in backwards(path, PEER_SCAN_MAX):
+    for e in backwards(path, PEER_SCAN_MAX, sidechain):
         if e.get("type") == "assistant":
             this = (e.get("message") or {}).get("id")
             if mid is not None and this != mid:
                 break
             mid = this
-            out.extend(c for c in reversed(_blocks(e, "tool_use")) if c.get("id") not in have)
+            out.extend((_seconds(e.get("timestamp")), c) for c in reversed(_blocks(e, "tool_use"))
+                       if c.get("id") not in have)
         elif _is_word(e):
             results = _blocks(e, "tool_result")
             if not results:
                 break  # said something since: nothing is open
             have.update(r.get("tool_use_id") for r in results)
-    return [_ask(c) for c in reversed(out)]
+    return out[::-1]
+
+
+def _open_inside(path, since):
+    """The open calls of the session's subagents that wrote after `since` (seconds, or None)."""
+    out = []
+    for sub in sorted(glob.glob(os.path.join(glob.escape(path[:-len(".jsonl")]), "subagents", "*.jsonl"))):
+        try:
+            if since is None or os.path.getmtime(sub) >= since:
+                out.extend(c for _, c in _open(sub, sidechain=True))
+        except OSError:
+            pass
+    return out
 
 
 # how Claude Code tells the session that its person refused a call (seen live, 2.1.358); a refusal of auto mode's own
@@ -279,6 +312,16 @@ def _refusal(result):
     if not result.get("is_error") or not isinstance(content, str) or not content.startswith(REFUSED):
         return None
     return content.partition(REFUSED_WORDS)[2].strip()
+
+
+def _same(one, other):
+    """Whether two calls ask for the same thing: Claude words a command's description anew each time."""
+    def bare(ask):
+        payload = dict(ask["payload"])
+        if isinstance(payload.get("tool_input"), dict):
+            payload["tool_input"] = {k: v for k, v in payload["tool_input"].items() if k != "description"}
+        return ask["kind"], payload
+    return bare(one) == bare(other)
 
 
 def refusals(path):
@@ -299,7 +342,7 @@ def refusals(path):
                         out.append({"at": _seconds(e.get("timestamp")), "ask": ask, "said": said, "allowed_later": False})
                     elif ask and not r.get("is_error"):
                         for was in out:
-                            was["allowed_later"] = was["allowed_later"] or was["ask"] == ask
+                            was["allowed_later"] = was["allowed_later"] or _same(was["ask"], ask)
     except (OSError, TypeError):
         return []
     return out
@@ -307,10 +350,10 @@ def refusals(path):
 
 def cut_off(path):
     """Whether the session's transcript ends in the middle of a turn: at a call without a result, or at a message or
-    a result it has not answered. Not at what its person interrupted or refused."""
+    a result it has not answered, or at an API error. Not at what its person interrupted or refused."""
     for e in backwards(path, PEER_SCAN_MAX):
         if e.get("type") == "assistant":
-            return bool(open_calls(path))
+            return e.get("isApiErrorMessage") is True or bool(_open(path))
         if _is_word(e):
             return not _interruption(e) and all(_refusal(r) is None for r in _blocks(e, "tool_result"))
     return False

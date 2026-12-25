@@ -113,12 +113,12 @@ async function findPython($: any): Promise<string | null> {
 }
 
 /** Run `oke.py <args>`, `stdin` on its standard input: its exit code, stdout and stderr. */
-async function okeRun($: any, args: string[], stdin?: string): Promise<{ ok: boolean, stdout: string, err: string }> {
+async function okeRun($: any, args: string[], stdin?: string, timeoutMs = 120_000): Promise<{ ok: boolean, stdout: string, err: string }> {
   const py = await findPython($)
   if (!py) return { ok: false, stdout: '', err: 'no python' }
   try {
     const r = await $.process.run([py, `${$.plugin.root}/bin/oke.py`.replace(/\\/g, '/'), ...args],
-      { timeoutMs: 120_000, ...(stdin === undefined ? {} : { stdin }) })
+      { timeoutMs, ...(stdin === undefined ? {} : { stdin }) })
     return { ok: r.exitCode === 0, stdout: String(r.stdout ?? ''), err: String(r.stderr ?? '').trim().replace(/^oke: /, '') }
   } catch (e) {
     return { ok: false, stdout: '', err: String(e) }
@@ -237,7 +237,8 @@ async function lookAfter($: any): Promise<void> {
 
 /** Run an oke command from a button, then look again; a failure goes to a toast. */
 async function act($: any, args: string[]): Promise<string> {
-  const r = await okeRun($, args)
+  // a resume waits until the session took its prompt, minutes on a slow start; cut off, it could not undo itself
+  const r = await okeRun($, args, undefined, args[0] === 'resume' ? 480_000 : undefined)
   if (!r.ok) $.ui.toast(`OKe: ${r.err || `oke ${args[0]} failed`}`, { timeoutMs: TOAST_MS })
   await lookAfter($)
   return r.stdout.trim()
@@ -545,7 +546,7 @@ export const register: Register = on => {
       const waited = row.waiting_since !== null
         ? <Box marginLeft={1} flexShrink={0}>{ink(T.dim, ago(row.waiting_since, now), { dimColor: T.inverse })}</Box> : ''
       const buttons = [
-        row.diff ? (
+        row.diff && !(row.cut_off && !isOpen) ? (  // resume takes its room
           <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} {...bare} onPress={() => void openDiff($, row.name)}>{face('diff')}</Button></Box>
         ) : '',
         row.group === 'needs_you' && row.state !== 'queued' && !isOpen ? <Box key="go" marginLeft={1} flexShrink={0}>{go(row, 'go')}</Box> : '',
@@ -596,7 +597,7 @@ export const register: Register = on => {
               {row.state === 'waiting' && row.waiting_for
                 ? ink(T.wait, `waiting (${row.waiting_for})`, { bold: T.inverse }) : ''}
               {row.message ? ink(T.ink, row.message, { wrap: 'wrap' }) : ''}
-              {row.asks?.length ? ink(T.wait, `asks: ${row.asks.join(' / ')}`, { wrap: 'wrap' }) : ''}
+              {row.asks?.length ? ink(T.wait, `${row.cut_off ? 'was at' : 'asks'}: ${row.asks.join(' / ')}`, { wrap: 'wrap' }) : ''}
               {row.held ? ink(T.wait, `held: ${row.held}`, { wrap: 'truncate-end' }) : ''}
               {said ? ink(T.accent, said, { wrap: 'truncate-end' }) : ''}
               {row.usage ? ink(T.dim, `${tokens(row.usage.out)} tokens written, ${tokens(row.usage.in)} read (+${

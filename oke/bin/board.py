@@ -119,13 +119,20 @@ def _still_open(record, name):
         return True
 
 
+def _asks(left, cut_off, status):
+    """What the row says the session waits on, or was at when it was cut off: one line each."""
+    if cut_off:
+        return [held.about(a) for a in left]
+    return [held.about_waiting(left)] if left and status == "waiting" else []
+
+
 def _line(undelivered, cut_off, asks, message):
     """The session in one line."""
     if undelivered:
         return u"request not delivered"
     if cut_off:
         return u"ended in the middle of its work"
-    return u"? %s" % _held_line(asks[0]) if asks else core.last_line(message)[:LINE_MAX]
+    return u"? %s" % held.about_waiting(asks)[:LINE_MAX] if asks else core.last_line(message)[:LINE_MAX]
 
 
 def _row(data, name, rows, overlaps):
@@ -158,8 +165,8 @@ def _row(data, name, rows, overlaps):
     if undelivered and status != "stopped":
         group = "needs_you"
     return {"name": name, "state": status, "group": group, "waiting_for": waiting, "message": message,
-            "line": _line(undelivered, cut_off, status == "waiting" and left, message), "asks": [
-                held.about(a) for a in left] if cut_off or status == "waiting" else [], "cut_off": cut_off, "held": _held_line(asks[0]) if asks else None,
+            "line": _line(undelivered, cut_off, status == "waiting" and left, message), "asks": _asks(left, cut_off, status),
+            "cut_off": cut_off, "held": _held_line(asks[0]) if asks else None,
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
             "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
@@ -258,7 +265,7 @@ def _row_text(r):
                                                   extra))
     if r.get("cut_off"):
         out.append(u"    ended in the middle of its work: oke resume %s" % r["name"])
-    out.extend(u"    asks you: " + about for about in r.get("asks") or ())
+    out.extend(u"    %s: %s" % (u"was at" if r.get("cut_off") else u"asks you", about) for about in r.get("asks") or ())
     if r["overlaps"]:
         out.append(u"    " + overlap.line(r["overlaps"]))
     if r["usage"]:

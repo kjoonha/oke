@@ -111,6 +111,15 @@ class TestBgRuntime(BgBase):
         self.rt.start("fix-b", self.repo, argv, "go on", trusted=lambda: False)
         self.assertEqual([a for a in self.argv() if a[0] == "--bg"], [["--bg", "--resume", "s-9", "--", "go on"]])
 
+    def test_a_resume_finds_the_session_by_its_id_and_not_a_row_from_before(self):
+        # an adopted session has a name of its own in Claude Code; its row says failed until it runs again
+        kept = dict(ROWS[2], name="My task", id="b1", sessionId="s-9", state="failed")
+        self.fake({"--bg": [OUT(u"backgrounded \u00b7 b1 \u00b7 My task")], "agents --json": [
+            OUT(json.dumps([kept])), OUT(json.dumps([kept])), OUT(json.dumps([dict(kept, state="working")]))]})
+        got = self.rt.start("mine", self.repo, ["--resume", "s-9", "--name", "mine"], "go on", trusted=lambda: False)
+        self.assertEqual(got["pane_id"], "b1")
+        self.assertEqual([a for a in self.argv() if a[0] == "rm"], [])
+
     def test_a_resume_of_a_job_no_longer_listed_takes_the_options(self):
         alive = dict(ROWS[0], name="fix-b", id="b1", sessionId="s-9")
         argv = ["--resume", "s-9", "--name", "fix-b", "--settings", "f"]

@@ -1036,6 +1036,8 @@ test('a session that ended in the middle has resume where a running one has go; 
   const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ key: 'go-alpha' })).toBeFalsy()
   expect((await ui.find({ key: 'go-beta' }))?.text).toMatch(/go/)
+  await ui.press({ key: 'open-alpha' })
+  expect(await textsOf(ui)).toContain('was at: Bash: rm x')
   await ui.press({ key: 'resume-alpha' })
   expect(okeArgs(runs)).toContain('resume alpha')
   await ui.press({ key: 'open-beta' })

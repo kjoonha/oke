@@ -602,6 +602,10 @@ class TestWhatItWaitsOn(WatchBase):
         self.cli("look", "a")
         self.assertIn("asks the user:\n  Q: Coffee?\n    - yes\n", self.out)
 
+    def test_of_several_calls_only_one_may_be_what_it_asks(self):
+        self.waits(call("t1", command="sleep 9"), call("t2", command="rm x"))
+        self.assertIn("asks the user: one of Bash: sleep 9 / Bash: rm x", watch.poll({})[0])
+
     def test_a_held_popup_is_not_named_twice(self):
         self.waits(self.PUSH)
         held.open_ask("a", "permission", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
@@ -626,11 +630,26 @@ class TestWhatItWaitsOn(WatchBase):
     def test_an_exit_in_the_middle_says_so(self):
         self.session("a")
         self.fake_agents([])
-        for entries, want in (([self.PUSH], "a: exited in the middle of its work, asks the user: Bash: git push --force"),
+        for entries, want in (([self.PUSH], "a: exited in the middle of its work, at: Bash: git push --force"),
                               ([typed("go")], "a: exited in the middle of its work"),
                               ([assistant("m", text("Done."))], "a: exited")):
             self.transcript("s-a", entries)
             self.assertEqual(watch.poll({"a": [["busy", None], [], None]}), [want])
+
+    def test_look_at_a_background_session_that_was_cut_off_says_how_to_go_on(self):
+        self.session("a")
+        self.transcript("s-a", [self.PUSH])
+        self.fake_agents([row("a", "s-a", "stopped")])  # claude lists it on
+        self.cli("look", "a")
+        self.assertIn("oke resume a", self.out)
+
+    def test_look_gives_the_words_of_a_refusal_and_leaves_out_a_plan_sent_back(self):
+        words = REFUSED + "To tell you how to proceed, the user said:\nuse a constant"
+        self.waits(call("t1", "Edit", file_path="a.py"), result("t1", words, True),
+                   call("t2", "ExitPlanMode", plan="x"), result("t2", words, True),
+                   call("t3", "AskUserQuestion", questions=[{"question": "Which?"}]), result("t3", words, True))
+        self.cli("look", "a")
+        self.assertIn("unless they say so):\n  Edit: a.py (they said: use a constant)\nlast", self.out)
 
     def test_look_says_how_to_go_to_a_tab(self):
         for runtime, tab in (("herdr", "herdr tab"), ("herdr-app", "herdr-app tab")):

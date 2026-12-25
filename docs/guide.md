@@ -76,7 +76,7 @@ Once a session's work is merged into the branch it started from, closing it also
 
 ### A session that ended in the middle
 
-A crash, a restart of herdr or of the computer can end a session in the middle of its work. The board keeps it under **NEEDS YOU**, with `ended in the middle of its work`. **resume** there, or `oke resume <name>`, opens the same session again in its worktree, with its conversation, and tells it to go on. What it was waiting to ask, it asks again. It opens where you run it: a herdr or herdr-app tab, or the background. A session you or the orchestrator closed is not listed there, and can be resumed too, as long as its worktree is there. An adopted session of a plain terminal is resumed in that terminal (`claude --resume`).
+A crash, a restart of herdr or of the computer can end a session in the middle of its work. The board keeps it under **NEEDS YOU**, with `ended in the middle of its work`. **resume** there, or `oke resume <name>`, opens the same session again in its worktree, with its conversation, and tells it to go on. What it was waiting to ask, it asks again. It opens where you run it: a herdr or herdr-app tab, or the background. One closed with `oke close` is not listed there, and can be resumed too, as long as its worktree is there. An adopted session of a plain terminal is resumed in that terminal (`claude --resume`).
 
 ### One after another
 
@@ -135,7 +135,7 @@ What you say in words goes before the switches. With both on, "if you make a cho
 With a switch on, the orchestrator decides what it answers itself and what it brings to you. Its instructions say that these are yours, whatever the switches say:
 
 - a permission request to read or change a file outside the session's worktree with a file tool, to delete there, or to install for the whole computer,
-- anything that cannot be undone or is dangerous (discard, deleting files never committed, `reset --hard`, a force push, destroying a server or a database),
+- anything that cannot be undone, or whose damage cannot be put right (discard, deleting files never committed, `reset --hard`, a force push, destroying a server or a database),
 - with auto-ship off, a push and opening or merging a PR.
 
 **What the orchestrator judges.** Everything else that acts outside the worktree: a deploy, an upload, a remote shell, a connected (MCP) tool, a shell command that writes outside (`cp`, `mv`, `tee`, `>`). What your request or the plan you approved calls for goes ahead. An ordinary step that changes nothing outside does too. What you did not ask for, or what it cannot tell, comes to you.
@@ -158,7 +158,7 @@ How it works: a session with a switch on holds its popup or permission dialog fo
 12-20 14:02  permission  Bash: npm install csv-stringify -> allow
 12-20 14:10  question    Which CSV encoding? -> UTF-8 with BOM
 12-20 14:25  message     Approach A or B? -> Go with A.
-12-20 14:31  permission  Bash: git push --force -> left to you
+12-20 14:31  permission  Bash: terraform destroy -> left to you
 12-20 14:33  permission  Bash: git push --force -> you refused it: not on this branch
 ```
 
@@ -182,7 +182,7 @@ A session released before this existed shows only its popup answers.
 - **FOR THE ORCHESTRATOR**: the session waits, but a switch is on and the orchestrator watches, so it is the orchestrator's turn: a popup held for it, or a finished turn it will reply to.
 - **WORKING**: the session is busy and no popup is held for it. A session whose state cannot be told (the running sessions cannot be listed) is here too.
 - **WAITING FOR ANOTHER**: the session has not started yet; it does once another's work is merged ([One after another](#one-after-another)).
-- **DONE**: the session is not running, and it was closed or had finished its turn. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
+- **DONE**: the session is not running, and it was closed with `oke close` or had finished its turn. These are hidden: **show 2 closed** at the bottom shows them, **hide closed** hides them again.
 
 Each session is one line: its switches (**answer**, **ship**, or **yours** when both are off), its last line or the popup it holds (a permission says what it would run, such as `? Bash: npm install csv-stringify`), and its buttons: **diff** when it has one, **go** on a session that needs you (**resume** on one that ended in the middle), and **>** to open it. A line under **NEEDS YOU** also shows, before its buttons, how long the session has been waiting for you (`12m`, `2h`). A second line gives the orchestrator's last word to it and how long ago.
 

@@ -530,6 +530,11 @@ class TestAsksAndCutOff(BoardBase):
         self.assertTrue(self.one("cut")["cut_off"])
         said = board.text(board.board())
         self.assertIn("ended in the middle of its work: oke resume cut", said)
+        self.assertIn("    was at: Bash: git push --force", said)
+        self.assertEqual(board._line(False, False, [{"kind": "permission", "payload": {
+            "tool_name": "Bash", "tool_input": {"command": c}}} for c in ("sleep 9", "rm x")], ""),
+            "? one of Bash: sleep 9 / Bash: rm x")
+        self.assertNotIn("asks you", said)
         self.assertIn("closed: done", said)
 
     def test_not_one_that_was_closed(self):

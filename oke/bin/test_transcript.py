@@ -286,12 +286,33 @@ class TestCalls(TranscriptBase):
         path = self.write("s-1", again + [result("t2")])
         self.assertEqual([r["allowed_later"] for r in transcript.refusals(path)], [True])
 
+    def test_the_same_command_under_another_description_is_the_same_call(self):
+        path = self.write("s-1", [call("t1", command="npm publish", description="Publish"), result("t1", REFUSED + STOP, True),
+                                  call("t2", command="npm publish", description="Publish it"), result("t2")])
+        self.assertEqual([r["allowed_later"] for r in transcript.refusals(path)], [True])
+
+    def test_a_subagents_dialog_is_what_the_subagent_asks(self):
+        path = self.write("s-1", [call("t1", "Agent", prompt="long")])
+        folder = os.path.join(path[:-len(".jsonl")], "subagents")
+        os.makedirs(folder)
+        with io.open(os.path.join(folder, "agent-1.jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(dict(call("s1", command="rm x"), isSidechain=True)))
+        self.assertEqual([c["payload"]["tool_input"] for c in transcript.open_calls(path)], [{"command": "rm x"}])
+
+    def test_entries_of_an_odd_shape_are_passed_over(self):
+        for odd in ({"message": "x"}, {"message": []}, {"message": {"content": 3}},
+                    {"message": {"content": [{"type": "tool_result", "tool_use_id": []}, {"type": "tool_use", "id": {}}]}}):
+            for kind in ("user", "assistant"):
+                path = self.write("s-1", [call("t1", command="ls"), dict(odd, type=kind)])
+                transcript.open_calls(path), transcript.cut_off(path), transcript.refusals(path)
+
     def test_cut_off(self):
         exit_typed = typed("<command-name>/exit</command-name>")
         for entries, want in (
                 ([typed("go"), assistant("m", text("Done."))], False),
                 ([typed("go"), assistant("m", text("Done.")), exit_typed], False),
                 ([typed("go")], True),
+                ([typed("go"), assistant("m", text("API Error: 529"), isApiErrorMessage=True)], True),
                 ([typed("go"), call("t1", command="ls")], True),
                 ([typed("go"), call("t1", command="ls"), result("t1")], True),
                 ([assistant("m", text("Done.")), peer("oke-orchestrator", "go on")], True),

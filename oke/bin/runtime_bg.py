@@ -18,6 +18,7 @@ from runtime_herdr import HerdrError, checkout_of, git_worktree_add
 
 CLAUDE_TIMEOUT = 120  # seconds
 START_POLLS = 30      # seconds a new session gets to show up in `claude agents`
+STALE_POLLS = 5
 STARTED = re.compile(r"backgrounded\W+(\w+)")  # `claude --bg` names the short id of what it started
 # bg state -> herdr agent_status. failed, stopped and unknown states count as gone.
 STATUS = {"working": "working", "blocked": "blocked", "done": "idle"}
@@ -146,21 +147,25 @@ class BgRuntime(object):
         if "--name" in argv:  # --bg is given the name below
             i = argv.index("--name")
             del argv[i:i + 2]
-        argv = ["--name", name] + without_bypass(argv)
+        argv, kept = ["--name", name] + without_bypass(argv), False
         if "--resume" in argv:
             sid = argv[argv.index("--resume") + 1]
             if any(r.get("sessionId") == sid for r in self.rows()):
-                argv = ["--resume", sid]  # it kept its options; given any, claude starts a copy instead (seen live)
+                argv, kept = ["--resume", sid], True  # it kept its options; given any, claude starts a copy instead (seen live)
         try:
             said = STARTED.search(run_claude(["--bg"] + argv + ["--", prompt], cwd=place))
             registered()
-            for _ in range(START_POLLS):
+            job = said.group(1) if said else None
+            for n in range(START_POLLS):
                 rows = self.rows()
                 for row in rows:
-                    if row.get("name") == name and status_of(row):
+                    # by its id too: a session that was adopted has another name in Claude Code
+                    if (row.get("name") == name or job and row.get("id") == job) and status_of(row):
                         return as_agent(row)
-                if said and any(r.get("id") == said.group(1) and r.get("state") == "failed" for r in rows):
-                    raise HerdrError("agent_not_ready", self.failure(said.group(1)))
+                # a resumed one's row may still say how it ended before
+                if n >= (STALE_POLLS if kept else 0) and job and any(
+                        r.get("id") == job and r.get("state") == "failed" for r in rows):
+                    raise HerdrError("agent_not_ready", self.failure(job))
                 time.sleep(1)
             raise HerdrError("agent_not_ready", "%s did not show up in claude agents" % name)
         except HerdrError as e:

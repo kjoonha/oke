@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import unittest
+from unittest import mock
 
 import core
 import launch
@@ -1580,6 +1581,31 @@ class TestResume(LaunchBase):
         shutil.rmtree(self.rec["worktree"]["path"])
         self.refused("is gone")
 
+    def test_an_adopted_background_session_stays_known_by_its_id(self):
+        self.edit(runtime="bg", adopted=True)
+        self.rt.name = "bg"
+        launch.resume("a")
+        self.assertTrue(work.load_work()["sessions"]["a"]["adopted"])
+
+    def test_a_pane_it_had_is_forgotten_and_the_new_one_kept(self):
+        self.edit(pane="old")
+        launch.resume("a")
+        self.assertIsNone(work.load_work()["sessions"]["a"].get("pane"))
+        start = self.rt.start
+
+        def with_pane(name, place, argv, prompt, trusted, registered=lambda: None):
+            registered(pane="new")
+        self.rt.start = with_pane
+        launch.resume("a")
+        self.assertEqual(work.load_work()["sessions"]["a"]["pane"], "new")
+        self.rt.start = start
+
+    def test_a_shell_opened_for_its_worktree_is_noted(self):
+        self.rt.open_worktree = lambda main, path, label: {"id": "w9", "place": "p9", "spare": "p8", "spare_terminal": "t8"}
+        launch.resume("a")
+        tree = work.load_work()["sessions"]["a"]["worktree"]
+        self.assertEqual((self.rt.started()[2], tree["id"], tree["spare"], tree["branch"]), ("p9", "w9", "p8", "oke/a"))
+
     def test_a_dialog_in_the_way_keeps_it_and_says_so(self):
         def stuck(name, place, argv, prompt, trusted, registered=lambda: None):
             registered()
@@ -1615,6 +1641,19 @@ class TestCloseMarks(LaunchBase):
         self.assertIsNone(work.load_work()["sessions"]["a"]["closed"])
         launch.close("a")
         self.assertTrue(work.load_work()["sessions"]["a"]["closed"])
+
+    def test_it_is_marked_before_it_ends_and_not_when_it_could_not_be_closed(self):
+        # the watch may look in between, and would report a session that was cut off
+        launch.start("a", "r", path=self.git_repo("r"))
+        seen = []
+
+        def end(name, record):
+            seen.append(work.load_work()["sessions"]["a"]["closed"])
+            raise work.WorkError("herdr cannot be asked")
+        with mock.patch("launch._close", end), self.assertRaises(work.WorkError):
+            launch.close("a")
+        self.assertEqual(seen, [True])
+        self.assertIsNone(work.load_work()["sessions"]["a"]["closed"])
 
 
 class TestNoCommit(LaunchBase):
