@@ -1,9 +1,10 @@
 # OKe: a first run that shows what OKe does, and an orchestrator trusted to judge
 
-Date: 2026-12-25. Status: revised, for the user's approval. The user asked for this design after an audit, then decided:
+Date: 2026-12-25. Status: approved 2026-12-25. The user asked for this design after an audit, then decided:
 **while a switch is on, what comes to the user is the orchestrator's judgment**, not more rules in code. They declined
 sending every script named deploy, publish or release, and every connected (MCP) tool, to the user. They added the
-cleanup, the GitHub page and the drill guide (3 to 5). The other calls are proposals *(mine)* until approved.
+cleanup, the GitHub page and the drill guide (3 to 5). With the approval they asked that nothing but `README.ko.md` stays
+in Korean.
 
 ## Why
 
@@ -131,8 +132,9 @@ These are live as soon as they are made, so they wait for the approval of this d
 
 ## 5. The drill guide
 
-- `drill/README.md` becomes English and the Korean moves to `drill/README.ko.md`, linked to each other as the main
-  README is.
+- `drill/README.md` becomes English, with no Korean copy.
+- Every other Korean text becomes English too: the drill's prompts, test data, old specs, plans and reports. The Korean
+  guide goes, and `README.ko.md` links to the English one. Test data stays outside ASCII, so UTF-8 is still tested.
 - It says "parts 1 to 6" clearly at the top, what each costs, and which one to run first (`--parts 5,6`).
 - `CONTRIBUTING.md`, short: how to run the three test suites, and when a change needs the drill.
 
@@ -148,7 +150,7 @@ These are live as soon as they are made, so they wait for the approval of this d
 - **Cleanup:** the 510 unit, 85 drill and 73 board tests pass before and after each step.
 
 The drill needs a Claude login and uses the user's plan, so it runs only with their yes. Docs change with the code, in
-English and Korean.
+English, and `README.ko.md` with `README.md`.
 
 ## Risks
 
