@@ -243,6 +243,28 @@ class TestHeader(BoardBase):
         self.session("beta", entries=[])
         self.assertEqual(self.cli("leave", "beta"), 1)
 
+    def test_the_text_groups_sessions_as_the_pane_does(self):
+        rows = [dict(self.text_row(n), group=g) for n, g in (("a", "working"), ("b", "needs_you"), ("c", "done"),
+                                                              ("d", "queued"), ("e", "working"))]
+        said = board.text({"header": self.text_header(), "rows": rows}).splitlines()
+        self.assertEqual([l.split("  ")[0] for l in said[1:] if l],
+                         ["NEEDS YOU", "b", "WORKING", "a", "e", "WAITING FOR ANOTHER", "d", "closed: c"])
+        with io.open(os.path.join(os.path.dirname(board.__file__), "..", "hooks", "board.tsx"), encoding="utf-8") as f:
+            pane = f.read()
+        self.assertEqual(re.findall(r"\['(\w+)', '([A-Z ]+)'\]", pane)[:-1], list(board.HEADINGS))  # but for DONE
+
+    def test_an_empty_board_says_what_to_type(self):
+        said = board.text({"header": self.text_header(), "rows": []})
+        self.assertIn("/oke:orchestrate", said)
+        self.assertIn("/oke:adopt <name>", said)
+
+    def text_header(self):
+        return {"orchestrator": "none", "watching": False, "defaults": {"answer": False, "ship": False}}
+
+    def text_row(self, name):
+        return {"name": name, "state": "idle", "waiting_for": None, "waiting_since": None, "held": None, "answer": False,
+                "ship": False, "orchestrator_said": None, "overlaps": [], "usage": None, "memo": None, "message": u""}
+
     def test_the_text_names_closed_sessions_in_one_line(self):
         self.session("alpha", "busy")
         self.session("beta", None)

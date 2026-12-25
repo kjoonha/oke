@@ -1,10 +1,8 @@
 import json
 import os
-import shutil
 import unittest
 from unittest import mock
 
-import core
 import doctor
 import watch
 import work
