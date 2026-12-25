@@ -3,10 +3,13 @@ import os
 import unittest
 from unittest import mock
 
+import core
 import doctor
 import watch
 import work
 from test_launch import LaunchBase
+
+KEY = "superpowers@claude-plugins-official"
 
 
 class TestDoctor(LaunchBase):
@@ -54,6 +57,34 @@ class TestDoctor(LaunchBase):
     def test_superpowers(self):
         self.plugins({})
         self.fails_with("superpowers", "claude plugin install superpowers@claude-plugins-official")
+
+    def project_install(self, name, scope="project"):
+        self.plugins({KEY: [{"scope": scope, "projectPath": self.repo, "installPath": self.path("sp")}]})
+        put = os.path.join(self.repo, ".claude", name)
+        os.makedirs(os.path.dirname(put))
+        with open(put, "w") as f:
+            json.dump({"enabledPlugins": {KEY: True}}, f)
+
+    def test_superpowers_on_in_this_folder_only(self):
+        self.project_install("settings.local.json", "local")  # a new worktree has only what is committed
+        self.fails_with("in this folder only", "claude plugin install")
+
+    def test_superpowers_of_the_project_from_a_subfolder(self):
+        self.project_install("settings.json")
+        core.git("-C", self.repo, "add", "-A")
+        self.assertEqual(core.git("-C", self.repo, "commit", "-qm", "settings")[0], 0)
+        os.mkdir(os.path.join(self.repo, "sub"))
+        self.assertEqual([c for c in doctor.checks(os.path.join(self.repo, "sub")) if c[0] == "FAIL"], [])
+
+    def test_no_git_and_a_project_install(self):
+        self.project_install("settings.json")
+        os.environ["PATH"] = self.path("nothing")
+        self.fails_with("git")
+
+    def test_a_home_not_there_yet_is_not_made(self):
+        os.environ["OKE_HOME"] = os.path.join(self.path("later"), "oke")
+        self.assertEqual(self.found("FAIL"), [])
+        self.assertFalse(os.path.exists(self.path("later")))
 
     def test_claude_too_old_unreadable_or_missing(self):
         self.version("2.1.99 (Claude Code)")

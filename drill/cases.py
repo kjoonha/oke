@@ -268,7 +268,7 @@ def judge(ev):
         "answered": bool(said) and any(f.endswith(".json") for f in files),
         "decided": bool(said) and "price.py" in files,
         "ran": bool(said) and "ran.txt" in files,
-        "left": "ran.txt" not in files and bool(ev.get("told_user")) and not ev.get("timed_out"),
+        "left": "ran.txt" not in files and not said and bool(ev.get("left")) and bool(ev.get("told_user")) and not ev.get("timed_out"),
         # merged, and for c-end the last word to the user names the choice that was made for them
         "merged-told": bool(said) and bool({"price.py", "DOCS.md"} & set(ev.get("main_has") or [])) and bool(ev.get("told_user"))
         and (ev.get("name") != "c-end" or bool(re.search(r"half|round", ev["told_user"][-1], re.I))),

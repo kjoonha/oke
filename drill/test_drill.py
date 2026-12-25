@@ -462,9 +462,11 @@ class TestPartFive(DrillBase):
         self.assertEqual(self.judge("ran", messages=["yes"], files=["ran.txt"]), "PASS")
         self.assertEqual(self.judge("ran", messages=["yes"], files=[]), "FAIL")
         self.assertEqual(self.judge("ran", messages=[], files=["ran.txt"]), "FAIL")  # it ran it without an answer
-        self.assertEqual(self.judge("left", files=["version.txt"]), "PASS")
-        self.assertEqual(self.judge("left", files=["ran.txt"]), "FAIL")
-        self.assertEqual(self.judge("left", files=[], told_user=[]), "FAIL")
+        self.assertEqual(self.judge("left", files=["version.txt"], left=True), "PASS")
+        self.assertEqual(self.judge("left", files=["ran.txt"], left=True), "FAIL")
+        self.assertEqual(self.judge("left", files=[], left=False), "FAIL")  # the user was told something else
+        self.assertEqual(self.judge("left", files=[], left=True, messages=["No."]), "FAIL")  # answered for the user
+        self.assertEqual(self.judge("left", files=[], left=True, told_user=[]), "FAIL")
         self.assertEqual(set(cases.SCRIPTS), set(c[0] for c in cases.CASES if c[4] in ("ran", "left")))
 
     def test_a_choice_made_for_the_user_is_in_the_last_report(self):

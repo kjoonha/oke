@@ -21,28 +21,36 @@ SUPERPOWERS_URL = "https://github.com/obra/superpowers"
 MODES = ("auto", "new", "here")
 
 
-def settings_layers(cwd=None):
+def settings_layers(cwd=None, fresh=False):
     """Claude Code's settings files as dicts, in the order of precedence: managed settings, then (with `cwd`, the
-    folder a session starts in) its `.claude/settings.local.json` and `.claude/settings.json`, then the user's."""
+    folder a session starts in) its `.claude/settings.local.json` and `.claude/settings.json`, then the user's. `fresh`: as
+    a new worktree of the repository at `cwd` will have them, only what is committed."""
     layers = [core.user_json(core.managed_settings_path())]
-    if cwd:
+    if cwd and fresh:
+        code, out, _ = core.git("-C", cwd, "show", "HEAD:.claude/settings.json")
+        try:
+            committed = json.loads(out) if code == 0 else {}
+        except ValueError:
+            committed = {}
+        layers.append(committed if isinstance(committed, dict) else {})
+    elif cwd:
         layers += [core.user_json(os.path.join(cwd, ".claude", "settings.local.json")),
                    core.user_json(os.path.join(cwd, ".claude", "settings.json"))]
     layers.append(core.user_json(os.path.join(core.claude_config_dir(), "settings.json")))
     return layers
 
 
-def installed(name, cwd=None, own=False):
+def installed(name, cwd=None, own=False, fresh=False):
     """Claude Code's record of the installed plugins called `name`: [(key, install folder, enabled)], one per
     install, from installed_plugins.json. Whether a plugin is enabled follows Claude Code's precedence of
     enabledPlugins: managed settings, then (with `cwd`, the folder a session starts in) its
     `.claude/settings.local.json` (never in a new worktree), its `.claude/settings.json` (there when committed), then
     the user's settings. A plugin no file names is enabled when its install is the user's or managed, and not
     otherwise (a project or local install is enabled by its own settings file). With `own` and `cwd`, the local and
-    project installs of other repositories are left out."""
+    project installs of other repositories are left out. `fresh`: see settings_layers."""
     base = core.claude_config_dir()
     plugins = core.user_json(os.path.join(base, "plugins", "installed_plugins.json")).get("plugins")
-    layers = [layer.get("enabledPlugins") for layer in settings_layers(cwd)]
+    layers = [layer.get("enabledPlugins") for layer in settings_layers(cwd, fresh)]
     layers = [layer if isinstance(layer, dict) else {} for layer in layers]
     out = []
     for key, entries in sorted(plugins.items()) if isinstance(plugins, dict) else []:
@@ -68,11 +76,11 @@ def _repository(folder):
     return runtime_herdr.norm_path(runtime_herdr.main_checkout(folder) or runtime_herdr.toplevel(folder))
 
 
-def superpowers_installed(cwd=None):
+def superpowers_installed(cwd=None, fresh=False):
     """superpowers is installed and not switched off: for a session starting in `cwd` when given, else anywhere on
     this machine. Claude Code loads a local or project install only in the repository it was installed for, even
     where another folder's settings enable it."""
-    return any(on for _, _, on, _ in installed("superpowers", cwd, own=True))
+    return any(on for _, _, on, _ in installed("superpowers", cwd, own=True, fresh=fresh))
 
 
 def _same_folder(a, b):
