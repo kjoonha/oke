@@ -203,6 +203,12 @@ class BareShellTest(AppBase):
         self.assertEqual(launch.close("a"), "a is not running: closed the empty shell left of it.")
         self.assertNotIn("t7", self.hc_terminals())
 
+    def test_the_shell_of_an_adopted_session_is_the_users(self):
+        self.shell()
+        self.put(cwd="/w", adopted=True)
+        launch.close("a")
+        self.assertIn("t7", self.hc_terminals())
+
     def test_an_undelivered_start_names_the_terminal(self):
         self.fake_app(script=[TRUST])
         with self.assertRaises(work.WorkError) as e:

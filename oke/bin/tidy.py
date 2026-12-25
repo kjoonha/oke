@@ -38,8 +38,11 @@ def _is_cache(folder, path):
     if path.endswith(CACHE_FILES):
         return True
     parts = path.rstrip("/").split("/")
-    n = next((i for i, part in enumerate(parts) if part in CACHES), None)
-    return n is not None and not span.git(folder, "ls-files", "-z", "--", ":(top,literal)" + "/".join(parts[:n + 1]))
+    if path.endswith("/") and parts[-1] in CACHES:
+        return True  # ignored as a whole: git has no file in it
+    # the deepest first: `build/` may be the repository's, and `build/node_modules/` still a cache
+    return any(part in CACHES and not span.git(folder, "ls-files", "-z", "--", ":(top,literal)" + "/".join(parts[:i + 1]))
+               for i, part in reversed(list(enumerate(parts))))
 
 
 def _overlooked(folder):
@@ -70,7 +73,8 @@ def _works_in(name, record, folder):
     want = runtime_herdr.norm_path(folder)
     for other, theirs in sorted(work.load_work()["sessions"].items()):
         if other != name and isinstance(theirs, dict) and any(
-                p and runtime_herdr.path_inside(p, want) for p in (theirs.get("cwd"), span.worktree(theirs).get("path"))):
+                p and runtime_herdr.path_inside(p, want) for p in (
+                    theirs.get("cwd"), theirs.get("path"), span.worktree(theirs).get("path"))):
             return other
     if any(runtime_herdr.path_inside(a.get("cwd"), want) and not work.same_agent(record, a) for a in work.live_sessions()):
         return u"another session"
@@ -91,7 +95,8 @@ def _remove(path, main):
         runtime_herdr.git_worktree_remove(path, main)
     except runtime_herdr.HerdrError:
         want, deadline = runtime_herdr.norm_path(path), time.time() + LET_GO
-        if any(runtime_herdr.norm_path(p) == want for p, _ in runtime_herdr.worktree_list(main)):
+        known = [runtime_herdr.norm_path(p) for p, _ in runtime_herdr.worktree_list(main)]
+        if not known or want in known:  # git refused it, or cannot say
             raise
         while os.path.isdir(path):
             shutil.rmtree(path, ignore_errors=True)
@@ -119,6 +124,8 @@ def after_close(name, record):
     stays = u" and ".join([u"its worktree %s" % path] * here + [u"the branch %s" % branch] * has_branch) + (
         u" stay: " if here and has_branch else u" stays: ")
     main = runtime_herdr.main_checkout(repo) or repo
+    if not _has_branch(main, base):
+        return [stays + u"%s is no branch any more, or it started from no branch." % base[:12]]
     if has_branch and not _all_in(main, "refs/heads/" + branch, base) or here and not _all_in(path, "HEAD", base):
         return [stays + u"not all of its commits are in %s." % base]
     gone = False

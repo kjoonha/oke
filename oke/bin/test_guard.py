@@ -35,7 +35,9 @@ ALWAYS = {
         "caffeinate -t 5 git reset --hard", "chronic git reset --hard", "watch -n 5 'git reset --hard'",
         "(ls)>out.txt; git reset --hard", "bash -c 'git reset --hard' <<< y", "echo -e 'git reset --hard' | bash",
         "echo -n 'git reset --hard' | bash -s", "printf '%s\\n' 'git reset --hard' | bash", "env -S'git reset --hard'",
-        "printf 'git reset --hard\\n' | bash", "echo 'git reset --hard' | tee x | bash", "git reset --hard ''",
+        "printf 'git reset --hard\\n' | bash", "echo 'git reset --hard' | tee x | bash", "git reset --hard ''", "bash -s arg <<< 'git reset --hard'",
+        "bash -- <<< 'git reset --hard'", "cat <<< 'git reset --hard' | bash", "watch 'npm test; git reset --hard'",
+        "bash <(echo git reset --hard)", "npx -c 'npm test && git reset --hard'",
         "find . -name x -exec git reset --hard \\;", "find . -exec sh -c 'git reset --hard' \\;",
     ],
     guard.OUT: [

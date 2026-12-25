@@ -119,8 +119,12 @@ def _shell(text, root, ship, depth=0):
     here = root  # the folder a relative path is read from; None once a `cd` went where the text does not say
     before = []  # the command whose output the next one reads
     for words, piped in _commands(text):
-        fed, name = before if piped else [], (_unwrap(words)[0] or [""])[0]
-        before = fed if piped and name in ("tee", "cat") else words  # they hand it on
+        if piped == "<(" and (_unwrap(before)[0] or [""])[0] in SHELLS + ("source", "."):
+            why = _shell(_printed(_unwrap(words)[0]), root, ship, depth + 1)
+            if why:
+                return why
+        fed, name = before if piped is True else [], (_unwrap(words)[0] or [""])[0]
+        before = fed if piped is True and name in ("tee", "cat") else words  # they hand it on
         for word in words:  # a command inside a word: "$(...)" or `...`
             for inner in re.findall(r"\$\((.*)\)|`([^`]*)`", word, re.S):
                 why = _shell(inner[0] or inner[1], root, ship, depth + 1)
@@ -191,7 +195,7 @@ def _find(args, root, here, ship, depth):
 
 def _commands(text):
     """The simple commands of a shell text: [(its words with the quotes taken off, whether it reads the output of the
-    one before)]. The text of `bash <<< text` reads as `bash -c text`."""
+    one before; "<(" when that one reads its)]. The text of `bash <<< text` reads as `bash -c text`."""
     lexer = shlex.shlex(text.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars="();<>|&")
     lexer.commenters = ""
     lexer.whitespace_split = True
@@ -203,7 +207,9 @@ def _commands(text):
 
     def read():  # what a shell is given as its input is its commands
         name = _unwrap(words)[0]
-        return words + ["-c", given] if given and name and name[0] in SHELLS and _reads_input(name[1:]) else words
+        if given and name[:1] and name[0] in SHELLS and _reads_input(name[1:]):
+            return [name[0], "-c", given]
+        return ["echo", given] if given and name == ["cat"] else words
     for token in tokens:
         if not token:  # an empty argument, ""
             if not skip:
@@ -215,7 +221,7 @@ def _commands(text):
             skip = token  # what follows is a file, not an argument
         elif set(token) <= set("();<>|&"):  # <( and >( too: a command of its own
             out.append((read(), piped))
-            words, piped, given = [], token in ("|", "|&"), None
+            words, piped, given = [], token if token == "<(" else token in ("|", "|&"), None
             skip = token[-1] if token[-1] in "<>" else None  # `(...)>file`
         elif skip:
             given = token if skip == "<<<" else given
@@ -250,11 +256,11 @@ def _unwrap(words):
                         words = (words[0].split("=", 1)[1:] or words[1:2]) + words[1 if "=" in words[0] else 2:]
                     else:  # -S'the command'
                         words = [words[0][2:]] + words[1:]
-                    words = " ".join(words).split()
+                    words = " ".join(words).split() if wrapper == "env" else ["sh", "-c"] + words[:1]
                     break
                 words = words[2:] if words[0] in WRAPPER_VALUE.get(wrapper, ()) else words[1:]
-            if wrapper == "watch":  # it hands its words to a shell
-                words = " ".join(words).split()
+            if wrapper == "watch" and words:  # it hands its words to a shell
+                words = ["sh", "-c", " ".join(words)]
         elif PYTHON.match(_name(words[0])) and _module(words[1:]):
             words = _module(words[1:])
         else:

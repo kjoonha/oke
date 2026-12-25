@@ -1606,6 +1606,19 @@ class TestResume(LaunchBase):
         tree = work.load_work()["sessions"]["a"]["worktree"]
         self.assertEqual((self.rt.started()[2], tree["id"], tree["spare"], tree["branch"]), ("p9", "w9", "p8", "oke/a"))
 
+    def test_a_shell_opened_for_nothing_closes_again(self):
+        self.rt.name, spares = "herdr", []
+        self.rt.open_worktree = lambda main, path, label: {"id": "w9", "place": "p9", "spare": "p8"}
+        self.rt.close = lambda place: None
+        self.rt.close_spare = lambda pane, folder: spares.append((pane, os.path.realpath(folder)))
+
+        def fails(*a):
+            raise work.WorkError("no")
+        self.rt.start = fails
+        with self.assertRaises(work.WorkError):
+            launch.resume("a")
+        self.assertEqual(spares, [("p8", os.path.realpath(self.repo))])
+
     def test_a_dialog_in_the_way_keeps_it_and_says_so(self):
         def stuck(name, place, argv, prompt, trusted, registered=lambda: None):
             registered()

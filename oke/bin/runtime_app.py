@@ -120,6 +120,8 @@ def _program(program):
 def close_bare_shell(record, name):
     """Close the shell left where the session of `record` was, when nothing runs or is typed in it. Returns whether it
     did."""
+    if record.get("adopted"):
+        return False  # the user's own shell, from before the session
     try:
         address = of_session(record, name, shell=True)
         terminal = hc("get", address) if address else {}

@@ -686,7 +686,7 @@ RESUMED = ("agent", "runtime", "cwd", "closed", "undelivered", "adopted", "pane"
 
 
 def _resume(name, record, sid, cwd):
-    rt, place, opened = choose_runtime(), None, {}
+    rt, place, opened, main = choose_runtime(), None, {}, runtime_herdr.main_checkout(cwd) or cwd
     # a background session goes on under its own name, which is not OKe's when it was adopted
     adopted = record.get("adopted") if record.get("runtime") == rt.name == "bg" else None
     fields = dict(zip(RESUMED, (name, rt.name, cwd, None, None, adopted, None, record.get("worktree"))))
@@ -705,7 +705,7 @@ def _resume(name, record, sid, cwd):
         tree = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
         if tree.get("path") and hasattr(rt, "open_worktree") and runtime_herdr.norm_path(
                 tree["path"]) == runtime_herdr.norm_path(cwd):
-            opened = rt.open_worktree(runtime_herdr.main_checkout(cwd) or cwd, cwd, name)
+            opened = rt.open_worktree(main, cwd, name)
             place = opened["place"]
             fields["worktree"] = dict(tree, **{k: opened[k] for k in ("id", "spare", "spare_terminal") if opened.get(k)})
         else:
@@ -732,7 +732,7 @@ def _resume(name, record, sid, cwd):
                         now[key] = record[key]
                 work.save_work(data)
         stop_and_wait(rt, name, sid)
-        for end, what in ((getattr(rt, "close", None), (place,)), (getattr(rt, "close_spare", None), (opened.get("spare"), cwd))):
+        for end, what in ((getattr(rt, "close", None), (place,)), (getattr(rt, "close_spare", None), (opened.get("spare"), main))):
             if what[0] and rt.name == "herdr":
                 try:
                     end(*what)

@@ -67,7 +67,7 @@ class TestTidy(AfterBase):
     def test_a_base_branch_that_is_gone_keeps_it(self):
         self.commit()
         self.git(self.repo, "branch", "-m", "main", "trunk")
-        self.kept("not all of its commits are in main")
+        self.kept("main is no branch any more")
 
     def test_a_locked_worktree_stays(self):
         self.commit()
@@ -122,10 +122,41 @@ class TestTidy(AfterBase):
         def cut_short(path, main=None):
             remove(path, main)
             self.put("node_modules/x.js")
+            self.put(".git")
             raise launch.HerdrError("worktree_failed", "Directory not empty")
         with mock.patch("runtime_herdr.git_worktree_remove", cut_short):
             self.assertIn("removed its worktree and the branch oke/a", launch.close("a"))
         self.assertFalse(os.path.exists(self.wt))
+
+    def test_a_removal_git_refuses_is_not_forced_when_its_list_cannot_be_read(self):
+        self.commit()
+        self.merge()
+        self.git(self.repo, "worktree", "lock", self.wt)
+        with mock.patch("runtime_herdr.worktree_list", return_value=[]):
+            self.kept("locked")
+
+    def test_a_cache_in_a_tracked_folder_named_like_one_goes(self):
+        self.put(".gitignore", u"node_modules/\n")
+        self.commit("build.txt")
+        self.put("build/tool.py")
+        self.commit("more.txt")
+        self.merge()
+        self.put("build/node_modules/x.js")
+        self.assertIn("removed its worktree", launch.close("a"))
+
+    def test_a_queued_session_that_will_work_in_the_folder_keeps_it(self):
+        self.commit()
+        self.merge()
+        data = work.load_work()
+        data["sessions"]["q"] = {"name": "q", "path": self.wt, "cwd": None}
+        work.save_work(data)
+        self.kept("q works in it")
+
+    def test_a_session_started_from_a_commit_says_no_wrong_reason(self):
+        data = work.load_work()
+        data["sessions"]["a"]["worktree"]["base_branch"] = "0" * 40
+        work.save_work(data)
+        self.kept("it started from no branch")
 
     def test_another_session_that_works_in_it_keeps_it(self):
         self.commit()
