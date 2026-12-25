@@ -719,6 +719,7 @@ def _resume(name, record, sid, cwd):
         return save()
     except runtime_herdr.NotDelivered as e:
         save(undelivered=True)
+        _close_left_shell(record, rt, place)
         shown = [line.rstrip() for line in e.screen.splitlines() if line.strip()][-20:]
         raise work.WorkError(u"%s is open again, and its window shows this, which is yours to answer:\n%s\nOnce it takes "
                              u"input, tell it to go on" % (name, u"\n".join(shown)))
@@ -776,7 +777,7 @@ def _close_left_shell(record, rt, now=None):
         return False
     try:
         return rt.clear_spare(place, path) == "closed"
-    except HerdrError:
+    except (HerdrError, OSError, ValueError, AttributeError):
         return False
 
 

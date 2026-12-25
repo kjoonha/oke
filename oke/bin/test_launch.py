@@ -1634,6 +1634,22 @@ class TestResume(LaunchBase):
         self.rt.clear_spare = lambda pane, folder, terminal=None: cleared.append((pane, folder)) or "closed"
         launch.resume("a")
         self.assertEqual(cleared, [("p1", tree["path"])])
+        self.edit(worktree=tree)
+
+        def odd(pane, folder, terminal=None):
+            cleared.append(pane)
+            raise AttributeError("a reply of no known shape")
+        self.rt.clear_spare = odd
+        launch.resume("a")  # the session runs: nothing is undone
+        self.assertEqual(work.load_work()["sessions"]["a"]["worktree"]["place"], "p9")
+        self.edit(worktree=tree)
+
+        def dialog(*a):
+            raise launch.runtime_herdr.NotDelivered("Trust?")
+        self.rt.start, cleared[:] = dialog, []
+        with self.assertRaises(work.WorkError):
+            launch.resume("a")
+        self.assertEqual(cleared, ["p1"])
 
     def test_attach_to_one_that_ended_says_how_to_open_it(self):
         with self.assertRaises(work.WorkError) as cm:

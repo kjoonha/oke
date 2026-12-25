@@ -43,6 +43,7 @@ ALWAYS = {
     ],
     guard.OUT: [
         "cd .. && watch rm x", "cd .. && npx -c 'rm x'", "cd .. && bash -c 'rm x'",
+        "cd .. && echo 'rm x' | bash", "cd .. && bash <(echo rm x)",
         "rm -rf ~/", "rm -rf /", "rm ~/.bashrc", "rm -rf ../other", "rm -rf $HOME/x", "cd .. && rm -rf build",
         "cd $X && rm a", "sudo make install", "git config --global user.name x", "find / -name x -delete", "rm -rf /*",
         "find . -exec rm -rf /etc +", "find . -name x -execdir rm -rf ../../x \\;", "find build /etc -delete",

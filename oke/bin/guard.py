@@ -121,7 +121,7 @@ def _shell(text, root, ship, depth=0, start=""):
     before = []  # the command whose output the next one reads
     for words, piped in _commands(text):
         if piped == "<(" and (_unwrap(before)[0] or [""])[0] in SHELLS + ("source", "."):
-            why = _shell(_printed(_unwrap(words)[0]), root, ship, depth + 1)
+            why = _shell(_printed(_unwrap(words)[0]), root, ship, depth + 1, here)
             if why:
                 return why
         fed, name = before if piped is True else [], (_unwrap(words)[0] or [""])[0]
@@ -139,7 +139,7 @@ def _shell(text, root, ship, depth=0, start=""):
             continue
         why = _judge(words, root, here, ship, wrapped, depth)
         if not why and words[0] in SHELLS and _reads_input(words[1:]):
-            why = _shell(_printed(_unwrap(fed)[0]), root, ship, depth + 1)
+            why = _shell(_printed(_unwrap(fed)[0]), root, ship, depth + 1, here)
         if why:
             return why
     return None
