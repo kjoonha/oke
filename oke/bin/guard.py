@@ -108,7 +108,8 @@ def reason(tool, tool_input, root, ship=True):
     return _shell(command, root, ship)
 
 
-def _shell(text, root, ship, depth=0):
+def _shell(text, root, ship, depth=0, start=""):
+    """`start`: the folder it runs in, None for one not known; else the worktree."""
     if depth > 5:
         return None
     text = ESCAPED.sub(lambda m: m.group(1) + (END if m.group(2) == ";" else "\x01"), text)
@@ -116,7 +117,7 @@ def _shell(text, root, ship, depth=0):
         line = text[:m.start()].rsplit("\n", 1)[-1] + m.group(3)
         return m.group(0) if READS_SHELL.search(line) else m.group(3)
     text = HEREDOC.sub(heredoc, text)
-    here = root  # the folder a relative path is read from; None once a `cd` went where the text does not say
+    here = root if start == "" else start  # the folder a relative path is read from; None once a `cd` went where the text does not say
     before = []  # the command whose output the next one reads
     for words, piped in _commands(text):
         if piped == "<(" and (_unwrap(before)[0] or [""])[0] in SHELLS + ("source", "."):
@@ -165,7 +166,7 @@ def _judge(words, root, here, ship, wrapped, depth):
         here = None  # env runs it elsewhere
     if words[0] in SHELLS or words[0] == "eval":
         inner = words[1:] if words[0] == "eval" else _after_c(words[1:])
-        return _shell(" ".join(inner), root, ship, depth + 1) if inner else None
+        return _shell(" ".join(inner), root, ship, depth + 1, here) if inner else None
     if words[0] == "find":
         return _find(words[1:], root, here, ship, depth)
     return _simple(words, root, here, ship, wrapped)
@@ -208,7 +209,7 @@ def _commands(text):
     def read():  # what a shell is given as its input is its commands
         name = _unwrap(words)[0]
         if given and name[:1] and name[0] in SHELLS and _reads_input(name[1:]):
-            return [name[0], "-c", given]
+            return [name[0], "-c", given] + name[1:]  # what follows is only looked at for a $(...)
         return ["echo", given] if given and name == ["cat"] else words
     for token in tokens:
         if not token:  # an empty argument, ""
