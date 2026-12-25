@@ -246,7 +246,7 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
   "permission_mode": null,
   "band_size": "medium",
   "band_mascot": "cat",
-  "theme": "default",
+  "theme": "auto",
   "diff_tool": "board"
 }
 ```
@@ -255,7 +255,7 @@ OKe reads `~/.oke/config.json`. Every key is optional; this is the whole file wi
 - `permission_mode`: the permission mode work sessions start in. `manual` (it asks for each command), `acceptEdits`, `auto`, `dontAsk`, `plan` or `bypassPermissions`; `null` leaves it to your Claude Code settings. A background session (`claude --bg`) is not started in `bypassPermissions`: when that is set here, OKe starts it in `dontAsk`, which refuses what is not already allowed instead of asking.
 - `band_size`: `small`, `medium`, `large` or `off`. See [The band](#the-band).
 - `band_mascot`: one of the names in [The band](#the-band). An unknown name shows the cat.
-- `theme`: the colors of the board and of the band's line. `default`, `claude` (one orange accent), `mascot` (the band mascot's color), `plain` (no color: bold, dim and inverse only) or `light` (for a light terminal). An unknown name is `default`; a terminal that shows no color (`NO_COLOR`, `--no-color`) always gets `plain`.
+- `theme`: the colors of the board and of the band. `light`, `dark` or `auto`: light on a light terminal and dark on a dark one. For `auto` OKe asks the terminal for its background, again every minute while the board or the band shows, so they follow when you switch. When the terminal does not answer (on Windows, for one), OKe goes by Claude Code's own theme (`/theme`), and is dark when that says nothing. The memo field and the lines of a diff are drawn in Claude Code's theme; where that is the other one, they get a background of their own. An unknown name is `auto`. A terminal that shows no color (`NO_COLOR`, `--no-color`) gets no color: bold, dim and inverse.
 - `diff_tool`: what **diff** opens. `board` shows it on the board. `gitk` shows it as one commit. `git gui` has no view of a commit, so it opens a throwaway copy where everything is staged: a commit or a revert there does not reach the session. A list is a command of your own, run in the session's folder, with `{base}` and `{commit}` filled in: `["git", "difftool", "--dir-diff", "-y", "{base}", "{commit}"]`. When the program does not start, or ends at once with an error, the board shows the diff and says why. It does the same for `gitk` and `git gui` where Claude Code runs with no screen to show a window on (over SSH, as a Windows service); a command of your own is run there without that check. An unknown value is `board`.
 
 A wrong setting never stops OKe: that setting alone keeps its default, and a file that is not JSON leaves them all at their defaults. What is wrong is said as a Claude Code session starts or resumes, and when you run an `oke` command in a terminal.

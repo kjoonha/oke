@@ -166,7 +166,7 @@ class TestHeader(BoardBase):
         self.session()
         self.assertEqual(board.header(), {"orchestrator": "none", "watching": False,
                                           "defaults": {"answer": False, "ship": False},
-                                          "theme": "default", "mascot": "cat", "diff_tool": "board"})
+                                          "theme": "auto", "mascot": "cat", "diff_tool": "board"})
         with core.locked("work"):
             data = work.load_work()
             data["orchestrator"] = {"session": "s-o"}
@@ -177,11 +177,11 @@ class TestHeader(BoardBase):
         watch.beat("s-o")
         self.assertEqual(board.header(), {"orchestrator": "alive", "watching": True,
                                           "defaults": {"answer": True, "ship": False},
-                                          "theme": "default", "mascot": "cat", "diff_tool": "board"})
+                                          "theme": "auto", "mascot": "cat", "diff_tool": "board"})
 
     def test_the_theme_and_the_mascot_come_from_config(self):
-        for value, want in (("claude", "claude"), ("plain", "plain"), ("light", "light"), ("mascot", "mascot"),
-                            ("neon", "default"), (3, "default"), (None, "default")):
+        for value, want in (("light", "light"), ("dark", "dark"), ("auto", "auto"),
+                            ("neon", "auto"), (3, "auto"), (None, "auto")):
             core.write_json_atomic(os.path.join(core.oke_home(), "config.json"), {"theme": value, "band_mascot": "slime"})
             self.assertEqual((board.header()["theme"], board.header()["mascot"]), (want, "slime"))
             self.assertEqual(board.band("s-x")["theme"], want)
@@ -339,7 +339,7 @@ class TestBand(BoardBase):
         self.orchestrate()
         got = board.band("s-nobody")
         self.assertEqual(got, {"role": None, "name": None, "adopted": False, "state": None, "answer": False,
-                               "ship": False, "watched": 0, "size": "medium", "mascot": "cat", "theme": "default"})
+                               "ship": False, "watched": 0, "size": "medium", "mascot": "cat", "theme": "auto"})
 
     def test_band_size(self):
         for value, want in (("off", "off"), ("small", "small"), ("large", "large"), ("huge", "medium"), (3, "medium")):

@@ -98,7 +98,7 @@ Settings live in one file, `~/.oke/config.json`. Create it if it is not there, a
 ```json
 {
   "band_mascot": "rocket",
-  "theme": "light",
+  "theme": "dark",
   "diff_tool": "git gui"
 }
 ```
@@ -109,7 +109,7 @@ Settings live in one file, `~/.oke/config.json`. Create it if it is not there, a
 | `permission_mode` | `null` | the permission mode work sessions start in; `null` follows your Claude Code settings |
 | `band_size` | `"medium"` | the band's size: `small`, `medium`, `large`, `off` |
 | `band_mascot` | `"cat"` | the band's mascot |
-| `theme` | `"default"` | the colors of the board and the band: `default`, `claude`, `mascot`, `plain`, `light` |
+| `theme` | `"auto"` | the colors of the board and the band: `auto` (light or dark, as your terminal is), `light`, `dark` |
 | `diff_tool` | `"board"` | where **diff** opens: `board`, `gitk`, `git gui`, or a command of your own |
 
 [Configuration](docs/guide.md#configuration) in the guide has the details. A setting OKe cannot use is pointed out as a session starts.

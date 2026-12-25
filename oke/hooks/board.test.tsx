@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { bandLine, cellsOf, framesOf, MASCOTS, mascotColor } from './band'
+import { bandLine, cellsOf, framesOf, MASCOTS } from './band'
 import { themeOf } from './theme'
 
 type Run = { argv: readonly string[], init?: { stdin?: string } }
@@ -11,7 +11,7 @@ const row = (name: string, state: string, more: Record<string, any> = {}) =>
 const GROUP_OF: Record<string, string> = { busy: 'working', unknown: 'working', stopped: 'done', idle: 'needs_you', queued: 'queued',
                                            waiting: 'needs_you' }
 const head = (more: Record<string, any> = {}) =>
-  ({ diff_tool: 'board', orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'default', mascot: 'cat',
+  ({ diff_tool: 'board', orchestrator: 'alive', watching: true, defaults: { answer: false, ship: false }, theme: 'dark', mascot: 'cat',
      ...more })
 
 let boardSlow: Promise<void> | null = null  // `oke board` answers what it read, once this is done
@@ -26,6 +26,9 @@ const info = (more: Record<string, any> = {}) =>
   ({ role: 'work', name: 'login-fix', adopted: true, state: 'watching', answer: true, ship: false, watched: 0,
      size: 'medium', mascot: 'cat', ...more })
 const OUTSIDE = info({ role: null, name: null, adopted: false, state: null })
+let terminalNow: string | null = null  // the background `oke terminal --json` answers
+let claudeTheme = 'dark'  // Claude Code's own theme, its /config row
+let opens: any[] = []  // every ui.open
 let sidNow = 'sid-1'  // what $.session.id() answers: a /clear changes it
 let bandNow: any = OUTSIDE  // what `oke band --json` answers: no OKe session unless a test says
 
@@ -33,6 +36,9 @@ let bandNow: any = OUTSIDE  // what `oke band --json` answers: no OKe session un
  * other oke.py call `{}`. */
 function engine(on: any, runs: Run[], renames: string[] = []) {
   bandNow = OUTSIDE
+  terminalNow = null
+  claudeTheme = 'dark'
+  opens = []
   on('process.run', (_: any, e: Run) => {
     runs.push({ argv: e.argv, init: e.init ?? (e as any) })
     const args = e.argv.slice(2)
@@ -47,11 +53,13 @@ function engine(on: any, runs: Run[], renames: string[] = []) {
       const read = JSON.stringify(boardNow)
       return boardSlow.then(() => ({ value: { exitCode: 0, stdout: read, stderr: '' } }))
     }
-    const out = args[0] === 'board' ? boardNow : args[0] === 'band' ? bandNow : args[0] === 'attach' ? 'claude attach beta'
+    const out = args[0] === 'board' ? boardNow : args[0] === 'band' ? bandNow : args[0] === 'attach' ? 'claude attach beta' : args[0] === 'terminal' ? { background: terminalNow }
       : args[0] === 'where' ? { home: 'C:\\oke', work: 'C:\\oke\\work.json', ...NAMES } : {}
     return { value: { exitCode: 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' } }
   })
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', (_: any, e: any) => { opens.push(e); return { value: { isPlaced: true } } })
+  on('config.list', () => ({ value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: claudeTheme, isLocked: false,
+    provider: { plugin: 'engine', tier: 'core' } }] }))
   on('command.run', (_: any, e: any) => {
     if (e.command === 'rename') renames.push(e.args)
     return renameHangs ? new Promise(() => {}) : { text: '' }
@@ -465,39 +473,208 @@ test('a work session OKe started notes its work as each turn ends', async ($, on
   expect(noted()).toBe(1)
 })
 
-test('the theme colors the board; plain, or a terminal with no color, uses none', async ($, on) => {
+const LIGHT_BG = themeOf('light', null).bg
+const DARK_BG = themeOf('dark', null).bg
+const colorsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).flatMap((t: any) =>
+  [t.props?.color, t.props?.backgroundColor].filter(Boolean))
+
+test('themes: light and dark are themselves, auto is what the terminal is, dark when nothing tells', () => {
+  expect(LIGHT_BG).not.toBe(DARK_BG)
+  for (const seen of ['light', 'dark', null] as const) {
+    expect(themeOf('light', seen).name).toBe('light')
+    expect(themeOf('dark', seen).name).toBe('dark')
+    expect(themeOf('auto', seen).name).toBe(seen ?? 'dark')
+    expect(themeOf('neon', seen).name).toBe(seen ?? 'dark')  // an older cli, or a newer one
+    expect(themeOf('light', seen, true).name).toBe('plain')
+  }
+  expect(themeOf('auto', 'light', true).ink).toBeUndefined()
+})
+
+test('every text of a theme can be read on what is behind it', () => {
+  const lum = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((n, c, i) => n + c * [0.2126, 0.7152, 0.0722][i]!, 0)
+  const contrast = (a: string, b: string) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number]
+    return (hi + 0.05) / (lo + 0.05)
+  }
+  for (const name of ['light', 'dark']) {
+    const T = themeOf(name, null)
+    const pairs = [...['ink', 'dim', 'section', 'busy', 'wait', 'stop', 'accent'].map(k => [k, (T as any)[k], T.bg]),
+                   ['chip on', T.chipInk, T.chipOn], ['chip off', T.chipOffInk, T.chipOff], ['band', T.bandInk, T.bandBg],
+                   ...['busy', 'wait', 'stop'].map(k => [`orchestrator ${k}`, T.chipInk, (T as any)[k]])]
+    // a terminal of 256 colors (Apple's, tmux as it comes) draws the nearest of those, as Claude Code rounds them;
+    // a gray has its own scale
+    const near = (hex: string) => /^#(..)\1\1$/.test(hex) ? hex : '#' + [1, 3, 5].map(i => Math.round(parseInt(hex.slice(i, i + 2), 16) / 51))
+      .map(n => (n ? n * 40 + 55 : 0).toString(16).padStart(2, '0')).join('')
+    for (const [what, ink, bg] of pairs) {
+      expect(`${name} ${what} ${contrast(ink, bg) >= 4.5}`).toBe(`${name} ${what} true`)
+      expect(`${name} ${what} 256 ${contrast(near(ink), near(bg)) >= 3.8}`).toBe(`${name} ${what} 256 true`)
+    }
+    expect(near(T.bg)).toBe(name === 'dark' ? '#000000' : '#ffffff')  // not the navy next to it
+  }
+})
+
+test('auto: the board is as light as the terminal; one that does not say, as Claude Code\'s theme', async ($, on) => {
   const runs: Run[] = []
-  const colorsOf = async (ui: any) => (await ui.findAll({ type: 'Text' })).flatMap((t: any) =>
-    [t.props?.color, t.props?.backgroundColor].filter(Boolean))
-  boardNow = { header: head({ theme: 'claude' }), rows: [row('alpha', 'busy', { answer: true })] }
+  boardNow = { header: head({ theme: 'auto' }), rows: [row('alpha', 'busy', { answer: true })] }
   await opened($, on, runs)
-  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await colorsOf(ui)).toContain('#d97757')
-  expect(await ui.find({ type: 'Raster' })).toBeTruthy()  // the mascot heads the board
-  await ui.unmount()
-  boardNow = { header: head({ theme: 'mascot', mascot: 'slime' }), rows: [row('alpha', 'busy', { answer: true })] }
-  await $.command.run({ command: 'oke:board' } as any)
-  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await colorsOf(ui)).toContain(mascotColor('slime'))
-  await ui.unmount()
-  boardNow = { header: head({ theme: 'plain' }), rows: [row('alpha', 'busy', { answer: true })] }
-  await $.command.run({ command: 'oke:board' } as any)
-  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await colorsOf(ui)).toEqual([])
-  expect(await ui.find({ type: 'Raster' })).toBeFalsy()
-  await ui.unmount()
-  boardNow = { header: head({ theme: 'claude' }), rows: [row('alpha', 'busy', { answer: true })] }
-  await $.command.run({ command: 'oke:board', presentation: { isColorless: true } } as any)
-  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await colorsOf(ui)).toEqual([])
+  for (const [terminal, claude, want] of [['light', 'dark', 'light'], ['dark', 'light', 'dark'], [null, 'light', 'dark']] as const) {
+    terminalNow = terminal
+    claudeTheme = claude
+    await $.command.run({ command: 'oke:board' } as any)
+    expect(opens.at(-1).backgroundColor).toBe(themeOf(want, null).bg)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await colorsOf(ui)).toContain(themeOf(want, null).ink)
+    await ui.unmount()
+  }
+})
+
+test('auto: a terminal that never says: Claude Code\'s theme, light or dark in its name; its own auto says nothing', async ($, on) => {
+  boardNow = { header: head({ theme: 'auto' }), rows: [] }
+  await opened($, on, [])
+  for (const [claude, want] of [['light', LIGHT_BG], ['dark-ansi', DARK_BG], ['light-daltonized', LIGHT_BG], ['auto', DARK_BG]]) {
+    claudeTheme = claude!
+    await $.command.run({ command: 'oke:board' } as any)
+    expect(opens.at(-1).backgroundColor).toBe(want)
+  }
+})
+
+test('every mascot shows on every background: no pixel of it melts into what is behind', () => {
+  const lum = (n: number) => [16, 8, 0].map(b => ((n >> b) & 255) / 255)
+    .map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((l, c, i) => l + c * [0.2126, 0.7152, 0.0722][i]!, 0)
+  const melted: string[] = []
+  for (const name of ['light', 'dark']) for (const behind of [themeOf(name, null).bg, themeOf(name, null).bandBg!]) {
+    const bg = parseInt(behind.slice(1), 16)
+    for (const [mascot, sizes] of Object.entries(MASCOTS)) for (const [size, frames] of Object.entries(sizes)) {
+      const cells = new Uint32Array((Uint8Array as any).fromBase64(cellsOf(frames[0]!, mascot, bg)).buffer)
+      for (const color of new Set(cells.filter((_, i) => i % 3))) {
+        const [hi, lo] = [lum(color), lum(bg)].sort((x, y) => y - x) as [number, number]
+        if (color !== bg && color !== 0x241838 && (hi + 0.05) / (lo + 0.05) < 1.25) melted.push(`${mascot} ${size} ${color.toString(16)} on ${behind}`)
+      }
+    }
+  }
+  expect([...new Set(melted.map(m => m.replace(/ (small|medium|large)/, '')))]).toEqual([])
+})
+
+test('what Claude Code draws in its own theme, the memo field and a diff, gets the background it is made for', async ($, on) => {
+  terminalNow = 'light'
+  boardNow = { header: head({ theme: 'auto' }), rows: [row('alpha', 'idle', { diff: true })] }
+  await opened($, on, [])
+  diffNow = { summary: { base: 'a'.repeat(40), to: 'b'.repeat(40), files: [{ path: 'x.py', old: null, status: 'M', added: 1, removed: 0, committed: true }], notices: [] },
+              patch: [{ path: 'x.py', patch: '@@ -0,0 +1 @@\n+x = 1\n', cut: false }] }
+  for (const [terminal, claude, behind] of [['light', 'dark', DARK_BG], ['light', 'light', undefined], ['light', 'auto', undefined],
+                                            ['dark', 'light-ansi', LIGHT_BG], ['dark', 'dark', undefined]] as const) {
+    terminalNow = terminal
+    claudeTheme = claude
+    await $.command.run({ command: 'oke:board' } as any)
+    const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    if (!(await ui.find({ key: 'answer-alpha' }))) await ui.press({ key: 'open-alpha' })
+    expect((await ui.find({ key: 'memo-behind' }))?.props?.backgroundColor).toBe(behind)
+    await ui.press({ key: 'diff-alpha' })
+    await ui.press({ key: 'file-x.py' })
+    expect((await ui.find({ key: 'code-x.py' }))?.props?.backgroundColor).toBe(behind)
+    await ui.unmount()
+  }
+  diffNow = {}
+})
+
+test('the orchestrator\'s state is written in the ink made for a colored cell', async ($, on) => {
+  boardNow = { header: head({ theme: 'light', orchestrator: 'none' }), rows: [] }
+  await opened($, on, [])
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const T = themeOf('light', null)
+  const cell = (await ui.findAll({ type: 'Text' })).find((t: any) => String(t.text).includes('no orchestrator'))
+  expect([cell.props.color, cell.props.backgroundColor]).toEqual([T.chipInk, T.stop])
   await ui.unmount()
 })
 
-test('themes: an unknown name is default, mascot takes the mascot\'s color, a colorless terminal is plain', () => {
-  expect(themeOf('neon', 'cat').name).toBe('default')
-  expect(themeOf('mascot', 'rocket').accent).toBe(mascotColor('rocket'))
-  expect(themeOf('claude', 'cat', true).name).toBe('plain')
-  expect(themeOf('plain', 'cat').accent).toBeUndefined()
+test('a terminal whose answer was missed is asked again at the next tick', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head({ theme: 'auto' }), rows: [] }
+  const clock = await opened($, on, runs)
+  await $.command.run({ command: 'oke:board' } as any)
+  expect(opens.at(-1).backgroundColor).toBe(DARK_BG)
+  terminalNow = 'light'
+  await clock.advance(10_000)
+  expect(opens.at(-1).backgroundColor).toBe(LIGHT_BG)
+})
+
+test('a terminal that never answers is asked at a few ticks, then no more', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head({ theme: 'auto' }), rows: [] }
+  const clock = await opened($, on, runs)
+  const asks = () => okeArgs(runs).filter(a => a === 'terminal --json').length
+  await clock.advance(120_000)
+  const early = asks()
+  await clock.advance(300_000)
+  expect(early).toBeGreaterThan(2)
+  expect(asks() - early).toBe(0)
+})
+
+test('light or dark in config.json: the terminal is not asked, unless Claude Code\'s theme is its auto', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head({ theme: 'light' }), rows: [] }
+  const clock = await opened($, on, runs)
+  await clock.advance(120_000)
+  expect(okeArgs(runs)).not.toContain('terminal --json')
+  claudeTheme = 'auto'
+  await clock.advance(60_000)
+  expect(okeArgs(runs)).toContain('terminal --json')
+})
+
+test('a terminal with no color gets a board with none', async ($, on) => {
+  boardNow = { header: head({ theme: 'light' }), rows: [row('alpha', 'busy', { answer: true })] }
+  await opened($, on, [])
+  await $.command.run({ command: 'oke:board', presentation: { isColorless: true } } as any)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await colorsOf(ui)).toEqual([])
+  expect(await ui.find({ type: 'Raster' })).toBeFalsy()
+  expect(opens.at(-1).backgroundColor).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the terminal turns light while the board is open: within a minute the board and its background do', async ($, on) => {
+  const runs: Run[] = []
+  terminalNow = 'dark'
+  boardNow = { header: head({ theme: 'auto' }), rows: [row('alpha', 'busy')] }
+  const clock = await opened($, on, runs)
+  terminalNow = 'dark'
+  await $.command.run({ command: 'oke:board' } as any)
+  const before = opens.length
+  await clock.advance(60_000)
+  expect(opens.length).toBe(before)  // nothing changed: not opened again
+  terminalNow = 'light'
+  await clock.advance(60_000)
+  expect(opens.length).toBe(before + 1)
+  expect(opens.at(-1).backgroundColor).toBe(LIGHT_BG)
+  terminalNow = null  // no answer this time: what it said last holds, and the next tick asks again
+  await clock.advance(60_000)
+  expect(opens.length).toBe(before + 1)
+  terminalNow = 'dark'
+  await clock.advance(10_000)
+  expect(opens.length).toBe(before + 2)
+  terminalNow = 'light'
+  await clock.advance(60_000)
+  boardNow = { ...boardNow, header: head({ theme: 'dark' }) }  // config.json changed
+  await clock.advance(10_000)
+  expect(opens.at(-1).backgroundColor).toBe(DARK_BG)
+})
+
+test('the band takes the terminal\'s side too; a session OKe has nothing to do with never asks the terminal', async ($, on) => {
+  const runs: Run[] = []
+  const clock = mock.clock(on)
+  engine(on, runs)
+  terminalNow = 'light'
+  await $.session.start({ cwd: '/work' } as any)
+  await clock.advance(120_000)
+  expect(okeArgs(runs)).not.toContain('terminal --json')
+  bandNow = info({ theme: 'auto' })
+  await clock.advance(60_000)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' } as any)
+  const L = themeOf('light', null)
+  expect((await ui.findAll({ type: 'Box' })).map((b: any) => b.props?.backgroundColor)).toContain(L.bandBg)
+  expect(await colorsOf(ui)).toContain(L.bandInk)
+  await ui.unmount()
 })
 
 test('OKe raises no notification, whatever a session turns: that is the terminal\'s, Claude Code\'s or herdr\'s', async ($, on) => {
@@ -1008,11 +1185,11 @@ test('a pane of 100 columns: every row of the wide board fits as it is', async (
 
 test('every button of the terminal board has the theme\'s ink: on a light terminal its own color is unreadable', async ($, on) => {
   const runs: Run[] = []
-  for (const [theme, ink] of [['default', '#f4f1ff'], ['light', '#1f1f1f'], ['plain', undefined]] as const) {
+  for (const [theme, ink, isColorless] of [['dark', '#f4f1ff', false], ['light', '#1f1f1f', false], ['light', undefined, true]] as const) {
     boardNow = { header: head({ theme } as any), rows: [
       row('alpha', 'idle', { line: 'Merge?', diff: true }), row('delta', 'stopped')] }
-    if (theme === 'default') await opened($, on, runs)
-    else await $.command.run({ command: 'oke:board' } as any)
+    if (theme === 'dark') await opened($, on, runs)
+    else await $.command.run({ command: 'oke:board', presentation: { isColorless } } as any)
     const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
     if (!(await ui.find({ key: 'answer-alpha' }))) await ui.press({ key: 'open-alpha' })
     for (const [key, label] of [['diff-alpha', 'diff'], ['open-alpha', 'v'], ['answer-alpha', 'auto-answer off'],

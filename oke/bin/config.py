@@ -7,7 +7,7 @@ import files
 
 BAND_SIZES = ("small", "medium", "large", "off")
 # hooks/theme.ts colors them
-THEMES = ("default", "claude", "mascot", "plain", "light")
+THEMES = ("auto", "light", "dark")
 # hooks/band.ts draws them
 MASCOTS = ("cat", "slime", "ghost", "bunny", "heart", "star", "moon", "coffee",
            "campfire", "rocket", "tulip", "sprout", "crown", "house", "umbrella", "icecream",
@@ -21,7 +21,7 @@ DEFAULTS = {
     "permission_mode": None,  # claude --permission-mode of a work session; None: claude's own default
     "band_size": "medium",  # how much of the screen the board band takes
     "band_mascot": "cat",  # who the band shows
-    "theme": "default",  # the colors of the board and the band's line
+    "theme": "auto",  # the colors of the board and the band; auto: as light or dark as the terminal
     "diff_tool": "board",  # what shows a session's diff: one of TOOLS, or a list with {base} and {commit}
 }
 

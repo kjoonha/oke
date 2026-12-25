@@ -98,7 +98,7 @@ claude plugin install oke@oke
 ```json
 {
   "band_mascot": "rocket",
-  "theme": "light",
+  "theme": "dark",
   "diff_tool": "git gui"
 }
 ```
@@ -109,7 +109,7 @@ claude plugin install oke@oke
 | `permission_mode` | `null` | 작업 세션이 시작하는 권한 모드. `null`이면 내 Claude Code 설정 |
 | `band_size` | `"medium"` | 밴드 크기: `small`, `medium`, `large`, `off` |
 | `band_mascot` | `"cat"` | 밴드 마스코트 |
-| `theme` | `"default"` | 보드와 밴드의 색: `default`, `claude`, `mascot`, `plain`, `light` |
+| `theme` | `"auto"` | 보드와 밴드의 색: `auto`(터미널 배경에 맞춰 밝게 또는 어둡게), `light`, `dark` |
 | `diff_tool` | `"board"` | **diff**를 여는 곳: `board`, `gitk`, `git gui`, 또는 내 명령 |
 
 자세한 설명은 [가이드(영어)의 설정](docs/guide.md#configuration)에 있다. 잘못 적은 설정은 세션을 시작할 때 알려 준다.

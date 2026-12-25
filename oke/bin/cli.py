@@ -15,6 +15,7 @@ import diff
 import doctor
 import hooks
 import launch
+import termbg
 import watch
 import work
 
@@ -109,6 +110,9 @@ def build_parser():
     wh = sub.add_parser("where", help="where OKe keeps its files")
     wh.add_argument("--json", action="store_true")
     wh.set_defaults(func=cmd_where)
+    tm = sub.add_parser("terminal", help="whether this terminal's background is light or dark")
+    tm.add_argument("--json", action="store_true")
+    tm.set_defaults(func=cmd_terminal)
     bd = sub.add_parser("board", help="one row per work session: its state, last message and switches")
     bd.add_argument("--json", action="store_true")
     bd.set_defaults(func=cmd_board)
@@ -208,6 +212,11 @@ def cmd_where(args):
              "former_name": work.FORMER_NAME}
     say(json.dumps(paths) if args.json else "\n".join("%s: %s" % kv for kv in sorted(paths.items())))
     return 0
+
+
+def cmd_terminal(args):
+    b = termbg.background()
+    say(json.dumps({"background": b}) if args.json else b or "unknown")
 
 
 def cmd_band(args):
