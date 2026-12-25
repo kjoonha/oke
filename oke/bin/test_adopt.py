@@ -432,7 +432,7 @@ class AdoptTest(AdoptBase):
         self.herdr_adopted(live=False)
         with self.assertRaises(work.WorkError) as c:
             launch.attach("a")
-        self.assertEqual(str(c.exception), "a is not running")
+        self.assertEqual(str(c.exception), "a is not running: `oke resume a` opens it again")
         self.assertNotIn("focus", self.herdr_calls())
 
     def test_readopt_after_clear_replaces_the_record(self):

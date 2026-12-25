@@ -1130,6 +1130,25 @@ class TestCloseSpare(LaunchBase):
         self.assertLess(calls.index(["pane", "close", "p-a"]), calls.index(["pane", "close", "w0:p1"]))
         self.assertIsNone(self.spare_of("a"))
 
+    def left(self, screen="$ "):
+        """Session a ended and its shell is still open in its worktree, as after a restart of herdr (seen live)."""
+        wt = os.path.join(self.tmp, "wt")
+        self.record("a")
+        data = work.load_work()
+        data["sessions"]["a"]["worktree"] = {"place": "w0:p1", "path": wt, "spare": None}
+        work.save_work(data)
+        self.herdr(running=(), cwd=wt, screen=screen)
+
+    def test_close_takes_the_shell_an_ended_session_left_in_its_worktree(self):
+        self.left()
+        self.assertEqual(launch.close("a"), "a is not running: closed the empty shell left of it.")
+        self.assertEqual(self.spare_closes(), 1)
+
+    def test_close_leaves_that_shell_when_it_is_in_use(self):
+        self.left("$ make")
+        self.assertEqual(launch.close("a"), "a is not running: nothing was closed.")
+        self.assertEqual(self.spare_closes(), 0)
+
     def test_close_keeps_a_busy_spare_and_says_so(self):
         self.record("a", "w0:p1")
         self.herdr(screen="PS C:\\r> npm start")
@@ -1605,6 +1624,21 @@ class TestResume(LaunchBase):
         launch.resume("a")
         tree = work.load_work()["sessions"]["a"]["worktree"]
         self.assertEqual((self.rt.started()[2], tree["id"], tree["spare"], tree["branch"]), ("p9", "w9", "p8", "oke/a"))
+        self.assertEqual(tree["place"], "p9")
+
+    def test_the_shell_the_session_left_goes_once_it_runs_again(self):
+        self.rt.name, cleared = "herdr", []
+        tree = dict(work.load_work()["sessions"]["a"]["worktree"], place="p1")
+        self.edit(runtime="herdr", worktree=tree)
+        self.rt.open_worktree = lambda main, path, label: {"id": "w9", "place": "p9"}
+        self.rt.clear_spare = lambda pane, folder, terminal=None: cleared.append((pane, folder)) or "closed"
+        launch.resume("a")
+        self.assertEqual(cleared, [("p1", tree["path"])])
+
+    def test_attach_to_one_that_ended_says_how_to_open_it(self):
+        with self.assertRaises(work.WorkError) as cm:
+            launch.attach("a")
+        self.assertIn("a is not running: `oke resume a` opens it again", str(cm.exception))
 
     def test_a_shell_opened_for_nothing_closes_again(self):
         self.rt.name, spares = "herdr", []

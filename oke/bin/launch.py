@@ -596,11 +596,11 @@ def attach(name):
     if record.get("runtime") == "herdr-app":
         terminal = _app_terminal(record, name, "try again")
         if terminal is None:
-            raise work.WorkError("%s is not running" % name)
+            raise work.WorkError("%s is not running: `oke resume %s` opens it again" % (name, name))
         return runtime_named("herdr-app").attach(terminal)
     agent = find_live_or_refuse(record, name, "try again")
     if agent is None:
-        raise work.WorkError("%s is not running" % name)
+        raise work.WorkError("%s is not running: `oke resume %s` opens it again" % (name, name))
     if adopted_background(record):
         return "claude attach %s" % agent.get("pane_id")  # its id: the session's name may not be OKe's
     rt = runtime_named(record.get("runtime"))
@@ -707,7 +707,7 @@ def _resume(name, record, sid, cwd):
                 tree["path"]) == runtime_herdr.norm_path(cwd):
             opened = rt.open_worktree(main, cwd, name)
             place = opened["place"]
-            fields["worktree"] = dict(tree, **{k: opened[k] for k in ("id", "spare", "spare_terminal") if opened.get(k)})
+            fields["worktree"] = dict(tree, **{k: opened[k] for k in ("id", "place", "spare", "spare_terminal") if opened.get(k)})
         else:
             place = rt.place_for_session({"name": name, "cwd": cwd, "git": bool(record.get("repo"))})
         argv = claude_args(rt, name, cwd, ["--resume", sid])
@@ -715,6 +715,7 @@ def _resume(name, record, sid, cwd):
         rt.start(name, place, argv, prompt, lambda: may_trust(rt, place, cwd), save)
         if record.get("runtime") == "herdr-app":
             runtime_app.close_bare_shell(record, name)
+        _close_left_shell(record, rt, place)
         return save()
     except runtime_herdr.NotDelivered as e:
         save(undelivered=True)
@@ -766,6 +767,19 @@ def _mark_closed(name, record, value):
             work.save_work(data)
 
 
+def _close_left_shell(record, rt, now=None):
+    """Close the shell a herdr session ran in, which stays (or herdr opens again after a restart) when its Claude ends,
+    if it is idle. `now`: the pane the session is in. Returns whether it did."""
+    tree = record.get("worktree") if isinstance(record.get("worktree"), dict) else {}
+    place, path = tree.get("place"), tree.get("path")
+    if record.get("runtime") != "herdr" or not place or not path or place == now or not hasattr(rt, "clear_spare"):
+        return False
+    try:
+        return rt.clear_spare(place, path) == "closed"
+    except HerdrError:
+        return False
+
+
 def _close(name, record):
     """(what to tell the person, whether the session no longer runs)."""
     if work.queued_of(record):
@@ -786,8 +800,9 @@ def _close(name, record):
     agent = find_live_or_refuse(record, name, "nothing was closed; try again")
     pane = adopted_pane(record, name)  # refuses an adopted record without one, running or not
     if agent is None:
+        left = _close_left_shell(record, runtime_herdr.HerdrRuntime())
         closed, lines = _close_spares(record)
-        done = "closed the empty shell left in %s." % _main_of(record["repo"]) if closed else "nothing was closed."
+        done = "closed the empty shell left of it." if left else "closed the empty shell left in %s." % _main_of(record["repo"]) if closed else "nothing was closed."
         return "\n".join(["%s is not running: %s" % (name, done)] + lines), True
     place = agent.get("pane_id")
     if record.get("runtime") == "herdr":
