@@ -1,8 +1,9 @@
 """Reading a Claude Code session's transcript. Python 3.8 or later.
 
 A session's transcript is `<claude config>/projects/<folder>/<session id>.jsonl`, one JSON entry per line. OKe reads
-two things from it, as they are: the session's last message (the text of its last assistant message), and the last
-message another session sent it (a peer message: `origin.kind` "peer", the sender's name in `origin.name`).
+from it, as they are: the session's last message (the text of its last assistant message), the last message another
+session sent it (a peer message: `origin.kind` "peer", the sender's name in `origin.name`), the calls it waits on, and
+the ones its person refused.
 """
 import calendar
 import glob
@@ -221,6 +222,98 @@ def answered(path):
             return _seconds(e.get("timestamp")) if spoke else None
         spoke = spoke or (e.get("type") == "assistant" and any(t.strip() for t in _texts(e)))
     return None
+
+
+def _blocks(entry, kind):
+    content = (entry.get("message") or {}).get("content")
+    return [b for b in content if isinstance(b, dict) and b.get("type") == kind] if isinstance(content, list) else []
+
+
+def _ask(call):
+    """A tool call in the shape of a held popup (held.py): what held.subjects reads."""
+    given = call.get("input") if isinstance(call.get("input"), dict) else {}
+    if call.get("name") == "AskUserQuestion":
+        return {"kind": "question", "payload": {"questions": given.get("questions")}}
+    return {"kind": "permission", "payload": {"tool_name": call.get("name"), "tool_input": given}}
+
+
+def _is_word(entry):
+    """Whether user entry `entry` is a message or a tool result, not one of Claude Code's own records."""
+    if entry.get("type") != "user" or entry.get("isCompactSummary") or entry.get("isVisibleInTranscriptOnly"):
+        return False
+    if isinstance(entry.get("origin"), dict) and entry["origin"].get("kind") == "peer":
+        return True  # marked isMeta too
+    return not entry.get("isMeta") and not any(COMMAND_RECORD.match(t) or u"<command-name>" in t for t in _texts(entry))
+
+
+def open_calls(path):
+    """The tool calls of the session's last message that have no result, in its order, as held popups (_ask): what a
+    waiting session waits on, or what an ended one was in the middle of."""
+    out, have, mid = [], set(), None
+    for e in backwards(path, PEER_SCAN_MAX):
+        if e.get("type") == "assistant":
+            this = (e.get("message") or {}).get("id")
+            if mid is not None and this != mid:
+                break
+            mid = this
+            out.extend(c for c in reversed(_blocks(e, "tool_use")) if c.get("id") not in have)
+        elif _is_word(e):
+            results = _blocks(e, "tool_result")
+            if not results:
+                break  # said something since: nothing is open
+            have.update(r.get("tool_use_id") for r in results)
+    return [_ask(c) for c in reversed(out)]
+
+
+# how Claude Code tells the session that its person refused a call (seen live, 2.1.358); a refusal of auto mode's own
+# check, and a command that failed, read otherwise
+REFUSED = "The user doesn't want to proceed with this tool use."
+REFUSED_WORDS = "the user said:"
+
+
+def _refusal(result):
+    """What the person said as they refused the call `result` answers ("" for nothing), None when it is no refusal."""
+    content = result.get("content")
+    if isinstance(content, list):
+        content = u"\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+    if not result.get("is_error") or not isinstance(content, str) or not content.startswith(REFUSED):
+        return None
+    return content.partition(REFUSED_WORDS)[2].strip()
+
+
+def refusals(path):
+    """The calls the session's person refused, oldest first: {"at": seconds or None, "ask": the call as a held popup,
+    "said": their words or "", "allowed_later": whether the same call ran after that}. [] when unreadable."""
+    calls, out = {}, []
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                e = _entry(line)
+                if not e:
+                    continue
+                for c in _blocks(e, "tool_use"):
+                    calls[c.get("id")] = _ask(c)
+                for r in _blocks(e, "tool_result"):
+                    ask, said = calls.pop(r.get("tool_use_id"), None), _refusal(r)
+                    if ask and said is not None:
+                        out.append({"at": _seconds(e.get("timestamp")), "ask": ask, "said": said, "allowed_later": False})
+                    elif ask and not r.get("is_error"):
+                        for was in out:
+                            was["allowed_later"] = was["allowed_later"] or was["ask"] == ask
+    except (OSError, TypeError):
+        return []
+    return out
+
+
+def cut_off(path):
+    """Whether the session's transcript ends in the middle of a turn: at a call without a result, or at a message or
+    a result it has not answered. Not at what its person interrupted or refused."""
+    for e in backwards(path, PEER_SCAN_MAX):
+        if e.get("type") == "assistant":
+            return bool(open_calls(path))
+        if _is_word(e):
+            return not _interruption(e) and all(_refusal(r) is None for r in _blocks(e, "tool_result"))
+    return False
 
 
 def last_message(path):

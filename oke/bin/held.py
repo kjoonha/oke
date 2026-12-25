@@ -79,6 +79,11 @@ def about(ask):
     return u" / ".join(subjects(ask))[:ABOUT_MAX]
 
 
+def about_all(asks):
+    """subjects() of several asks in one line, None for none."""
+    return u" / ".join(about(a) for a in asks)[:ABOUT_MAX] or None
+
+
 def _stale(ask):
     """An ask no hook waits on: its hook process, or the one that started it, is gone (Esc kills the hook before it
     closes the ask; on Windows `sh bin/oke` stays as python's parent and may be the one killed), or it is older than

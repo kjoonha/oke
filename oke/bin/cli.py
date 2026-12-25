@@ -58,6 +58,7 @@ def build_parser():
     ad.add_argument("--json", action="store_true")
     ad.set_defaults(func=cmd_adopt)
     for word, text, func in (("attach", "show a work session", cmd_attach),
+                             ("resume", "go on with a work session that ended", cmd_resume),
                              ("close", "close a work session's place", cmd_close)):
         p = sub.add_parser(word, help=text)
         p.add_argument("name")
@@ -100,7 +101,7 @@ def build_parser():
     mm.set_defaults(func=cmd_memo)
     dc = sub.add_parser("decisions", help="what the orchestrator answered a work session, and to what")
     dc.add_argument("name", nargs="?", help="without it: every session, released ones included")
-    dc.add_argument("--since", metavar="WHEN", help="8h, 30m, 23:00, 12-22 or 2026-12-22, a date also with a time")
+    dc.add_argument("--since", metavar="WHEN", help="2d, 8h, 30m, 23:00, 12-22 or 2026-12-22, a date also with a time")
     dc.add_argument("--json", action="store_true")
     dc.set_defaults(func=cmd_decisions)
     dr = sub.add_parser("doctor", help="whether what OKe needs is there, and how to put right what is not")
@@ -355,6 +356,15 @@ def cmd_attach(args):
     hint = launch.attach(args.name)
     if hint:
         say(hint)
+    return 0
+
+
+def cmd_resume(args):
+    record = launch.resume(args.name)
+    say("resumed %s in %s" % (args.name, record["cwd"]))
+    way = launch.way_in(args.name, record)
+    if way:
+        say(way)
     return 0
 
 

@@ -1005,3 +1005,40 @@ test('a pane of 100 columns: every row of the wide board fits as it is', async (
   expect(await ui.findAll({ type: 'Box' })).toContainEqual(expect.objectContaining({ props: expect.objectContaining({ width: 14 }) }))
   await ui.unmount()
 })
+
+test('every button of the terminal board has the theme\'s ink: on a light terminal its own color is unreadable', async ($, on) => {
+  const runs: Run[] = []
+  for (const [theme, ink] of [['default', '#f4f1ff'], ['light', '#1f1f1f'], ['plain', undefined]] as const) {
+    boardNow = { header: head({ theme } as any), rows: [
+      row('alpha', 'idle', { line: 'Merge?', diff: true }), row('delta', 'stopped')] }
+    if (theme === 'default') await opened($, on, runs)
+    else await $.command.run({ command: 'oke:board' } as any)
+    const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    if (!(await ui.find({ key: 'answer-alpha' }))) await ui.press({ key: 'open-alpha' })
+    for (const [key, label] of [['diff-alpha', 'diff'], ['open-alpha', 'v'], ['answer-alpha', 'auto-answer off'],
+                                ['closed', 'show 1 closed'], ['defaults', 'new: off/off']]) {
+      const b: any = await ui.find({ key })
+      expect(b?.text).toContain(label)
+      const drawn = (await ui.findAll({ type: 'Text' })).filter((t: any) => String(t.text) === `[ ${label} ]`)
+      if (ink) expect(drawn.some((t: any) => t.props.color === ink)).toBe(true)
+      else expect(drawn).toEqual([])
+    }
+    await ui.unmount()
+  }
+})
+
+test('a session that ended in the middle has resume where a running one has go; an opened row says all it asks', async ($, on) => {
+  const runs: Run[] = []
+  boardNow = { header: head(), rows: [
+    row('alpha', 'stopped', { group: 'needs_you', cut_off: true, line: 'ended in the middle of its work', asks: ['Bash: rm x'] }),
+    row('beta', 'waiting', { waiting_for: 'permission prompt', line: '? Bash: git push', asks: ['Bash: git push', 'Bash: ls'] })] }
+  await opened($, on, runs)
+  const ui: any = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'go-alpha' })).toBeFalsy()
+  expect((await ui.find({ key: 'go-beta' }))?.text).toMatch(/go/)
+  await ui.press({ key: 'resume-alpha' })
+  expect(okeArgs(runs)).toContain('resume alpha')
+  await ui.press({ key: 'open-beta' })
+  expect(await textsOf(ui)).toContain('asks: Bash: git push / Bash: ls')
+  await ui.unmount()
+})

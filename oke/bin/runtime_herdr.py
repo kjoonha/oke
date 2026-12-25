@@ -133,7 +133,7 @@ Start claude in `pane`, answer the trust dialog only when `trusted()` allows it,
         # herdr says agent_not_ready at a dialog, or only timeout when claude sat at the trust dialog of a
         # new worktree the whole time (seen live): look at the screen either way
         if e.code not in ("agent_not_ready", "timeout") or (e.code == "timeout" and not at_trust_dialog(agent)):
-            raise
+            raise HerdrError(e.code, e.message + pane_shows(pane))
         registered()  # herdr keeps the name even though the agent is not ready
         answer_startup_dialogs(agent, trusted)
     registered()
@@ -176,6 +176,16 @@ def read_screen(agent):
         return ""
 
 
+def pane_shows(pane):
+    """What an error is to add of pane `pane`: its last lines, where a claude that ended at once left its reason."""
+    try:
+        screen = herdr_text("pane", "read", pane, "--source", "visible")
+    except HerdrError:
+        return ""
+    shown = [line.strip() for line in screen.splitlines() if line.strip()][-3:]
+    return u". Its pane shows: " + u" / ".join(shown) if shown else ""
+
+
 def _is_rule(line):
     line = line.strip()
     return line.startswith(u"\u2500" * 3) and line.endswith(u"\u2500")  # the top one may carry the session's name
@@ -207,9 +217,8 @@ def wait_for_input(agent):
 def taken(claude_args, prompt):
     """Whether claude's transcript has `prompt`, the proof that it was sent. The screen is none: at work on a long
     prompt its start scrolls away, and herdr does not give the scrollback then."""
-    try:
-        sid = claude_args[claude_args.index("--session-id") + 1]
-    except (ValueError, IndexError):
+    sid = next((claude_args[i + 1] for i, a in enumerate(claude_args[:-1]) if a in ("--session-id", "--resume")), None)
+    if sid is None:
         return False
     start = "".join(prompt.split())[:40]
     # in it, not at its beginning: claude keeps what herdr pastes inside a <pasted_content> tag

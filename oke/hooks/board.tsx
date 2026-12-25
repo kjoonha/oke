@@ -394,6 +394,12 @@ export const register: Register = on => {
     const ink = (color: string | undefined, text: string, more: Record<string, any> = {}) =>
       <Text color={T.inverse ? undefined : color} {...more}>{text}</Text>
 
+    // a terminal draws a button's label in its own text color, which on a light terminal cannot be read on the theme's
+    // dark background (seen live): so the label is a Text in the theme's ink there. Other surfaces have native buttons
+    const inked = !T.inverse && e.surface === 'terminal'
+    const bare = inked ? { plain: true as const } : {}
+    const face = (label: string) => inked ? <Text color={T.ink}>{`[ ${label} ]`}</Text> : label
+
     const view = await read($, diffView)
     if (view) {
       const files = view.summary?.files ?? []
@@ -414,9 +420,9 @@ export const register: Register = on => {
               </Box>
               <Box marginLeft={1} flexShrink={0}>{ink(T.dim, f.added === null ? 'binary' : `+${f.added} -${f.removed}`, { dimColor: T.inverse })}</Box>
               <Box marginLeft={1} flexShrink={0}>
-                <Button key={`file-${f.path}`} label={p ? 'v' : '>'} onPress={() => void (p
+                <Button key={`file-${f.path}`} {...bare} onPress={() => void (p
                   ? update($, diffView, v => v && { ...v, open: Object.fromEntries(Object.entries(v.open).filter(([k]) => k !== f.path)) })
-                  : openFiles($, view, f.path))} />
+                  : openFiles($, view, f.path))}>{face(p ? 'v' : '>')}</Button>
               </Box>
             </Box>
             {p && !fits ? ink(T.wait, '  too much to draw at once: close a file above') : ''}
@@ -435,11 +441,11 @@ export const register: Register = on => {
             </Box>
             {files.length ? (
               <Box marginLeft={1} flexShrink={0}>
-                <Button key="diff-all" label={allOpen ? 'close all' : 'open all'} onPress={() => void (allOpen
-                  ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))} />
+                <Button key="diff-all" {...bare} onPress={() => void (allOpen
+                  ? update($, diffView, v => v && { ...v, open: {} }) : openFiles($, view))}>{face(allOpen ? 'close all' : 'open all')}</Button>
               </Box>
             ) : ''}
-            <Box marginLeft={1} flexShrink={0}><Button key="diff-back" label="back" onPress={() => void update($, diffView, () => null)} /></Box>
+            <Box marginLeft={1} flexShrink={0}><Button key="diff-back" {...bare} onPress={() => void update($, diffView, () => null)}>{face('back')}</Button></Box>
           </Box>
           {view.summary ? ink(T.dim, `everything since ${view.summary.base.slice(0, 8)}, as one commit`, { dimColor: T.inverse }) : ''}
           {memo ? ink(T.wait, `memo: ${memo}`, { wrap: 'wrap' }) : ''}
@@ -473,19 +479,19 @@ export const register: Register = on => {
         <Box flexDirection="row" flexGrow={1} flexWrap="wrap">
           {chip('orch', orch, watching, watching ? T.busy : header.orchestrator === 'none' ? T.stop : T.wait)}
           <Box flexGrow={1} width={0}>{ink(T.dim, counts ? `  ${counts}` : '', { dimColor: T.inverse, wrap: 'truncate-end' })}</Box>
-          <Button key="defaults" label={`new: ${onOff(d.answer)}/${onOff(d.ship)}`}
-            onPress={() => void update($, showDefaults, v => !v)} />
+          <Button key="defaults" {...bare}
+            onPress={() => void update($, showDefaults, v => !v)}>{face(`new: ${onOff(d.answer)}/${onOff(d.ship)}`)}</Button>
         </Box>
       </Box>
     )
     const defaults = showing ? (
       <Box flexDirection="row" marginTop={1} flexWrap="wrap">
         {ink(T.dim, 'new sessions start with:  ', { dimColor: T.inverse })}
-        <Button key="default-answer" label={`auto-answer: ${onOff(d.answer)}`}
-          onPress={() => void act($, ['switch', '--default', 'answer', onOff(!d.answer)])} />
+        <Button key="default-answer" {...bare}
+          onPress={() => void act($, ['switch', '--default', 'answer', onOff(!d.answer)])}>{face(`auto-answer: ${onOff(d.answer)}`)}</Button>
         <Text> </Text>
-        <Button key="default-ship" label={`auto-ship: ${onOff(d.ship)}`}
-          onPress={() => void act($, ['switch', '--default', 'ship', onOff(!d.ship)])} />
+        <Button key="default-ship" {...bare}
+          onPress={() => void act($, ['switch', '--default', 'ship', onOff(!d.ship)])}>{face(`auto-ship: ${onOff(d.ship)}`)}</Button>
       </Box>
     ) : ''
     if (!rows.length) {
@@ -504,12 +510,17 @@ export const register: Register = on => {
       )
     }
 
-    const go = (row: BoardRow, label: string) => (
-      <Button key={`go-${row.name}`} label={label} onPress={async () => {
+    const go = (row: BoardRow, label: string) => row.cut_off ? (
+      <Button key={`resume-${row.name}`} {...bare} onPress={async () => {
+        $.ui.toast(`OKe: opening ${row.name} again`, { timeoutMs: TOAST_MS })
+        await act($, ['resume', row.name])
+      }}>{face('resume')}</Button>
+    ) : (
+      <Button key={`go-${row.name}`} {...bare} onPress={async () => {
         // herdr or herdr-app focuses its tab; a background session answers how to attach to it
         const hint = await act($, ['attach', row.name])
         if (hint) $.ui.toast(`OKe: ${hint}`, { timeoutMs: TOAST_MS })
-      }} />
+      }}>{face(label)}</Button>
     )
     const DOT: Record<string, [string, string | undefined]> = { needs_you: ['!', T.wait], orchestrator: ['~', T.accent],
                                                                working: ['*', T.busy], queued: ['.', T.dim], done: ['-', T.dim] }
@@ -535,12 +546,12 @@ export const register: Register = on => {
         ? <Box marginLeft={1} flexShrink={0}>{ink(T.dim, ago(row.waiting_since, now), { dimColor: T.inverse })}</Box> : ''
       const buttons = [
         row.diff ? (
-          <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} label="diff" onPress={() => void openDiff($, row.name)} /></Box>
+          <Box key="diff" marginLeft={1} flexShrink={0}><Button key={`diff-${row.name}`} {...bare} onPress={() => void openDiff($, row.name)}>{face('diff')}</Button></Box>
         ) : '',
         row.group === 'needs_you' && row.state !== 'queued' && !isOpen ? <Box key="go" marginLeft={1} flexShrink={0}>{go(row, 'go')}</Box> : '',
         <Box key="open" marginLeft={1} flexShrink={0}>
-          <Button key={`open-${row.name}`} label={isOpen ? 'v' : '>'}
-            onPress={() => void update($, opened, o => (o === row.name ? null : row.name))} />
+          <Button key={`open-${row.name}`} {...bare}
+            onPress={() => void update($, opened, o => (o === row.name ? null : row.name))}>{face(isOpen ? 'v' : '>')}</Button>
         </Box>,
       ]
       const indent = narrow ? 2 : 32  // under the line's text
@@ -585,6 +596,7 @@ export const register: Register = on => {
               {row.state === 'waiting' && row.waiting_for
                 ? ink(T.wait, `waiting (${row.waiting_for})`, { bold: T.inverse }) : ''}
               {row.message ? ink(T.ink, row.message, { wrap: 'wrap' }) : ''}
+              {row.asks?.length ? ink(T.wait, `asks: ${row.asks.join(' / ')}`, { wrap: 'wrap' }) : ''}
               {row.held ? ink(T.wait, `held: ${row.held}`, { wrap: 'truncate-end' }) : ''}
               {said ? ink(T.accent, said, { wrap: 'truncate-end' }) : ''}
               {row.usage ? ink(T.dim, `${tokens(row.usage.out)} tokens written, ${tokens(row.usage.in)} read (+${
@@ -596,11 +608,11 @@ export const register: Register = on => {
                   onSubmit={(text: string) => void saveMemo($, row.name, text)} />
               </Box>
               <Box flexDirection="row" marginTop={1} flexWrap="wrap">
-                <Button key={`answer-${row.name}`} label={`auto-answer ${onOff(row.answer)}`}
-                  onPress={() => void act($, ['switch', row.name, 'answer', onOff(!row.answer)])} />
+                <Button key={`answer-${row.name}`} {...bare}
+                  onPress={() => void act($, ['switch', row.name, 'answer', onOff(!row.answer)])}>{face(`auto-answer ${onOff(row.answer)}`)}</Button>
                 <Text> </Text>
-                <Button key={`ship-${row.name}`} label={`auto-ship ${onOff(row.ship)}`}
-                  onPress={() => void act($, ['switch', row.name, 'ship', onOff(!row.ship)])} />
+                <Button key={`ship-${row.name}`} {...bare}
+                  onPress={() => void act($, ['switch', row.name, 'ship', onOff(!row.ship)])}>{face(`auto-ship ${onOff(row.ship)}`)}</Button>
                 <Text> </Text>
                 {row.state === 'queued' ? '' : go(row, 'go to session')}
               </Box>
@@ -624,7 +636,7 @@ export const register: Register = on => {
     })
     return <Box flexDirection="column" paddingX={1} width={width + 2}>{top}{defaults}{sections}{closed ? (
       <Box marginTop={1}>
-        <Button key="closed" label={closedToo ? 'hide closed' : `show ${closed} closed`} onPress={() => void update($, showClosed, v => !v)} />
+        <Button key="closed" {...bare} onPress={() => void update($, showClosed, v => !v)}>{face(closedToo ? 'hide closed' : `show ${closed} closed`)}</Button>
       </Box>
     ) : ''}</Box>
   })

@@ -10,7 +10,7 @@ import core
 import decisions
 import work
 from test_board import BoardBase
-from test_transcript import assistant, peer, text
+from test_transcript import REFUSED, assistant, call, peer, result, text
 from worktestutil import row
 
 
@@ -213,6 +213,19 @@ class TestAllSessions(BoardBase):
         self.assertEqual(self.out.strip(), "no decisions since 01-01 00:00")
         self.assertEqual(self.cli("decisions", "--since", "soon"), 1)
         self.assertIn("--since takes", self.err)
+
+
+class TestRefusals(BoardBase):
+    def test_what_the_person_refused_is_listed(self):
+        self.session(entries=[call("t1", command="git push --force"),
+                              result("t1", REFUSED + "To tell you how to proceed, the user said:\nnot now", True)])
+        got = decisions.entries("alpha")
+        self.assertEqual([(e["kind"], e["about"], e["text"], e["refused"]) for e in got],
+                         [("permission", "Bash: git push --force", "not now", True)])
+        self.assertTrue(decisions.text(got).endswith("Bash: git push --force -> you refused it: not now"))
+
+    def test_since_in_days(self):
+        self.assertEqual(decisions.since("2d", now=1000000.0), 1000000.0 - 2 * 86400)
 
 
 if __name__ == "__main__":

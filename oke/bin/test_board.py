@@ -15,7 +15,7 @@ import launch
 import transcript
 import watch
 import work
-from test_transcript import assistant, peer, text
+from test_transcript import assistant, call, peer, text
 from worktestutil import WorkBase, row
 
 
@@ -506,6 +506,35 @@ class TestUnknown(BoardBase):
         self.assertEqual(b["header"]["orchestrator"], "unknown")
         r = b["rows"][0]
         self.assertEqual((r["state"], r["message"]), ("unknown", "Done."))
+
+
+class TestAsksAndCutOff(BoardBase):
+    PUSH = call("t1", command="git push --force")
+
+    def test_a_dialog_left_to_the_person_is_named(self):
+        self.session(status="waiting", waiting="permission prompt", entries=[assistant("m", text("Earlier.")), self.PUSH])
+        r = self.one()
+        self.assertEqual((r["group"], r["waiting_for"], r["line"]),
+                         ("needs_you", "permission prompt", "? Bash: git push --force"))
+        self.assertEqual(r["asks"], ["Bash: git push --force"])
+        self.assertIn("    asks you: Bash: git push --force", board.text(board.board()))
+
+    def test_a_busy_sessions_running_command_is_no_question(self):
+        self.session(status="busy", entries=[self.PUSH])
+        self.assertEqual(self.one()["asks"], [])
+
+    def test_a_session_that_ended_in_the_middle_needs_you(self):
+        self.session("cut", None, entries=[self.PUSH])
+        self.session("done", None, entries=[assistant("m", text("Done."))])
+        self.assertEqual((self.one("cut")["group"], self.one("done")["group"]), ("needs_you", "done"))
+        self.assertTrue(self.one("cut")["cut_off"])
+        said = board.text(board.board())
+        self.assertIn("ended in the middle of its work: oke resume cut", said)
+        self.assertIn("closed: done", said)
+
+    def test_not_one_that_was_closed(self):
+        self.session("cut", None, entries=[self.PUSH], closed=True)
+        self.assertEqual(self.one("cut")["group"], "done")
 
 
 if __name__ == "__main__":

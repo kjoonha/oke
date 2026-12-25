@@ -119,6 +119,15 @@ def _still_open(record, name):
         return True
 
 
+def _line(undelivered, cut_off, asks, message):
+    """The session in one line."""
+    if undelivered:
+        return u"request not delivered"
+    if cut_off:
+        return u"ended in the middle of its work"
+    return u"? %s" % _held_line(asks[0]) if asks else core.last_line(message)[:LINE_MAX]
+
+
 def _row(data, name, rows, overlaps):
     record = work.get_session(data, name)
     agent = watch.row_of(record, rows) if rows is not UNKNOWN else None
@@ -133,18 +142,24 @@ def _row(data, name, rows, overlaps):
     if undelivered and status == "stopped" and _still_open(record, name):
         status, waiting = "waiting", "request not delivered"  # not listed while at a startup dialog
     sid = watch.session_id(record, agent)
-    got = transcript.read(transcript.find(sid), work.ORCHESTRATOR_NAME)
+    path = transcript.find(sid)
+    got = transcript.read(path, work.ORCHESTRATOR_NAME)
     message = got["message"]
     asks = held.pending_asks(name)
     said, said_at = _orchestrator_said(name, record, got["said"], got["said_at"])
     group = _group(data, name, status, asks, message)
+    left = transcript.open_calls(path) if status in ("waiting", "stopped") and not asks else []
+    cut_off = status == "stopped" and not record.get("closed") and transcript.cut_off(path)
+    if cut_off:
+        group = "needs_you"
     if after.of(record):
         status, waiting = "queued", None
         group, message = _queued(data, name, rows)
     if undelivered and status != "stopped":
         group = "needs_you"
     return {"name": name, "state": status, "group": group, "waiting_for": waiting, "message": message,
-            "line": u"request not delivered" if undelivered else core.last_line(message)[:LINE_MAX], "held": _held_line(asks[0]) if asks else None,
+            "line": _line(undelivered, cut_off, status == "waiting" and left, message), "asks": [
+                held.about(a) for a in left] if cut_off or status == "waiting" else [], "cut_off": cut_off, "held": _held_line(asks[0]) if asks else None,
             "answer": work.switch_of(data, name, "answer"), "ship": work.switch_of(data, name, "ship"),
             "adopted": record.get("adopted") is True,
             "orchestrator_said": said, "said_at": said_at, "runtime": record.get("runtime"),
@@ -241,6 +256,9 @@ def _row_text(r):
         extra += u"  [orchestrator: %s]" % r["orchestrator_said"]
     out.append(u"%s  %s  answer %s  ship %s%s" % (r["name"], state, work.on_off(r["answer"]), work.on_off(r["ship"]),
                                                   extra))
+    if r.get("cut_off"):
+        out.append(u"    ended in the middle of its work: oke resume %s" % r["name"])
+    out.extend(u"    asks you: " + about for about in r.get("asks") or ())
     if r["overlaps"]:
         out.append(u"    " + overlap.line(r["overlaps"]))
     if r["usage"]:

@@ -86,6 +86,39 @@ class TestBgRuntime(BgBase):
         self.assertEqual(start[-2:], ["--", "- fix the bug"])
         self.assertEqual(start[start.index("--settings") + 1], own)
 
+    def test_a_start_that_fails_at_once_says_why_and_leaves_no_row(self):
+        jobs = self.path("conf/jobs/b7")
+        os.makedirs(jobs)
+        self.claude_json({self.repo.replace("\\", "/"): {"hasTrustDialogAccepted": True}})
+        with io.open(os.path.join(jobs, "state.json"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"state": "failed", "detail": "exit 1 before init: bad option"}))
+        failed = {"id": "b7", "name": "x", "state": "failed", "cwd": "/r"}
+        self.fake({"--bg": [OUT(u"backgrounded \u00b7 b7 \u00b7 x\n")], "agents --json": [OUT(json.dumps([failed]))],
+                   "rm": [OUT("")]})
+        runtime_bg.START_POLLS = 30
+        with self.assertRaises(HerdrError) as c:
+            self.rt.start("x", self.repo, [], "go", trusted=lambda: False)
+        self.assertIn("exit 1 before init: bad option", c.exception.message)
+        self.assertEqual(len([a for a in self.argv() if a[0] == "agents"]), 1)
+        self.assertEqual(self.argv()[-1], ["rm", "b7"])
+
+    def test_a_resume_wakes_a_kept_job_without_options(self):
+        # seen live: with options `claude --bg --resume` of a job it still lists starts a copy under another id
+        kept = dict(ROWS[2], name="fix-b", id="b1", sessionId="s-9")
+        alive = dict(kept, state="working")
+        argv = ["--resume", "s-9", "--name", "fix-b", "--settings", "f"]
+        self.fake({"--bg": [OUT("")], "agents --json": [OUT(json.dumps([kept])), OUT(json.dumps([alive]))]})
+        self.rt.start("fix-b", self.repo, argv, "go on", trusted=lambda: False)
+        self.assertEqual([a for a in self.argv() if a[0] == "--bg"], [["--bg", "--resume", "s-9", "--", "go on"]])
+
+    def test_a_resume_of_a_job_no_longer_listed_takes_the_options(self):
+        alive = dict(ROWS[0], name="fix-b", id="b1", sessionId="s-9")
+        argv = ["--resume", "s-9", "--name", "fix-b", "--settings", "f"]
+        self.fake({"--bg": [OUT("")], "agents --json": [OUT("[]"), OUT(json.dumps([alive]))]})
+        self.rt.start("fix-b", self.repo, argv, "go on", trusted=lambda: False)
+        self.assertEqual([a for a in self.argv() if a[0] == "--bg"],
+                         [["--bg", "--name", "fix-b", "--resume", "s-9", "--settings", "f", "--", "go on"]])
+
     def claude_json(self, projects):
         conf = self.path("conf")
         os.makedirs(conf, exist_ok=True)
@@ -130,6 +163,7 @@ class TestBgRuntime(BgBase):
         with self.assertRaises(HerdrError) as c:
             self.rt.start("tax", tree, [], "go", trusted=lambda: False)
         self.assertIn('`cd "%s"`' % repo, c.exception.message)
+        self.assertEqual(c.exception.message.count("trusted"), 1)  # said once, not in Claude Code's words and OKe's
         self.assertNotIn(tree, c.exception.message)  # OKe removes the worktree of a failed start
         self.claude_json({repo.replace("\\", "/"): {"hasTrustDialogAccepted": True}})
         self.assertTrue(runtime_bg.trusted_by_claude(tree))
@@ -247,6 +281,11 @@ class TestBgRuntime(BgBase):
         with self.assertRaises(runtime_herdr.HerdrError):
             self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".claude")))
+
+    def test_a_checkout_left_of_the_branch_is_reused(self):
+        first = self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")
+        again = self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")
+        self.assertEqual((again["path"], again["made_dirs"]), (first["path"], []))
 
     def test_worktree_inside_the_repo(self):
         wt = self.rt.worktree_create(self.repo, "oke/fix-a", "fix-a")

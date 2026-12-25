@@ -70,8 +70,17 @@ class StartTest(AppBase):
 
     def test_answers_the_trust_dialog_of_its_own_folder_once(self):
         self.fake_app(script=[TRUST, TRUST, TAKEN])
-        launch.start("a", "r", path=self.git_repo("repo"))
+        repo = self.git_repo("repo")
+        self.trust(repo)
+        launch.start("a", "r", path=repo)
         self.assertEqual(self.hc_calls("keys"), [["keys", "t100", "down", "enter"]])
+
+    def test_the_trust_dialog_of_a_repository_never_trusted_is_the_persons(self):
+        self.fake_app(script=[TRUST])
+        with self.assertRaises(work.WorkError) as e:
+            launch.start("a", "r", path=self.git_repo("repo"))
+        self.assertIn("Trust this folder", str(e.exception))
+        self.assertEqual(self.hc_calls("keys"), [])
 
     def test_another_dialog_is_the_persons(self):
         self.fake_app(script=[{"screen": "2 new MCP servers", "status": {"state": "blocked"}}])

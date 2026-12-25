@@ -29,6 +29,10 @@ export type BoardRow = {
   /** Since when a session that needs you has waited (its transcript: its last assistant entry, or a later
    * interruption), in seconds since the epoch; null in every other group and when unknown. */
   waiting_since: number | null
+  /** What it asks its person: a dialog no hook holds. */
+  asks?: string[]
+  /** It ended in the middle of its work: `oke resume` goes on with it. */
+  cut_off?: boolean
   runtime: string | null
   /** The person's own memo on the session, its lines as typed; null when there is none. */
   memo: string | null

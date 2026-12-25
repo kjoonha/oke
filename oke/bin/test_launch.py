@@ -72,6 +72,11 @@ class LaunchBase(WorkBase):
         with open(os.path.join(self.cfg, "settings.json"), "w") as f:
             json.dump({"enabledPlugins": enabled or {}}, f)
 
+    def trust(self, *folders):
+        """The user accepted Claude Code's trust dialog in `folders`."""
+        with open(os.path.join(self.cfg, ".claude.json"), "w") as f:
+            json.dump({"projects": dict((p, {"hasTrustDialogAccepted": True}) for p in folders)}, f)
+
     def herdr_calls(self):
         with open(os.path.join(self.herdr_dir, "calls.log")) as f:
             return [json.loads(l) for l in f if l.strip()]
@@ -405,6 +410,8 @@ class TestStart(LaunchBase):
         launch.start("a", "r", path=folder)
         trusted = self.rt.started()[5]
         self.rt.cwd_of = folder
+        self.assertFalse(trusted())  # the user has not trusted it themselves: the dialog is theirs
+        self.trust(folder)
         self.assertTrue(trusted())
         self.rt.cwd_of = self.path("elsewhere")
         self.assertFalse(trusted())
@@ -1453,6 +1460,18 @@ class TestHerdrPrompt(LaunchBase):
         self.assertIn("Trust this repository", self.not_delivered([TRUST_REPO], start=blocked, trusted=False))
         self.assertEqual(self.calls("agent", "send-keys") + self.calls("agent", "prompt"), [])
 
+    def test_a_start_that_failed_says_what_its_pane_shows(self):
+        gone = [{"stderr": json.dumps({"error": {"code": "timeout", "message": "timed out"}}), "exit": 1}]
+        ok = [{"stdout": self.OK}]
+        self.fake_herdr({"agent start": gone, "agent read": ok, "pane read": [{"stdout": u"$ claude\nerror: bad option\n"}]})
+        with self.assertRaises(launch.HerdrError) as cm:
+            launch.runtime_herdr.start_agent("a", "w1:p1", [], "p", trusted=lambda: False)
+        self.assertIn("error: bad option", str(cm.exception))
+
+    def test_a_resumed_session_is_known_by_its_id(self):
+        self.transcript(u"(OKe) go on")
+        self.assertTrue(launch.runtime_herdr.taken(["--resume", self.SID, "--name", "a"], u"(OKe) go on"))
+
     def test_a_dialog_after_the_trust_dialog_stays_the_users(self):
         blocked = [{"stderr": json.dumps({"error": {"code": "agent_not_ready", "message": "blocked"}}), "exit": 1}]
         self.not_delivered([TRUST, MCP], status="idle", start=blocked, trusted=True)
@@ -1503,6 +1522,140 @@ class TestCli(LaunchBase):
         self.plugins({})
         self.assertEqual(self.cli("start", "a", "--request", "r"), 1)
         self.assertIn("superpowers", self.err)
+
+
+class TestResume(LaunchBase):
+    def setUp(self):
+        super(TestResume, self).setUp()
+        self.repo = self.git_repo("r")
+        self.rec = launch.start("a", "do it", path=self.repo)
+        self.rt.calls = []
+        self.said()
+
+    def said(self, sid=None):
+        folder = os.path.join(self.cfg, "projects", "x")
+        os.makedirs(folder, exist_ok=True)
+        with io.open(os.path.join(folder, (sid or self.rec["session"]) + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "origin": {"kind": "human"},
+                                "message": {"role": "user", "content": "do it"}}) + u"\n")
+
+    def edit(self, **fields):
+        data = work.load_work()
+        data["sessions"]["a"].update(fields)
+        work.save_work(data)
+
+    def refused(self, why):
+        with self.assertRaises(work.WorkError) as cm:
+            launch.resume("a")
+        self.assertIn(why, str(cm.exception))
+        self.assertEqual([c for c in self.rt.calls if c[0] == "start"], [])
+
+    def test_goes_on_as_the_same_session_in_its_worktree(self):
+        self.edit(closed=True, answer=True)
+        launch.resume("a")
+        _, name, place, argv, prompt, _ = self.rt.started()
+        self.assertEqual((name, argv[:4]), ("a", ["--resume", self.rec["session"], "--name", "a"]))
+        self.assertNotIn("--session-id", argv)
+        self.assertEqual([c[1]["cwd"] for c in self.rt.calls if c[0] == "place_for_session"],
+                         [self.rec["worktree"]["path"]])
+        self.assertTrue(prompt.startswith("(OKe, "))
+        self.assertIn("go on", prompt)
+        with open(argv[argv.index("--settings") + 1]) as f:
+            self.assertEqual(json.load(f)["env"]["OKE_WORK"], "a")
+        now = work.load_work()["sessions"]["a"]
+        self.assertEqual((now["session"], now["closed"], now["answer"], now["request"]),
+                         (self.rec["session"], None, True, "do it"))
+
+    def test_refused_when_it_cannot_go_on(self):
+        self.fake_agents([row("a", self.rec["session"])])
+        self.refused("a is running")
+        self.fake_agents([])
+        self.edit(runtime="interactive", adopted=True)
+        self.refused("claude --resume " + self.rec["session"])
+        self.edit(runtime="fake", adopted=None, queued={"after": "b"})
+        self.refused("has not started")
+        self.edit(queued=None, session="nowhere")
+        self.refused("no transcript")
+        self.edit(session=self.rec["session"])
+        shutil.rmtree(self.rec["worktree"]["path"])
+        self.refused("is gone")
+
+    def test_a_dialog_in_the_way_keeps_it_and_says_so(self):
+        def stuck(name, place, argv, prompt, trusted, registered=lambda: None):
+            registered()
+            raise launch.runtime_herdr.NotDelivered(u"2 new MCP servers")
+        self.rt.start = stuck
+        with self.assertRaises(work.WorkError) as cm:
+            launch.resume("a")
+        self.assertIn("2 new MCP servers", str(cm.exception))
+        self.assertTrue(work.load_work()["sessions"]["a"]["undelivered"])
+
+    def test_a_failure_leaves_the_record_as_it_was(self):
+        self.edit(closed=True)
+        before = work.load_work()["sessions"]["a"]
+
+        def fails(name, place, argv, prompt, trusted, registered=lambda: None):
+            registered(pane="p9")
+            raise launch.HerdrError("agent_not_ready", "claude ended")
+        self.rt.start = fails
+        with self.assertRaises(work.WorkError) as cm:
+            launch.resume("a")
+        self.assertIn("claude ended", str(cm.exception))
+        self.assertEqual(work.load_work()["sessions"]["a"], before)
+        self.assertTrue(os.path.isdir(self.rec["worktree"]["path"]))
+
+    def test_the_cli(self):
+        self.assertEqual(self.cli("resume", "a"), 0, self.err)
+        self.assertIn("resumed a in %s" % self.rec["cwd"], self.out)
+
+
+class TestCloseMarks(LaunchBase):
+    def test_a_close_marks_the_record(self):
+        launch.start("a", "r", path=self.git_repo("r"))
+        self.assertIsNone(work.load_work()["sessions"]["a"]["closed"])
+        launch.close("a")
+        self.assertTrue(work.load_work()["sessions"]["a"]["closed"])
+
+
+class TestNoCommit(LaunchBase):
+    def test_a_repository_without_a_commit_is_said(self):
+        repo = self.path("empty")
+        os.makedirs(repo)
+        self.git(repo, "init", "-q")
+        with self.assertRaises(work.WorkError) as cm:
+            launch.start("a", "r", path=repo)
+        self.assertIn("has no commit yet", str(cm.exception))
+        self.assertEqual(self.rt.calls, [])
+        launch.start("a", "r", path=repo, worktree="here")
+
+
+class TestSynced(LaunchBase):
+    """Plugins claude.ai keeps on this machine: plugins/synced/<organization>_<account>/<id>, in no record of installs."""
+
+    def sync(self, name, bucket="org_acc", pid="p1"):
+        folder = os.path.join(self.cfg, "plugins", "synced", bucket, pid)
+        os.makedirs(os.path.join(folder, ".claude-plugin"))
+        with open(os.path.join(folder, ".claude-plugin", "plugin.json"), "w") as f:
+            json.dump({"name": name}, f)
+        return folder
+
+    def test_a_synced_superpowers_counts(self):
+        self.plugins({})
+        self.sync("other", pid="p2")
+        self.assertFalse(launch.superpowers_installed())
+        folder = self.sync("superpowers")
+        self.assertEqual(launch.installed("superpowers"), [("superpowers@synced", folder, True, "synced")])
+        self.assertTrue(launch.superpowers_installed(self.git_repo("r"), fresh=True))
+        self.plugins({}, {"superpowers@synced": False})
+        self.assertFalse(launch.superpowers_installed())
+
+    def test_another_accounts_does_not(self):
+        self.plugins({})
+        self.sync("superpowers")
+        for account, want in (("acc", True), ("else", False)):
+            with open(os.path.join(self.cfg, ".claude.json"), "w") as f:
+                json.dump({"oauthAccount": {"organizationUuid": "org", "accountUuid": account}}, f)
+            self.assertEqual(launch.superpowers_installed(), want)
 
 
 if __name__ == "__main__":

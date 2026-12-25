@@ -5,13 +5,14 @@ import sys
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 import core
 import held
 import runtime_bg
 import watch
 import work
-from test_transcript import assistant, peer, text
+from test_transcript import REFUSED, STOP, assistant, call, peer, result, text, typed
 from worktestutil import WorkBase, row
 
 
@@ -580,6 +581,64 @@ class TestLook(WatchBase):
     def test_look_unknown_session(self):
         self.assertEqual(self.cli("look", "nobody"), 1)
         self.assertIn("unknown session", self.err)
+
+
+class TestWhatItWaitsOn(WatchBase):
+    PUSH = call("t1", command="git push --force\nmore")
+
+    def waits(self, *entries, **row_fields):
+        self.session("a", **row_fields)
+        self.fake_agents([live("a", "s-a", "waiting", "permission prompt")])
+        self.transcript("s-a", list(entries))
+
+    def test_look_and_the_watch_name_a_dialog_left_to_the_person(self):
+        self.waits(assistant("m0", text("Earlier.")), self.PUSH)
+        self.assertEqual(watch.poll({}), ["a: waiting (permission prompt), asks the user: Bash: git push --force"])
+        self.cli("look", "a")
+        self.assertIn('asks the user:\n  Bash {"command": "git push --force\\nmore"}\n', self.out)
+
+    def test_look_shows_a_question_with_its_options(self):
+        self.waits(call("t1", "AskUserQuestion", questions=[{"question": "Coffee?", "options": [{"label": "yes"}]}]))
+        self.cli("look", "a")
+        self.assertIn("asks the user:\n  Q: Coffee?\n    - yes\n", self.out)
+
+    def test_a_held_popup_is_not_named_twice(self):
+        self.waits(self.PUSH)
+        held.open_ask("a", "permission", {"tool_name": "Bash", "tool_input": {"command": "git push --force"}})
+        self.assertNotIn("asks the user", watch.poll({})[0])
+        self.cli("look", "a")
+        self.assertNotIn("asks the user", self.out)
+
+    def test_a_dialog_of_claude_codes_own_shows_its_window(self):
+        for runtime, screen in (("herdr", "runtime_herdr.read_screen"), ("herdr-app", "runtime_app.screen_of")):
+            self.waits(assistant("m0", text("Done.")), runtime=runtime, pane="t7")
+            with mock.patch(screen, return_value="\nLSP plugin recommendation\n\n  1. Yes  \n"):
+                self.cli("look", "a")
+            self.assertIn("its window shows:\n  LSP plugin recommendation\n    1. Yes\n", self.out)
+
+    def test_look_lists_what_the_person_refused(self):
+        self.waits(call("t1", command="git push --force"), result("t1", REFUSED + STOP, True),
+                   call("t2", command="ls"), result("t2", REFUSED + STOP, True), call("t3", command="ls"), result("t3"))
+        self.cli("look", "a")
+        self.assertIn("the user refused (not to be done unless they say so):\n  Bash: git push --force\n", self.out)
+        self.assertNotIn("Bash: ls", self.out)
+
+    def test_an_exit_in_the_middle_says_so(self):
+        self.session("a")
+        self.fake_agents([])
+        for entries, want in (([self.PUSH], "a: exited in the middle of its work, asks the user: Bash: git push --force"),
+                              ([typed("go")], "a: exited in the middle of its work"),
+                              ([assistant("m", text("Done."))], "a: exited")):
+            self.transcript("s-a", entries)
+            self.assertEqual(watch.poll({"a": [["busy", None], [], None]}), [want])
+
+    def test_look_says_how_to_go_to_a_tab(self):
+        for runtime, tab in (("herdr", "herdr tab"), ("herdr-app", "herdr-app tab")):
+            self.session("a", runtime=runtime)
+            self.fake_agents([live("a", "s-a", "idle")])
+            self.cli("look", "a")
+            self.assertIn("it is in its own %s" % tab, self.out)
+            self.assertNotIn("claude attach", self.out)
 
 
 if __name__ == "__main__":

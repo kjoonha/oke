@@ -12,6 +12,8 @@ THEMES = ("default", "claude", "mascot", "plain", "light")
 MASCOTS = ("cat", "slime", "ghost", "bunny", "heart", "star", "moon", "coffee",
            "campfire", "rocket", "tulip", "sprout", "crown", "house", "umbrella", "icecream",
            "bell", "raincloud", "note", "robot", "gift", "tree", "mushroom")
+# what `claude --permission-mode` takes ("default" is an older name of manual): any other ends a session as it starts
+PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "manual", "plan")
 TOOLS = ("board", "gitk", "git gui")
 
 DEFAULTS = {
@@ -36,7 +38,8 @@ def _one_of(names):
 CHECKS = {
     "ask_wait_seconds": (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0,
                          "a number of seconds"),
-    "permission_mode": (lambda v: v is None or _text(v), "a permission mode of Claude Code, or null"),
+    "permission_mode": (lambda v: v is None or _one_of(PERMISSION_MODES)[0](v),
+                        "one of %s, or null" % ", ".join(PERMISSION_MODES)),
     "band_size": _one_of(BAND_SIZES),
     "band_mascot": _one_of(MASCOTS),
     "theme": _one_of(THEMES),

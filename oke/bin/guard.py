@@ -74,13 +74,17 @@ HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t
 READS_SHELL = re.compile(r"(?:^|[\s;|&(/])(?:%s)(?=\s|$)" % "|".join(SHELLS))
 # started before a command, with options of their own: what follows them is the command
 WRAPPERS = ("command", "exec", "nohup", "time", "env", "nice", "timeout", "xargs", "stdbuf", "then", "do", "else", "if",
-            "while", "until", "!", "{")
+            "while", "until", "!", "{", "builtin", "setsid", "ionice", "caffeinate", "chronic", "watch", "npx", "bunx")
 # their options that take the next word
 WRAPPER_VALUE = {"env": ("-u", "--unset", "-C", "--chdir"), "nice": ("-n", "--adjustment"),
                  "timeout": ("-s", "--signal", "-k", "--kill-after"), "stdbuf": ("-i", "-o", "-e"),
                  "time": ("-f", "-o", "--format", "--output"), "exec": ("-a",),
+                 "ionice": ("-c", "--class", "-n", "--classdata"), "caffeinate": ("-t", "-w"),
+                 "watch": ("-n", "--interval"), "npx": ("-p", "--package"),
                  "xargs": ("-n", "-I", "-L", "-P", "-s", "-d", "-E", "-a", "--max-args", "--max-lines", "--max-procs",
                            "--max-chars", "--delimiter", "--arg-file", "--process-slot-var")}
+SPLIT = ("-S", "--split-string")  # env's: its value is the command
+PYTHON = re.compile(r"^(?:python[\d.]*|py)$")
 GH_VALUE = ("-R", "--repo", "--hostname")
 NPM_VALUE = ("--prefix", "--workspace", "--filter", "--registry", "--tag", "--otp", "--access", "--cwd", "--dir", "-C")
 ESCAPED = re.compile(r"(?<!\\)((?:\\\\)*)\\([;()])")
@@ -112,7 +116,9 @@ def _shell(text, root, ship, depth=0):
         return m.group(0) if READS_SHELL.search(line) else m.group(3)
     text = HEREDOC.sub(heredoc, text)
     here = root  # the folder a relative path is read from; None once a `cd` went where the text does not say
-    for words in _commands(text):
+    before = []  # the command whose output the next one reads
+    for words, piped in _commands(text):
+        fed, before = before if piped else [], words
         for word in words:  # a command inside a word: "$(...)" or `...`
             for inner in re.findall(r"\$\((.*)\)|`([^`]*)`", word, re.S):
                 why = _shell(inner[0] or inner[1], root, ship, depth + 1)
@@ -125,6 +131,8 @@ def _shell(text, root, ship, depth=0):
             here = _enter(here, [w for w in words[1:] if w != "--"])
             continue
         why = _judge(words, root, here, ship, wrapped, depth)
+        if not why and words[0] in SHELLS and fed[:1] in (["echo"], ["printf"]):  # the shell runs what they print
+            why = _shell(" ".join(fed[1:]), root, ship, depth + 1)
         if why:
             return why
     return None
@@ -165,7 +173,8 @@ def _find(args, root, here, ship, depth):
 
 
 def _commands(text):
-    """The simple commands of a shell text, each a list of words with the quotes taken off."""
+    """The simple commands of a shell text: [(its words with the quotes taken off, whether it reads the output of the
+    one before)]. The text of `bash <<< text` reads as `bash -c text`."""
     lexer = shlex.shlex(text.replace("\\\n", " ").replace("\n", " ; "), posix=True, punctuation_chars="();<>|&")
     lexer.commenters = ""
     lexer.whitespace_split = True
@@ -173,20 +182,24 @@ def _commands(text):
         tokens = list(lexer)
     except ValueError:  # an open quote: read it roughly rather than not at all
         tokens = re.findall(r"[;|&()]+|[^\s;|&()'\"]+", text.replace("\n", " ; "))
-    out, words, skip = [], [], False
+    out, words, skip, piped = [], [], None, False
     for token in tokens:
-        if set(token) <= set("();|&"):
-            out.append(words)
-            words, skip = [], False
-        elif set(token) <= set("<>&"):
+        if set(token) <= set("<>&") and not set(token) <= set("&"):
             if words and words[-1].isdigit():
                 words.pop()  # the 2 of 2>
-            skip = True  # what follows is a file, not an argument
+            skip = token  # what follows is a file, not an argument
+        elif set(token) <= set("();<>|&"):  # <( and >( too: a command of its own
+            out.append((words, piped))
+            words, piped = [], token in ("|", "|&")
+            skip = token[-1] if token[-1] in "<>" else None  # `(...)>file`
         elif skip:
-            skip = False
+            if skip == "<<<" and _unwrap(words)[0][:1] and _unwrap(words)[0][0] in SHELLS:
+                words = words[:1] if words[0] in SHELLS else _unwrap(words)[0][:1]
+                words += ["-c", token]
+            skip = None
         else:
             words.append(token)
-    return [w for w in out + [words] if w]
+    return [(w, p) for w, p in out + [(words, piped)] if w]
 
 
 def _name(word):
@@ -208,7 +221,15 @@ def _unwrap(words):
             while words and (words[0].startswith("-") or re.match(r"^[\d.]+[smhd]?$", words[0])):
                 option = words[0].split("=", 1)[0]
                 wrapped.append(option)
+                if wrapper == "env" and option in SPLIT:
+                    words = (words[0].split("=", 1)[1:] or words[1:2]) + words[1 if "=" in words[0] else 2:]
+                    words = " ".join(words).split()
+                    break
                 words = words[2:] if words[0] in WRAPPER_VALUE.get(wrapper, ()) else words[1:]
+            if wrapper == "watch":  # it hands its words to a shell
+                words = " ".join(words).split()
+        elif PYTHON.match(_name(words[0])) and words[1:2] == ["-m"]:
+            words = words[2:]  # the module's own command: pip, twine
         else:
             return [_name(words[0])] + words[1:], wrapped
     return [], wrapped
@@ -263,8 +284,10 @@ def _simple(words, root, here, ship, wrapped):
         return _remove(args, root, here, "xargs" in wrapped)
     if name == "git":
         return _git(args, ship, here)
-    if name == "gh":
-        return _gh(args, ship)
+    if name in ("gh", "glab"):
+        return _gh(["pr" if a == "mr" else a for a in args], ship)
+    if name == "hub":
+        return (None if ship else SHIP) if args[:1] == ["pull-request"] else _git(args, ship, here)
     if name in ("npm", "pnpm", "yarn", "bun"):
         args = _drop(args, NPM_VALUE)
     verbs = [a for a in args if not a.startswith("-")]
@@ -273,10 +296,18 @@ def _simple(words, root, here, ship, wrapped):
         if verb == "publish" or verbs[:2] == ["npm", "publish"]:
             return SENT
         if verb == "global" or (verb in ("i", "install", "add", "remove", "rm", "uninstall", "update", "link")
-                                and ("--global" in args or "-g" in args)):
+                                and ("--global" in args or "-g" in args or "--location=global" in args
+                                     or ("--location", "global") in zip(args, args[1:]))):
             return GLOBAL
-    if (name, verb) in (("cargo", "publish"), ("twine", "upload"), ("gem", "push"), ("docker", "push"),
-                        ("poetry", "publish"), ("uv", "publish")):
+        if verb == "link" and name != "pnpm":
+            return GLOBAL  # it links into the folder of the global packages
+    if name in ("pip", "pip3") and verb == "install" and "--user" in args or (name, verb) in (
+            ("pipx", "install"), ("cargo", "install"), ("go", "install"), ("gem", "install")) or (
+            name == "uv" and verbs[:2] == ["tool", "install"]):
+        return GLOBAL
+    if (name, verb) in (("cargo", "publish"), ("twine", "upload"), ("gem", "push"), ("poetry", "publish"), ("uv", "publish")):
+        return SENT
+    if name in ("docker", "podman") and (verb == "push" or verbs[:2] == ["image", "push"] or "--push" in args):
         return SENT
     if name in ("brew", "apt", "apt-get", "dnf", "yum", "pacman", "apk", "choco", "winget", "scoop", "snap"):
         if name == "pacman" or verb in ("install", "remove", "uninstall", "upgrade", "purge", "add", "del"):
@@ -330,7 +361,8 @@ def _git(args, ship, here):
             return UNDONE
         return None if ship or has("--dry-run") or _short(options, "n") else SHIP
     undone = {
-        "reset": has("--hard"),
+        "reset": has("--hard", "--keep", "--merge"),
+        "tag": has("--delete") or _short(options, "d"),
         "clean": (has("--force") or _short(options, "f")) and not (has("--dry-run") or _short(options, "n")),
         # a second name is a file, and so is a first one that is there: its changes go
         "checkout": has("--force") or _short(options, "f") or bool(named) or "." in paths or not (
@@ -349,7 +381,8 @@ def _git(args, ship, here):
     }
     if undone.get(verb):
         return UNDONE
-    if verb == "config" and has("--global", "--system") and not has("--get", "--get-all", "--list") and len(paths) > 1:
+    if verb == "config" and has("--global", "--system") and not has("--get", "--get-all", "--list") and (
+            len(paths) > 1 or has("--unset", "--unset-all", "--remove-section", "--rename-section")):
         return OUT
     return None
 
