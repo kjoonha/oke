@@ -24,27 +24,27 @@ CAT = ['c...c', 'ccccc', 'ckckc', 'ccmcc']
 CAT_PAL = {'c': '#f4a259', 'k': '#241838', 'm': '#ff7aa8'}
 
 THEMES = {
-    "default": dict(desc="오늘 보드의 색(synthwave 계열) 그대로. 이름만 정리했다.", term=TERM_DARK,
+    "default": dict(desc="Today's board colors (synthwave family) as they are. Only the names are tidied up.", term=TERM_DARK,
                     name=INK["white"], dim=INK["dim"], busy=INK["green"], wait=INK["yellow"], stop=INK["red"],
                     idle=INK["dim"], accent=INK["accent"], said=INK["accent"], ok=INK["green"],
                     section=INK["dim"], border=INK["dim"], chip_fg="#15141b", chip_on="#c9b8ff", chip_off="#3a3354",
                     chip_off_fg="#c9c3e0", go=INK["accent"], mascot=True, inverse=False),
-    "claude": dict(desc="Claude Code와 같은 주황 한 가지 강조색. 나머지는 터미널 기본색에 가깝게 차분히.", term=TERM_DARK,
+    "claude": dict(desc="A single orange accent color, the same as Claude Code. The rest is calm, close to the terminal defaults.", term=TERM_DARK,
                    name="#ffffff", dim="#8a8a8a", busy="#4eba65", wait="#e5c07b", stop="#e06c75", idle="#8a8a8a",
                    accent="#d97757", said="#d97757", ok="#4eba65", section="#d97757", border="#5a5a5a",
                    chip_fg="#1a1a1a", chip_on="#d97757", chip_off="#3a3a3a", chip_off_fg="#bbbbbb", go="#d97757",
                    mascot=True, inverse=False),
-    "mascot": dict(desc="band_mascot의 색을 강조색으로 쓴다. rocket이면 빨강, slime이면 초록. 아래는 slime.",
+    "mascot": dict(desc="Uses the band_mascot color as the accent: red for rocket, green for slime. Shown below is slime.",
                    term=TERM_DARK, name="#ffffff", dim="#8a8a8a", busy="#7fd36b", wait="#e5c07b", stop="#e06c75",
                    idle="#8a8a8a", accent="#7fd36b", said="#7fd36b", ok="#7fd36b", section="#7fd36b",
                    border="#3f6b38", chip_fg="#10200c", chip_on="#7fd36b", chip_off="#2e3a2b", chip_off_fg="#b8c9b3",
                    go="#7fd36b", mascot="slime", inverse=False),
-    "plain": dict(desc="색 없이 굵게, 흐리게, 반전만. 어떤 터미널, 어떤 색 설정에서도 똑같이 보인다(NO_COLOR일 때 기본).",
+    "plain": dict(desc="No color, only bold, dim and inverse. Looks the same in any terminal with any color settings (the default under NO_COLOR).",
                   term=TERM_DARK, name="#cccccc", dim="#767676", busy="#cccccc", wait="#cccccc", stop="#cccccc",
                   idle="#767676", accent="#cccccc", said="#cccccc", ok="#cccccc", section="#cccccc", border="#767676",
                   chip_fg="#0c0c0c", chip_on="#cccccc", chip_off=None, chip_off_fg="#767676", go="#cccccc",
                   mascot=False, inverse=True),
-    "light": dict(desc="밝은 바탕 터미널용. 같은 구조에 진한 색.", term=TERM_LIGHT, name="#1f1f1f", dim="#6e6e6e",
+    "light": dict(desc="For terminals with a light background. The same structure in darker colors.", term=TERM_LIGHT, name="#1f1f1f", dim="#6e6e6e",
                   busy="#1a7f37", wait="#9a6700", stop="#cf222e", idle="#6e6e6e", accent="#8250df", said="#8250df",
                   ok="#1a7f37", section="#8250df", border="#b0b0b0", chip_fg="#ffffff", chip_on="#8250df",
                   chip_off="#e6e6e6", chip_off_fg="#555555", go="#8250df", mascot=True, inverse=False),
@@ -311,9 +311,9 @@ themes_html = "".join(
     for k, T in THEMES.items())
 
 page = """<!DOCTYPE html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OKe 보드 다듬기: 지금과 제안</title>
-<meta name="claude:search" content="OKe 보드(/oke:board)를 다듬는 제안. 실제 터미널(80칸, Windows Terminal 기본 색, 버튼은 [ label ], 테두리는 선 문자)로 지금 보드와 제안 보드를 비교하고, theme 설정 하나로 보드 색을 바꾸는 시안(default, claude, mascot, plain, light)을 보여 준다.">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OKe board polish: today and proposed</title>
+<meta name="claude:search" content="A proposal for polishing the OKe board (/oke:board). It compares the current board with the proposed one in a real terminal (80 columns, Windows Terminal default colors, buttons as [ label ], borders as line characters) and shows mockups (default, claude, mascot, plain, light) of changing the board colors with a single theme setting.">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#eceaf2,#121019);--card:light-dark(#fff,#1b1824);--ink:light-dark(#15121d,#ece9f5);--mute:light-dark(#5d5872,#a39dba);--rule:light-dark(#d4d0e0,#322c44);--soft:light-dark(#f3eefe,#241d36)}
 *{box-sizing:border-box;min-width:0}
@@ -333,71 +333,71 @@ code{font-family:"Cascadia Mono",Consolas,ui-monospace,monospace;font-size:.9em;
   font:14px/1.25 "Cascadia Mono","Cascadia Code",Consolas,"D2Coding",monospace}
 .term .r{white-space:pre;height:1.25em}.term .r>*{display:inline-block;width:1ch;height:1.25em;vertical-align:top;font-style:normal}
 </style></head><body><main>
-<h1>OKe 보드 다듬기: 지금과 제안</h1>
-<p class="lede">보드의 그림은 모두 실제 터미널이 그리는 그대로다. 80칸, Windows Terminal 기본 색(Campbell), Cascadia Mono 글꼴. 버튼은 Claude Code가 터미널에 그리는 모양(<code>[ label ]</code>), 테두리는 선 문자, 마스코트는 밴드처럼 반 블록이다. 이모지는 쓰지 않았다: 터미널 글꼴에 없으면 줄이 밀린다.</p>
-<div class="tldr"><b>요약.</b> 보드를 "지금 나를 기다리는 게 뭐지?"에 바로 답하는 목록으로 바꾸고, 색은 <code>theme</code> 설정 하나로 고르게 한다.
-<ol><li>한 세션 = 두 줄(상태 줄 + 최근 주고받음). 메시지 전문은 펼칠 때만.</li>
-<li>나를 기다리는 세션이 맨 위. 이름순 대신 할 일 순서.</li>
-<li><code>held:</code>와 <code>orchestrator:</code>를 "질문 → 답" 한 줄로. 권한 질문엔 명령까지.</li>
-<li>세션마다 버튼 넷 대신 색 칸 하나(answer / ship / yours)와 버튼 하나.</li>
-<li><code>~/.oke/config.json</code>의 <code>"theme"</code>: default, claude, mascot, plain, light.</li></ol></div>
+<h1>OKe board polish: today and proposed</h1>
+<p class="lede">Every picture of the board is exactly what a real terminal draws: 80 columns, Windows Terminal default colors (Campbell), the Cascadia Mono font. Buttons look the way Claude Code draws them in a terminal (<code>[ label ]</code>), borders are line characters, and the mascot is half blocks, as in the band. No emoji: if the terminal font lacks one, the line shifts.</p>
+<div class="tldr"><b>Summary.</b> Turn the board into a list that answers "what is waiting for me right now?" at a glance, and let a single <code>theme</code> setting choose the colors.
+<ol><li>One session = two lines (status line + latest exchange). The full message only when expanded.</li>
+<li>Sessions waiting for me go on top. Ordered by what there is to do, not by name.</li>
+<li><code>held:</code> and <code>orchestrator:</code> become one "question → answer" line. For permission questions, the command too.</li>
+<li>Instead of four buttons per session, one colored cell (answer / ship / yours) and one button.</li>
+<li><code>~/.oke/config.json</code>’s <code>"theme"</code>: default, claude, mascot, plain, light.</li></ol></div>
 
-<h2>1. 한눈에: 같은 세션 셋, 지금과 제안</h2>
-<p>세션 셋: <b>bump-deps</b>(끝나고 내 답을 기다림, 스위치 꺼짐), <b>csv-export</b>(권한 요청이 orchestrator에게 붙잡힘), <b>login-fix</b>(일하는 중).</p>
-<p class="lab now">지금 (hooks/board.tsx 그대로)</p>%(now)s
-<p class="why">25줄. 세션마다 메시지 전문, fold 버튼, 스위치 버튼 둘, go 버튼. 이름순이라 내 답을 기다리는 bump-deps가 우연히 맨 위일 뿐이다. csv-export의 <code>held: Bash wants permission</code>은 무슨 명령인지 말하지 않고, 바로 아래 <code>orchestrator:</code>는 그 권한과 상관없는 예전 답이다.</p>
-<p class="lab new">제안 (theme: default)</p>%(new)s
-<p class="why">17줄, 세션 하나가 두 줄. 묶음 제목만 읽어도 할 일이 보인다. 펼친 모습(login-fix를 누름):</p>
+<h2>1. At a glance: the same three sessions, today and proposed</h2>
+<p>The three sessions: <b>bump-deps</b> (finished and waiting for my answer, switches off), <b>csv-export</b> (a permission request held for the orchestrator), <b>login-fix</b> (working).</p>
+<p class="lab now">Today (hooks/board.tsx as is)</p>%(now)s
+<p class="why">25 lines. Each session has the full message, a fold button, two switch buttons and a go button. The order is by name, so bump-deps, which is waiting for my answer, is on top only by chance. csv-export’s <code>held: Bash wants permission</code> does not say which command, and the <code>orchestrator:</code> right below it is an old answer that has nothing to do with that permission.</p>
+<p class="lab new">Proposed (theme: default)</p>%(new)s
+<p class="why">17 lines, two per session. Reading just the group headings shows what there is to do. Expanded view (login-fix pressed):</p>
 %(newx)s
 
-<h2>2. 하나씩</h2>
-<h3>P1. 세션 하나 = 두 줄, 전문은 펼칠 때</h3>
-<p class="lab now">지금</p>%(now_row)s
-<p class="why">지금의 fold를 뒤집는다: 기본은 접힘(데이터는 이미 <code>row.line</code>, <code>row.message</code> 둘 다 온다). <code>[ &gt; ]</code>를 누르면 위 펼친 모습처럼 전문과 스위치 버튼이 나온다. 한 번에 하나만 펼친다.</p>
+<h2>2. One by one</h2>
+<h3>P1. One session = two lines, full text when expanded</h3>
+<p class="lab now">Today</p>%(now_row)s
+<p class="why">This flips today’s fold: folded by default (the data already comes with both <code>row.line</code>, <code>row.message</code>). Pressing <code>[ &gt; ]</code> shows the full text and the switch buttons, as in the expanded view above. Only one is expanded at a time.</p>
 
-<h3>P2. 나를 기다리는 세션이 맨 위</h3>
-<table><tr><th>묶음</th><th>들어가는 세션</th><th>점</th></tr>
-<tr><td>NEEDS YOU</td><td>waiting인데 붙잡힌 물음이 없는 것(스위치가 꺼졌거나 "늘 내 몫"인 물음), 스위치가 꺼진 채 idle로 물음을 남긴 것</td><td>노랑 ●</td></tr>
-<tr><td>FOR THE ORCHESTRATOR</td><td>스위치가 켜져 있고 orchestrator가 지켜보는 중에, 팝업이 붙잡혔거나 턴을 끝내고 다음 말을 기다리는 것. 5분 안에 답이 없으면 팝업이 풀려 NEEDS YOU로 간다</td><td>강조색 ●</td></tr>
-<tr><td>WORKING</td><td>busy</td><td>초록 ●</td></tr>
-<tr><td>DONE</td><td>stopped: 세션이 끝났거나 닫힘</td><td>흐린 ○</td></tr></table>
-<p class="why">빈 묶음은 그리지 않는다. 판단은 <code>board.py</code>에 필드 하나(<code>group</code>)로 두고, 보드는 그 순서대로 그린다.</p>
+<h3>P2. Sessions waiting for me go on top</h3>
+<table><tr><th>Group</th><th>Sessions in it</th><th>Dot</th></tr>
+<tr><td>NEEDS YOU</td><td>waiting with no held question (the switches are off, or the question is "always mine"); idle with the switches off and a question left behind</td><td>yellow ●</td></tr>
+<tr><td>FOR THE ORCHESTRATOR</td><td>With a switch on and the orchestrator watching: a popup is held, or the session finished its turn and is waiting for what comes next. With no answer within 5 minutes, the popup is released and it moves to NEEDS YOU</td><td>accent ●</td></tr>
+<tr><td>WORKING</td><td>busy</td><td>green ●</td></tr>
+<tr><td>DONE</td><td>stopped: the session ended or was closed</td><td>dim ○</td></tr></table>
+<p class="why">Empty groups are not drawn. The decision is kept in one field (<code>board.py</code>) in <code>group</code>, and the board draws in that order.</p>
 
-<h3>P3. "질문 → 답" 한 줄, 권한엔 명령까지</h3>
-<p class="lab now">지금</p>%(now_held)s<p class="lab new">제안</p>%(new_held)s
-<p class="why">붙잡힌 물음이 있으면 물음과 진행을 한 줄로. 권한이면 <code>Bash wants permission</code> 대신 도구와 명령(<code>tool_input</code>의 첫 줄)을 보인다. 붙잡힌 것이 없으면 orchestrator의 마지막 말을 시간과 함께.</p>
+<h3>P3. One "question → answer" line, with the command for permissions</h3>
+<p class="lab now">Today</p>%(now_held)s<p class="lab new">Proposed</p>%(new_held)s
+<p class="why">If there is a held question, the question and its progress go on one line. For a permission, instead of <code>Bash wants permission</code> it shows the tool and the command (the first line of <code>tool_input</code>). If nothing is held, the orchestrator’s last words with the time.</p>
 
-<h3>P4. 스위치는 색 칸, 버튼은 펼친 줄에만</h3>
-<p class="lab now">지금: 세션마다</p>%(now_btns)s<p class="lab new">제안: 상태 줄의 색 칸</p>%(new_chips)s
-<p class="why">켜진 스위치만 바탕색 있는 칸으로, 둘 다 꺼졌으면 <code>yours</code>. Text의 <code>backgroundColor</code>로 그린다. 바꾸는 버튼은 펼친 줄에.</p>
+<h3>P4. Switches are colored cells, buttons only on the expanded row</h3>
+<p class="lab now">Today: per session</p>%(now_btns)s<p class="lab new">Proposed: colored cells on the status line</p>%(new_chips)s
+<p class="why">Only switches that are on appear as cells with a background color; if both are off, <code>yours</code>. Drawn with Text’s <code>backgroundColor</code>. The buttons that change them are on the expanded row.</p>
 
-<h3>P5. 헤더: 상태와 개수, 기본값은 버튼 하나 뒤로</h3>
-<p class="lab now">지금</p>%(now_head)s<p class="lab new">제안</p>%(new_head)s
-<p class="why">맨 윗줄은 마스코트(밴드와 같은 반 블록), orchestrator 상태 칸, 묶음별 개수. 새 세션 기본값은 <code>[ new: off/off ]</code>를 누르면 한 줄 펼쳐진다.</p>
+<h3>P5. Header: status and counts, defaults moved behind one button</h3>
+<p class="lab now">Today</p>%(now_head)s<p class="lab new">Proposed</p>%(new_head)s
+<p class="why">The top line has the mascot (half blocks, like the band), the orchestrator status cell and the count per group. The defaults for new sessions expand into one line when you press <code>[ new: off/off ]</code>.</p>
 
-<h3>P6. 빈 보드는 다음 할 일을</h3>
-<p class="lab now">지금</p>%(now_empty)s<p class="lab new">제안</p>%(new_empty)s
+<h3>P6. An empty board says what to do next</h3>
+<p class="lab now">Today</p>%(now_empty)s<p class="lab new">Proposed</p>%(new_empty)s
 
-<h2>3. theme 설정: 보드 색을 고르게</h2>
-<p><code>~/.oke/config.json</code>에 키 하나를 더한다. 구조(묶음, 두 줄, 버튼)는 같고 색만 바뀐다. 밴드의 줄 글자색도 같은 theme을 따른다.</p>
+<h2>3. The theme setting: choose the board colors</h2>
+<p><code>~/.oke/config.json</code> gets one more key. The structure (groups, two lines, buttons) stays the same and only the colors change. The text color of the band’s line follows the same theme.</p>
 <pre style="background:#0c0c0c;color:#ccc;padding:10px 14px;border-radius:4px;font:14px/1.4 Consolas,monospace">{
   "theme": "default"     <span style="color:#767676">// default | claude | mascot | plain | light</span>
 }</pre>
-<p class="why">터미널이 색을 못 쓰면(<code>NO_COLOR</code>, <code>--no-color</code>: Claude Code가 mod에 알려 준다) theme과 상관없이 plain으로 그린다. 모르는 이름은 default.</p>
+<p class="why">If the terminal cannot use color (<code>NO_COLOR</code>, <code>--no-color</code>: Claude Code tells the mod), it draws with plain regardless of the theme. An unknown name means default.</p>
 %(themes)s
 
-<h2>4. 만들 수 있나</h2>
-<table><tr><th>필요한 것</th><th>Claude Code mod에 있나</th></tr>
-<tr><td>테두리 있는 Box</td><td>있다: <code>borderStyle</code>(round), <code>borderColor</code></td></tr>
-<tr><td>색 칸</td><td>있다: Text의 <code>color</code>, <code>backgroundColor</code>, 굵게, dim</td></tr>
-<tr><td>버튼</td><td>있다: 터미널에선 <code>[ label ]</code>. 한 글자 <code>hotkey</code>도 줄 수 있다</td></tr>
-<tr><td>마스코트</td><td>있다: 밴드가 쓰는 Raster</td></tr>
-<tr><td>색 없는 터미널 알기</td><td>있다: 색을 못 쓰는 터미널이면 mod가 안다</td></tr></table>
-<p>고칠 곳: <code>hooks/board.tsx</code>의 그리기, <code>bin/board.py</code>에 <code>group</code>과 권한 명령 한 줄, <code>config.json</code>의 <code>theme</code>(밴드처럼 읽음). 스위치, CLI, 저장 형식은 그대로. <code>board.test.tsx</code>의 화면 테스트를 새 모양에 맞춘다.</p>
-<table><tr><th>단계</th><th>내용</th></tr>
-<tr><td>1</td><td>P1 두 줄 + 펼치기, P3 질문→답, P4 색 칸</td></tr>
-<tr><td>2</td><td>P2 묶음 정렬, P5 헤더, P6 빈 화면</td></tr>
-<tr><td>3</td><td>theme 설정(default, plain 먼저; claude, mascot, light는 그다음)</td></tr></table>
+<h2>4. Can it be built?</h2>
+<table><tr><th>What is needed</th><th>Is it in Claude Code mods?</th></tr>
+<tr><td>A Box with a border</td><td>Yes: <code>borderStyle</code>(round), <code>borderColor</code></td></tr>
+<tr><td>Colored cells</td><td>Yes: Text’s <code>color</code>, <code>backgroundColor</code>, bold, dim</td></tr>
+<tr><td>Buttons</td><td>Yes: in a terminal, <code>[ label ]</code>. A one-letter <code>hotkey</code> can be given too</td></tr>
+<tr><td>Mascot</td><td>Yes: the Raster the band uses</td></tr>
+<tr><td>Detecting a terminal without color</td><td>Yes: the mod knows when the terminal cannot use color</td></tr></table>
+<p>What to change: the drawing in <code>hooks/board.tsx</code>, <code>bin/board.py</code> gets <code>group</code> and one line for the permission command, and <code>config.json</code> gets <code>theme</code> (read the way the band reads it). The switches, the CLI and the storage format stay as they are. The screen tests in <code>board.test.tsx</code> are updated to the new look.</p>
+<table><tr><th>Step</th><th>Content</th></tr>
+<tr><td>1</td><td>P1 two lines + expand, P3 question→answer, P4 colored cells</td></tr>
+<tr><td>2</td><td>P2 group ordering, P5 header, P6 empty screen</td></tr>
+<tr><td>3</td><td>theme setting (default and plain first; claude, mascot and light after)</td></tr></table>
 </main></body></html>
 """
 
