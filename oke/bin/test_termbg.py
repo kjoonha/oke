@@ -37,7 +37,9 @@ class Ask(unittest.TestCase):
             tty.setraw(slave)
         child = subprocess.Popen(
             [sys.executable, "-c", "import os,sys,fcntl,termios\nfcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
-             "sys.path.insert(0, %r)\nimport cli\nsys.exit(cli.main(['terminal', '--json']))" % HERE],
+             "sys.path.insert(0, %r)\nimport cli, select\ncli.main(['terminal', '--json'])\nsys.stdout.flush()\n"
+             # what is left is read before this ends: macOS drops a terminal's input as its session's leader exits
+             "left = os.read(0, 100) if select.select([0], [], [], 0)[0] else b''\nprint(left.hex())" % HERE],
             stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         asked = []
 
@@ -54,9 +56,9 @@ class Ask(unittest.TestCase):
         t.start()
         out = child.communicate(timeout=30)[0].decode()
         t.join()
-        left = os.read(slave, 100) if select.select([slave], [], [], 0)[0] else b""
+        said, left = out.split("\n")[:2]
         os.close(master), os.close(slave)
-        return out.strip(), b"".join(asked), left
+        return said, b"".join(asked), bytes.fromhex(left)
 
     def test_the_background_it_answers(self):
         self.assertEqual(self.run_on(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\")[0], '{"background": "light"}')
