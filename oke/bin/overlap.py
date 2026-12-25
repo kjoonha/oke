@@ -9,6 +9,7 @@ import time
 import core
 import diff
 import runtime_herdr
+import span
 import work
 
 FRESH = 30  # seconds a session's list of files is kept: the board looks every 10 s
@@ -17,7 +18,7 @@ FILES_MAX = 20  # files told of one pair
 
 
 def _names(folder, *args):
-    return [p for p in diff._git(folder, *args, timeout=TIMEOUT).split("\0") if p]
+    return [p for p in span.git(folder, *args, timeout=TIMEOUT).split("\0") if p]
 
 
 def _since(folder, base):
@@ -30,10 +31,10 @@ def _look(record):
     """{"folder", "head", "files"} of the session's work that is not merged; None when it has no checkout or none."""
     if not diff.available(record):
         return None
-    folder = diff._folder(record, TIMEOUT)
+    folder = span.folder_of(record, TIMEOUT)
     if folder is None:
         return None
-    base, head = diff._ends(record, folder, "HEAD", TIMEOUT)
+    base, head = span.ends(record, folder, "HEAD", TIMEOUT)
     files = sorted(_since(folder, base))
     return {"folder": folder, "head": head, "files": files} if files else None
 
@@ -61,7 +62,7 @@ def _common(a, b):
     both = set(a["files"]) & set(b["files"])
     if not both:
         return []
-    fork = diff._try(a["folder"], "merge-base", a["head"], b["head"], timeout=TIMEOUT)
+    fork = span.attempt(a["folder"], "merge-base", a["head"], b["head"], timeout=TIMEOUT)
     if fork is None:
         return []
     try:

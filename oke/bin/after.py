@@ -9,6 +9,7 @@ import diff
 import core
 import launch
 import runtime_herdr
+import span
 import work
 
 TIMEOUT = 10  # seconds for one git command of a look
@@ -24,24 +25,24 @@ def names(data):
 def merged_into(record):
     """The local base branch all commits of the session are in, or None: it made none, one is not there, a tracked
     file is changed and not committed, or git cannot tell."""
-    branch = diff._worktree(record).get("base_branch")
+    branch = span.worktree(record).get("base_branch")
     if not record.get("repo") or not branch:
         return None
     try:
-        folder, own = diff._folder(record, TIMEOUT), diff._worktree(record).get("branch")
+        folder, own = span.folder_of(record, TIMEOUT), span.worktree(record).get("branch")
         if folder is not None:
-            if diff._git(folder, "status", "--porcelain", "--untracked-files=no", timeout=TIMEOUT):
+            if span.git(folder, "status", "--porcelain", "--untracked-files=no", timeout=TIMEOUT):
                 return None
-            base, head = diff._committed(record, folder, "HEAD", TIMEOUT)
-        elif own and diff._try(record["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + own, timeout=TIMEOUT):
-            base, head = diff._committed(record, record["repo"], "refs/heads/" + own, TIMEOUT)
-        elif diff._noted(record):
-            base, head = diff._noted(record)
+            base, head = span.committed(record, folder, "HEAD", TIMEOUT)
+        elif own and span.attempt(record["repo"], "rev-parse", "--verify", "--quiet", "refs/heads/" + own, timeout=TIMEOUT):
+            base, head = span.committed(record, record["repo"], "refs/heads/" + own, TIMEOUT)
+        elif span.noted(record):
+            base, head = span.noted(record)
         else:
             return None
         if base == head:
             return None
-        return branch if diff._git(record["repo"], "rev-list", "-n", "1", head, "^" + branch,
+        return branch if span.git(record["repo"], "rev-list", "-n", "1", head, "^" + branch,
                                    timeout=TIMEOUT).strip() == "" else None
     except (work.WorkError, OSError):
         return None
@@ -68,7 +69,7 @@ def add(name, request, first, path=None, worktree="auto", answer=None, ship=None
     if where:
         lands = where["worktree"] != "here" and launch.git_top(before["path"])
     else:
-        lands = before.get("start") or before.get("repo") and diff._worktree(before).get("base_branch")
+        lands = before.get("start") or before.get("repo") and span.worktree(before).get("base_branch")
     if not lands:
         raise work.WorkError("OKe cannot tell when the work of %s is merged: it has no worktree of OKe's. Start %s once "
                              "it is done" % (first, name))
