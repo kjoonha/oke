@@ -42,5 +42,5 @@ Branch `watch-redesign` from `main`. Every task: failing test first, see it fail
     an always-human release; switches off; a switch turned off during a hold), own `CLAUDE_CONFIG_DIR` kept;
     `test_drill.py` follows. The real drill is not run here.
 12. **Residue check**: grep for inbox, asyncRewake, wait-inbox, peek-inbox, macro, `oke send`, `--from`,
-    `oke clean`, discard-ignored, level/단계, size words in the first prompt, relay, guess. Full suites on 3.13 and
+    `oke clean`, discard-ignored, level/stage, size words in the first prompt, relay, guess. Full suites on 3.13 and
     3.8, `claude plugin validate`, `claude plugin test oke`.

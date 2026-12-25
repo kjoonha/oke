@@ -103,12 +103,12 @@ class TestTranscript(WorkBase):
         path = self.write("s-1", [
             peer("oke-orchestrator", "Approved.", "2026-12-16T02:01:00.000Z"),
             peer("someone-else", "hi"),
-            peer("oke-orchestrator", u"계속해.", "2026-12-16T02:05:00.000Z"),
+            peer("oke-orchestrator", u"Weiter, natürlich.", "2026-12-16T02:05:00.000Z"),
             assistant("m1", text("ok")),
         ])
         got = transcript.read(path, "oke-orchestrator")
         body, at = got["said"], got["said_at"]
-        self.assertEqual(body, u"계속해.")
+        self.assertEqual(body, u"Weiter, natürlich.")
         self.assertAlmostEqual(at, 1797386700.0, delta=1)
         self.assertIsNone(transcript.read(path, "nobody")["said"])
         self.assertIsNone(transcript.read(None, "oke-orchestrator")["said"])

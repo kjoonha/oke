@@ -85,6 +85,6 @@ the user's.
 **Files:** Modify `drill/README.md`, the docstring of `drill/cases.py`
 
 - [ ] **Step 1:** part 6's row (the `/clear` case and its two kinds of FAIL); the cheap-run line (part 6 starts an
-  orchestrator, costs more than before); the "드라이버 없음" stays; known limits (no control run without the note;
+  orchestrator, costs more than before); the "no driver" stays; known limits (no control run without the note;
   the orchestrator's judgement varies).
 - [ ] **Step 2:** run the drill tests and `python -m unittest discover -s oke/bin -p "test_*.py"`; expected: pass. Commit.

@@ -1,7 +1,5 @@
 # OKe guide
 
-<b>English</b> | <a href="guide.ko.md">한국어</a>
-
 Everything about OKe, in detail. For the short version, see the [README](../README.md).
 
 ## What it does

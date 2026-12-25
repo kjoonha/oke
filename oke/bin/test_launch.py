@@ -332,13 +332,13 @@ class TestStart(LaunchBase):
         self.assertEqual(argv[-2:], ["--permission-mode", "acceptEdits"])
 
     def test_settings_env_has_oke_work(self):
-        launch.start("a", u"한글 request", path=self.git_repo("r"))
+        launch.start("a", u"Prüfung 検査 request", path=self.git_repo("r"))
         with open(os.path.join(work.session_dir("a"), "settings.json")) as f:
             # every runtime's session takes the orchestrator's messages, whatever its permission mode (herdr too)
             self.assertEqual(json.load(f), {"env": {"OKE_WORK": "a", "OKE_HOME": self.home},
                                             "crossSessionInbound": "accept"})
         with open(os.path.join(work.session_dir("a"), "request.md"), "rb") as f:
-            self.assertEqual(f.read().decode("utf-8"), u"한글 request")
+            self.assertEqual(f.read().decode("utf-8"), u"Prüfung 検査 request")
 
     def test_first_prompt_variants(self):
         wt = {"branch": "oke/a", "base_branch": "main"}
@@ -1485,19 +1485,19 @@ class TestCli(LaunchBase):
     def test_start_request_file(self):
         p = self.path("req.txt")
         with open(p, "wb") as f:
-            f.write(u"한글".encode("utf-8"))
+            f.write(u"Prüfung 検査".encode("utf-8"))
         self.assertEqual(self.cli("start", "a", "--request-file", p, "--path", self.path("x")), 1)
         os.makedirs(self.path("x"))
         self.assertEqual(self.cli("start", "a", "--request-file", p, "--path", self.path("x")), 0, self.err)
-        self.assertEqual(work.load_work()["sessions"]["a"]["request"], u"한글")
+        self.assertEqual(work.load_work()["sessions"]["a"]["request"], u"Prüfung 検査")
 
     def test_start_request_file_with_a_bom(self):
         p = self.path("req.txt")
         with open(p, "wb") as f:
-            f.write(u"\ufeff한글".encode("utf-8"))  # Notepad's UTF-8
+            f.write(u"\ufeffPrüfung 検査".encode("utf-8"))  # Notepad's UTF-8
         os.makedirs(self.path("x"))
         self.assertEqual(self.cli("start", "a", "--request-file", p, "--path", self.path("x")), 0, self.err)
-        self.assertEqual(work.load_work()["sessions"]["a"]["request"], u"한글")
+        self.assertEqual(work.load_work()["sessions"]["a"]["request"], u"Prüfung 検査")
 
     def test_start_error_exit(self):
         self.plugins({})

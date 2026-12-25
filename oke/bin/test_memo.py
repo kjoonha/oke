@@ -20,8 +20,8 @@ class TestMemo(BoardBase):
 
     def test_lines_are_kept_and_shown_back(self):
         self.session(entries=[])
-        self.assertEqual(self.write(u"check the tests\r\n\r\n  둘째 줄: 세션 만료\n\n"), 0, self.err)
-        memo = u"check the tests\n\n  둘째 줄: 세션 만료"
+        self.assertEqual(self.write(u"check the tests\r\n\r\n  zweite Zeile: läuft ab, 期限\n\n"), 0, self.err)
+        memo = u"check the tests\n\n  zweite Zeile: läuft ab, 期限"
         self.assertEqual(self.one()["memo"], memo)
         self.assertEqual(self.cli("memo", "alpha"), 0)
         self.assertEqual(self.out, memo + u"\n")
@@ -55,9 +55,9 @@ class TestMemo(BoardBase):
     def test_the_boards_text_shows_it_above_the_last_message(self):
         self.session("alpha", entries=[assistant("m1", text(u"Done."))])
         self.session("beta", entries=[])
-        self.write(u"check the tests\n\n둘째 줄", "alpha")
+        self.write(u"check the tests\n\nzweite Zeile für später", "alpha")
         self.assertEqual(self.cli("board"), 0, self.err)
-        self.assertRegex(self.out, u"ship off  waiting \\d+[smhd]\n    memo: check the tests\n          \n          둘째 줄\n    Done\\.\n")
+        self.assertRegex(self.out, u"ship off  waiting \\d+[smhd]\n    memo: check the tests\n          \n          zweite Zeile für später\n    Done\\.\n")
         self.assertEqual(self.out.count("memo:"), 1)
 
     def test_the_boards_text_shows_it_without_a_last_message(self):

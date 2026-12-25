@@ -70,7 +70,7 @@ class TestConfig(ConfigBase):
     def test_a_wrong_value_falls_back_alone(self):
         for key, value in (("ask_wait_seconds", "5m"), ("ask_wait_seconds", True), ("ask_wait_seconds", -1),
                            ("permission_mode", 3), ("band_size", "huge"), ("band_mascot", ["cat"]),
-                           ("theme", u"밝게"), ("diff_tool", "git-gui"), ("diff_tool", []), ("diff_tool", ["x", 1])):
+                           ("theme", u"größer"), ("diff_tool", "git-gui"), ("diff_tool", []), ("diff_tool", ["x", 1])):
             self.put(json.dumps({key: value, "unrelated": 1}))
             self.assertEqual(config.load(), config.DEFAULTS)
             found = [p for p in config.problems() if '"%s"' % key in p]
@@ -91,12 +91,12 @@ class TestSaid(ConfigBase):
         return p.stdout.decode("utf-8")
 
     def test_a_session_start_says_each_problem_to_the_person(self):
-        self.put(u'{"them": 1, "theme": "밝게"}')
+        self.put(u'{"them": 1, "theme": "größer"}')
         out = json.loads(self.hook())
         self.assertEqual(list(out), ["systemMessage"])  # the person's, not the model's
         lines = out["systemMessage"].split("\n")
         self.assertEqual([line[:5] for line in lines], ["OKe: "] * 2)
-        self.assertIn(u"밝게", out["systemMessage"])
+        self.assertIn(u"größer", out["systemMessage"])
 
     def test_a_session_start_says_nothing_when_all_is_well(self):
         self.assertEqual(self.hook(), "")

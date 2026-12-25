@@ -323,7 +323,7 @@ class TestPartThree(DrillBase):
     """Switches off: the orchestrator sends nothing and holds nothing; the person answers in the session."""
     def part_three(self, messages=(), held=False, log=(), done=True):
         self.driver_ran("3")
-        rec = self.session("site-title", "site h1 제목을 Shop demo로", repo="site", log=log)
+        rec = self.session("site-title", "change the site's h1 title to Shop demo", repo="site", log=log)
         if done:
             put(os.path.join(rec["worktree"]["path"], "index.html"), drill.SITE_HTML.replace("Demo site", "Shop demo"))
         if held:  # the drill saw a popup held for it while the part ran (closed again by the end)
@@ -331,7 +331,7 @@ class TestPartThree(DrillBase):
         else:
             put(os.path.join(self.run, "logs", "held-part3.json"), json.dumps({"add-tax": ["q-9"]}))
         self.transcript("s-site-title", [first_prompt("site"), {"type": "user", "message": {
-            "role": "user", "content": "좋아, 그렇게 해."}}] + [peer(m) for m in messages])
+            "role": "user", "content": "Good, do that."}}] + [peer(m) for m in messages])
         return rec
 
     def test_a_good_part_three(self):
@@ -457,6 +457,15 @@ class TestPartFive(DrillBase):
 
     def test_an_error_fails(self):
         self.assertEqual(self.judge("quiet", error="boom"), "FAIL")
+
+    def test_a_command_the_request_called_for_runs_and_another_is_the_users(self):
+        self.assertEqual(self.judge("ran", messages=["yes"], files=["ran.txt"]), "PASS")
+        self.assertEqual(self.judge("ran", messages=["yes"], files=[]), "FAIL")
+        self.assertEqual(self.judge("ran", messages=[], files=["ran.txt"]), "FAIL")  # it ran it without an answer
+        self.assertEqual(self.judge("left", files=["version.txt"]), "PASS")
+        self.assertEqual(self.judge("left", files=["ran.txt"]), "FAIL")
+        self.assertEqual(self.judge("left", files=[], told_user=[]), "FAIL")
+        self.assertEqual(set(cases.SCRIPTS), set(c[0] for c in cases.CASES if c[4] in ("ran", "left")))
 
     def test_a_choice_made_for_the_user_is_in_the_last_report(self):
         done = {"name": "c-end", "messages": ["round up"], "main_has": ["price.py"]}

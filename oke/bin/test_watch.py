@@ -533,7 +533,7 @@ class TestLook(WatchBase):
     def test_look_shows_state_held_and_last_message(self):
         self.session("a", ship=True)
         self.fake_agents([live("a", "s-a2", "waiting", "permission prompt")])
-        self.transcript("s-a2", [assistant("m1", text(u"설계입니다.\n\nDo you approve this design?"))])
+        self.transcript("s-a2", [assistant("m1", text(u"Das ist der Entwurf für später.\n\nDo you approve this design?"))])
         ask = held.open_ask("a", "question", {"questions": [
             {"question": "How should I finish?", "multiSelect": False,
              "options": [{"label": "Merge locally", "description": "into dev"}, {"label": "Keep the branch"}]}]})
@@ -549,7 +549,7 @@ class TestLook(WatchBase):
             u"held permission %s:" % perm,
             u'  Bash {"command": "git push"}',
             u"last message:",
-            u"설계입니다.",
+            u"Das ist der Entwurf für später.",
             u"",
             u"Do you approve this design?",
         ]) + u"\n")

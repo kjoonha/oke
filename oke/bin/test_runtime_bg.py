@@ -172,15 +172,15 @@ class TestBgRuntime(BgBase):
             core.shutil.which = old
 
     def test_output_in_the_console_code_page_is_read(self):
-        # cmd.exe says "is not recognized" in the console's code page (cp949 here), not UTF-8
-        said = u"'claude.exe'은(는) 내부 또는 외부 명령이 아닙니다."
-        self.assertEqual(core.text_of(said.encode("cp949"), fallback="cp949"), said)
-        self.assertEqual(core.text_of(said.encode("utf-8"), fallback="cp949"), said)
+        # cmd.exe says "is not recognized" in the console's code page (cp1252 here, a German Windows), not UTF-8
+        said = u"Der Befehl \"claude.exe\" ist entweder falsch geschrieben oder konnte nicht gefunden werden: ungültig."
+        self.assertEqual(core.text_of(said.encode("cp1252"), fallback="cp1252"), said)
+        self.assertEqual(core.text_of(said.encode("utf-8"), fallback="cp1252"), said)
         self.assertEqual(core.text_of(b"a\r\nb\xff", fallback="ascii"), u"a\nb\ufffd")
         # each line on its own: one line in the code page (or a cut UTF-8 tail) leaves the other lines UTF-8
-        cut = u"한글".encode("utf-8")
-        self.assertEqual(core.text_of(cut + b"\n" + said.encode("cp949"), fallback="cp949"), u"한글\n" + said)
-        self.assertEqual(core.text_of(cut + b"\n" + cut[:-1], fallback="ascii"), u"한글\n한\ufffd")
+        cut = u"検査".encode("utf-8")  # three bytes a letter
+        self.assertEqual(core.text_of(cut + b"\n" + said.encode("cp1252"), fallback="cp1252"), u"検査\n" + said)
+        self.assertEqual(core.text_of(cut + b"\n" + cut[:-1], fallback="ascii"), u"検査\n検\ufffd")
 
     def test_child_env_drops_nesting_variables(self):
         saved = dict(os.environ)
